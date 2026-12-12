@@ -42,22 +42,10 @@ The repository pins `pnpm@11.10.0`.
 Follow the official [Vite+ setup guide](https://viteplus.dev/guide/) to install
 `vp`. Then prepare a development worktree:
 
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
-
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
-
-### Command line
-
-This installs the `t3` command. Run `t3` to start the server and open the web app.
-
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
+```sh
+git clone https://github.com/Jones-Systems/Jones-Code.git
+git -C Jones-Code worktree add ../Jones-Code-dev -b dev/local
+cd Jones-Code-dev
 ```
 
 From that worktree's repository root, install dependencies and start the server

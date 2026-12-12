@@ -209,12 +209,14 @@ const make = Effect.gen(function* () {
       });
       if (input.dispatcherDegradation) {
         const degradation = input.dispatcherDegradation;
-        const deliveryUsers = yield* links.listDeliveryUsersForEnvironment(input);
+        const deliveryTargets = yield* liveActivities.listDeliveryTargetsForEnvironment({
+          environmentId: input.environmentId,
+          environmentPublicKey: input.environmentPublicKey,
+        });
         const now = yield* DateTime.now;
         const deliveries = yield* Effect.forEach(
-          deliveryUsers.filter((user) => user.notificationsEnabled),
-          Effect.fnUntraced(function* (user) {
-            const targets = yield* liveActivities.listTargets({ userId: user.userId });
+          deliveryTargets.filter(({ deliveryUser }) => deliveryUser.notificationsEnabled),
+          Effect.fnUntraced(function* ({ targets }) {
             return yield* Effect.forEach(
               targets,
               Effect.fnUntraced(function* (target) {

@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,

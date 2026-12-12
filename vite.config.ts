@@ -866,7 +866,7 @@ export default defineConfig({
           "packages/client-runtime/src/**",
         ],
         excludeFiles: [
-          "**/*.{test,spec,story,bench}.{ts,tsx}",
+          "**/*.{test,spec,story,bench,testkit,test-support}.{ts,tsx}",
           "**/{test,testkit,testing,fixtures}/**",
           "**/*TestHarness.{ts,tsx}",
           "**/*.test-fixtures.ts",

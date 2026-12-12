@@ -381,8 +381,7 @@ it.effect.each(["undefined", "defect", "interruption"] as const)(
           if (++attempts !== 1) return slot().acquire;
           if (failure === "defect") return Effect.die("startup failed");
           if (failure === "interruption") return Effect.interrupt;
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off -- An unavailable reader returns undefined; Effect.void is not assignable to the slot's Connection | undefined result.
-          return Effect.succeed(undefined);
+          return Effect.undefined;
         }),
         settled: Effect.sync(() => {
           drains++;

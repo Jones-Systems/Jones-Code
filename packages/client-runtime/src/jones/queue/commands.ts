@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Data from "effect/Data";
 import { getInitialServerConfig, request } from "../../rpc/client.ts";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class QueuedSteerBatchUnavailableError extends Data.TaggedError(
   "QueuedSteerBatchUnavailableError",
 )<{ readonly message: string }> {}
@@ -27,6 +28,7 @@ export const promoteQueuedBatch = Effect.fn("JonesQueue.promoteQueuedBatch")(fun
   });
 });
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class QueuedRunStartUnavailableError extends Data.TaggedError("QueuedRunStartUnavailableError")<{
   readonly message: string;
 }> {}

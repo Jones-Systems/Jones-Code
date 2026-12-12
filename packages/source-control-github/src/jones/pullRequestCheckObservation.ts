@@ -53,6 +53,7 @@ const WorkflowPage = Schema.Struct({
   workflow_runs: Schema.Array(Workflow),
 });
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class CheckObservationChanged extends Data.TaggedError("CheckObservationChanged")<{
   readonly message: string;
 }> {}

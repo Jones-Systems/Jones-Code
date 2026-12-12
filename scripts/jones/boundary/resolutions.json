@@ -29,7 +29,7 @@
         },
         {
           "path": "scripts/lib/third-party-licenses.ts",
-          "sha256": "bf6ed79db0290b633f38b1c488cf932e789ec598c4f6994a12b959452412267c"
+          "sha256": "71a633637660bd781a56a01cafa9e27c13877bdf2009dd6587ae414ee3bd4a96"
         }
       ],
       "targets": ["scripts/lib/third-party-licenses.ts"]
@@ -154,7 +154,7 @@
         },
         {
           "path": "scripts/package.json",
-          "sha256": "93112d162954b11bedd6ecd893913c108bc1f1d7ed938ff0a9216fb10e7cb1af"
+          "sha256": "40c6c90dcd96bb7f247508e066282e22276e855a90c71c50b34116ef400b3b95"
         }
       ],
       "targets": []
@@ -171,14 +171,14 @@
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "346bb7727475d18313f9acbbc7b5bd4d4fb76ac34c1d3bee9bc46b9ab330a7a0"
+          "sha256": "60936d1c9c2cc7904d4932db7688c2df626014fcfed14bd3c671534527c2ae74"
         }
       ],
       "targets": []
     },
     {
       "from": "scripts/lib/server-compile-cache.ts",
-      "sourceSha256": "841e581e009b5fc1e938aee211735fe60a1d652b48fa504243d630c828244c3c",
+      "sourceSha256": "31b3b3ff23ff73140435fd8588aa39b7d32b5e0a1994ce260f0362e9b5ce667f",
       "expression": "NodeURL.pathToFileURL(NodePath.join(dist, cli)).href",
       "reason": "Upstream packaged-engine cache generator selects the single hashed binCli-*.mjs bundle from the qualified ASAR dist directory. The loader target exists only in generated artifact layout; exact generator, server bundler and CLI source hashes bind this unsupported computed import. Targets are source inputs only; this disposition does not claim generated artifacts or native runtime qualification.",
       "anchors": [
@@ -214,7 +214,7 @@
     },
     {
       "from": "scripts/lib/server-compile-cache.ts",
-      "sourceSha256": "841e581e009b5fc1e938aee211735fe60a1d652b48fa504243d630c828244c3c",
+      "sourceSha256": "31b3b3ff23ff73140435fd8588aa39b7d32b5e0a1994ce260f0362e9b5ce667f",
       "expression": "NodeURL.pathToFileURL(NodePath.join(dist, server)).href",
       "reason": "Upstream packaged-engine cache generator selects the single hashed server-*.mjs bundle from the qualified ASAR dist directory after the CLI bundle. The loader target exists only in generated artifact layout; exact generator, server bundler and server source hashes bind this unsupported computed import. Targets are source inputs only; this disposition does not claim generated artifacts or native runtime qualification.",
       "anchors": [

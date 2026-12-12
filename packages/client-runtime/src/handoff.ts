@@ -10,7 +10,6 @@ import type {
 import {
   DEFAULT_VARIANT_CHOICE_ID,
   getModelSelectionStringOptionValue,
-  getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
 
 import { isReasoningSelect } from "./modelTraits.ts";
@@ -149,10 +148,9 @@ function resolveEffort(
   }
   const descriptor = model.capabilities?.optionDescriptors?.find(isReasoningSelect);
   if (descriptor === undefined) return undefined;
-  const value =
-    getModelSelectionStringOptionValue(selection, descriptor.id) ??
-    getProviderOptionCurrentValue(descriptor, selection);
-  if (typeof value !== "string") return undefined;
+  // Jones: a turn that inherited its default effort states none; never infer it from the catalog.
+  const value = getModelSelectionStringOptionValue(selection, descriptor.id);
+  if (value === undefined) return undefined;
   return {
     value,
     label:

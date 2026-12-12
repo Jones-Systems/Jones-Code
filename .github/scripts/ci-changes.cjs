@@ -185,6 +185,7 @@ function decide(files, packages, full) {
   return {
     affected: [...affected].sort(),
     outputs: {
+      typecheck: affected.size > 0,
       build: has("@t3tools/desktop") || has("t3") || has("@t3tools/web") || desktopLaunch,
       desktop_launch: desktopLaunch,
       test: tested.length > 0,

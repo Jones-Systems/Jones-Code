@@ -12,6 +12,10 @@ import * as NodeModule from "node:module";
 
 export const TSRS_VERSION = "0.18.0-ts7.1.0-dev.20260929";
 export const EFFECT_VERSION = "0.57.0";
+// The root `@effect/tsgo` follows upstream for `vp run check`; this pnpm alias keeps the
+// exact Effect TSRS build that the typecheck pipeline verifies. Its manifest name stays
+// `@effect/tsgo`, and it resolves its own platform packages.
+export const EFFECT_PACKAGE_ALIAS = "@effect/tsgo-tsrs";
 export const BUILD_VERSION = "7.1.0-dev+effect-tsgo.0.57.0";
 export const CHECKER_OPTIONS = ["--checkerAssignment", "go", "--checkers", "2"];
 export const FALLBACK = {
@@ -296,7 +300,7 @@ export async function resolveBundled(
   installed: Installed,
 ): Promise<{ cli: string; artifact: string }> {
   const require = NodeModule.createRequire(path.join(installed.root, "noop.js"));
-  const effectManifest = require.resolve("@effect/tsgo/package.json");
+  const effectManifest = require.resolve(`${EFFECT_PACKAGE_ALIAS}/package.json`);
   const metadata = await manifest(effectManifest);
   const pins = TARGETS[installed.target];
   const platformManifest = NodeModule.createRequire(effectManifest).resolve(

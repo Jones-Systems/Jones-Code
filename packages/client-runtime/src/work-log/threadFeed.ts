@@ -2121,7 +2121,7 @@ export function deriveThreadFeedPresentation(
   const retainedFeedIndices: number[] = [];
   const { toolCallVisibility, revealedMessageId } = display;
   const windowsHost = display.windowsHost ?? false;
-  const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
+  const isWorking = !quietTurn && activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
   const failedRunIds = failedFeedRunIds(feed, latestRun);
   const zen = toolCallVisibility === "zen";

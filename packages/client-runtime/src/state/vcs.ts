@@ -537,7 +537,7 @@ export function createVcsEnvironmentAtoms<R, E>(
       label: "environment-data:vcs:refresh-local-status-for-picker",
       tag: WS_METHODS.vcsRefreshStatus,
       execute: (input: { readonly cwd: string; readonly omitResult?: boolean }) =>
-        requestGuarded(WS_METHODS.vcsRefreshStatus, {
+        requestGuarded<typeof WS_METHODS.vcsRefreshStatus>(WS_METHODS.vcsRefreshStatus, {
           cwd: input.cwd,
           localOnly: true,
           omitResult: input.omitResult ?? true,

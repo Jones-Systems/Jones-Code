@@ -173,7 +173,13 @@ describe("AgentActivityPublisher", () => {
       const layer = AgentActivityPublisher.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            Layer.mock(AgentActivityRows.AgentActivityRows)({}),
+            Layer.succeed(
+              AgentActivityRows.AgentActivityRows,
+              makeAgentActivityRows({
+                upsert: () => Effect.die("unexpected activity row upsert"),
+                remove: () => Effect.die("unexpected activity row removal"),
+              }),
+            ),
             Layer.succeed(EnvironmentLinks.EnvironmentLinks, makeEnvironmentLinks()),
             Layer.succeed(
               LiveActivities.LiveActivities,

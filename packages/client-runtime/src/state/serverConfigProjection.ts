@@ -217,7 +217,7 @@ export function applyServerConfigProjection(
         config: {
           ...projection.config,
           keybindings: reuseUnchanged(projection.config.keybindings, event.payload.keybindings),
-          issues: event.payload.issues,
+          issues: replaceIssues(projection.config.issues, event.payload.issues, "keybindings"),
         },
         latestEvent: event,
         source: "live",

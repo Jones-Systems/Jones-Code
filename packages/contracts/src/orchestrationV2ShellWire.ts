@@ -124,6 +124,13 @@ export const THREAD_SHELL_WIRE_POLICY = {
   titleRegeneration: "null",
   lastTitleRegeneration: "null",
   deletedAt: "null",
+  // Jones shell fields travel as sent; compacting them would need a new wire opt-in.
+  runtimeIdentity: "keep",
+  threadMessagesBlocked: "keep",
+  latestRunProviderSettlement: "keep",
+  retirement: "keep",
+  retirementObservation: "keep",
+  lastSnoozeWakeAt: "keep",
 } as const satisfies ShellWirePolicy<ThreadShellEncoded, ThreadShellDerivedKey>;
 
 export const PROJECT_SHELL_WIRE_POLICY = {

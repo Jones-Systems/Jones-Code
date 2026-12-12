@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This test-only setup verifies the actual runtime for retained SQLite and updater authority coverage.
 import * as NodeAssert from "node:assert/strict";
 
 // The retained updater authority and SQLite adapter are qualified on this exact runtime.

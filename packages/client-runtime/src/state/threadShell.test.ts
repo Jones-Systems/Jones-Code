@@ -209,13 +209,68 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("flags a live subagent question once its coordinator stops without answering", () => {
+  it.each([
+    { kind: "user_input" as const, userOnly: undefined, attention: "user_input" },
+    { kind: "user_input" as const, userOnly: false, attention: "user_input" },
+    { kind: "user_input" as const, userOnly: true, attention: "user_input" },
+    { kind: "command" as const, userOnly: undefined, attention: "approval" },
+  ])(
+    "preserves own request identity while propagating live child $kind/$userOnly",
+    ({ kind, userOnly, attention }) => {
+      const { registry, threads, snapshotAtom } = makeHarness();
+      const own = {
+        id: RuntimeRequestId.make("parent-own"),
+        kind: "user_input" as const,
+        createdAt: v2Now,
+      };
+      const root = { ...v2ThreadShell, pendingRuntimeRequest: own };
+      const child = {
+        ...v2ThreadShell,
+        id: ThreadId.make("attention-matrix-child"),
+        creationSource: "mcp" as const,
+        status: "running" as const,
+        activityRunStatus: "running" as const,
+        lineage: {
+          ...v2ThreadShell.lineage,
+          parentThreadId: root.id,
+          relationshipToParent: "subagent" as const,
+        },
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("child-own"),
+          kind,
+          createdAt: v2Now,
+          ...(userOnly === undefined ? {} : { userOnly }),
+        },
+      };
+      const ref = { environmentId, threadId: root.id };
+      const dispose = registry.mount(threads.threadShellAtom(ref));
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, child] });
+      expect(registry.get(threads.threadShellAtom(ref))?.pendingSubagentRequest).toBe(attention);
+      expect(registry.get(threads.threadShellAtom(ref))?.hasPendingUserInput).toBe(true);
+      expect(
+        registry.get(threads.environmentThreadIndexAtom(environmentId)).get(root.id)
+          ?.pendingRuntimeRequest?.id,
+      ).toBe(own.id);
+      for (const inactive of [
+        { ...child, pendingRuntimeRequest: null },
+        { ...child, status: "completed" as const, activityRunStatus: null },
+        { ...child, archivedAt: v2Now, status: "completed" as const, activityRunStatus: null },
+      ]) {
+        registry.set(snapshotAtom(environmentId), {
+          ...v2ShellSnapshot,
+          threads: [root, inactive],
+        });
+        expect(registry.get(threads.threadShellAtom(ref))?.pendingSubagentRequest).toBeNull();
+        expect(registry.get(threads.threadShellAtom(ref))?.hasPendingUserInput).toBe(true);
+      }
+      dispose();
+      registry.dispose();
+    },
+  );
+
+  it("keeps a live subagent question inside the parent with Jones input attention", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
-    const root = {
-      ...v2ThreadShell,
-      status: "running" as const,
-      activityRunStatus: "running" as const,
-    };
+    const root = v2ThreadShell;
     const child = {
       ...root,
       id: ThreadId.make("child"),
@@ -233,30 +288,13 @@ describe("v2 thread shell lists", () => {
         createdAt: v2Now,
       },
     };
-    const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
     const inputs = threads.childThreadInputsAtom({ environmentId, threadId: root.id });
     const dispose = registry.mount(inputs);
     registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, child] });
     expect(registry.get(inputs).map((thread) => thread.id)).toEqual([child.id]);
-    expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
-    const requestWith = (coordinator: Partial<OrchestrationV2ThreadShell>) => {
-      registry.set(snapshotAtom(environmentId), {
-        ...v2ShellSnapshot,
-        threads: [{ ...root, activityRunStatus: null, ...coordinator }, child],
-      });
-      return registry.get(parent)?.pendingSubagentRequest;
-    };
-    // An idle coordinator is woken for the question in a later commit.
-    const before = DateTime.makeUnsafe("2026-06-19T23:00:00.000Z");
-    expect(requestWith({ status: "completed", latestRunRequestedAt: before })).toBeNull();
-    expect(requestWith({ status: "queued", latestRunRequestedAt: v2Now })).toBeNull();
-    expect(requestWith({ status: "completed", latestRunRequestedAt: v2Now })).toBe("user_input");
     expect(
-      requestWith({
-        status: "interrupted",
-        latestRunRequestedAt: before,
-        latestRunCompletedAt: v2Now,
-      }),
+      registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
+        ?.pendingSubagentRequest,
     ).toBe("user_input");
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
@@ -559,23 +597,6 @@ describe("v2 thread shell lists", () => {
     expect(asking.map((thread) => thread.id)).toEqual([grandchild.id]);
     expect(childThreadInputsTitle(asking)).toBe("Subagent needs approval");
 
-    // A question stops at the running reviewer and reaches the root once the reviewer stops.
-    const question = {
-      ...grandchild,
-      pendingRuntimeRequest: { ...approval, kind: "user_input" as const },
-    };
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [root, child, question],
-    });
-    expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
-    const reviewed = { ...child, status: "completed" as const, latestRunRequestedAt: v2Now };
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [root, { ...reviewed, activityRunStatus: null }, question],
-    });
-    expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
-
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
       threads: [root, child, grandchild],
@@ -670,6 +691,17 @@ describe("v2 thread shell lists", () => {
     expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
       "user_input",
     );
+
+    // Resolving the remote child's own card clears its propagated attention.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [task, helper],
+    });
+    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBeNull();
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [task, { ...helper, pendingRuntimeRequest: approval }],
+    });
 
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,

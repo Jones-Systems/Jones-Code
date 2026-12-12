@@ -17,6 +17,9 @@ import {
 import { admit, launchVerified } from "./typecheck.ts";
 
 const repository = NodePath.resolve(import.meta.dirname, "../../..");
+// The repository base keeps Effect diagnostics off for `vp run check`; these contracts use
+// the diagnostics-on reference configuration.
+const EFFECT_REFERENCE_CONFIG = "tsconfig.jones-effect-reference.json";
 const scratch = NodePath.join(repository, "node_modules/.cache/jones/tsrs-tests");
 const roots = new Set();
 const jobs = new Set();
@@ -477,7 +480,7 @@ NodeTest.test(
     await NodeFSP.writeFile(
       NodePath.join(root, "tsconfig.json"),
       JSON.stringify({
-        extends: NodePath.join(repository, "tsconfig.base.json"),
+        extends: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         files: ["probe.ts"],
       }),
     );
@@ -544,31 +547,31 @@ NodeTest.test(
       {
         name: "root",
         parent: repository,
-        config: NodePath.join(repository, "tsconfig.base.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "scripts",
         parent: NodePath.join(repository, "scripts"),
-        config: NodePath.join(repository, "scripts/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "oxlint",
         parent: NodePath.join(repository, "oxlint-plugin-t3code"),
-        config: NodePath.join(repository, "oxlint-plugin-t3code/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "provider-testing",
         parent: NodePath.join(repository, "packages/provider-testing"),
-        config: NodePath.join(repository, "packages/provider-testing/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: true,
       },
       {
         name: "provider-sibling",
         parent: NodePath.join(repository, "packages"),
-        config: NodePath.join(repository, "tsconfig.base.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
     ];

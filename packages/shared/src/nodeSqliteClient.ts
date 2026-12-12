@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Checkpoint admission observes WAL size synchronously with the writer WAL snapshot.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Checkpoint admission observes WAL size synchronously with the writer WAL snapshot.
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
@@ -632,25 +632,27 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             },
           });
           if (pending.size === 1) worker.ref();
-          const cached = input.cached && !hasLargeBinding(input.params);
-          const message = {
-            id,
-            safeIntegers,
-            ...input,
-            cached,
-            received,
-            savepoints: [...pendingSavepoints],
-          };
+          if (options.role === "writer") transactionState = undefined;
           try {
-            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-            worker.postMessage(message);
-          } catch (error) {
+            if (reset) {
+              // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers have no target origin.
+              worker.postMessage({ type: "reset-writer", id });
+            } else {
+              postWorkerRequest(worker, {
+                ...input,
+                id,
+                safeIntegers,
+                received,
+                savepoints: [...pendingSavepoints],
+              });
+              // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
+              pendingSavepoints.length = 0;
+            }
+          } catch (cause) {
             pending.delete(id);
             if (pending.size === 0) worker.unref();
-            throw error;
+            resume(Effect.die(cause));
           }
-          // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
-          pendingSavepoints.length = 0;
         });
         // A posted write runs to the end, as it did on the event loop; the caller and its lock
         // must not move on while the worker is still applying it. Reads stay cancellable.
@@ -730,6 +732,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       if (options.role === "reader") {
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- The finalizer retires every owned reader together; the configured pool size bounds the set.
         const results = await Promise.all([...ownedReaders.keys()].map(retire));
         if (readerRetirementUnproved || results.some((proved) => !proved)) {
           options.onUnprovedRetirement?.();
@@ -769,6 +772,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       if (pending.length > 0)
         return Effect.withFiber((fiber) =>
           (Context.get(fiber.context, ReadOnly) ?? identity)(
+            // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- Awaits retirements that are already running; nothing new starts here.
             Effect.promise(() => Promise.all(pending)),
           ),
         ).pipe(Effect.andThen(acquire));
@@ -1179,7 +1183,7 @@ const makeJonesReader = Effect.fnUntraced(function* (
   const turnOff = (reader: typeof current, reason: string, permanent = true) =>
     Effect.suspend(() => {
       if (reader !== undefined) {
-        if (current !== reader) return Effect.sync(() => undefined);
+        if (current !== reader) return Effect.undefined;
         current = undefined;
         retirementProved = false;
         // Retire before terminating: a queued ready/reply cannot revive this connection.
@@ -2408,7 +2412,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
     (options.readerWorker === true || options.readerPool !== undefined);
   const pool =
     readersEnabled && options.readerPool !== undefined
-      ? yield* Effect.gen(function* () {
+      ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- The reader pool is built only when enabled; the conditional keeps a single const binding.
+        yield* Effect.gen(function* () {
           const management = yield* Semaphore.make(1);
           const slots = [];
           for (let slotId = 0; slotId < options.readerPool!.size; slotId++) {
@@ -2616,6 +2621,49 @@ const make = Effect.fn("makeWithDatabase")(function* (
     }),
   );
 
+  const wantsPool = Effect.withFiber((fiber) =>
+    Effect.succeed(pool !== undefined && fiber.getRef(ReadOnly) !== undefined),
+  );
+  const poolAcquire = Effect.uninterruptibleMask((restore) =>
+    Effect.withFiber((fiber) => {
+      const pending = fiber.getRef(TransactionAcquire);
+      const clock = fiber.getRef(Clock.Clock);
+      const start = clock.monotonicTimeNanosUnsafe();
+      const acquire = pool!.acquire(fiber.getRef(ReadPriority), fiber);
+      return (pending?.restore ?? fiber.getRef(ReadOnly) ?? restore)(acquire).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            const acquisition: Acquired = {
+              connection: "reader",
+              lockWaitMs: Number(clock.monotonicTimeNanosUnsafe() - start) / 1e6,
+            };
+            if (pending !== undefined) pending.acquired = acquisition;
+            else if (
+              fiber.getRef(References.TracerEnabled) &&
+              fiber.getRef(Statement.SpanPropagationEnabled)
+            ) {
+              annotateAcquired(fiber, acquisition);
+            }
+          }),
+        ),
+        Effect.map((lease) => lease.connection),
+      );
+    }),
+  );
+  const borrower: Borrower = (use) =>
+    Effect.flatMap(wantsPool, (enabled) =>
+      enabled ? Effect.scoped(Effect.flatMap(poolAcquire, use)) : legacyBorrower(use),
+    );
+  const transactionAcquirer: Effect.Effect<Connection, SqlError, Scope.Scope> = Effect.suspend(() =>
+    Effect.flatMap(Effect.serviceOption(client.transactionService), (transaction) =>
+      Option.isSome(transaction)
+        ? Effect.succeed(transaction.value[0])
+        : Effect.flatMap(wantsPool, (enabled) =>
+            enabled ? poolAcquire : legacyTransactionAcquirer,
+          ),
+    ),
+  );
+
   const isNoTransactionError = (error: SqlError): boolean => {
     const cause = error.reason.cause;
     const message =
@@ -2627,7 +2675,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     return /no transaction is active/i.test(message);
   };
 
-  const client = yield* Client.make({
+  const client: Client.SqlClient = yield* Client.make({
     driver: "node:sqlite",
     acquirer: transactionAcquirer,
     borrower,
@@ -2635,9 +2683,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
     transactionAcquirer,
     // BEGIN IMMEDIATE avoids read-then-write SQLITE_BUSY_SNAPSHOT, which busy_timeout cannot resolve.
     beginTransaction: options.readonly === true ? "BEGIN" : "BEGIN IMMEDIATE",
-    onCommitFailure: (conn) =>
+    rollback,
+    // SQLite can leave the transaction open after a deferred constraint rejects COMMIT.
+    onCommitFailure: (connection) =>
       Effect.catchIf(
-        conn.executeUnprepared("ROLLBACK", [], undefined),
+        connection.executeUnprepared(rollback, [], undefined),
         isNoTransactionError,
         () => Effect.void,
       ).pipe(Effect.asVoid),

@@ -2433,12 +2433,17 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           }).pipe(Effect.uninterruptible);
         }
         preferredPorts.delete(key);
-        const launcherId = yield* resolveLauncherId;
-        yield* runWithSshAuth({
-          key,
-          target: resolvedTarget,
-          operation: (authOptions) => stopRemoteServer(resolvedTarget, authOptions, launcherId),
-        });
+        // Jones: disconnect closes only this client's forward. The host-owned
+        // remote server keeps running, so no SSH session or password is needed.
+        if (CLIENT_CLOSE_STOPS_REMOTE_SERVER) {
+          // Explicit disconnect owns the remote stop so its failure reaches the caller.
+          const launcherId = yield* resolveLauncherId;
+          yield* runWithSshAuth({
+            key,
+            target: resolvedTarget,
+            operation: (authOptions) => stopRemoteServer(resolvedTarget, authOptions, launcherId),
+          });
+        }
         yield* Effect.logInfo("ssh.environment.disconnect.succeeded", {
           ...sshTargetLogFields(resolvedTarget),
           key,

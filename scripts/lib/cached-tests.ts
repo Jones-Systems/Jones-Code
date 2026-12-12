@@ -166,21 +166,34 @@ export function cachedTestTasks(
     }
     groups.push(...entries.filter((file) => uncached.includes(file)).map((file) => [file]));
     for (const group of groups) {
-      const key = NodeCrypto.createHash("sha256").update(group.join("\0")).digest("hex");
+      const name = cachedTestTaskName(group);
       const cached = !uncached.includes(group[0]!);
-      tasks[`test-cache:${key}`] = {
+      const report = reportResults ? cachedTestReportPath(name) : undefined;
+      const paths = group.map(
+        (file) =>
+          `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`,
+      );
+      tasks[name] = {
         dependsOn: [runTask],
-        command: `${cached ? `${includeMarker}=1 ` : ""}${command} ${group.map((file) => `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`).join(" ")}`,
+        command: [
+          `${cached ? `${includeMarker}=1 ` : ""}${command}`,
+          ...paths,
+          ...(report
+            ? ["--reporter=default", "--reporter=json", `--outputFile.json=${report}`]
+            : []),
+        ].join(" "),
         ...(directory === root ? {} : { cwd: NodePath.relative(root, directory) }),
         cache: cached
           ? {
+              env: cachedTestEnv,
               // Vitest reads and rewrites these caches while running otherwise unchanged tests.
               input: [
                 { auto: true },
                 "!**/node_modules/.vite/**",
                 "!**/node_modules/.vitest-cache/**",
               ],
-              output: [],
+              // These tasks are declared by the root package, even with a package cwd.
+              output: report ? [NodePath.relative(root, NodePath.join(directory, report))] : [],
               // Vite+ withholds GITHUB_* from cached tasks; Vitest needs these for CI annotations
               // and the job summary.
               untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],

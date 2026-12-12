@@ -12,6 +12,10 @@
       "import": "./src/TestSourceControlHost.ts"
     }
   },
+  "scripts": {
+    "typecheck": "vp run tsrs:typecheck",
+    "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
+  },
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@t3tools/contracts": "workspace:*",

@@ -1,7 +1,5 @@
 import { routineSpan } from "@t3tools/shared/routineSpan";
-import { msg } from "gt-i18n";
-import { translatableDetail } from "../errors/translatable.ts";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -174,6 +172,9 @@ export class EnvironmentRegistry extends Context.Service<
       | PlatformEnvironmentRemovalError
       | ConnectionBlockedError
     >;
+    readonly reorderEnvironments: (
+      orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+    ) => Effect.Effect<void, Persistence.ConnectionPersistenceError>;
     /** Applies the name a connected server reports for itself, without reconnecting. */
     readonly followServerLabel: (
       environmentId: EnvironmentId,
@@ -265,6 +266,14 @@ export const make = Effect.gen(function* () {
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const persistedTargets = yield* storage.list;
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
+  const compatibilityHints = yield* (storage.listCompatibilityHints ?? Effect.succeed([])).pipe(
+    Effect.map(decodeConnectionCompatibilityHints),
+    Effect.catch(() =>
+      Effect.logWarning("Could not load historical connection compatibility hints.").pipe(
+        Effect.as([]),
+      ),
+    ),
+  );
   const initialPinnedEnvironmentIds = new Set(yield* storage.listPinned);
   const loadRoute = Effect.fn("EnvironmentRegistry.loadRoute")(function* (
     target: ConnectionTarget,
@@ -300,6 +309,7 @@ export const make = Effect.gen(function* () {
             target: first.target,
             profile: first.profile,
             enabled: !disabledEnvironmentIds.has(environmentId),
+            ...(initialPinnedEnvironmentIds.has(environmentId) ? { pinned: true } : {}),
           },
           routes,
         );
@@ -309,15 +319,9 @@ export const make = Effect.gen(function* () {
         );
         return [
           environmentId,
-          entryWithRoutes(
-            {
-              target: first.target,
-              profile: first.profile,
-              enabled: !disabledEnvironmentIds.has(environmentId),
-              ...(initialPinnedEnvironmentIds.has(environmentId) ? { pinned: true } : {}),
-            },
-            routes,
-          ),
+          hint === undefined
+            ? entry
+            : { ...entry, compatibilityHint: { routeBinding: hint.routeBinding, kind: hint.kind } },
         ] as const;
       }),
       { concurrency: "unbounded" },
@@ -1159,6 +1163,34 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const environmentOrderLock = yield* Semaphore.make(1);
+  const reorderEnvironments = Effect.fn("EnvironmentRegistry.reorderEnvironments")(function* (
+    orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+  ) {
+    const persistOrder = registrations.reorderEnvironments;
+    if (persistOrder === undefined) {
+      return yield* new Persistence.ConnectionPersistenceError({
+        operation: "reorder-environments",
+        message: "This client does not support saved environment ordering.",
+      });
+    }
+    yield* environmentOrderLock.withPermits(1)(
+      Effect.gen(function* () {
+        const order = yield* persistOrder(orderedEnvironmentIds);
+        yield* SubscriptionRef.update(entries, (current) => {
+          const next = new Map<EnvironmentId, ConnectionCatalogEntry>();
+          for (const id of order) {
+            const entry = current.get(id);
+            if (entry !== undefined) next.set(id, entry);
+          }
+          for (const [id, entry] of current) next.set(id, entry);
+          const previousIds = current.keys();
+          return [...next.keys()].every((id) => id === previousIds.next().value) ? current : next;
+        });
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
   const followServerLabel = Effect.fn("EnvironmentRegistry.followServerLabel")(function* (
     environmentId: EnvironmentId,
     reported: string,
@@ -1456,6 +1488,7 @@ export const make = Effect.gen(function* () {
     remove,
     removeRoute,
     reorderRoutes,
+    reorderEnvironments,
     followServerLabel,
     removeRelayEnvironments,
     retryNow,

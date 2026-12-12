@@ -2955,6 +2955,13 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
   lastTitleRegeneration: OrchestrationV2ThreadShell.fields.lastTitleRegeneration,
   deletedAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.deletedAt),
+  // Jones shell fields. Clearing one makes the server send a full `thread.updated` row instead.
+  runtimeIdentity: OrchestrationV2ThreadShell.fields.runtimeIdentity,
+  threadMessagesBlocked: OrchestrationV2ThreadShell.fields.threadMessagesBlocked,
+  latestRunProviderSettlement: OrchestrationV2ThreadShell.fields.latestRunProviderSettlement,
+  retirement: OrchestrationV2ThreadShell.fields.retirement,
+  retirementObservation: OrchestrationV2ThreadShell.fields.retirementObservation,
+  lastSnoozeWakeAt: OrchestrationV2ThreadShell.fields.lastSnoozeWakeAt,
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

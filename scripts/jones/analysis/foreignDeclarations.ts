@@ -21,7 +21,7 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
       "f255cc9ff0b848e98a8940cca8a1fa36543313e1283c72bae93bd0c40bba357b",
     "scripts/build-desktop-artifact.ts":
-      "54288d0b690b473a63b76f98bf258bee6a671faa671be6860ad9b3e8e8cbe253",
+      "328fb4228e5fb4f9705a6dc70644eacb417228a326c6e363f43e3e93610b4344",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
@@ -34,19 +34,19 @@ export const sourcePins = {
       "b89a17714fd4dd24061f07dd395e8900a27366e0a6111a4c8c20700076343b9a",
   },
   compiler: {
-    "tsconfig.base.json": "68c74b9c2b2295b28221b027a457f3837da638b59d89ee8a88a745cd1c981fe3",
+    "tsconfig.base.json": "a05b5f588d037b5df8e12cdb32729fa7a9895ee788862a62cb2fa398d0c6fc82",
     "apps/web/tsconfig.json": "1e5e5fdefc5fc64d79f19075fb88e23df9695df8bcf4bd31fffd14250d56d5b1",
     "apps/web/vite.config.ts": "e0fd0ee15936c401cee6cb45130b24e9708157266bcac6521566f2e25440cf83",
     "scripts/jones/tsrs/typecheck.ts":
       "b9035485249e0e8c48a28554ea9f250de1efadf6e9b74a9c1e99a667d91bfd77",
     "scripts/jones/tsrs/local-mac-capacity.ts":
-      "0380c7c1472686bdf0937129c90a3c2542b5a4d35922afadbfa9fb250cbd97cd",
+      "4e58be9f1ef2f3b155426a9800082fec235ceb01abbd540c82010389521bdf59",
     "scripts/jones/tsrs/capacity-lock.ts":
-      "6ecee4732a1ba19bf26447941e1e134625d4aef87abb580815507de51ebff692",
+      "65bdf5a468d74bbbe5b3c4ed0e5ba1a28f5d472eae6fd05611a3bec74b64068a",
     "scripts/jones/worktree-setup/local-mac-admission.ts":
-      "b7dda78d068d2c460e21eb1eff45d4481e0470fd12ad12301e0b3132fc4e3596",
+      "727a01eb62b326ae23e7cbb949abf5d50955801288efcb50849266180d626d2c",
     "scripts/jones/tsrs/identity.ts":
-      "88331f048d91498f9710332b1f1e9a839cdcdf86fdbbb4ec930346a67c3f94b9",
+      "393e7232196c8566f08a7cbef1ccadd2c4f3b538fef10b3a628ebbac2b191570",
     "scripts/jones/tsrs/task-cache.ts":
       "f0924c7f2a11bd5da89cf645231e10d36d597618e8916bf6054723b9eb446625",
   },

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "vp test run --config ../../vite.config.ts --dir .",
+    "typecheck": "vp run tsrs:typecheck",
     "smoke": "node scripts/smoke.ts",
     "deploy": "alchemy deploy --stage prod",
     "writers": "node scripts/manage.ts",

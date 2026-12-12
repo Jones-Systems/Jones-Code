@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 
-import { presentConnectionDiagnosis } from "./diagnosis.ts";
+import { connectionDiagnosisText, presentConnectionDiagnosis } from "./diagnosis.ts";
 import {
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,

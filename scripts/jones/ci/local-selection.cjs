@@ -11,7 +11,7 @@ const {
 const { globToRegExp } = require("./test-inventory.cjs");
 const { entries } = require("./standalone-tests.json");
 
-const TEST_FILE = /\.(?:node-)?test\.[cm]?[jt]sx?$/;
+const TEST_FILE = /\.(?:(?:node-)?test|spec|story)\.[cm]?[jt]sx?$/;
 const standaloneRunners = entries.map(({ glob, kind, runner }) => ({
   pattern: globToRegExp(glob),
   // A Vitest wrapper can supply fixtures and call the standalone suite itself.

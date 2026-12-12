@@ -142,6 +142,8 @@ export const DEFAULT_MODEL = "gpt-6.3-astra";
 /** First model present in model/list wins; otherwise use Codex's isDefault. */
 export const PREFERRED_DEFAULT_CODEX_MODELS: ReadonlyArray<string> = [
   DEFAULT_MODEL,
+  // Jones: accounts without GPT-6.3 Astra keep the GPT-6.2 default before older models.
+  "gpt-6.2-astra",
   "gpt-6-astra",
   "gpt-5.6-sol",
   "gpt-5.6-terra",

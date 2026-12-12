@@ -29,6 +29,8 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
     operation: Schema.Literals([
       "list-targets",
       "list-disabled-targets",
+      "list-compatibility-hints",
+      "set-compatibility-hint",
       "list-pinned-targets",
       "register-connection",
       "set-connection-routes",
@@ -58,6 +60,11 @@ export class ConnectionTargetStore extends Context.Service<
   {
     readonly list: Effect.Effect<ReadonlyArray<ConnectionTarget>, ConnectionPersistenceError>;
     readonly listDisabled: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
+    /** Historical diagnostics only; absent on older adapters. */
+    readonly listCompatibilityHints?: Effect.Effect<
+      ReadonlyArray<StoredConnectionCompatibilityHint>,
+      ConnectionPersistenceError
+    >;
     /** Environments removed on this device and not registered again since. */
     readonly listRemoved: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
@@ -92,6 +99,12 @@ export class ConnectionRegistrationStore extends Context.Service<
     readonly setEnabled: (
       environmentId: EnvironmentId,
       enabled: boolean,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    /** Stale route bindings are ignored. Clearing a hint never enables the environment. */
+    readonly setCompatibilityHint?: (
+      environmentId: EnvironmentId,
+      routeBinding: string,
+      kind: StoredConnectionCompatibilityHint["kind"] | null,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly forgetRemoved: Effect.Effect<void, ConnectionPersistenceError>;
     readonly setPinned: (

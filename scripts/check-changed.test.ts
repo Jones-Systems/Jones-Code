@@ -300,9 +300,27 @@ it("checks changed source paths through the Windows launcher", () => {
     cwd: project.root,
   });
   expect(calls.some(({ args }) => args[0] === "fmt" && args.includes(project.source))).toBe(true);
+  expect(calls.some(({ args }) => args[0] === "run" && args.includes("typecheck"))).toBe(true);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: exec");
   expect(result.stdout).toContain("fixture stderr: exec");
+});
+
+it("uses full CI qualification and runs only directly runnable Node suites serially", () => {
+  using project = launcherFixture();
+  const ciTest = "scripts/jones/ci/selection.node-test.cjs";
+  project.write(ciTest, "");
+  project.write("scripts/jones/native-enrollment/sea-fixture.node-test.mjs", "");
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const commands = project.calls().map(({ args }) => args);
+  expect(
+    commands.filter(([command, executable]) => command === "exec" && executable === "node"),
+  ).toEqual([["exec", "node", "--test", "--test-concurrency=1", ciTest]]);
+  expect(commands.some(([command]) => command === "test")).toBe(false);
+  const typecheck = commands.find((args) => args[0] === "run" && args.at(-1) === "typecheck");
+  expect(typecheck).toEqual(expect.arrayContaining(["example", "other", "@t3tools/scripts"]));
+  expect(result.stdout).toContain("CI runs every job: this change");
 });
 
 it.each(["exec"])("reports a failing %s step with its output", (step) => {

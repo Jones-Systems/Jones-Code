@@ -99,6 +99,15 @@ import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision
 
 export type { ServerConfigProjection } from "./serverConfigProjection.ts";
 
+export class JonesUpdateQualificationRequiredError extends Schema.TaggedError<JonesUpdateQualificationRequiredError>()(
+  "JonesUpdateQualificationRequiredError",
+  {},
+) {
+  override get message() {
+    return "Jones previews require a qualified Download and a separate explicit Install action.";
+  }
+}
+
 export function diagnosticsHistorySinceTimestamp(
   previous: Option.Option<{
     readonly windowMs: number;

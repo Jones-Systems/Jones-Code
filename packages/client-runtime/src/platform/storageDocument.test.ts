@@ -172,7 +172,11 @@ describe("ConnectionCatalogDocument", () => {
       BEARER_CREDENTIAL,
     );
     expect(changedAuth.directDpopCredentials).toBeUndefined();
-    expect(removeConnectionFromCatalog(upgraded, directId)).toEqual(first);
+    // Removal also leaves a tombstone so a later relay listing does not restore the environment.
+    expect(removeConnectionFromCatalog(upgraded, directId)).toEqual({
+      ...first,
+      removedEnvironmentIds: [directId],
+    });
   });
 
   it.effect("persists explicit GitHub trust and forgets it when a connection is removed", () =>
@@ -521,7 +525,7 @@ describe("saved compatibility hints", () => {
       hint,
     ]);
     expect(records).toEqual([hint]);
-    for (const invalid of [null, {}, "bad", Array(129).fill(hint), undefined]) {
+    for (const invalid of [null, {}, "bad", Array.from({ length: 129 }, () => hint), undefined]) {
       expect(decodeConnectionCompatibilityHints(invalid)).toEqual([]);
       expect(decodeCatalogDocument({ ...savedOff, compatibilityHints: invalid })).toEqual(savedOff);
     }
@@ -694,7 +698,9 @@ describe("saved compatibility hints", () => {
       connectionCompatibilityRouteBinding([{ target: BEARER_TARGET, profile: Option.none() }]),
     ).toBeNull();
     expect(connectionCompatibilityRouteBinding([bearerRoute, bearerRoute])).toBeNull();
-    expect(connectionCompatibilityRouteBinding(Array(17).fill(relayRoute))).toBeNull();
+    expect(
+      connectionCompatibilityRouteBinding(Array.from({ length: 17 }, () => relayRoute)),
+    ).toBeNull();
     expect(
       connectionCompatibilityRouteBinding([
         bearerRoute,

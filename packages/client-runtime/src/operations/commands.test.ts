@@ -15,12 +15,15 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderDriverKind,
+  ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
   WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2ProviderSession,
   type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadProjection,
@@ -61,6 +64,9 @@ import {
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
+  prepareThreadTurn,
+  dispatchPreparedThreadTurn,
+  prepareImportedHistoryMessage,
   stopThreadSession,
 } from "./commands.ts";
 
@@ -101,6 +107,8 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly launches?: OrchestrationV2ThreadLaunchInput[];
   readonly projection?: OrchestrationV2ThreadProjection;
   readonly projectionRequests?: ThreadId[];
+  readonly advertiseServerResolvedCommandContext?: boolean;
+  readonly advertiseAccountAutoRouting?: boolean;
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
   readonly guardedActiveReorder?: boolean;
