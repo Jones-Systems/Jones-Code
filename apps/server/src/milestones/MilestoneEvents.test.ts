@@ -30,6 +30,7 @@ import {
 } from "effect/http";
 
 import * as SessionStore from "../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../jones/auth/SessionInvalidation.testkit.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -169,8 +170,9 @@ const serveWith = Effect.fnUntraced(function* (settings: { readonly workflowsEna
         Layer.mock(SessionStore.SessionStore)({
           cookieName: "t3-session",
           legacyCookieName: undefined,
-          awaitInvalidation: (sessionId) =>
+          ...mockSessionInvalidation((sessionId) =>
             sessionId === "client-session" ? Deferred.await(revoked) : Effect.never,
+          ),
         }),
       ),
       Layer.provide(

@@ -29,6 +29,7 @@ import type {
   VoiceReviewMutationPayload,
   VoiceReviewSendReviewedPayload,
   ThreadRegistryAssociationPayload,
+  ThreadRegistryComposedSnapshot,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -263,7 +264,7 @@ function sharedReads(atomRegistry: AtomRegistry.AtomRegistry, environmentId: Env
       {
         pending: () => run(list, "pending" as const),
         recent: () => run(recent, undefined),
-        registry: () => run(registry, undefined),
+        registry: (): Promise<ThreadRegistryComposedSnapshot> => run(registry, undefined),
         workstreams: () => run(workstreams, undefined),
       },
       { visibility: documentVisibility },

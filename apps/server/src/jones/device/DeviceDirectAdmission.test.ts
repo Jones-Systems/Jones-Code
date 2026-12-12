@@ -18,6 +18,7 @@ import {
   MalformedWebSocketTokenError,
   SessionCredentialVerificationError,
 } from "../../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../auth/SessionInvalidation.testkit.ts";
 import { layer, DeviceDirectGrants, DeviceDirectAccessInput } from "./DeviceDirectGrants.ts";
 import { openDirectAdmission } from "./DeviceDirectAdmission.ts";
 import { DeviceHostError } from "../../device/DeviceHost.ts";
@@ -137,6 +138,7 @@ const fixture = Effect.gen(function* () {
   let cancelled = false;
   let verifications = 0;
   const sessions = {
+    ...mockSessionInvalidation(),
     issueWebSocketToken: () =>
       DateTime.now.pipe(
         Effect.map((now) => ({

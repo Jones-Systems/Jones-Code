@@ -21,6 +21,7 @@ import * as DeviceDirectGrants from "../jones/device/DeviceDirectGrants.ts";
 import { HttpClient, HttpClientResponse, HttpRouter } from "effect/http";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../jones/auth/SessionInvalidation.testkit.ts";
 import type * as DeviceHost from "./DeviceHost.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
@@ -152,7 +153,9 @@ const fixture = (
         Layer.mock(SessionStore.SessionStore, {
           cookieName: "test",
           legacyCookieName: undefined,
-          awaitInvalidation: () => (invalidated ? Effect.promise(() => invalidated) : Effect.never),
+          ...mockSessionInvalidation(() =>
+            invalidated ? Effect.promise(() => invalidated) : Effect.never,
+          ),
           issueWebSocketToken: () =>
             DateTime.now.pipe(
               Effect.map((now) => ({

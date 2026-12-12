@@ -23,6 +23,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../jones/auth/SessionInvalidation.testkit.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import { routeLayer } from "./ServerBrowserStream.ts";
@@ -32,7 +33,7 @@ const platformLayer = NodeHttpPlatform.layer.pipe(Layer.provideMerge(NodeService
 const makeAuth = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   error?: EnvironmentAuth.ServerAuthCredentialError,
-  awaitInvalidation: SessionStore.SessionStore["Service"]["awaitInvalidation"] = () => Effect.never,
+  awaitInvalidation?: SessionStore.SessionStore["Service"]["awaitInvalidation"],
 ) => {
   const requests: string[] = [];
   const layer = Layer.mock(EnvironmentAuth.EnvironmentAuth, {
@@ -54,7 +55,7 @@ const makeAuth = (
       Layer.mock(SessionStore.SessionStore, {
         cookieName: "test",
         legacyCookieName: undefined,
-        awaitInvalidation,
+        ...mockSessionInvalidation(awaitInvalidation),
       }),
     ),
     requests,
