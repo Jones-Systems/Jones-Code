@@ -123,6 +123,18 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         if (startup !== undefined) Deferred.doneUnsafe(startup, Exit.void);
       }),
     start,
+    // Subscriber drains can finish before close even starts. Only a timed-out
+    // releaser needs to wait for the original finalizers, without starting another close.
+    closedSuccessfully: Effect.fnUntraced(function* (
+      scope: Scope.Closeable,
+      options?: { readonly wait: true },
+    ) {
+      const closure = closures.get(scope);
+      if (!closure?.started || (!options?.wait && !Deferred.isDoneUnsafe(closure.completion))) {
+        return false;
+      }
+      return Exit.isSuccess(yield* Effect.exit(Deferred.await(closure.completion)));
+    }),
     /** Parent shutdown starts the same joinable close for children that still need a closer. */
     closeAll: Effect.fnUntraced(function* (close: (scope: Scope.Closeable) => Effect.Effect<void>) {
       closingAll = true;

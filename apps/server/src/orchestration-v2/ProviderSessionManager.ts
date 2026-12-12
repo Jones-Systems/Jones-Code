@@ -1975,12 +1975,13 @@ export const layerWithOptions = (
                 threadId,
                 providerSessionId,
                 providerThreadId: providerThread.id,
+                providerInstanceId: providerThread.providerInstanceId,
                 driver: providerThread.driver,
                 runtimeGeneration: providerThread.runtimeIdentity?.runtimeGeneration,
                 capturedTasks: new Map(
                   (providerThread.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task]),
                 ),
-                lostTasks: noteLostWork ? (providerThread.pendingBackgroundTasks ?? []) : [],
+                noteLostWork,
                 lostItems: noteLostWork
                   ? openItems.filter(
                       (item) =>
@@ -2007,42 +2008,41 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedProviderThreads>
       >[number];
 
+      const matchesReleasedThread = (
+        current: OrchestrationV2ProviderThread,
+        released: ReleasedProviderThread,
+      ) =>
+        current.id === released.providerThreadId &&
+        current.providerInstanceId === released.providerInstanceId &&
+        current.driver === released.driver &&
+        current.providerSessionId === released.providerSessionId &&
+        current.runtimeIdentity?.runtimeGeneration === released.runtimeGeneration;
+
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedRosterEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedRosterEvents",
-      )(function* ({
-        threadId,
-        providerSessionId,
-        providerThreadId,
-        capturedTasks,
-        runtimeGeneration,
-      }: ReleasedProviderThread) {
-        if (capturedTasks.size === 0) return;
+      )(function* (released: ReleasedProviderThread) {
+        const { threadId, providerSessionId, providerThreadId, capturedTasks } = released;
+        if (capturedTasks.size === 0) return [];
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
-          const providerThread = projection.providerThreads.find(
-            (candidate) => candidate.id === providerThreadId,
+          const providerThread = projection.providerThreads.find((candidate) =>
+            matchesReleasedThread(candidate, released),
           );
-          if (
-            providerThread === undefined ||
-            (providerThread.driver === "cursor" &&
-              ((providerThread.providerSessionId !== null &&
-                providerThread.providerSessionId !== providerSessionId) ||
-                (providerThread.runtimeIdentity !== undefined &&
-                  providerThread.runtimeIdentity.runtimeGeneration !== runtimeGeneration)))
-          )
-            return;
+          if (providerThread === undefined) return [];
           const tasks = providerThread.pendingBackgroundTasks ?? [];
           const fromReleasedSession = (task: (typeof tasks)[number]) => {
             const captured = capturedTasks.get(task.taskId);
             return (
               captured !== undefined &&
-              (providerThread.driver !== "cursor" ||
-                (task.runId === captured.runId && task.attemptId === captured.attemptId))
+              task.kind === captured.kind &&
+              task.nativeItemId === captured.nativeItemId &&
+              task.runId === captured.runId &&
+              task.attemptId === captured.attemptId
             );
           };
           const remaining = tasks.filter((task) => !fromReleasedSession(task));
-          if (remaining.length === tasks.length) return;
+          if (remaining.length === tasks.length) return [];
           const unconfirmed =
             providerThread.driver === "cursor"
               ? tasks
@@ -2076,12 +2076,13 @@ export const layerWithOptions = (
               },
             ],
           });
-          if (committed) return;
+          if (committed) return tasks.filter(fromReleasedSession);
         }
         yield* Effect.logWarning("orchestration-v2.provider-session-release-roster-conflict", {
           providerSessionId,
           providerThreadId,
         });
+        return [];
       });
 
       // Tool calls the dead process started never report an end either, and run finalization
@@ -2158,6 +2159,7 @@ export const layerWithOptions = (
         "ProviderSessionManager.writeReleasedSubagentEvents",
       )(function* (released: ReleasedProviderThread, releasedAt: DateTime.Utc) {
         const { threadId, providerSessionId, providerThreadId, driver } = released;
+        const unconfirmedChildren = new Set<OrchestrationV2Subagent["id"]>();
         const readCutOff = Effect.gen(function* () {
           const { subagents, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
@@ -2168,20 +2170,52 @@ export const layerWithOptions = (
               turnItemStatuses: activeTurnItemStatuses,
             },
           );
+          const items = new Map(
+            turnItems.flatMap((item) =>
+              item.type === "subagent" ? [[item.subagentId, item] as const] : [],
+            ),
+          );
+          // An itemless agent can share its driver and instance with another
+          // session. Its run must still identify the released provider thread.
+          const runIds = subagents.flatMap((agent) =>
+            agent.origin === "provider_native" &&
+            isOrchestrationV2WorkActive(agent.status) &&
+            agent.runId !== null &&
+            !items.has(agent.id)
+              ? [agent.runId]
+              : [],
+          );
+          const owners =
+            runIds.length === 0
+              ? []
+              : (yield* projectionStore.getThreadRecords(threadId, ["runs"], { runIds })).runs;
           const cutOff = subagents.filter((subagent) => {
             if (
               subagent.origin !== "provider_native" ||
+              unconfirmedChildren.has(subagent.id) ||
+              subagent.remoteChild !== undefined ||
               subagent.driver !== driver ||
+              subagent.providerInstanceId !== released.providerInstanceId ||
               !isOrchestrationV2WorkActive(subagent.status) ||
               DateTime.isGreaterThan(subagent.startedAt ?? subagent.updatedAt, releasedAt)
             ) {
               return false;
             }
-            // Record and item are written together; a record without a live item lost its end.
-            const item = turnItems.find(
-              (candidate) => candidate.type === "subagent" && candidate.subagentId === subagent.id,
+            const item = items.get(subagent.id);
+            if (item === undefined) {
+              return owners.some(
+                (run) =>
+                  run.id === subagent.runId &&
+                  run.providerInstanceId === released.providerInstanceId &&
+                  run.providerThreadId === providerThreadId,
+              );
+            }
+            return (
+              item.origin === "provider_native" &&
+              item.remoteChild === undefined &&
+              item.providerInstanceId === released.providerInstanceId &&
+              item.providerThreadId === providerThreadId
             );
-            return item === undefined || item.providerThreadId === providerThreadId;
           });
           return { subagents: cutOff, turnItems };
         });
@@ -2205,28 +2239,58 @@ export const layerWithOptions = (
             });
             if (subagent.childThreadId !== null) {
               const child = yield* projectionStore
-                .getThreadRecords(subagent.childThreadId, ["nodes", "providerTurns", "turnItems"], {
-                  turnItemRunIds: [null],
-                  turnItemStatuses: activeTurnItemStatuses,
-                })
+                .getThreadRecords(
+                  subagent.childThreadId,
+                  ["providerThreads", "nodes", "providerTurns", "turnItems"],
+                  {
+                    turnItemRunIds: [null],
+                    turnItemStatuses: activeTurnItemStatuses,
+                  },
+                )
                 .pipe(
                   Effect.catchTags({
                     ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
                   }),
                 );
-              if (child !== null) {
-                events.push(
-                  ...(yield* endRunlessRootTurns({
-                    threadId: subagent.childThreadId,
-                    providerInstanceId: subagent.providerInstanceId,
-                    projection: child,
-                    status: "interrupted",
-                    now,
-                    emitted: events,
-                    allocateEventId,
-                  })),
-                );
+              // The child can resume independently of its completed parent.
+              if (
+                child === null ||
+                !child.providerThreads.some(
+                  (thread) =>
+                    thread.id === subagent.providerThreadId &&
+                    thread.appThreadId === subagent.childThreadId &&
+                    thread.providerInstanceId === subagent.providerInstanceId &&
+                    thread.driver === driver &&
+                    thread.providerSessionId === providerSessionId,
+                )
+              ) {
+                unconfirmedChildren.add(subagent.id);
+                continue;
               }
+              events.push(
+                ...(yield* endRunlessRootTurns({
+                  threadId: subagent.childThreadId,
+                  providerInstanceId: subagent.providerInstanceId,
+                  projection: {
+                    ...child,
+                    nodes: child.nodes.filter(
+                      (node) =>
+                        node.providerThreadId === subagent.providerThreadId &&
+                        node.startedAt !== null &&
+                        DateTime.isLessThanOrEqualTo(node.startedAt, releasedAt),
+                    ),
+                    turnItems: child.turnItems.filter(
+                      (item) =>
+                        item.type !== "subagent" ||
+                        (item.origin === "provider_native" && item.remoteChild === undefined),
+                    ),
+                  },
+                  status: "interrupted",
+                  now,
+                  emitted: events,
+                  allocateEventId,
+                })),
+              );
             }
             // A late update from the dead session's queued events or a resume rejects only this write.
             yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
@@ -2247,10 +2311,15 @@ export const layerWithOptions = (
         function* (
           released: Pick<
             ReleasedProviderThread,
-            "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
-          >,
+            "threadId" | "providerSessionId" | "providerThreadId" | "lostItems"
+          > & {
+            readonly lostTasks: NonNullable<
+              OrchestrationV2ProviderThread["pendingBackgroundTasks"]
+            >;
+            readonly releasedAt?: DateTime.Utc;
+          },
         ) {
-          const { threadId, providerSessionId, lostTasks, lostItems } = released;
+          const { threadId, providerSessionId, lostTasks, lostItems, releasedAt } = released;
           if (lostTasks.length === 0 && lostItems.length === 0) return;
           const { runs, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
@@ -2275,7 +2344,13 @@ export const layerWithOptions = (
           const workByRun = new Map<RunId, { run: OrchestrationV2Run; work: Array<Work> }>();
           for (const { providerThreadId, work } of lost) {
             const run = latestStartedRun(runs, providerThreadId);
-            if (run === undefined) continue;
+            if (
+              run === undefined ||
+              (releasedAt !== undefined &&
+                run.startedAt !== null &&
+                DateTime.isGreaterThan(run.startedAt, releasedAt))
+            )
+              continue;
             const entry = workByRun.get(run.id) ?? { run, work: [] };
             entry.work.push(work);
             workByRun.set(run.id, entry);
@@ -2316,25 +2391,51 @@ export const layerWithOptions = (
       );
 
       const writeReleasedBackgroundWorkEvents = (
+        entry: LiveSessionEntry,
         released: ReadonlyArray<ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
-      ) =>
-        Effect.forEach(
-          released,
-          (providerThread) =>
-            writeReleasedRosterEvents(providerThread).pipe(
-              Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
-            ),
-          { discard: true },
+        phase: "release" | "drain",
+      ) => {
+        const sessionId = entry.runtime.providerSessionId;
+        return sessionStatus.withLock(
+          sessionId,
+          Effect.gen(function* () {
+            // Publication of a replacement under the same id takes this lock too.
+            const generation = latestOpenGeneration.get(sessionKey(sessionId));
+            if (generation !== undefined && generation !== entry.openGeneration) return;
+            for (const thread of released) {
+              if (shutdownSignal.received) return;
+              // Revalidate the owner and all affected rows on one writer snapshot. A
+              // terminal or rebind cannot interleave with the parent and child updates.
+              yield* eventSink.withProviderBatch(
+                Effect.gen(function* () {
+                  const { providerThreads } = yield* projectionStore.getThreadRecords(
+                    thread.threadId,
+                    ["providerThreads"],
+                    { providerThreadIds: [thread.providerThreadId] },
+                  );
+                  const owner = providerThreads.find((current) =>
+                    matchesReleasedThread(current, thread),
+                  );
+                  if (owner === undefined) return;
+                  const lostTasks =
+                    phase === "release" ? yield* writeReleasedRosterEvents(thread) : [];
+                  yield* writeReleasedToolCallEvents(thread, releasedAt);
+                  yield* writeReleasedSubagentEvents(thread, releasedAt);
+                  if (phase === "release" && thread.noteLostWork) {
+                    yield* writeReleasedWorkNote({ ...thread, lostTasks, releasedAt });
+                  }
+                }),
+              );
+            }
+          }),
         );
+      };
 
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
-        readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
       }) =>
@@ -2346,20 +2447,17 @@ export const layerWithOptions = (
                 input.entry.requestEventPermit.withPermits(1),
               ),
             ),
-            Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
-            ),
           ],
           { concurrency: 1 },
         ).pipe(Effect.flatMap(Exit.asVoidAll));
 
       // Retry after removal from the live map; later releases cannot clear stale ready sessions and approvals.
-      const retryReleaseRecords = (input: Parameters<typeof writeReleaseRecords>[0]) => {
-        const providerSessionId = input.entry.runtime.providerSessionId;
+      const retryReleaseRecords = <E>(
+        providerSessionId: ProviderSessionId,
+        write: Effect.Effect<void, E>,
+      ) => {
         const attempt = Effect.gen(function* () {
-          const exit = yield* Effect.exit(
-            sessionOpen.withLock(providerSessionId, writeReleaseRecords(input)),
-          );
+          const exit = yield* Effect.exit(sessionOpen.withLock(providerSessionId, write));
           if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return yield* exit;
           yield* Effect.logWarning("orchestration-v2.provider-session-release-records-failed", {
             providerSessionId,
@@ -2560,15 +2658,18 @@ export const layerWithOptions = (
                     if (input.cancelIdleFiber !== false) {
                       yield* cancelIdleFiber(entry.idleFiber);
                     }
-                    // Queued events can persist tool calls after the release-time scan.
-                    const afterDrain = Effect.forEach(
-                      releasedProviderThreads,
-                      (thread) =>
-                        writeReleasedToolCallEvents(thread, releasedAt).pipe(
-                          Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
-                        ),
-                      { discard: true },
-                    ).pipe(logReleaseFailure(input.providerSessionId));
+                    // An earlier drain is covered by the post-close scan. A later one can
+                    // persist more items, but cannot by itself prove the process ended.
+                    const afterDrain = Effect.gen(function* () {
+                      if (yield* scopeClosures.closedSuccessfully(entry.scope)) {
+                        yield* writeReleasedBackgroundWorkEvents(
+                          entry,
+                          releasedProviderThreads,
+                          releasedAt,
+                          "drain",
+                        );
+                      }
+                    }).pipe(logReleaseFailure(input.providerSessionId));
                     if (input.gracefulSubscribers === true) {
                       yield* endSubscribers(entry, afterDrain);
                     } else if (input.reason === "server_shutdown") {
@@ -2587,19 +2688,45 @@ export const layerWithOptions = (
                       providerSessionId: input.providerSessionId,
                       reason: input.reason,
                     });
-                    const records = {
+                    const records = writeReleaseRecords({
                       entry,
                       reason: input.reason,
                       ...(input.detail === undefined ? {} : { detail: input.detail }),
-                      releasedProviderThreads,
                       releasedAt,
                       ...detachedThread,
-                    };
-                    const recorded = yield* Effect.exit(writeReleaseRecords(records));
-                    if (Exit.isFailure(recorded)) {
-                      yield* retryReleaseRecords(records);
-                      return yield* recorded;
+                    });
+                    const persist = <E>(write: Effect.Effect<void, E>) =>
+                      write.pipe(
+                        Effect.onError(() => retryReleaseRecords(input.providerSessionId, write)),
+                      );
+                    const recorded = yield* Effect.exit(persist(records));
+                    // Release invalidates live callbacks even if native teardown is unconfirmed.
+                    // A late close must reconcile only the work captured by this release.
+                    if (releasedProviderThreads.length > 0) {
+                      const reconcile = persist(
+                        writeReleasedBackgroundWorkEvents(
+                          entry,
+                          releasedProviderThreads,
+                          releasedAt,
+                          "release",
+                        ),
+                      );
+                      if (Option.isNone(closeExit)) {
+                        yield* Effect.gen(function* () {
+                          if (
+                            yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })
+                          ) {
+                            yield* reconcile;
+                          }
+                        }).pipe(
+                          logReleaseFailure(input.providerSessionId),
+                          FiberSet.run(releaseRecordRetries),
+                        );
+                      } else if (Exit.isSuccess(closeExit.value)) {
+                        yield* reconcile;
+                      }
                     }
+                    if (Exit.isFailure(recorded)) return yield* recorded;
                     if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
                       return yield* Effect.failCause(closeExit.value.cause);
                     }
