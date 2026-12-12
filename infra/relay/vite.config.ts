@@ -1,14 +1,7 @@
 import { defineConfig } from "vite-plus";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
-import baseConfig from "../../vite.config.ts";
-import { configDefaults } from "vite-plus/test/config";
+import "vite-plus/test/config";
 import packageJson from "./package.json" with { type: "json" };
-
-const {
-  projects: _rootProjects,
-  include = configDefaults.include,
-  ...baseTest
-} = baseConfig.test ?? {};
 
 // Keep module mocks, credential and signing caches, and the Alchemy action
 // that captures its first temporary file path in fresh forks.
@@ -22,26 +15,35 @@ const isolatedTests = [
   "src/t3chat/T3ChatAccounts.test.ts",
 ];
 
+const maxWorkers = 4;
+
 export default defineConfig({
   run: { tasks: { "tsrs:typecheck": typecheckTask(packageJson.scripts["typecheck:native"]) } },
-  resolve: { ...baseConfig.resolve },
   test: {
-    ...baseTest,
-    maxWorkers: 4,
-    // Cached tasks already supply a literal file list. Keep their original isolation.
-    ...(process.env.T3_CACHED_TEST_INCLUDE === "1"
-      ? { include }
-      : {
-          projects: [
+    allowOnly: !process.env.CI,
+    // Generated cached tasks already specify an exact file list.
+    projects:
+      process.env.T3_CACHED_TEST_INCLUDE === "1"
+        ? [{ extends: "../../vite.config.ts", test: { name: "relay" } }]
+        : [
             {
-              extends: true,
-              test: { name: "relay-isolated", include: isolatedTests, isolate: true },
+              extends: "../../vite.config.ts",
+              test: { name: "relay-isolated", isolate: true, maxWorkers },
+              // Vite concatenates include arrays. Replace the inherited glob
+              // so only the files excluded from the shared workers run here.
+              plugins: [
+                {
+                  name: "relay-isolated-tests",
+                  config(config) {
+                    if (config.test) config.test.include = isolatedTests;
+                  },
+                },
+              ],
             },
             {
-              extends: true,
-              test: { name: "relay", include, exclude: isolatedTests, isolate: false },
+              extends: "../../vite.config.ts",
+              test: { name: "relay", exclude: isolatedTests, isolate: false, maxWorkers },
             },
           ],
-        }),
   },
 });
