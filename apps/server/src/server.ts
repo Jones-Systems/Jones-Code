@@ -209,6 +209,8 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ServerCompute from "./jones/serverCompute/ServerCompute.ts";
 import { makePoolObservers } from "./jones/serverParallelism/metrics.ts";
 import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
+import { withLaunchAdmissionObservation } from "./jones/launchAdmission/observeAdmission.ts";
+import * as PressureReading from "./jones/launchAdmission/PressureReading.ts";
 import * as SlotPoolRuntime from "./jones/slotPool/runtime.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
@@ -425,7 +427,10 @@ const layerUsage = UsageService.layer.pipe(
 );
 
 const layerResourceDiagnostics = Layer.mergeAll(
-  HostResources.layer.pipe(Layer.provide(layerNativeTelemetry)),
+  HostResources.layer.pipe(
+    Layer.provide(layerNativeTelemetry),
+    Layer.provide(PressureReading.layer),
+  ),
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -763,7 +768,8 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
-const layerHostStartAdmission = HostStartAdmissionBroker.layer.pipe(
+const layerHostStartAdmission = withLaunchAdmissionObservation(HostStartAdmissionBroker.layer).pipe(
+  Layer.provide(PressureReading.layer),
   Layer.provide(layerServerEnvironment),
   Layer.provide(ProcessRunner.layer),
 );

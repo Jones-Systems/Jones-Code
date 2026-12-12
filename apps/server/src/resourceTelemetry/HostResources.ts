@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import * as PressureReading from "../jones/launchAdmission/PressureReading.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
 export class HostResources extends Context.Service<
@@ -616,6 +617,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
+  const pressureReading = yield* Effect.serviceOption(PressureReading.PressureReading);
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
@@ -956,6 +958,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     // The running sidecar reads it: under pressure a newly spawned `sysctl` may never start.
+    const pressureAt = platform === "darwin" ? yield* Clock.currentTimeMillis : null;
     const darwinMemoryLevel =
       platform === "darwin"
         ? yield* nativeTelemetry.memoryPressureLevel.pipe(Effect.orElseSucceed(() => null))
@@ -996,6 +999,14 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuIdle = cpuIdleBetween(earlier, hostCpu);
     }
     yield* Ref.set(lastHostCpu, hostCpu);
+    if (pressureAt !== null && pressureReading._tag === "Some") {
+      pressureReading.value.record({
+        sampledAtMs: pressureAt,
+        cpuIdle,
+        coreCount: hostCpu?.count ?? null,
+        darwinMemoryLevel,
+      });
+    }
     const disk = yield* diskSpace;
     const sample: PressureSample = {
       memorySome: psiAverage(memoryPsi, "some", "avg10"),

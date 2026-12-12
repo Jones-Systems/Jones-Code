@@ -921,3 +921,21 @@ Source timestamps older than 30 seconds become unavailable. The client expires
 presented values at 30 seconds even while another request is pending, polls every
 ten seconds while visible, clears samples when hidden or after failures, and
 releases timers and aborts its request on unmount.
+
+## Mac laptop launch admission
+
+On a server identified as a Mac laptop, look for `launch-admission.laptop-shadow`
+in the server's Info logs. Settings and MCP reads of host admission can produce
+one observation every five seconds. No reader means no observations. The server
+uses the latest local pressure sample and the broker's trailing swap average.
+The pressure stream runs only while subscribed, and its first CPU reading needs
+a second sample to measure utilization.
+
+Count `wouldHold: true` among observations with a known result to see when
+the proposed policy would leave no room in an open worker batch. Both remaining
+counts allow for starts already used and existing holds. A null result means
+insufficient evidence, including a swap average rounded to the threshold.
+Report unknowns separately. These are snapshots of capacity. They cannot tell
+how many launches would actually have waited, and `activeStarts` counts
+in-flight starts only. No session count or limit is inferred. The comparison
+never changes admission or placement.

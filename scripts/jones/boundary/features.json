@@ -4736,8 +4736,11 @@
     },
     {
       "id": "launch-admission-shadow",
-      "scope": "Dark launch-admission shadow module that nothing calls at runtime: a bounded ring of validated 1 Hz host telemetry samples, a pure and total verdict evaluator that fails closed on missing, malformed, stale or future-dated evidence, forbids tests and heavy builds on the laptop, and reads CPU, memory-pressure, swap and available-RAM ceilings from tables that must stay monotone, and a comparison row that pairs a shadow verdict with a manual baseline reading. Conformance vectors cover every band edge, the staleness cutoff and each malformed reading; seeded property tests cover monotonicity, fail-closed totality, ring capacity against a reference model and policy validation.",
-      "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"]
+      "scope": "Shadow-only launch admission. Existing Mac laptop admission reads compare remaining worker batch capacity with the proposed CPU, pressure and swap ceilings. The launch-admission.laptop-shadow server log uses the latest host pressure sample and the broker's trailing swap average, at most once per five seconds. Missing or ambiguous evidence stays unknown. These observations measure available starts at read time, not live sessions or actual refusals. The broker never consumes the result.",
+      "tests": [
+        "apps/server/src/jones/launchAdmission/launchAdmission.test.ts",
+        "apps/server/src/jones/launchAdmission/observeAdmission.test.ts"
+      ]
     },
     {
       "id": "settlement-journal",
