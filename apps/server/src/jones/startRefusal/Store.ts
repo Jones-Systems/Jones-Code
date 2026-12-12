@@ -489,10 +489,6 @@ const make = Effect.gen(function* () {
         AND created_sequence < ${stored.sequence}
       ORDER BY created_sequence, parent_run_id`;
     if (rows.length === 0) return;
-    const used = yield* sql`SELECT 1 FROM jones_start_refusal_holds
-      WHERE thread_id = ${stored.event.threadId} AND
-        (release_event_id = ${stored.event.id} OR release_sequence >= ${stored.sequence}) LIMIT 1`;
-    if (used.length > 0) return;
     const attempts = yield* sql<{ readonly run_id: string }>`
       SELECT run_id FROM orchestration_v2_projection_run_attempts
       WHERE attempt_id = ${turn.runAttemptId} AND thread_id = ${stored.event.threadId}
@@ -512,6 +508,25 @@ const make = Effect.gen(function* () {
         AND json_extract(payload_json, '$.runId') = ${runId} ORDER BY sequence LIMIT 1`;
     const birth = births[0]?.sequence;
     if (birth === undefined) return;
+    // A queued attempt can predate another attempt's release. Only its own first
+    // native acceptance counts, even if a later usage update has a new event ID.
+    const used = yield* sql`SELECT 1 FROM jones_start_refusal_holds
+      WHERE thread_id = ${stored.event.threadId} AND
+        (release_event_id = ${stored.event.id} OR release_sequence >= ${stored.sequence})
+      UNION ALL
+      SELECT 1 FROM orchestration_events
+      WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        AND stream_id = ${stored.event.threadId} AND event_type = 'provider-turn.updated'
+        AND sequence > ${birth} AND sequence < ${stored.sequence}
+        AND json_extract(payload_json, '$.runAttemptId') = ${turn.runAttemptId}
+        AND json_extract(payload_json, '$.providerThreadId') = ${turn.providerThreadId}
+        AND json_extract(payload_json, '$.nodeId') = ${turn.nodeId}
+        AND json_extract(metadata_json, '$.runId') = ${runId}
+        AND json_extract(metadata_json, '$.driver') = 'codex'
+        AND json_extract(payload_json, '$.status') = 'running'
+        AND json_extract(payload_json, '$.nativeTurnRef.driver') = 'codex'
+      LIMIT 1`;
+    if (used.length > 0) return;
     for (const row of rows) {
       if (birth <= row.created_sequence || row.refused_run_id === runId) continue;
       // The successor is not admitted yet, but exclude its run as well if a
