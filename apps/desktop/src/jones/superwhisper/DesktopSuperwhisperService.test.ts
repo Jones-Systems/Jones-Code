@@ -9,9 +9,11 @@ import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, type SuperwhisperEvent, type SuperwhisperTarget } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
@@ -26,6 +28,7 @@ const draft = (draftId: string): SuperwhisperTarget => ({ kind: "draft", draftId
 
 const fixture = Effect.fnUntraced(function* (
   options: Partial<Parameters<typeof makeDesktopSuperwhisperService>[0]> = {},
+  settings = DesktopAppSettings.layerTest(),
 ) {
   const fs = yield* FileSystem.FileSystem;
   const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-service-" });
@@ -60,7 +63,7 @@ const fixture = Effect.fnUntraced(function* (
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        DesktopAppSettings.layerTest(),
+        settings,
         Layer.mock(DesktopWindow.DesktopWindow, {
           dispatchSuperwhisperEvent: (event) =>
             Effect.sync(() => {
@@ -119,6 +122,45 @@ const withFs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
 
 describe("DesktopSuperwhisperService", () => {
+  it.effect.each(["cancel", "timeout"] as const)(
+    "releases a stalled setup on %s without watching or sending and allows a retry",
+    (action) =>
+      withFs(
+        Effect.gen(function* () {
+          let stalled = true;
+          const settings = Layer.mock(DesktopAppSettings.DesktopAppSettings, {
+            get: Effect.suspend(() =>
+              stalled ? Effect.never : Effect.succeed(DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS),
+            ),
+          });
+          const { service, changes, watches } = yield* fixture({}, settings);
+          const target = thread("slow-setup");
+          const request = yield* service.arm({ target }).pipe(Effect.forkChild);
+          const started = yield* Queue.take(changes);
+          if (started.type !== "arm-updated")
+            return yield* Effect.die("Expected a cancellable arm");
+          const { armId } = started.arm;
+          if (action === "cancel") {
+            assert.isTrue((yield* service.cancel({ armId })).cancelled);
+          } else {
+            yield* TestClock.adjust(120_000);
+          }
+          const ended = yield* Fiber.join(request);
+          assert.include(ended, { armId, state: action === "cancel" ? "cancelled" : "held" });
+          assert.deepEqual(yield* Queue.take(changes), { type: "arm-ended", arm: ended });
+          assert.deepEqual(watches, []);
+          assert.deepEqual(yield* service.listActiveArms, []);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+
+          stalled = false;
+          const retry = yield* service.arm({ target });
+          assert.equal(retry.state, "armed");
+          assert.notEqual(retry.armId, armId);
+          assert.lengthOf(watches, 1);
+        }),
+      ),
+  );
+
   it.effect(
     "excludes a recording finished five seconds earlier and delivers the next new folder once",
     () =>

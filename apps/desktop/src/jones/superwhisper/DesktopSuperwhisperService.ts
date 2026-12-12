@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -491,24 +492,73 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       Effect.sync(() => [...activeArms.values()].map((arm) => arm.status)),
     );
 
+    // Only the mutex owner can prepare an arm. Cancellation must be able to
+    // interrupt the read-only baseline without waiting for that same permit.
+    let preparing: {
+      status: SuperwhisperArmStatus;
+      cancel: Deferred.Deferred<void>;
+    } | null = null;
+
+    const prepareArm = Effect.fnUntraced(function* (status: SuperwhisperArmStatus) {
+      const resolution = yield* getRoot;
+      if (resolution.recordingsDir === null) return resolution.message ?? ROOT_UNAVAILABLE;
+      const dir = NodePath.resolve(resolution.recordingsDir);
+      const stats = yield* Effect.promise(() => readPathStats(dir));
+      if (stats.kind !== "ready" || !stats.stats.isDirectory()) return ROOT_UNAVAILABLE;
+      const root = { dir, stats: stats.stats };
+      const ids = yield* Effect.promise(() => listFolders(root));
+      if (ids === null) return ROOT_UNAVAILABLE;
+      const modeHints = yield* Effect.promise(() => readSuperwhisperModeHints(dir));
+      const baseline = new Map<string, BaselineFolder | null>();
+      const liveFolders: RecordingFolder[] = [];
+      const started = Date.parse(status.armedAt);
+      const inspect = Effect.fnUntraced(function* (id: string) {
+        const observed = yield* Effect.promise(() => observeFolder(root, id));
+        if (observed.kind !== "ready" || claimedFolders.has(folderKey(observed.folder.stats))) {
+          baseline.set(id, null);
+          return;
+        }
+        const { folder } = observed;
+        const result = assessRecording(folder.files, {
+          modeProfile: status.modeProfile,
+          modeHints,
+        });
+        const incomplete = result.kind !== "ready" || result.completion === null;
+        baseline.set(id, {
+          stats: folder.stats,
+          wavSize: result.wavStats?.size ?? 0,
+          metaSha256: result.metaSha256,
+          incomplete,
+        });
+        const age = started - folder.stats.birthtimeMs;
+        if (incomplete && result.hasRecordingFiles && age >= 0 && age <= recentIncompleteWindowMs) {
+          liveFolders.push(folder);
+        }
+      });
+      yield* Effect.forEach(ids, inspect, { concurrency: 8, discard: true });
+      if ((yield* Effect.promise(() => readDirectory(root))) !== "ready") return ROOT_UNAVAILABLE;
+      return {
+        root,
+        modeHints,
+        baseline,
+        liveFolder: liveFolders.length === 1 ? liveFolders[0] : undefined,
+      };
+    });
+
     const armRecording = Effect.fn("desktop.superwhisper.arm")(
       function* ({ target, modeProfile = "auto" }: SuperwhisperArmRequest) {
-        const resolution = yield* getRoot;
-        if (resolution.status === "ready") {
-          const key = getSuperwhisperTargetKey(target);
-          for (const active of activeArms.values()) {
-            if (getSuperwhisperTargetKey(active.status.target) === key) return active.status;
-          }
+        const key = getSuperwhisperTargetKey(target);
+        for (const active of activeArms.values()) {
+          if (getSuperwhisperTargetKey(active.status.target) === key) return active.status;
         }
 
-        const armedAt = nowWallIso();
         const armedAtMs = nowMonotonicMs();
         const status: SuperwhisperArmStatus = {
           armId: NodeCrypto.randomUUID(),
           target,
           state: "armed",
           modeProfile,
-          armedAt,
+          armedAt: nowWallIso(),
           boundFolderId: null,
           boundAt: null,
           modeName: null,
@@ -516,57 +566,58 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           deliveryId: null,
           reason: null,
         };
-        const hold = (reason: string | null) => {
-          const held: SuperwhisperArmStatus = { ...status, state: "held", reason };
-          return dispatch({ type: "arm-ended", arm: held }).pipe(Effect.as(held));
-        };
-        if (resolution.recordingsDir === null) return yield* hold(resolution.message);
-        const dir = NodePath.resolve(resolution.recordingsDir);
-        const stats = yield* Effect.promise(() => readPathStats(dir));
-        if (stats.kind !== "ready" || !stats.stats.isDirectory())
-          return yield* hold(ROOT_UNAVAILABLE);
-        const root = { dir, stats: stats.stats };
-        const ids = yield* Effect.promise(() => listFolders(root));
-        if (ids === null) return yield* hold(ROOT_UNAVAILABLE);
-        const modeHints = yield* Effect.promise(() => readSuperwhisperModeHints(dir));
-        const baseline = new Map<string, BaselineFolder | null>();
-        const liveFolders: RecordingFolder[] = [];
-        for (const id of ids) {
-          const observed = yield* Effect.promise(() => observeFolder(root, id));
-          if (observed.kind !== "ready" || claimedFolders.has(folderKey(observed.folder.stats))) {
-            baseline.set(id, null);
-            continue;
-          }
-          const { folder } = observed;
-          const result = assessRecording(folder.files, { modeProfile, modeHints });
-          const incomplete = result.kind !== "ready" || result.completion === null;
-          baseline.set(id, {
-            stats: folder.stats,
-            wavSize: result.wavStats?.size ?? 0,
-            metaSha256: result.metaSha256,
-            incomplete,
-          });
-          const age = Date.parse(armedAt) - folder.stats.birthtimeMs;
-          if (
-            incomplete &&
-            result.hasRecordingFiles &&
-            age >= 0 &&
-            age <= recentIncompleteWindowMs
-          ) {
-            liveFolders.push(folder);
-          }
+        const setup = { status, cancel: yield* Deferred.make<void>() };
+        preparing = setup;
+        const prepared = yield* dispatch({ type: "arm-updated", arm: status }).pipe(
+          Effect.andThen(
+            Effect.raceFirst(
+              prepareArm(status),
+              Deferred.await(setup.cancel).pipe(Effect.as(null)),
+            ),
+          ),
+          Effect.timeoutOrElse({
+            duration: armStartTimeoutMs,
+            orElse: () =>
+              Effect.succeed(
+                "Superwhisper setup timed out. Check the recordings folder and try again.",
+              ),
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              preparing = null;
+            }),
+          ),
+        );
+        if (setup.status.state === "cancelled" || typeof prepared === "string" || !prepared) {
+          const ended: SuperwhisperArmStatus =
+            setup.status.state === "cancelled"
+              ? setup.status
+              : {
+                  ...status,
+                  state: "held",
+                  reason: typeof prepared === "string" ? prepared : ROOT_UNAVAILABLE,
+                };
+          yield* dispatch({ type: "arm-ended", arm: ended });
+          return ended;
         }
-        if ((yield* Effect.promise(() => readDirectory(root))) !== "ready") {
-          return yield* hold(ROOT_UNAVAILABLE);
-        }
+
+        const { root, modeHints, baseline, liveFolder } = prepared;
         const arm: Arm = { status, root, modeHints, armedAtMs, baseline, binding: null };
         activeArms.set(status.armId, arm);
-        if (liveFolders.length === 1 && liveFolders[0] !== undefined) {
-          bind(arm, liveFolders[0], nowMonotonicMs());
-        }
+        if (liveFolder) bind(arm, liveFolder, nowMonotonicMs());
         syncWatchers();
-        yield* dispatch({ type: "arm-updated", arm: arm.status });
+        if (liveFolder) yield* dispatch({ type: "arm-updated", arm: arm.status });
         return arm.status;
+      },
+      (effect) => mutex.withPermit(effect),
+    );
+
+    const cancelActive = Effect.fnUntraced(
+      function* (armId: string) {
+        const arm = activeArms.get(armId);
+        if (arm === undefined) return { cancelled: false, arm: null };
+        yield* finish(arm, "cancelled");
+        return { cancelled: true, arm: arm.status };
       },
       (effect) => mutex.withPermit(effect),
     );
@@ -577,15 +628,15 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         return { supported: platform === "darwin", root, activeArms: yield* listActiveArms };
       }),
       arm: armRecording,
-      cancel: Effect.fn("desktop.superwhisper.cancel")(
-        function* ({ armId }: SuperwhisperCancelRequest) {
-          const arm = activeArms.get(armId);
-          if (arm === undefined) return { cancelled: false, arm: null };
-          yield* finish(arm, "cancelled");
-          return { cancelled: true, arm: arm.status };
-        },
-        (effect) => mutex.withPermit(effect),
-      ),
+      cancel: Effect.fn("desktop.superwhisper.cancel")(function* ({
+        armId,
+      }: SuperwhisperCancelRequest) {
+        const setup = preparing;
+        if (setup?.status.armId !== armId) return yield* cancelActive(armId);
+        setup.status = { ...setup.status, state: "cancelled" };
+        yield* Deferred.succeed(setup.cancel, undefined);
+        return { cancelled: true, arm: setup.status };
+      }),
       listActiveArms,
       listPendingDeliveries: mutex.withPermit(Effect.sync(() => [...pendingDeliveries.values()])),
       acknowledgeDelivery: Effect.fn("desktop.superwhisper.acknowledgeDelivery")(
