@@ -3,7 +3,9 @@ import { assert, it as serialIt } from "@effect/vitest";
 import { aroundAll, aroundEach, expect, vi } from "vite-plus/test";
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -83,6 +85,7 @@ const it = serialIt.concurrent;
 const fixture = new NodeAsyncHooks.AsyncLocalStorage<{
   stderr?: (line: string) => void;
   handoff?: {
+    onMessage: (message: unknown) => void;
     arm: (callback: () => void) => NodeJS.Timeout | undefined;
     cancel: (timer: unknown) => void;
   };
@@ -93,6 +96,20 @@ aroundEach((runTest) => fixture.run({}, runTest));
 const schedule = globalThis.setTimeout;
 const cancel = globalThis.clearTimeout;
 aroundAll(async (runSuite) => {
+  const children = NodeDiagnosticsChannel.channel("child_process");
+  const observeChild = (event: unknown) => {
+    const scope = fixture.getStore();
+    if (!scope || !event || typeof event !== "object" || !("process" in event)) return;
+    const child = event.process;
+    if (!(child instanceof NodeChildProcess.ChildProcess)) return;
+    // IPC drives the launcher's promise queue. Re-enter the spawning test for every child event.
+    const emit = NodeAsyncHooks.AsyncLocalStorage.bind(child.emit.bind(child));
+    child.once("spawn", () => {
+      if (!child.connected) return;
+      child.emit = emit;
+      if (scope.handoff) child.on("message", scope.handoff.onMessage);
+    });
+  };
   const write = process.stderr.write.bind(process.stderr);
   using _stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
     const capture = fixture.getStore()?.stderr;
@@ -114,7 +131,12 @@ aroundAll(async (runSuite) => {
     fixture.getStore()?.handoff?.cancel(timer);
     cancel(timer);
   });
-  await runSuite();
+  children.subscribe(observeChild);
+  try {
+    await runSuite();
+  } finally {
+    children.unsubscribe(observeChild);
+  }
 });
 
 const preparedClockReads = ["received", "validated", "before-pointer-write"] as const;
@@ -137,18 +159,22 @@ async function runWithAdvancedHandoff(
   const pending = [...triggers];
   let handoff: { timer: NodeJS.Timeout; fire: () => void; trigger: HandoffTrigger } | undefined;
   let advanced = 0;
+  let published = false;
   const advanceIfReady = () => {
     if (handoff === undefined) return;
-    if (handoff.trigger === "receipt" && !NodeFS.existsSync(receiptPath)) return;
+    if (handoff.trigger === "receipt" && (!published || !NodeFS.existsSync(receiptPath))) return;
+    published = false;
     cancel(handoff.timer);
     advanced += 1;
     handoff.fire();
   };
-  const watcher = NodeFS.watch(runtime, (_event, filename) => {
-    if (filename === receipt || filename === null) advanceIfReady();
-  });
   try {
     scope.handoff = {
+      onMessage(message) {
+        if (message !== receiptPath) return;
+        published = true;
+        if (handoff?.trigger === "receipt") advanceIfReady();
+      },
       arm(callback) {
         const trigger = pending.shift();
         if (trigger === undefined) return undefined;
@@ -156,8 +182,9 @@ async function runWithAdvancedHandoff(
           handoff = undefined;
           callback();
         };
-        // oxlint-disable-next-line effecttsgo/global-timers -- Return a native handle the launcher can cancel.
-        const timer = schedule(fire, 2_000);
+        // A missing reply must let the launcher reap its child but never count as an advance.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Native cancellation handle and fixture watchdog.
+        const timer = schedule(fire, 10_000);
         handoff = { timer, fire, trigger };
         // The child may have published the receipt before this handle was assigned.
         if (trigger === "receipt") queueMicrotask(advanceIfReady);
@@ -173,7 +200,6 @@ async function runWithAdvancedHandoff(
   } finally {
     delete scope.handoff;
     if (handoff !== undefined) cancel(handoff.timer);
-    watcher.close();
   }
 }
 
@@ -288,6 +314,8 @@ import * as NodeSqlite from "node:sqlite";
 function publishReply(file, reply) {
   writeFileSync(file + ".pending", JSON.stringify(reply));
   renameSync(file + ".pending", file);
+  // Signal the exact published file over IPC. Directory notifications can be coalesced on macOS.
+  if (${JSON.stringify(options.advanceHandoff !== undefined)}) process.send(file);
 }
 if (process.argv.includes("__service-preflight")) {
   const isBaseline = process.argv[1] === ${JSON.stringify(NodePath.join(base, "runtime", "versions", baseline, "t3"))};
