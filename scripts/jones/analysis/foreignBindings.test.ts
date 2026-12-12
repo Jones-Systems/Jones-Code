@@ -9,41 +9,21 @@ import * as NodeUtil from "node:util";
 import { expect, it } from "vite-plus/test";
 import checkedForeignBindings, { inspectContracts } from "./foreignBindings.ts";
 import { sourcePins } from "./foreignDeclarations.ts";
-import * as Identity from "../tsrs/identity.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const read = (file: string) => NodeFSP.readFile(NodePath.join(root, file), "utf8");
-const syntheticCompiler = async () => ({
-  target: "synthetic-test-only",
-  artifactSHA256: "a".repeat(64),
-});
 const inspect = (
   file: string,
   replacement: (source: string) => string,
   groups: Parameters<typeof inspectContracts>[0],
 ) =>
-  inspectContracts(
-    groups,
-    async (name) => (name === file ? replacement(await read(name)) : read(name)),
-    syntheticCompiler,
+  inspectContracts(groups, async (name) =>
+    name === file ? replacement(await read(name)) : read(name),
   );
 
-it("validates complete exact graphs and only invokes the compiler proof for its owning finding", async () => {
-  let calls = 0;
-  const compiler = async () => {
-    calls++;
-    return syntheticCompiler();
-  };
-  const proof = await inspectContracts(["gjs", "pgrep", "hyprctl"], read, compiler);
+it("validates complete exact graphs", async () => {
+  const proof = await inspectContracts(["gjs", "pgrep", "hyprctl"], read);
   expect(proof.sources).toHaveLength(13);
-  expect(calls).toBe(0);
-  await inspectContracts(["compiler"], read, compiler);
-  expect(calls).toBe(1);
-  await expect(
-    inspectContracts(["compiler"], read, async () => {
-      throw new Error("corrupt official artifact");
-    }),
-  ).rejects.toThrow("corrupt official artifact");
 });
 
 it.each([
@@ -138,34 +118,6 @@ it.each([
     "return true;",
     "hyprctl",
   ],
-  [
-    "JS compiler route",
-    "apps/web/vite.config.ts",
-    "node ../../scripts/jones/tsrs/typecheck.ts --noEmit",
-    "tsc --noEmit",
-    "compiler",
-  ],
-  [
-    "task-cache command rewrite",
-    "scripts/jones/tsrs/task-cache.ts",
-    "    command,",
-    "    command: 'tsc',",
-    "compiler",
-  ],
-  [
-    "wrong compiler namespace",
-    "apps/web/tsconfig.json",
-    "@effect/language-service",
-    "unknown-plugin",
-    "compiler",
-  ],
-  [
-    "unconfirmed producer recovery",
-    "scripts/jones/tsrs/capacity-lock.ts",
-    '"admission", "closed"',
-    '"admission", "producer", "closed"',
-    "compiler",
-  ],
 ] as const)("refuses %s", async (_label, file, from, to, group) => {
   const source = await read(file);
   expect(source).toContain(from);
@@ -201,7 +153,7 @@ it("validates real containing identity before exact mutation and preserves unrel
     unknown: other,
   });
 });
-it("no observed keys is a no-op with no unrelated filesystem/compiler prerequisite", async () => {
+it("no observed keys is a no-op with no unrelated filesystem prerequisite", async () => {
   const value = {
     cwd: "/does-not-exist",
     issues: { unlisted: {}, binaries: {} },
@@ -329,140 +281,6 @@ it("real Knip CLI classifies full-URI declarations while changed/unknown/unrelat
     const unrelated = await run();
     expect(unrelated.code).not.toBe(0);
     expect(unrelated.stdout).toContain("extra.js");
-  } finally {
-    await NodeFSP.rm(directory, { recursive: true });
-  }
-});
-
-it("real compiler namespace CLI uses private genuine artifact identity and refuses changed routes/corrupt bytes", async () => {
-  const target = Identity.hostTarget();
-  if (!target) {
-    const value = {
-      cwd: root,
-      issues: {
-        unlisted: {
-          "apps/web/tsconfig.json": {
-            "@effect/language-service": issue("apps/web/tsconfig.json", "@effect/language-service"),
-          },
-        },
-        binaries: {},
-      },
-      counters: { unlisted: 1, binaries: 0 },
-    };
-    await expect(checkedForeignBindings(value)).rejects.toThrow("supported official TSRS");
-    return;
-  }
-  const installed = await Identity.verified(await Identity.resolveInstalled(root, target));
-  const directory = await NodeFSP.mkdtemp(
-    NodePath.join(await NodeFSP.realpath(NodeOS.tmpdir()), "jones-foreign-compiler-"),
-  );
-  const write = async (file: string, source: string) => {
-    const name = NodePath.join(directory, file);
-    await NodeFSP.mkdir(NodePath.dirname(name), { recursive: true });
-    await NodeFSP.writeFile(name, source);
-  };
-  const run = async () => {
-    try {
-      const result = await execute(
-        NodeProcess.execPath,
-        [
-          cli,
-          "--directory",
-          directory,
-          "--config",
-          NodePath.join(directory, "knip.json"),
-          "--preprocessor",
-          preprocessor,
-          "--workspace",
-          "apps/web",
-          "--no-config-hints",
-          "--reporter",
-          "json",
-        ],
-        { maxBuffer: 2 * 1024 * 1024 },
-      );
-      return { code: 0, ...result };
-    } catch (cause) {
-      if (
-        !cause ||
-        typeof cause !== "object" ||
-        !("code" in cause) ||
-        !("stdout" in cause) ||
-        !("stderr" in cause)
-      )
-        throw cause;
-      return { code: cause.code, stdout: String(cause.stdout), stderr: String(cause.stderr) };
-    }
-  };
-  try {
-    await write("package.json", JSON.stringify({ private: true, workspaces: ["apps/web"] }));
-    await write(
-      "apps/web/package.json",
-      JSON.stringify({
-        name: "compiler-fixture",
-        private: true,
-        type: "module",
-        devDependencies: { typescript: "*" },
-      }),
-    );
-    await write(
-      "knip.json",
-      JSON.stringify({
-        workspaces: {
-          ".": { entry: [], project: [], typescript: false },
-          "apps/web": { entry: [], project: ["*.ts"], typescript: { config: ["tsconfig.json"] } },
-        },
-      }),
-    );
-    for (const file of Object.keys(sourcePins.compiler)) await write(file, await read(file));
-    const store = "node_modules/.pnpm/foreign-compiler-fixture/node_modules/";
-    await write(store + "tsrs/package.json", await NodeFSP.readFile(installed.wrapper, "utf8"));
-    await write(
-      store + "@tsrs/" + target + "/package.json",
-      await NodeFSP.readFile(installed.nativeManifest, "utf8"),
-    );
-    const executable = NodePath.join(directory, store, "@tsrs", target, "tsrs");
-    for (const suffix of ["", ".original"]) {
-      await NodeFSP.copyFile(installed.executable + suffix, executable + suffix);
-      await NodeFSP.chmod(executable + suffix, 0o755);
-    }
-    await NodeFSP.symlink(
-      NodePath.join(".pnpm/foreign-compiler-fixture/node_modules/tsrs"),
-      NodePath.join(directory, "node_modules/tsrs"),
-    );
-    // TypeScript is a genuine existing fixture dependency, not the compiler namespace under test.
-    await NodeFSP.symlink(
-      NodePath.dirname(require.resolve("typescript/package.json")),
-      NodePath.join(directory, "node_modules/typescript"),
-    );
-    const valid = await run();
-    // This fixture deliberately retains an unreferenced real Vite source as contract evidence.
-    // Its unrelated file finding must survive successful native-namespace classification.
-    expect(valid.code, valid.stderr + valid.stdout).toBe(1);
-    expect(valid.stdout, valid.stderr).not.toBe("");
-    const remaining = JSON.parse(valid.stdout).issues;
-    expect(remaining).toHaveLength(1);
-    const { file, files, ...otherCategories } = remaining[0];
-    expect(file).toBe("apps/web/vite.config.ts");
-    expect(files).toEqual([{ name: "apps/web/vite.config.ts" }]);
-    expect(
-      Object.values(otherCategories).every((value) => Array.isArray(value) && value.length === 0),
-    ).toBe(true);
-    expect(valid.stderr).toContain(Identity.TARGETS[target].patched);
-    const vite = "apps/web/vite.config.ts",
-      original = await read(vite);
-    await write(
-      vite,
-      original.replace("node ../../scripts/jones/tsrs/typecheck.ts --noEmit", "tsc --noEmit"),
-    );
-    const changed = await run();
-    expect(changed.code).not.toBe(0);
-    expect(changed.stderr).toContain("Foreign contract mismatch");
-    await write(vite, original);
-    await NodeFSP.writeFile(executable, "synthetic corrupt private compiler");
-    const corrupt = await run();
-    expect(corrupt.code).not.toBe(0);
-    expect(corrupt.stderr).toContain("not verified");
   } finally {
     await NodeFSP.rm(directory, { recursive: true });
   }
