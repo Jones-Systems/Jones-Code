@@ -3493,6 +3493,14 @@ export default function ChatView(props: ChatViewProps) {
                 ? gt`Available once the thread's worktree is set up.`
                 : null;
   const openSideChatStable = useStableCallback(() => void sideChat.open());
+  const digestDisabledReason =
+    sideChatDisabledReason ??
+    (serverConfig?.environment.capabilities.sideChatDigest === true
+      ? null
+      : gt`Update this environment’s server to start a side chat with recent messages.`);
+  const startDigestSideChat = useStableCallback(() =>
+    digestDisabledReason === null ? sideChat.openDigest() : Promise.resolve(false),
+  );
   // The citation goes to the side chat's own draft, unsent; this thread's draft stays as it is.
   const askInSideChatStable = useStableCallback((citation: AssistantCitation) =>
     sideChat.openDraft(formatAssistantCitationForComposer(citation)),
@@ -4915,6 +4923,16 @@ export default function ChatView(props: ChatViewProps) {
                   {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
                   onRunProjectScript={runProjectScriptStable}
                   onAddProjectScript={saveProjectScriptStable}
+                  startSideChat={
+                    mainServerThread &&
+                    projectedServerThread &&
+                    canOperateThread &&
+                    !draftId &&
+                    (mainServerThread.latestRun !== null ||
+                      mainServerThread.latestUserMessageAt !== null)
+                      ? { onStart: startDigestSideChat, disabledReason: digestDisabledReason }
+                      : null
+                  }
                   onUpdateProjectScript={updateProjectScriptStable}
                   onDeleteProjectScript={deleteProjectScriptStable}
                   usage={{

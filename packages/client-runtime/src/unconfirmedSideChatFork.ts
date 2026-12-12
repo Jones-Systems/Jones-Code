@@ -28,10 +28,13 @@ export const sideChatHasStarted = (shell: {
  * Storage carries it across a reload; what this run wrote wins, so storage that fails partway
  * cannot bring back an older record.
  */
-export function makeUnconfirmedSideChatForks(storage: () => UnconfirmedSideChatForkStorage) {
+export function makeUnconfirmedSideChatForks(
+  storage: () => UnconfirmedSideChatForkStorage,
+  mode: "fork" | "digest" = "fork",
+) {
   const written = new Map<string, UnconfirmedSideChatFork | null>();
   const keyOf = (parent: ScopedThreadRef) =>
-    `t3code.side-chat-unconfirmed-fork.${parent.environmentId}.${parent.threadId}`;
+    `t3code.side-chat-unconfirmed-${mode}.${parent.environmentId}.${parent.threadId}`;
 
   const write = (parent: ScopedThreadRef, fork: UnconfirmedSideChatFork | null) => {
     const key = keyOf(parent);
