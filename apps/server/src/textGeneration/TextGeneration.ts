@@ -107,12 +107,17 @@ export const make = Effect.gen(function* () {
       ),
     );
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
-    const selectedDisabled = selected?.enabled === false;
+    // A driver that failed to start has a catalog entry but no live instance. Let branch
+    // naming use the existing disabled-provider fallback without rerouting unknown IDs.
+    let selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+    if (!selected && operation === "generateBranchName") {
+      const unavailable = yield* registry.listUnavailable;
+      selected = unavailable.find((provider) => provider.instanceId === selection.instanceId);
+    }
     // Only a failed probe counts: a pending one is also not installed yet.
     const unusable =
       textGeneratorCannotRun ||
-      selectedDisabled ||
+      selected?.enabled === false ||
       (selected?.enabled === true &&
         (!isProviderTextGenerationCapable(selected) ||
           selected.models.find((model) => model.slug === selection.model)
@@ -163,7 +168,7 @@ export const make = Effect.gen(function* () {
           "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control & issues.",
       });
     }
-    if (selectedDisabled && selection.instanceId === selected.instanceId) {
+    if (selected?.enabled === false && selection.instanceId === selected.instanceId) {
       return yield* new TextGenerationError({
         operation,
         detail:
