@@ -321,9 +321,8 @@ describe("authenticated publisher replay into recreated peers", () => {
   it.each(["detail", "back", "recreated quick", "recreated detail"])(
     "recovers an expired Done editor only when still wanted after disabling a machine (%s)",
     async (scenario) => {
-      using _timers = fakeTimers();
       const now = Date.parse("2026-10-28T12:00:00Z");
-      vi.setSystemTime(now);
+      using _timers = fakeTimers({ now });
       const input = registerInput(`suspended-${scenario.replace(" ", "-")}`, {
         ...makeThreadFixture().source,
         status: "completed",
