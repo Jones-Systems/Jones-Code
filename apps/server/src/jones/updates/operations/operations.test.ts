@@ -841,11 +841,27 @@ describe("target operations", () => {
   it("returns durable acceptance and replays the same ID without another preparation", async () =>
     fixture(async (f) => {
       expect((await f.operations.start(input)).phase).toBe("accepted");
-      await vi.waitFor(() => expect(f.prepareCalls()).toBe(1));
-      expect((await f.operations.start(input)).jobId).toBe(f.jobId());
-      f.finish("completed");
-      await vi.waitFor(async () => expect((await f.receipt())?.phase).toBe("completed"));
-      expect((await f.receipt())?.staged?.sourceSha).toBe(candidate.source);
+      const settled = Promise.race([
+        f.receiptAt("completed"),
+        f.receiptAt("failed"),
+        f.receiptAt("held"),
+        f.receiptAt("interrupted"),
+      ]);
+      const earlyReceipt = await Promise.race([f.prepareStarted, settled]);
+      expect(earlyReceipt).toBeUndefined();
+      try {
+        expect(f.prepareCalls()).toBe(1);
+        expect((await f.operations.start(input)).jobId).toBe(f.jobId());
+      } finally {
+        // Even a failed replay must let the detached operation finish writing before teardown.
+        f.finish("completed");
+        await settled;
+      }
+      expect(await f.receipt()).toMatchObject({
+        phase: "completed",
+        staged: { sourceSha: candidate.source },
+      });
+      expect(f.prepareCalls()).toBe(1);
       expect(f.install).not.toHaveBeenCalled();
     }));
   it("retains the exact downgrade reason without starting a preparation worker", async () =>
