@@ -1,5 +1,6 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
@@ -168,7 +169,7 @@ NodeTest.test(
 NodeTest.test(
   "recovery preserves a claimed generation, malformed metadata and foreign entries",
   async () => {
-    for (const kind of ["claim", "extra", "invalid", "symlink"]) {
+    for (const kind of ["claim", "extra", "invalid", "symlink", "hardlink"]) {
       const f = fixture();
       try {
         await crashedOwner(f.directory, "admission");
@@ -187,16 +188,59 @@ NodeTest.test(
           NodeFS.renameSync(ownerPath, NodePath.join(f.directory, "target"));
           NodeFS.symlinkSync(NodePath.join(f.directory, "target"), ownerPath);
         }
+        if (kind === "hardlink") NodeFS.linkSync(ownerPath, NodePath.join(f.directory, "target"));
         NodeAssert.throws(() => tryCapacityLock(f.directory), /preserved/);
         NodeAssert.ok(NodeFS.existsSync(NodePath.join(f.directory, "build.lock")));
-        if (["claim", "extra", "symlink"].includes(kind))
-          NodeAssert.equal(NodeFS.readFileSync(ownerPath, "utf8"), before);
+        if (kind !== "invalid") NodeAssert.equal(NodeFS.readFileSync(ownerPath, "utf8"), before);
       } finally {
         f.close();
       }
     }
   },
 );
+
+NodeTest.test("a zero-link owner counts as missing only if the path disappeared", (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const { lock } = tryCapacityLock(f.directory);
+  const path = NodePath.join(lock, "owner.json");
+  const fd = NodeFS.openSync(path, "r");
+  let unlinked;
+  try {
+    NodeFS.unlinkSync(path);
+    unlinked = NodeFS.fstatSync(fd);
+    NodeAssert.equal(unlinked.nlink, 0);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+
+  // Replay the result of lstat racing unlink once per attempt. Subsequent lookups are real.
+  const lstat = NodeFS.lstatSync;
+  let pending = true;
+  const mocked = t.mock.method(NodeFS.default, "lstatSync", (name, ...args) => {
+    if (name !== path || !pending) return lstat(name, ...args);
+    pending = false;
+    return unlinked;
+  });
+  t.after(() => {
+    mocked.mock.restore();
+    NodeModule.syncBuiltinESMExports();
+  });
+  NodeModule.syncBuiltinESMExports();
+
+  NodeAssert.equal(tryCapacityLock(f.directory), undefined);
+  NodeAssert.ok(NodeFS.existsSync(lock));
+  const old = new Date(Date.now() - 10000);
+  NodeFS.utimesSync(lock, old, old);
+  pending = true;
+  NodeAssert.throws(() => tryCapacityLock(f.directory), /owner record unavailable; preserved/);
+
+  NodeFS.rmdirSync(lock);
+  const successor = tryCapacityLock(f.directory);
+  pending = true;
+  NodeAssert.throws(() => tryCapacityLock(f.directory), /Unsafe compiler lock metadata/);
+  successor.release();
+});
 
 NodeTest.test(
   "interrupted owner publication is bounded and never treated as stale authority",

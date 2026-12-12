@@ -42,7 +42,7 @@ export const sourcePins = {
     "scripts/jones/tsrs/local-mac-capacity.ts":
       "0380c7c1472686bdf0937129c90a3c2542b5a4d35922afadbfa9fb250cbd97cd",
     "scripts/jones/tsrs/capacity-lock.ts":
-      "6ecee4732a1ba19bf26447941e1e134625d4aef87abb580815507de51ebff692",
+      "758696fc556d6ebc7db5374c40fdfc864a0143572c0580a04fdef2b91573e466",
     "scripts/jones/worktree-setup/local-mac-admission.ts":
       "b7dda78d068d2c460e21eb1eff45d4481e0470fd12ad12301e0b3132fc4e3596",
     "scripts/jones/tsrs/identity.ts":
