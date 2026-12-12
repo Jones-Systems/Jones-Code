@@ -1215,7 +1215,9 @@ const pendingBackgroundTasksNeedStamps = (
  */
 function attributePendingBackgroundTasks(
   next: OrchestrationV2ProviderThread,
-  previous: Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks"> | undefined,
+  previous:
+    | Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks" | "unconfirmedBackgroundTasks">
+    | undefined,
   event: Pick<OrchestrationV2DomainEvent, "runId" | "occurredAt">,
 ): OrchestrationV2ProviderThread {
   const losses = previous?.unconfirmedBackgroundTasks ?? [];
@@ -2877,6 +2879,13 @@ export const layer = Layer.effect(
       END
     `;
 
+    const keepRecordedQueueEligibility = (payload: Statement.Fragment) => sql`
+      CASE WHEN json_type(excluded.payload_json, '$.queuedToolBoundaryEligible') IS NULL
+        AND json_type(orchestration_v2_projection_runs.payload_json, '$.queuedToolBoundaryEligible') IN ('true', 'false')
+      THEN json_set(${payload}, '$.queuedToolBoundaryEligible',
+        json(CASE json_type(orchestration_v2_projection_runs.payload_json, '$.queuedToolBoundaryEligible') WHEN 'true' THEN 'true' ELSE 'false' END))
+      ELSE ${payload} END
+    `;
     // Shared SQL predicates for turn-fold metadata so bounded snapshots and paged history agree.
     const assistantHasAttachmentsSql = (itemAlias: Statement.Fragment) => sql`
       CASE WHEN ${itemAlias}.type = 'assistant_message' AND (
@@ -3449,10 +3458,10 @@ export const layer = Layer.effect(
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = pendingBackgroundTasksNeedStamps(
-                event.payload.pendingBackgroundTasks ?? [],
-              )
-                ? yield* sql<PayloadRow>`
+              const existingRows =
+                event.payload.unconfirmedBackgroundTasks !== undefined ||
+                pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? [])
+                  ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${event.payload.id}
@@ -3937,6 +3946,7 @@ export const layer = Layer.effect(
           }
 
           if (
+            event.type !== "provider-session.detach-requested" &&
             event.cleanup !== true &&
             event.type !== "thread.created" &&
             event.type !== "thread.archived" &&
@@ -9801,14 +9811,13 @@ export const layer = Layer.effect(
             const withWork = workMode !== undefined;
             const withTurnFoldMeta =
               (workMode === "deferred" && deferWorkMode === "turn") || isDeferredTurnWork;
-            // A jump to a target entry selects from the whole index.
-            const local =
-              (workMode === "work") === (throughEntryId !== undefined)
-                ? yield* openLocalTimeline(threadId, withWork)
+            // Legacy local cursor pages use the indexed reader's bounded run and attempt reads.
+            // Work and turn folding still use the upstream window; targeted jumps use its full index.
+            const directThread =
+              !withWork && !withTurnFoldMeta && throughEntryId === undefined
+                ? yield* getThread(threadId)
                 : null;
-            const full =
-              local === null ? yield* readSnapshotTimelineIndex(threadId, withWork) : null;
-            if ((local ?? full)?.records.thread.deletedAt !== null)
+            if (directThread !== null && directThread.deletedAt !== null)
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             const revisions = yield* sql<{
               sequence: number;
@@ -9816,6 +9825,26 @@ export const layer = Layer.effect(
           FROM orchestration_events WHERE application_event_version = 2
           AND aggregate_kind = 'thread' AND stream_id = ${threadId}`;
             const snapshotSequence = revisions[0]?.sequence ?? 0;
+            const directPolicy = olderHistoryPagePolicy({ items: [], cursor });
+            const direct =
+              directThread?.forkedFrom === null
+                ? yield* readLocalHistoryPage(
+                    threadId,
+                    cursor,
+                    snapshotSequence,
+                    directPolicy,
+                  ).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+                : null;
+            const local =
+              withWork && (workMode === "work") === (throughEntryId !== undefined)
+                ? yield* openLocalTimeline(threadId, withWork)
+                : null;
+            const full =
+              direct === null && local === null
+                ? yield* readSnapshotTimelineIndex(threadId, withWork)
+                : null;
+            if (direct === null && (local ?? full)?.records.thread.deletedAt !== null)
+              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             const latestStartedRunId =
               workMode === "deferred" && deferWorkMode === "turn"
                 ? yield* readLatestStartedRunId(threadId)
@@ -12241,15 +12270,16 @@ export const layer = Layer.effect(
           readonly completedAfter?: string;
         },
       ) {
-        const { threadRows, providerThreadRows, pendingTurnItemRows } = yield* sql.withTransaction(
-          Effect.gen(function* () {
-            let threadRows: ReadonlyArray<ShellThreadRow>;
-            if (threadId === undefined && options?.completedAfter !== undefined) {
-              const completedAfter = options.completedAfter;
-              const candidates = yield* sql<{
-                readonly thread_id: string;
-                readonly is_child: number;
-              }>`
+        const { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows } =
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              let threadRows: ReadonlyArray<ShellThreadRow>;
+              if (threadId === undefined && options?.completedAfter !== undefined) {
+                const completedAfter = options.completedAfter;
+                const candidates = yield* sql<{
+                  readonly thread_id: string;
+                  readonly is_child: number;
+                }>`
                 SELECT t.thread_id, 0 AS is_child
                 FROM orchestration_v2_projection_threads t
                 WHERE t.deleted_at IS NULL
@@ -12295,47 +12325,53 @@ export const layer = Layer.effect(
                       AND json_extract(task.value, '$.needsUserAction') = 1
                   )
               `;
-              if (candidates.length === 0) {
-                return { threadRows: [], providerThreadRows: [], pendingTurnItemRows: [] };
+                if (candidates.length === 0) {
+                  return {
+                    threadRows: [],
+                    providerThreadRows: [],
+                    pendingTurnItemRows: [],
+                    dependencyRows: [],
+                  };
+                }
+                const candidateIds = candidates.map((row) => ThreadId.make(row.thread_id));
+                const childIds = new Set(
+                  candidates.flatMap((row) => (row.is_child === 1 ? [row.thread_id] : [])),
+                );
+                const fetchedRows = yield* selectShellThreadRows(undefined, {
+                  location: "active",
+                  threadIds: candidateIds,
+                });
+                threadRows =
+                  childIds.size === 0
+                    ? fetchedRows
+                    : [
+                        ...fetchedRows.filter((row) => !childIds.has(row.thread_id)),
+                        ...fetchedRows.filter((row) => childIds.has(row.thread_id)),
+                      ];
+              } else {
+                threadRows = yield* selectShellThreadRows(
+                  threadId,
+                  threadId === undefined ? { location: "active", listedOnly: true } : {},
+                );
               }
-              const candidateIds = candidates.map((row) => ThreadId.make(row.thread_id));
-              const childIds = new Set(
-                candidates.flatMap((row) => (row.is_child === 1 ? [row.thread_id] : [])),
-              );
-              const fetchedRows = yield* selectShellThreadRows(undefined, {
-                location: "active",
-                threadIds: candidateIds,
-              });
-              threadRows =
-                childIds.size === 0
-                  ? fetchedRows
-                  : [
-                      ...fetchedRows.filter((row) => !childIds.has(row.thread_id)),
-                      ...fetchedRows.filter((row) => childIds.has(row.thread_id)),
-                    ];
-            } else {
-              threadRows = yield* selectShellThreadRows(
-                threadId,
-                threadId === undefined ? { location: "active", listedOnly: true } : {},
-              );
-            }
-            const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
-            const providerThreadRows =
-              ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);
-            const pendingTurnItemRows =
-              ids.length === 0
-                ? []
-                : yield* selectShellPendingTurnItemRows(
-                    ids,
-                    threadRows.flatMap((row) =>
-                      row.active_run_id !== null && row.active_run_status === "running"
-                        ? [row.active_run_id]
-                        : [],
-                    ),
-                  );
-            return { threadRows, providerThreadRows, pendingTurnItemRows };
-          }),
-        );
+              const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
+              const providerThreadRows =
+                ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);
+              const pendingTurnItemRows =
+                ids.length === 0
+                  ? []
+                  : yield* selectShellPendingTurnItemRows(
+                      ids,
+                      threadRows.flatMap((row) =>
+                        row.active_run_id !== null && row.active_run_status === "running"
+                          ? [row.active_run_id]
+                          : [],
+                      ),
+                    );
+              const dependencyRows = yield* resultDependencies.dependencies(threadId);
+              return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
+            }),
+          );
         const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
           yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
         const dependenciesByThreadId = dependencyRosterByThread(dependencyRows);
@@ -12460,9 +12496,8 @@ export const layer = Layer.effect(
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
-          (${mayBeLiveSql}) AS may_be_live,
-          -- One list for the whole read, found through the child_thread_id index. A lookup per
-          -- thread would parse the payload of every subagent row.
+          (${mayBeLiveSql} OR ${pendingResultDependency}) AS may_be_live,
+          -- Build the set of bound remote owners once. It must match the retained-owner read.
           t.thread_id IN (
             SELECT subagent.thread_id FROM orchestration_v2_projection_subagents subagent
             WHERE subagent.driver = 'remote'

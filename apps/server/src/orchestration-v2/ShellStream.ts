@@ -1091,9 +1091,10 @@ export function applyShellStreamWireOptions<E, R>(
 }
 
 /** Resend unchanged shells after UNCHANGED_THREAD_SHELL_RESEND_MS so skipped deltas cannot leave resume cursors behind. */
-export function skipUnchangedThreadShells<E, R>(
-  stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
-): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
+export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamItem, E, R>(
+  stream: Stream.Stream<A, E, R>,
+  options?: { readonly canSuppress: (item: A) => boolean },
+): Stream.Stream<A, E, R> {
   return Stream.suspend(() => {
     const lastSent = new Map<
       OrchestrationV2ThreadShell["id"],

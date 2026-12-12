@@ -4,7 +4,10 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
-import { withWorkspaceLeaseProof } from "../jones/cleanup/WorkspaceLeaseProof.ts";
+import {
+  hasWorkspaceLeaseProof,
+  withWorkspaceLeaseProof,
+} from "../jones/cleanup/WorkspaceLeaseProof.ts";
 
 const EXCLUSIVE = Number.MAX_SAFE_INTEGER;
 
@@ -40,13 +43,19 @@ const terminalLease = makeKeyedLease();
 export const withWorkspaceLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> => workspaceLease(cwd, EXCLUSIVE, effect);
+): Effect.Effect<A, E, R> =>
+  // Jones: the exclusive holder's own fiber re-enters with proof instead of deadlocking.
+  withWorkspaceLeaseProof(cwd, (value) => workspaceLease(cwd, EXCLUSIVE, value), effect);
 
 /** Waits out exclusive holders of the folder; shared holders never wait on each other. */
 const withSharedWorkspaceLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> => workspaceLease(cwd, 1, effect);
+): Effect.Effect<A, E, R> =>
+  // Jones: work nested inside this fiber's exclusive lease already excludes everyone else.
+  hasWorkspaceLeaseProof(cwd).pipe(
+    Effect.flatMap((held) => (held ? effect : workspaceLease(cwd, 1, effect))),
+  );
 
 // Git mutations exclude each other, but hold the folder shared so a long commit
 // or push does not keep terminals from opening there.

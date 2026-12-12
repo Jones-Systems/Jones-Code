@@ -568,6 +568,41 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
+      awaitCompletion: (effectIds) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            if (effectIds.length === 0) return;
+            const ids = Array.from(new Set(effectIds));
+            const subscription = yield* PubSub.subscribe(completionChanges);
+            while (true) {
+              const rows =
+                yield* sql<EffectRow>`SELECT * FROM orchestration_v2_effect_outbox WHERE effect_id IN ${sql.in(ids)}`;
+              const effects = yield* decodeRows("await-completion", rows);
+              if (effects.length !== ids.length)
+                return yield* new EffectOutboxError({
+                  operation: "await-completion",
+                  cause: "An exact cleanup effect is missing; its completion is unknown.",
+                });
+              const failed = effects.find(
+                (effect) => effect.status === "failed" || effect.status === "cancelled",
+              );
+              if (failed !== undefined)
+                return yield* new EffectOutboxError({
+                  operation: "await-completion",
+                  effectId: failed.id,
+                  cause: failed.lastError ?? `Cleanup ${failed.status}.`,
+                });
+              if (effects.every((effect) => effect.status === "succeeded")) return;
+              yield* PubSub.take(subscription);
+            }
+          }),
+        ).pipe(
+          Effect.mapError((cause) =>
+            isEffectOutboxError(cause)
+              ? cause
+              : new EffectOutboxError({ operation: "await-completion", cause }),
+          ),
+        ),
       listUnsettledSteerEffectIds: Effect.fn("EffectOutbox.listUnsettledSteerEffectIds")(
         (threadId) =>
           sql<{ readonly effect_id: string }>`
@@ -657,9 +692,23 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, threadIds, effectTypes, reason }) {
+        function* ({
+          threadId,
+          threadIds,
+          effectTypes,
+          reason,
+          keepEffectIds,
+          runIds,
+          restartAttemptIds,
+          preserveSteerBatchRestorations,
+        }) {
           const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
-          if (effectTypes.length === 0 || targetThreadIds.length === 0) return [];
+          if (
+            effectTypes.length === 0 ||
+            targetThreadIds.length === 0 ||
+            (runIds?.length === 0 && !restartAttemptIds?.length)
+          )
+            return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,

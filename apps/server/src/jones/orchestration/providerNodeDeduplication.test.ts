@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -35,6 +36,11 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const decodeOrchestrationV2AppThread = Schema.decodeEffect(OrchestrationV2AppThread);
 const decodeOrchestrationV2ProviderThread = Schema.decodeEffect(OrchestrationV2ProviderThread);
 
@@ -63,7 +69,7 @@ const testLayer = Layer.unwrap(
         Layer.mergeAll(
           stores,
           sink,
-          IdAllocator.layer,
+          layerIdAllocatorWithRandom,
           ThreadCommandExecutor.layer,
           Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         ),

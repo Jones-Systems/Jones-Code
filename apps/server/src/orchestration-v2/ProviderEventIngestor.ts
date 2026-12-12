@@ -986,66 +986,25 @@ export const layer: Layer.Layer<
                 providerSessionId: input.providerSessionId,
                 eventCount: 1,
                 cause,
-              });
-            if (input.writeIfProviderThreadOwner !== undefined) {
-              const ownerResult = yield* eventSink
-                .writeIfProviderThreadOwner({
-                  guardPendingUserInputCancellations: true,
-                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                  ...input.writeIfProviderThreadOwner,
-                  events,
-                })
-                .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
-              return ownerResult.storedEvents;
-            }
-            if (input.writeIfRunCurrent === undefined) {
-              const update = events[0];
-              return yield* eventSink
-                .write({
-                  guardPendingUserInputCancellations: true,
-                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                  ...(input.event.type === "steer.updated" &&
-                  input.event.status === "completed" &&
-                  input.event.atPromptStart &&
-                  update?.type === "turn-item.updated" &&
-                  update.payload.type === "user_message"
-                    ? { moveTurnItemToEnd: update.payload.id }
-                    : {}),
-                  events,
-                })
-                .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
-            }
-            const result = yield* eventSink
-              .writeIfRunCurrent({
-                guardPendingUserInputCancellations: true,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                threadId: input.threadId,
-                ...input.writeIfRunCurrent,
-                events,
-              })
-              .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
-            return result.storedEvents;
-          },
-          (effect, input) =>
-            effect.pipe(
-              Effect.tap((storedEvents) =>
-                Effect.gen(function* () {
-                  if (
-                    storedEvents.length === 0 ||
-                    input.event.type !== "turn.terminal" ||
-                    input.event.status !== "failed" ||
-                    input.event.failure.class !== "usage_limit"
-                  )
-                    return;
-                  const instance = yield* instances.getInstance(input.providerInstanceId);
-                  if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot
-                    .refreshUsage()
-                    .pipe(
-                      Effect.ignoreCause({ log: true }),
-                      Effect.forkIn(scope, { startImmediately: true }),
-                    );
-                }),
+              }),
+          ),
+        );
+        const historical = yield* historicalWrite;
+        if (historical.handled) return historical.storedEvents;
+      }
+      // Restart can commit after the initial eligibility read. A rejected
+      // ordinary write retries only exact terminal history, never its bundle.
+      const retainRejectedTerminal = (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+        storedEvents.length === 0 && historicalWrite !== undefined
+          ? historicalWrite.pipe(
+              Effect.tap((historical) =>
+                !historical.handled
+                  ? SupersededTerminalTrace.recordTerminalRejection(
+                      eventSink.supersededTerminalTrace,
+                      input.event,
+                      "ordinary_rejected",
+                    )
+                  : Effect.void,
               ),
               Effect.map((historical) => historical.storedEvents),
             )
@@ -1140,7 +1099,8 @@ export const layer: Layer.Layer<
               ...(input.event.type === "steer.updated" &&
               input.event.status === "completed" &&
               input.event.atPromptStart === true &&
-              update?.type === "turn-item.updated"
+              update?.type === "turn-item.updated" &&
+              update.payload.type === "user_message"
                 ? { moveTurnItemToEnd: update.payload.id }
                 : {}),
               events,
@@ -1206,7 +1166,7 @@ export const layer: Layer.Layer<
               terminal.failure.class === "usage_limit"
             )
               yield* instances.getInstance(input.providerInstanceId).pipe(
-                Effect.flatMap((instance) => instance?.snapshot.refreshUsage ?? Effect.void),
+                Effect.flatMap((instance) => instance?.snapshot.refreshUsage?.() ?? Effect.void),
                 Effect.ignoreCause({ log: true }),
                 Effect.forkIn(scope, { startImmediately: true }),
               );
@@ -1232,10 +1192,12 @@ export const layer: Layer.Layer<
                   return;
                 const instance = yield* instances.getInstance(input.providerInstanceId);
                 if (!instance?.snapshot.refreshUsage) return;
-                yield* instance.snapshot.refreshUsage.pipe(
-                  Effect.ignoreCause({ log: true }),
-                  Effect.forkIn(scope, { startImmediately: true }),
-                );
+                yield* instance.snapshot
+                  .refreshUsage()
+                  .pipe(
+                    Effect.ignoreCause({ log: true }),
+                    Effect.forkIn(scope, { startImmediately: true }),
+                  );
               }),
             ),
             Effect.flatMap((storedEvents) =>
@@ -1271,65 +1233,8 @@ export const layer: Layer.Layer<
                   }).pipe(Effect.as(storedEvents)),
                 ),
               ),
-              // oxlint-disable-next-line effecttsgo/flat-map-conditional-to-filter-or-fail -- The predicate narrows the captured event for the subagent update.
-              Effect.flatMap((storedEvents) =>
-                storedEvents.length === 0 || input.event.type !== "subagent.updated"
-                  ? Effect.succeed(storedEvents)
-                  : syncSubagentThreadModel(input, input.event.subagent).pipe(
-                      Effect.map((synced) => [...storedEvents, ...synced]),
-                      Effect.mapError(
-                        (cause) =>
-                          new ProviderEventPublishError({
-                            providerSessionId: input.providerSessionId,
-                            eventCount: 1,
-                            cause,
-                          }),
-                      ),
-                    ),
-              ),
-              Effect.tap((storedEvents) =>
-                Effect.gen(function* () {
-                  if (
-                    input.event.type !== "provider_turn.updated" &&
-                    input.event.type !== "turn.terminal"
-                  )
-                    return;
-                  let providerTurn: OrchestrationV2ProviderTurn | undefined;
-                  for (const { event } of storedEvents) {
-                    if (
-                      event.type === "provider-turn.updated" &&
-                      isEndedProviderTurn(event.payload.status)
-                    )
-                      providerTurn = event.payload;
-                  }
-                  if (providerTurn === undefined) return;
-                  const key = `${input.providerInstanceId}:${providerTurn.id}`;
-                  if (completedTurnAnalytics.has(key)) return;
-                  completedTurnAnalytics.add(key);
-                  if (completedTurnAnalytics.size > 4096) {
-                    const oldest = completedTurnAnalytics.values().next().value;
-                    if (oldest !== undefined) completedTurnAnalytics.delete(oldest);
-                  }
-                  yield* analytics.turnCompleted({
-                    driver: input.event.driver,
-                    providerTurn,
-                    ...(input.analyticsContext === undefined
-                      ? {}
-                      : { context: input.analyticsContext }),
-                  });
-                }),
-              ),
-              (effect) =>
-                input.event.type === "app_thread.created"
-                  ? threadCommands.withLock(input.event.appThread.id, effect)
-                  : input.event.type === "thread_model_selection.updated"
-                    ? threadCommands.withLock(input.event.threadId, effect)
-                    : opensLiveTurnQuestion(input.event)
-                      ? // An agent's steer checks for this question under the same lock.
-                        threadCommands.withLock(input.event.threadId ?? input.threadId, effect)
-                      : effect,
             ),
-            // @effect-diagnostics-next-line flatMapConditionalToFilterOrFail:off - The predicate narrows the captured event for the subagent update.
+            // oxlint-disable-next-line effecttsgo/flat-map-conditional-to-filter-or-fail -- The predicate narrows the captured event for the subagent update.
             Effect.flatMap((storedEvents) =>
               storedEvents.length === 0 || input.event.type !== "subagent.updated"
                 ? Effect.succeed(storedEvents)
@@ -1347,16 +1252,21 @@ export const layer: Layer.Layer<
             ),
             Effect.tap((storedEvents) =>
               Effect.gen(function* () {
-                if (storedEvents.length === 0 || input.event.type !== "provider_turn.updated")
-                  return;
-                const providerTurn = input.event.providerTurn;
                 if (
-                  providerTurn.status !== "completed" &&
-                  providerTurn.status !== "failed" &&
-                  providerTurn.status !== "interrupted" &&
-                  providerTurn.status !== "cancelled"
+                  input.event.type !== "provider_turn.updated" &&
+                  input.event.type !== "turn.terminal"
                 )
                   return;
+                // A root turn may report only its turn.terminal, which the ingestor turns into its update.
+                let providerTurn: OrchestrationV2ProviderTurn | undefined;
+                for (const { event } of storedEvents) {
+                  if (
+                    event.type === "provider-turn.updated" &&
+                    isEndedProviderTurn(event.payload.status)
+                  )
+                    providerTurn = event.payload;
+                }
+                if (providerTurn === undefined) return;
                 const key = `${input.providerInstanceId}:${providerTurn.id}`;
                 if (completedTurnAnalytics.has(key)) return;
                 completedTurnAnalytics.add(key);

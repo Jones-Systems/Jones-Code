@@ -1011,7 +1011,7 @@ export const make = Effect.gen(function* () {
                   restore(watchConnectorRegistration(connector)),
                   connectorScope,
                 );
-                yield* Effect.forkIn(restore(watchConnectorReadiness(connector)), connectorScope);
+                yield* Effect.forkIn(restore(superviseReadiness(connector)), connectorScope);
               }),
         ),
       ),

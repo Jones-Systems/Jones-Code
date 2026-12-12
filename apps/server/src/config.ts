@@ -136,7 +136,15 @@ export class ServerConfig extends Context.Service<
 export const sampleRoutineSpans = (config: ServerConfig["Service"]) =>
   config.traceTimingEnabled && LogLevel.isGreaterThanOrEqualTo(config.traceMinLevel, "Info");
 
-export const make = (config: ServerConfig["Service"]) => ServerConfig.of(config);
+// Standalone CLI clients construct configuration without starting server pools.
+export const make = (
+  config: Omit<ServerConfig["Service"], "serverParallelism"> &
+    Partial<Pick<ServerConfig["Service"], "serverParallelism">>,
+) =>
+  ServerConfig.of({
+    ...config,
+    serverParallelism: config.serverParallelism ?? resolveServerParallelismProfile(undefined),
+  });
 
 export const otlpResource = (
   config: Pick<ServerConfig["Service"], "mode" | "otelEnvironment">,

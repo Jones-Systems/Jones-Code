@@ -1,9 +1,25 @@
+import { TerminalCwdObservation } from "../jones/workspaceRetirement/TerminalCwdObservation.ts";
+import { makeProjectScriptObserver } from "../jones/workspaceRetirement/ProjectScriptObservation.ts";
+import {
+  TerminalWorkspaceAdmission,
+  TerminalWorkspaceObservation,
+  type DutyIdentity,
+} from "../jones/workspaceRetirement/DutyIdentity.ts";
+import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as NativeSetup from "./NativeSetupControl.ts";
+import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
+import {
+  LegacyOwnedTerminalControl,
+  LegacyNoTerminalControl,
+} from "../orchestration-v2/RecordedTypes.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto digest is effectful; a sync hash keeps historyPath a plain function.
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
 
-import { withTerminalLease } from "../workspace/workspaceLease.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import * as RuntimeUseTerminal from "../jones/cleanup/RuntimeUseTerminal.ts";
 import {
   DEFAULT_TERMINAL_ID,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
@@ -4079,7 +4095,42 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             // Publish startup before draining any events replayed during subscription.
             eventsActivated = true;
             sessionStarted.openUnsafe();
-            if (session.processEventDrainRunning) runFork(drainProcessEvents(session, processPid));
+            if (session.processEventDrainRunning)
+              runFork(drainProcessEvents(session, spawnResult.process));
+            if (nativeSetup !== undefined && chosenShell !== undefined)
+              yield* nativeSetup
+                .afterSpawn({
+                  control: nativeSetup.control,
+                  shell: chosenShell.shell,
+                  shellArgs: chosenShell.args ?? [],
+                  cwd: session.cwd,
+                  pid: processPid,
+                })
+                .pipe(
+                  Effect.mapError(
+                    () =>
+                      new NativeSetup.NativeSetupControlError({
+                        operation: "open",
+                        message: "Native setup spawn outcome requires original-owner observation",
+                      }),
+                  ),
+                );
+            if (legacy !== undefined && chosenShell !== undefined)
+              yield* legacy
+                .afterSpawn({
+                  binding: legacy.binding,
+                  shell: chosenShell.shell,
+                  shellArgs: chosenShell.args ?? [],
+                })
+                .pipe(
+                  Effect.mapError(
+                    () =>
+                      new LegacyTerminalControlError({
+                        operation: "open",
+                        detail: "Spawn outcome readback is unavailable.",
+                      }),
+                  ),
+                );
           }),
         ),
       ),
@@ -4342,6 +4393,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }));
 
     if (runningSessions.length === 0) return undefined;
+    const sampledAt = yield* Clock.currentTimeMillis;
     const snapshotEveryTicks = Math.min(
       ...runningSessions.map(({ session }) => quietSnapshotEveryTicks(session)),
     );
@@ -4750,12 +4802,37 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: undefined,
     supportsSnapshotSequenceState?: boolean,
-  ) =>
-    withTerminalLease(
-      path.resolve(input.worktreePath ?? input.cwd),
-      openWithWorkspaceLease(input).pipe(
-        Effect.scoped,
-        Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
+  ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
+  function openWithWorkspaceLease(
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
+    legacy: LegacyTerminalPreparationHooks | undefined,
+    supportsSnapshotSequenceState?: boolean,
+  ): Effect.Effect<
+    TerminalSessionSnapshot,
+    TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
+  >;
+  function openWithWorkspaceLease(
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
+    legacy?: LegacyTerminalPreparationHooks,
+    supportsSnapshotSequenceState = false,
+  ): Effect.Effect<
+    TerminalSessionSnapshot,
+    TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
+  > {
+    return openWithWorkspaceLeaseEffect(
+      input,
+      legacy,
+      undefined,
+      supportsSnapshotSequenceState,
+    ).pipe(
+      Effect.scoped,
+      Effect.mapError((cause) =>
+        isNativeSetupNativeSetupControlError(cause)
+          ? new LegacyTerminalControlError({
+              operation: "open",
+              detail: "Terminal owner qualification differs.",
+            })
+          : cause,
       ),
     );
   }
@@ -5852,7 +5929,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         status: "starting",
         pid: null,
         history: new BoundedTerminalHistory(historyLineLimit, "", historyByteLimit),
+        sessionGeneration: nextSessionGeneration(),
+        outputDeltas: [],
+        outputDeltaHead: 0,
+        outputDeltaBytes: 0,
+        outputDeltaBaseSequence: 0,
+        outputDeltaEvictedThroughSequence: 0,
+        outputDeltaBasePending: false,
+        outputDeltaTrailingHighSurrogate: false,
         pendingHistoryControlSequence: "",
+        omittedQueries: [],
         pendingProcessEvents: [],
         pendingProcessEventIndex: 0,
         processEventDrainRunning: false,

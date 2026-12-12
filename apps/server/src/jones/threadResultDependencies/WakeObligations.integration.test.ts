@@ -26,9 +26,14 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { notification } from "./Wake.ts";
 import * as Fixture from "../startRefusal/integration.testkit.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const layer = Fixture.runtime.pipe(
   Layer.provideMerge(Changes.layer),
-  Layer.provideMerge(Handoff.layer.pipe(Layer.provide(IdAllocator.layer))),
+  Layer.provideMerge(Handoff.layer.pipe(Layer.provide(layerIdAllocatorWithRandom))),
 );
 const prepare = Effect.gen(function* () {
   const f = yield* Fixture.seed;

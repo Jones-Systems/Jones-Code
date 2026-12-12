@@ -453,6 +453,22 @@ function listCursorKey(host: string, repository: string): string {
   return `${host} ${repository.toLowerCase()}`;
 }
 
+function matchesRepository(project: SupportedProject, repository: string): boolean {
+  const wanted = repository.toLowerCase();
+  const key = project.repositoryKey ?? project.project.repositoryIdentity?.canonicalKey;
+  return (
+    project.repository.toLowerCase() === wanted ||
+    key?.slice(key.indexOf("/") + 1).toLowerCase() === wanted
+  );
+}
+
+function addressedCheckout({ project, kind }: SupportedProject): OrchestrationProjectShell {
+  const identity = project.repositoryIdentity;
+  return identity == null || identity.provider === kind
+    ? project
+    : { ...project, repositoryIdentity: { ...identity, provider: kind } };
+}
+
 function splitRepositoryKey(key: string): PullRequestRefreshRepository | null {
   const slash = key.indexOf("/");
   if (slash <= 0 || slash === key.length - 1) return null;

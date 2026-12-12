@@ -28,6 +28,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
+
+import * as JonesArtifact from "../jones/hostService/artifactVerification.ts";
+import {
+  JonesRuntimePolicyError,
+  requireExplicitJonesReleaseBaseUrl,
+} from "../jones/hostService/releasePolicy.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import {
   isExactServiceVersion,
   parseServiceState,

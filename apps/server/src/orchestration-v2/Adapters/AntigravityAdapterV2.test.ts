@@ -584,8 +584,13 @@ describe("AntigravityAdapterV2 plugin MCP wait", () => {
           cwd: profileDirectory,
         }),
         mcpServers: [],
-      } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
-      const prompt = yield* Effect.forkChild(runtime.prompt({ prompt: [] }), {
+        clientCapabilities: {},
+        clientInfo: { name: "profile-mcp-wait-test", version: "0.0.0" },
+        protocolLogging: {},
+        onTermination: () => Effect.void,
+      });
+      const dispatched = yield* Deferred.make<void>();
+      const prompt = yield* Effect.forkChild(runtime.prompt({ prompt: [] }, { dispatched }), {
         startImmediately: true,
       });
 

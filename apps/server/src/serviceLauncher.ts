@@ -1,6 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the launcher must survive unloadable server versions, so it uses Node built-ins without Effect
 // oxlint-disable effecttsgo/global-timers -- the launcher has no Effect runtime; its kill grace, lock retries and polls are plain timers
-// The launcher must survive unloadable server versions; use Node built-ins without Effect.
+// oxlint-disable effecttsgo/global-date -- the launcher has no Effect clock for its deadlines and timestamps
+// The launcher supervises the server child for the boot service and must keep
+// working across server versions, so it stays on Node built-ins with no Effect
+// runtime: it is the one part of the executable that cannot depend on the
+// rest of it being loadable.
 import * as NodeChildProcess from "node:child_process";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "./jones/cloud/shutdownBudget.ts";
 import { proposeRuntimeStagingRetention } from "./jones/cloud/runtimeStagingRetention.ts";

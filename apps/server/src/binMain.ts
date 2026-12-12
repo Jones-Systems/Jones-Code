@@ -12,6 +12,19 @@ export async function runCliCommand() {
     printCliVersion();
     return;
   }
+  if (command === "__jones-reconcile-preparation") {
+    const { runNativeEffectsRecoveryCommand } =
+      await import("./jones/updates/preparation/nativeEffectsRecovery.ts");
+    await runNativeEffectsRecoveryCommand(process.argv.slice(3));
+    return;
+  }
+  if (command === "__jones-server-compute") {
+    // Never fall through, including when bootstrap validation or native loading rejects the command.
+    if (process.env.JONES_SERVER_COMPUTE_COMPILE_CACHE === "1") enableCliCompileCache();
+    const { runServerComputeWorkerCommand } = await import("./jones/serverCompute/worker.ts");
+    await runServerComputeWorkerCommand(process.argv.slice(3));
+    return;
+  }
   // Install the socket guards before importing code that can open outbound connections.
   // Fast paths such as the Cursor SDK worker never reach runCli, so they need these here too.
   const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
@@ -38,6 +51,11 @@ export async function runCliCommand() {
   } else if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
+  } else if (command === "__jones-preparation-worker") {
+    // Jones: preparation workers keep the CLI compile cache they had before upstream's fast paths.
+    enableCliCompileCache();
+    const { runPreparationWorkerCommand } = await import("./jones/updates/preparation/worker.ts");
+    await runPreparationWorkerCommand(process.argv.slice(3));
   } else if (command === "__shell-open") {
     const { runWindowsShellOpenWorker } = await import("./process/windowsShellOpenWorker.ts");
     runWindowsShellOpenWorker();

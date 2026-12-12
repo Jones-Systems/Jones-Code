@@ -45,6 +45,11 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const sessionId = "automatic-delivery-session";
 const settings = Schema.decodeSync(ClaudeSettings)({});
 const refusal =
@@ -549,16 +554,21 @@ it.effect.each(deliveries)(
         assert.equal(offers.length, discardedWake ? 3 : 2);
       }).pipe(
         Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
+          ProviderReplayHarness.layerWithRegistryAndServices(
             { name: "claude-automatic-delivery" },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { runEffectWorker: false, runContinuationWorker: discardedWake || unconfirmedWake },
+            {
+              runEffectWorker: false,
+              runContinuationWorker: discardedWake || unconfirmedWake,
+              // A scheduled run sends through the real thread service.
+              useProductionThreadManagement: delivery === "scheduled message",
+            },
           ),
         ),
       );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
+        Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
@@ -676,7 +686,7 @@ it.effect("applies an effort change to the running Claude query without waiting 
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,
@@ -814,7 +824,7 @@ const renamedClaudeSessionTitles = (options: { readonly renameDuringStartup: boo
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,
@@ -1145,7 +1155,7 @@ const laterWakeAfterCancellation = (cancel: (typeof cancelCommands)[number]) =>
     );
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
+      Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
@@ -2004,11 +2014,41 @@ it.effect.each([
           ),
         ),
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
+      if (rePromote) {
+        yield* TestClock.adjust("1 millis");
+        const offersBeforeSecondRecovery = offers.length;
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            projection.runs.find((run) => run.userMessageId === "second-turn")?.status,
+            "cancelled",
+          );
+          assert.deepEqual(queueOrder(projection), [[steerId, true]]);
+          assert.lengthOf(offers, offersBeforeSecondRecovery);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "claude-unread-steer-second-restart" },
+              ProviderAdapterRegistry.layerSingle(adapter),
+              {
+                databaseLayer: NodeSqliteClient.layer({ filename: restartSnapshot + ".again" }),
+                recoverOnStartup: true,
+                continueThreadsAfterServerUpdate: false,
+                runEffectWorker: false,
+              },
+            ),
+          ),
+        );
+      }
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerIdAllocatorWithRandom,
+        McpProviderSessions.layer,
+        NodeServices.layer,
+        NodeCrypto.layer,
       ),
     ),
   ),
@@ -2078,7 +2118,7 @@ const exitWhileIdle = (options: {
         }),
       ).pipe(
         Layer.provide(
-          IdAllocator.layer.pipe(
+          layerIdAllocatorWithRandom.pipe(
             Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),
@@ -2264,7 +2304,7 @@ const exitWhileIdle = (options: {
       );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
+        Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),

@@ -532,8 +532,15 @@ interface ServerTab {
   readonly onFileChooser: (chooser: FileChooser) => Promise<void>;
 
   readonly isolatedContext: boolean;
-
-  readonly desktop: { readonly close: () => Promise<void> } | null;
+  /**
+   * Set when a local desktop or companion renders this tab. The server drives
+   * its page; that host owns the page's size, storage, and window.
+   */
+  readonly desktop: {
+    readonly close: () => Promise<void>;
+    readonly origin: "local" | RenderPlacement.CompanionOrigin;
+    readonly attachmentGeneration: number | null;
+  } | null;
   /** A desktop app was connected but did not take the tab, so it runs without the user's profile. */
   readonly desktopMissed: boolean;
   readonly profileId: string | undefined;
@@ -1535,7 +1542,14 @@ const make = Effect.gen(function* () {
         return pendingFileChooserOffer;
       },
       isolatedContext,
-      desktop: desktop === null ? null : { close: desktop.close },
+      desktop:
+        desktop === null
+          ? null
+          : {
+              close: desktop.close,
+              origin: desktop.origin,
+              attachmentGeneration: desktop.attachmentGeneration,
+            },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
@@ -1588,8 +1602,8 @@ const make = Effect.gen(function* () {
     await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
     // The desktop's page is already a normal browser. A popup's first request
     // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
-    if (!desktop) await presentAsChrome(cdp, host);
-    if (!desktop) await recordCopies(cdp);
+    if (!desktop) await presentAsChrome(cdp, browserHost);
+    if (!desktop || desktop.origin !== "local") await recordCopies(cdp);
     cdp.on("Runtime.bindingCalled", ({ name, executionContextId }) => {
       if (name === TITLE_BINDING) return titleChanged(tab, executionContextId);
     });
@@ -1794,7 +1808,7 @@ const make = Effect.gen(function* () {
     const admission = admissions.get(key);
     if (admission) admission.established = true;
     reportLiveTabs();
-    // Desktop pages and popups navigate on their own and can finish loading before these listeners attach.
+    // Desktop pages and popups can finish loading before these listeners attach.
     if (desktop || adopted)
       void page.waitForLoadState("load").then(() => reportLoaded(tab), constVoid);
     // Existing desktop and popup PDFs can start loading before interception attaches.
@@ -2778,6 +2792,28 @@ const make = Effect.gen(function* () {
     return run;
   };
 
+  // CDPSession.close and Browser.isConnected are public Playwright lifecycle evidence.
+  const closedRecordingSessions = new WeakSet<CDPSession>();
+  const watchedRecordingSessions = new WeakSet<CDPSession>();
+  const recordingCommand = <A>(
+    tab: ServerTab,
+    attempt: RecordingAttempt<ServerTab>,
+    session: CDPSession | null,
+    send: () => Promise<A>,
+  ) => {
+    if (session && !watchedRecordingSessions.has(session)) {
+      watchedRecordingSessions.add(session);
+      session.on("close", () => closedRecordingSessions.add(session));
+    }
+    return attempt.commands.track(
+      send,
+      () =>
+        (!tab.desktop && tab.page.isClosed()) ||
+        (!tab.page.isClosed() &&
+          (tab.page.context().browser()?.isConnected() ?? true) &&
+          (!session || !closedRecordingSessions.has(session))),
+    );
+  };
   // Pointer positions are page CSS pixels, so zoom shrinks the width they scale against.
   const recordingCssWidth = (tab: ServerTab, fallback: number = UNATTACHED_FILL_VIEWPORT.width) => {
     if (tab.desktop) {
@@ -2801,74 +2837,169 @@ const make = Effect.gen(function* () {
     if (data !== undefined && changes === tab.desktopViewportChanges) return [data, width] as const;
   };
 
-  const startRecording = (tab: ServerTab): Promise<Recording> => {
-    const started = withCaptureLock(tab, async () => {
-      if (tab.recording) return tab.recording;
-      const encoder = await contexts.scratchPage();
-      let session: CDPSession | null = null;
-      try {
-        await encoder.evaluate(ServerBrowserPage.recordingEncoderScript(recordingFrameRate));
-        // Seed idle pages before returning so an immediate stop has a frame to encode.
-        const firstFrame = await captureRecordingFrame(tab, () =>
-          ServerBrowserPage.captureViewport(tab.cdp, {
-            format: "jpeg",
-            quality: RECORDING_SCREENCAST.quality,
-          }),
-        );
-        if (firstFrame) {
-          await encoder.evaluate(
-            ([data, width]) =>
-              (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-            firstFrame,
-          );
-        }
-        const opened = await tab.page.context().newCDPSession(tab.page);
-        session = opened;
-        const framesInFlight = new Set<Promise<void>>();
-        // Chrome withholds frames while acks are outstanding, so ack on arrival and let a
-        // slow encoder skip to the newest frame instead of throttling the capture.
-        let pendingFrame: { data: string; width: number | undefined; changes: number } | null =
-          null;
-        const deliverPending = async () => {
-          while (pendingFrame) {
-            const next = pendingFrame;
-            pendingFrame = null;
-            let width = next.width;
-            if (next.changes !== tab.desktopViewportChanges) continue;
-            if (width === undefined && !tab.dialog) {
-              await (tab.desktopViewportNext ?? tab.desktopViewportRead);
-              if (next.changes !== tab.desktopViewportChanges) continue;
-              if (tab.desktopViewportStale && !tab.dialog) await measureDesktopViewport(tab);
-              if (next.changes !== tab.desktopViewportChanges) continue;
-              width = recordingCssWidth(tab);
-            }
-            if (width === undefined) continue;
-            const accepted = await encoder
-              .evaluate(
-                ([data, width]) =>
-                  (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-                [next.data, width] as const,
-              )
-              .catch(() => true);
-            if (!accepted) {
-              pendingFrame = null;
-              await opened.send("Page.stopScreencast").catch(constVoid);
-            }
-          }
-        };
-        opened.on("Page.screencastFrame", (frame) => {
-          void opened
-            .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
-            .catch(constVoid);
-          const delivering = framesInFlight.size > 0;
-          pendingFrame = {
-            data: frame.data,
-            width: recordingCssWidth(tab, frame.metadata.deviceWidth),
-            changes: tab.desktopViewportChanges,
-          };
-          if (delivering) return;
-          const delivered: Promise<void> = deliverPending().finally(() =>
-            framesInFlight.delete(delivered),
+  const startRecording = (tab: ServerTab, deadlineMs: number): Promise<Recording> => {
+    assertCompanionCapability(tab.desktop?.origin ?? null, "recording");
+    assertRecordingCapture(tab);
+    if (tab.recording) return Promise.resolve(tab.recording);
+    const key = tabKey(tab.threadId, tab.tabId);
+    const attempt = recordingAttempts.create(key, tab);
+    let encoder: Page | null = null;
+    let session: CDPSession | null = null;
+    const current = () => !attempt.abandoned && !tab.closing && tabs.get(key) === tab;
+    const check = () => {
+      if (!current()) throw new BrowserActionNotStarted();
+    };
+    const clear = () => recordingAttempts.clear(key, attempt);
+    const started = recordingDeadline({
+      attempt,
+      deadlineMs,
+      notStarted: () => new BrowserActionNotStarted(),
+      abandon: () => {
+        void encoder?.close().catch(constVoid);
+        if (!attempt.tabWorkStarted) clear();
+      },
+      run: async () => {
+        try {
+          encoder = await contexts.scratchPage();
+          check();
+          await encoder.evaluate(ServerBrowserPage.recordingEncoderScript(recordingFrameRate));
+          check();
+          attempt.phase = "queued";
+          return await withCaptureLock(
+            tab,
+            async () => {
+              check();
+              if (tab.recording) {
+                recordingAttempts.restore(key, attempt, tab.recording.attempt);
+                fireRecordingCleanup(encoder, null);
+                return tab.recording;
+              }
+              attempt.phase = "capturing";
+              attempt.tabWorkStarted = true;
+              try {
+                const firstFrame = await captureRecordingFrame(tab, () =>
+                  recordingCommand(tab, attempt, tab.cdp, () =>
+                    ServerBrowserPage.captureViewport(tab.cdp, {
+                      format: "jpeg",
+                      quality: RECORDING_SCREENCAST.quality,
+                    }),
+                  ),
+                );
+                check();
+                if (firstFrame) {
+                  await encoder!.evaluate(
+                    ([data, width]) =>
+                      (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
+                    firstFrame,
+                  );
+                }
+                check();
+                session = await recordingCommand(tab, attempt, null, () =>
+                  tab.page.context().newCDPSession(tab.page),
+                );
+                check();
+                const opened = session;
+                const ownEncoder = encoder!;
+                const framesInFlight = new Set<Promise<void>>();
+                let pendingFrame: {
+                  data: string;
+                  width: number | undefined;
+                  changes: number;
+                } | null = null;
+                const deliverPending = async () => {
+                  while (pendingFrame && attempt.frames && current()) {
+                    const next = pendingFrame;
+                    pendingFrame = null;
+                    let width = next.width;
+                    if (next.changes !== tab.desktopViewportChanges) continue;
+                    if (width === undefined && !tab.dialog) {
+                      await (tab.desktopViewportNext ?? tab.desktopViewportRead);
+                      if (next.changes !== tab.desktopViewportChanges) continue;
+                      if (tab.desktopViewportStale && !tab.dialog)
+                        await measureDesktopViewport(tab);
+                      if (next.changes !== tab.desktopViewportChanges) continue;
+                      width = recordingCssWidth(tab);
+                    }
+                    if (width === undefined) continue;
+                    const accepted = await ownEncoder
+                      .evaluate(
+                        ([data, width]) =>
+                          (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
+                        [next.data, width] as const,
+                      )
+                      .catch(() => true);
+                    if (!accepted && attempt.frames && current()) {
+                      pendingFrame = null;
+                      // The command log drains the native stop independently of encoder writes.
+                      void recordingCommand(tab, attempt, opened, () =>
+                        opened.send("Page.stopScreencast"),
+                      ).catch(constVoid);
+                    }
+                  }
+                };
+                opened.on("Page.screencastFrame", (frame) => {
+                  if (!attempt.frames || !current()) return;
+                  void recordingCommand(tab, attempt, opened, () =>
+                    opened.send("Page.screencastFrameAck", { sessionId: frame.sessionId }),
+                  ).catch(constVoid);
+                  pendingFrame = {
+                    data: frame.data,
+                    width: recordingCssWidth(tab, frame.metadata.deviceWidth),
+                    changes: tab.desktopViewportChanges,
+                  };
+                  if (framesInFlight.size > 0) return;
+                  const delivered = deliverPending().finally(() =>
+                    framesInFlight.delete(delivered),
+                  );
+                  framesInFlight.add(delivered);
+                });
+                check();
+                attempt.startSubmitted = true;
+                await recordingCommand(tab, attempt, opened, () =>
+                  opened.send("Page.startScreencast", RECORDING_SCREENCAST),
+                );
+                check();
+                const recording: Recording = {
+                  attempt,
+                  encoder: ownEncoder,
+                  session: opened,
+                  startedAt: new Date().toISOString(),
+                  framesInFlight,
+                  screencastParams: Promise.resolve(),
+                };
+                attempt.phase = "active";
+                attempt.startedAt = recording.startedAt;
+                tab.recording = recording;
+                return recording;
+              } catch (cause) {
+                attempt.revoke();
+                attempt.phase = "abandoning";
+                if (attempt.startSubmitted && session) {
+                  await recordingCommand(tab, attempt, session, () =>
+                    session!.send("Page.stopScreencast"),
+                  ).then(() => {
+                    attempt.stopConfirmed = true;
+                  }, constVoid);
+                }
+                await attempt.commands.drain();
+                fireRecordingCleanup(encoder, session);
+                if (
+                  !attempt.startSubmitted ||
+                  attempt.stopConfirmed ||
+                  (!tab.desktop && tab.page.isClosed())
+                ) {
+                  clear();
+                  if (cause instanceof BrowserActionNotStarted)
+                    throw new Error("The recording start was cancelled; no recording is active.", {
+                      cause,
+                    });
+                  throw cause;
+                }
+                attempt.phase = "unknown";
+                throw new RecordingAttemptUnresolved();
+              }
+            },
+            attempt,
           );
         } catch (cause) {
           if (!attempt.tabWorkStarted) {
@@ -2983,7 +3114,9 @@ const make = Effect.gen(function* () {
         // A screencast can miss the last paint when the page goes idle.
         if (!tab.closing && !tab.dialog) {
           const finalFrame = await captureRecordingFrame(tab, () =>
-            ServerBrowserPage.captureFinalRecordingFrame(tab.cdp, RECORDING_SCREENCAST.quality),
+            recordingCommand(tab, attempt, tab.cdp, () =>
+              ServerBrowserPage.captureFinalRecordingFrame(tab.cdp, RECORDING_SCREENCAST.quality),
+            ),
           );
           if (finalFrame) {
             await recording.encoder

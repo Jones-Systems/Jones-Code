@@ -49,6 +49,11 @@ import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.
 import { makeRestartAdapter, type RestartAdapterState } from "../../threadConfiguration/testkit.ts";
 import type { ManagedHandoffAccess } from "./ManagedSourceHandoffs.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const decodeSettings = Schema.decodeSync(CodexSettings);
 const claude = ProviderDriverKind.make("claudeAgent");
 const source = {
@@ -923,7 +928,7 @@ const scenario = (
       Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         ControlAdmission.layer,
         ProcessAttribution.layer,
       ),

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -47,6 +48,11 @@ import {
   makeTerminalPublisher,
   recoverAcceptedTerminal,
 } from "./AcceptedTerminalRecovery.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const driver = ProviderDriverKind.make("codex");
 const threadId = ThreadId.make("thread:accepted-terminal");
@@ -180,7 +186,7 @@ it.effect.each([1, 3])(
       Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getCatalogSource: () => undefined,
       }),
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       ThreadCommandExecutor.layer,
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(EventSink.EventSinkV2)({
@@ -228,7 +234,7 @@ it.effect("a model read after subagent publication retries only the read and wri
     Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
       getCatalogSource: () => undefined,
     }),
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     ThreadCommandExecutor.layer,
     Layer.mock(GitVcsDriver.GitVcsDriver)({}),
     Layer.mock(EventSink.EventSinkV2)({
@@ -426,7 +432,7 @@ it.effect(
       Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getCatalogSource: () => undefined,
       }),
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       ThreadCommandExecutor.layer,
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       uncertainSink,

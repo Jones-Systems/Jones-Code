@@ -72,6 +72,11 @@ import {
 import { StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const providerInstanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const database = Sqlite.layerMemory;
@@ -205,7 +210,7 @@ const runtime = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(
       replay,
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       Layer.mergeAll(Receipts.layer, Refusals.layer, Control.layer).pipe(Layer.provide(database)),
       Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
       Layer.mock(Goals.GoalContinuity)({

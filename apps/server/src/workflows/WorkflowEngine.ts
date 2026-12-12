@@ -1074,7 +1074,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         }
         const due = resumesAt(row);
         if (due === undefined || DateTime.isLessThan(at, due)) continue;
-        yield* Effect.ignore(resumeRun(row.run_id, row));
+        yield* admission.run(Effect.ignore(resumeRun(row.run_id, row)));
       }
     }
     // A run can move between statuses during these reads, so confirm it has ended.

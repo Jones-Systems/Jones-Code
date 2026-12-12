@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Synthetic Git creates only its shared fixture reserved directory synchronously; that fixture owns exact-root teardown.
 import * as NodeFS from "node:fs";
 import * as Git from "../../git/GitWorkflowService.ts";
@@ -50,6 +51,11 @@ import * as Conflicts from "./CheckoutConflictIntegration.ts";
 import * as Intent from "./CheckoutIntent.ts";
 import * as Preparation from "./CheckoutPreparation.ts";
 import { CheckoutError } from "./CheckoutProtocol.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 // External Git/provider/target observations are synthetic. The launch custody,
 // shared reserve/enter, SQLite, intent and EventSink issuer are actual owners.
@@ -275,7 +281,7 @@ export const makeLaunchFixture = Effect.fn("LaunchPreparationFixture.make")(func
         Layer.mergeAll(
           Layer.succeedContext(context),
           git,
-          IdAllocator.layer,
+          layerIdAllocatorWithRandom,
           SetupTracker.layer,
           setup,
           Layer.mock(TaskFolders.TaskFolders)({

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as PlannedUpdateContinuity from "../updates/PlannedUpdateContinuity.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -67,6 +68,11 @@ import {
 } from "./Policy.ts";
 import * as WorkMode from "./WorkMode.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const fixture = workModeFixture();
 const session = fixture.providerSessions[0]!;
 const unexpected = () => Effect.die("Unexpected provider operation in admission test");
@@ -102,7 +108,7 @@ const dependencies = Layer.mergeAll(
   stores,
   sink,
   ThreadCommands.layer,
-  IdAllocator.layer,
+  layerIdAllocatorWithRandom,
   CommandPolicy.layer,
   Layer.succeed(RuntimePolicy.RuntimePolicyV2, {
     resolve: ({ thread }) =>

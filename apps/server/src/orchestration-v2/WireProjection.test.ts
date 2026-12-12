@@ -31,6 +31,7 @@ import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
   compactHistoryPageForWire,
   compactThreadStreamItemForWire,
+  legacyThreadMoveStreamItem,
   makeLiveBodyDeduper,
   projectTurnItemForWire,
   projectTurnItemForDetail,

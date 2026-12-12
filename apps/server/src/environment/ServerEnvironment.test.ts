@@ -51,8 +51,7 @@ vi.mock("../../package.json", () => ({ default: buildMetadata }));
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ServerSettings.layerTest()),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+    Layer.provide(layerIsolatedServerConfig(baseDir)),
   );
 
 const layerEmptySecretStore = Layer.succeed(
@@ -121,6 +120,8 @@ const layerDescriptorHost = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
   Layer.succeed(HostProcess.Environment, {}),
+  // Upstream's environment reads server settings; tests that need specific ones provide their own.
+  ServerSettings.layerTest(),
 );
 
 it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {

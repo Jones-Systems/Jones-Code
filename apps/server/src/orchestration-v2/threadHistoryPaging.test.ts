@@ -29,8 +29,6 @@ import {
   selectTurnFoldCandidateRuns,
   type SelectTimelinePageResult,
   THREAD_HISTORY_PAGE_POLICY,
-  encodeThreadHistoryCursor,
-  selectDeferredWorkPage,
 } from "./threadHistoryPaging.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 

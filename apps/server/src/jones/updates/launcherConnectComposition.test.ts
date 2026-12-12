@@ -234,7 +234,10 @@ describe("Connect caller composition", () => {
               "http://127.0.0.1:43129/.well-known/t3/environment",
             ]);
             expect(restarts).toBe(0);
-            expect(yield* service.latest).toMatchObject({ value: result });
+            // The secret store holds a tunnel token and connector 7 is running.
+            expect(yield* service.latest({ configured: true, connectorPid: 7 })).toMatchObject({
+              value: result,
+            });
           }).pipe(Effect.provide(layer));
         }
       }),

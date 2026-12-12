@@ -561,6 +561,8 @@ it("serves authenticated full, bounded and shell HTTP snapshots from recorded SQ
     Layer.provide(OrchestrationHttpApi.layer.pipe(Layer.provide(dependencies))),
     Layer.provide(auth),
     Layer.provide(HttpServer.layerServices),
+    // HTTP handlers hash response bodies for ETags.
+    Layer.provide(NodeCrypto.layerDigest),
   );
   const http = HttpRouter.toWebHandler(routes, { disableLogger: true });
   try {
@@ -684,7 +686,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
     Layer.mock(ThreadWorktreeRestore)({}),
-    Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, []),
+    Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, WsBuiltInDrivers.fromInstances([])),
     Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
     Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
     Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -757,6 +759,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
     Layer.mock(WsAntigravityInstallation.AntigravityInstallation)({
       managedDirectory: "/synthetic-unused-antigravity",
+      supported: true,
     }),
     Layer.mock(WsCodexInstallation.CodexInstallation)({
       managedDirectory: "/synthetic-unused-codex",
@@ -1520,7 +1523,10 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
                 Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
                 Layer.mock(ThreadWorktreeRestore)({}),
-                Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, []),
+                Layer.succeed(
+                  WsBuiltInDrivers.SourceControlDrivers,
+                  WsBuiltInDrivers.fromInstances([]),
+                ),
               );
               const launchSink = Layer.effect(
                 EventSink.EventSinkV2,
@@ -1628,7 +1634,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
           Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
           Layer.mock(ThreadWorktreeRestore)({}),
-          Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, []),
+          Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, WsBuiltInDrivers.fromInstances([])),
           Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
           Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
           Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -1759,6 +1765,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
           Layer.mock(WsAntigravityInstallation.AntigravityInstallation)({
             managedDirectory: "/synthetic-unused-antigravity",
+            supported: true,
           }),
           Layer.mock(WsCodexInstallation.CodexInstallation)({
             managedDirectory: "/synthetic-unused-codex",

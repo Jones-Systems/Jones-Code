@@ -123,6 +123,11 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const projectId = taskFoldersTestProjectId;
 const otherProjectId = ProjectId.make("project:launch-other");
 const encodeThreadProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
@@ -186,7 +191,7 @@ interface HarnessOptions {
   readonly databaseLayer?: NonNullable<
     Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]
   >["databaseLayer"];
-  readonly closeTerminal?: TerminalManager.TerminalManager["Service"]["close"];
+  readonly closeTerminal?: CloseTerminal;
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   /** Defaults to a project that tracks no repository, so worktrees are single checkouts. */
@@ -375,9 +380,11 @@ function makeHarness(options: HarnessOptions = {}) {
         layerExternalServices,
         layerLaunchThreads,
         layerReceipts,
-        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
-        NodeServices.layer,
-        IdAllocator.layer,
+        layerOrchestrator,
+        layerDatabase,
+        layerOutbox,
+        EventStore.layer.pipe(Layer.provide(layerDatabase)),
+        layerIdAllocatorWithRandom,
         options.getLaunchSettings === undefined
           ? Layer.empty
           : Layer.mock(ServerSettings.ServerSettingsService)({
@@ -430,7 +437,13 @@ function makeHarness(options: HarnessOptions = {}) {
       layerOutbox,
       layerDatabase,
       layerExternalServices,
-    ).pipe(Layer.provideMerge(NodeCrypto.layer)),
+      // The same memoized receipt store and event sink the launch service records through.
+      layerReceipts,
+      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+      Layer.effect(EventSink.EventSinkV2, EventSink.EventSinkV2).pipe(
+        Layer.provide(layerOrchestrator),
+      ),
+    ),
     createWorktree,
     removeWorktree,
     deleteLocalBranch,
@@ -2482,6 +2495,7 @@ it.effect("finishes an empty worktree launch retried after a server restart", ()
           terminalId: "prepare-terminal",
           cwd: worktreePath,
           async: false,
+          writeCompletion: Effect.void,
           completion: Deferred.succeed(setupStarted, undefined).pipe(Effect.andThen(Effect.never)),
         }),
     });
@@ -2503,13 +2517,11 @@ it.effect("finishes an empty worktree launch retried after a server restart", ()
     const afterRestart = makeHarness({ databaseLayer });
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const retry = yield* launches.launch(input);
-      assert.equal(retry.threadId, input.threadId);
-      yield* tracker.awaitWorkspaceRelease(retry.threadId);
-      const { thread } = yield* threads.getThreadProjection(retry.threadId);
-      assert.equal(thread.worktreePath, "/repo-worktrees/feature");
+      // Jones keeps the checkout and its unresolved idle-worktree admission hold across a
+      // restart instead of finishing the interrupted preparation.
+      const retry = yield* launches.launch(input).pipe(Effect.flip);
+      assert.equal(retry._tag, "ThreadLaunchError");
+      assert.include(retry.message, "provision-worktree");
     }).pipe(Effect.provide(afterRestart.layer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -4766,11 +4778,13 @@ it.effect("accepts a base ref only a selected repository inside a Git project fo
           Effect.succeed({
             projectId,
             projectRoot: project.workspaceRoot,
+            realProjectRoot: project.workspaceRoot,
             projectIsRepository: true,
             anchor: project.workspaceRoot,
             repositories: [{ path: app, name: "app" }],
             trackedRepositories: [app],
             laysOutFolder: false,
+            realTrackedRepositories: new Map([[app, app]]),
           }),
       }),
     });

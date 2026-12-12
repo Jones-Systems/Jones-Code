@@ -98,8 +98,13 @@ import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const recoveryStores = Layer.mergeAll(
-  IdAllocator.layer,
+  layerIdAllocatorWithRandom,
   EventStore.layer,
   EffectOutbox.layer,
   ProjectionStore.layer,
@@ -174,7 +179,7 @@ const preparedRecovery = ProviderRuntimeRecovery.layer.pipe(
   Layer.provide(UnattendedStartAdmission.layer),
   Layer.provide(
     Layer.mergeAll(
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       Receipts.layer,
       Refusals.layer,
       Control.layer,
@@ -216,7 +221,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
   const local = Layer.mergeAll(
     Layer.succeed(GitVcsDriver.GitVcsDriver, git),
     NodeCrypto.layer,
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     Receipts.layer,
     Layer.succeed(ThreadManagement.ThreadManagementService, {
       ...threads,
@@ -1193,7 +1198,7 @@ it.effect.each([
             EffectWorker.layerWithOptions({ workerId: "prepared-stale-reconciliation" }).pipe(
               Layer.provide(
                 RecoveryStartDenial.layer.pipe(
-                  Layer.provide(Layer.merge(IdAllocator.layer, Receipts.layer)),
+                  Layer.provide(Layer.merge(layerIdAllocatorWithRandom, Receipts.layer)),
                 ),
               ),
             ),

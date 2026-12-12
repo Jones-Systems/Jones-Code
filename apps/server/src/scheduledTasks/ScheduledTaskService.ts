@@ -92,8 +92,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   OrchestratorDispatchError,
+  OrchestratorProviderAdapterError,
   OrchestratorThreadMovedError,
 } from "../orchestration-v2/Orchestrator.ts";
+import { ProviderAdapterRegistryLookupError } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -1052,48 +1054,44 @@ export const layer = Layer.effect(
         ),
     );
 
-    // Reads only queued runs (and, for fresh-session tasks, any runs awaiting background work)
-    // plus their messages, so the cost per due interval stays bounded regardless of run history.
-    const unfinishedOccurrence = Effect.fn("ScheduledTaskService.unfinishedOccurrence")(function* (
-      taskId: ScheduledTaskId,
-      threadId: ThreadId,
-      freshSession: boolean,
-    ) {
-      const { runs: queuedRuns, providerThreads } = freshSession
-        ? yield* threadManagement.getThreadRecords(threadId, ["runs", "providerThreads"], {
-            runStatuses: ["queued"],
-            providerThreadsWithPendingBackgroundTasksOnly: true,
-          })
-        : {
-            ...(yield* threadManagement.getThreadRecords(threadId, ["runs"], {
-              runStatuses: ["queued"],
-            })),
-            providerThreads: [],
-          };
-      const queued = queuedRuns.filter((run) => run.status === "queued");
-      // A fresh session leaves the previous one alive, so an occurrence still waiting on its
-      // background work would resume beside the next one.
-      const awaitingRunIds = new Set(
-        freshSession
-          ? providerThreads.flatMap((providerThread) =>
-              (providerThread.pendingBackgroundTasks ?? []).flatMap((task) =>
-                task.runId !== undefined && backgroundWorkHoldsCompletion([task])
-                  ? [task.runId]
-                  : [],
-              ),
-            )
-          : [],
+    // Undo markRunning when the update fence refuses a timed dispatch: keep next_run_at/run_count
+    // so the next scan retries, and restore the previous run's pending outcome for restart recovery.
+    // A failed write falls through to releaseStuckRun.
+    interface PendingOutcomeColumns {
+      readonly pending_outcome_thread_id: string | null;
+      readonly pending_outcome_message_id: string | null;
+    }
+    const readPendingOutcome = (taskId: ScheduledTaskId) =>
+      sql<PendingOutcomeColumns>`
+        SELECT pending_outcome_thread_id, pending_outcome_message_id
+        FROM scheduled_tasks
+        WHERE task_id = ${taskId}
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows): PendingOutcomeColumns | null => rows[0] ?? null),
+        Effect.orElseSucceed((): PendingOutcomeColumns | null => null),
       );
-      const awaiting =
-        awaitingRunIds.size === 0
-          ? []
-          : (yield* threadManagement.getThreadRecords(threadId, ["runs"], {
-              runIds: [...awaitingRunIds],
-            })).runs.filter((run) => awaitingRunIds.has(run.id));
-      if (queued.length === 0 && awaiting.length === 0) return null;
-      const candidateMessageIds = new Set([...queued, ...awaiting].map((run) => run.userMessageId));
-      const { messages } = yield* threadManagement.getThreadRecords(threadId, ["messages"], {
-        messageIds: [...candidateMessageIds],
+    const restoreRefusedRun = Effect.fn("ScheduledTaskService.restoreRefusedRun")(function* (
+      task: ScheduledTask,
+      startedAtIso: string,
+      pendingOutcome: PendingOutcomeColumns | null,
+    ) {
+      yield* sql`
+        UPDATE scheduled_tasks
+        SET updated_at = ${task.updatedAt},
+            last_run_at = ${task.lastRunAt},
+            last_run_status = ${task.lastRunStatus},
+            last_run_error = ${task.lastRunError},
+            pending_outcome_thread_id = ${pendingOutcome?.pending_outcome_thread_id ?? null},
+            pending_outcome_message_id = ${pendingOutcome?.pending_outcome_message_id ?? null}
+        WHERE task_id = ${task.id}
+          AND last_run_status = 'running'
+          AND last_run_at = ${startedAtIso}
+      `;
+      yield* notifyChanged;
+      yield* Effect.logInfo("Scheduled task run deferred while this host hands off to an update", {
+        taskId: task.id,
+        dueAt: task.nextRunAt,
       });
     });
 
@@ -1261,6 +1259,13 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
+    interface RunTaskOutcome {
+      readonly task: ScheduledTask;
+      readonly threadId: ThreadId | null;
+      readonly dispatchFailed: boolean;
+      /** The update fence refused a timed dispatch; the task was restored and the next scan retries it. */
+      readonly deferred?: boolean;
+    }
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
@@ -1374,12 +1379,11 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
-        // A thread that stays busy would otherwise collect one copy of the
-        // prompt per interval. A failed read falls through to the normal send.
-        const checksQueuedRun =
-          trigger === "scheduled" && active.schedule.type !== "once" && active.threadId !== null;
+        // An unreadable queue fails closed, including for one-shot schedules.
+        const checksQueuedRun = trigger === "scheduled" && active.threadId !== null;
         if (checksQueuedRun && active.threadId !== null) {
-          const occurrence = yield* unfinishedOccurrence(
+          yield* stage.mark("queued-wake");
+          const occurrence = yield* readQueuedWake(
             active.id,
             ThreadId.make(active.threadId),
             scheduledTaskThreadMode(active) === "fresh_session",
@@ -1412,8 +1416,9 @@ export const layer = Layer.effect(
             yield* rescheduleMissedRun(
               active,
               yield* localNow,
-              "gate script did not pass",
-              gate === "skipped" ? undefined : gate,
+              gate === "skipped"
+                ? { type: "skipped", message: "Gate script did not pass." }
+                : { type: "held", message: gate },
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
@@ -1953,32 +1958,9 @@ export const layer = Layer.effect(
         const due = tasks.flatMap((task) =>
           task.nextRunAt === null ? [] : [{ task, dueAt: DateTime.makeUnsafe(task.nextRunAt) }],
         );
-        yield* Effect.forEach(
-          due,
-          ({ task, dueAt }) =>
-            Effect.suspend(() => {
-              // A missed slot does not skip a later one the server is back in time for.
-              const slot = isMissedFixedTimeRun(task.schedule, dueAt, now)
-                ? currentFixedTimeSlot(task.schedule, now)
-                : dueAt;
-              return slot === null
-                ? rescheduleMissedRun(
-                    task,
-                    now,
-                    "missed",
-                    "Missed a scheduled run because the server was not running at that time.",
-                  )
-                : runTask(task, "scheduled", undefined, slot);
-            }).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("Scheduled task run failed", { taskId: task.id, cause }),
-              ),
-              // Not awaited: a dispatch that never returns would hold the scheduler's
-              // permit and stop every other task. activeRuns keeps a task to one run.
-              Effect.forkIn(serviceScope, { startImmediately: true }),
-            ),
-          { discard: true },
-        );
+        const detectedAt = DateTime.toEpochMillis(yield* localNow);
+        const scan = yield* CurrentScheduleScan;
+        yield* dueDispatcher.submit(due.map((occurrence) => ({ ...occurrence, detectedAt, scan })));
       },
     );
 

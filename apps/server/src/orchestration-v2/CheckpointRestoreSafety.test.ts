@@ -598,7 +598,10 @@ it.effect(
               // A real restore leaves ignored files alone.
               restore: () => Effect.void,
             }),
-            Layer.mock(EventSinkV2)({ write: () => Effect.succeed([]) }),
+            Layer.mock(EventSinkV2)({
+              write: () => Effect.succeed([]),
+              supersededTerminalTrace: SupersededTerminalTrace.make(),
+            }),
             Layer.mock(ProviderSessionManagerV2)({
               checkCompatible: () => Effect.void,
               open: () =>
@@ -613,15 +616,28 @@ it.effect(
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2.pipe(
         Effect.provide(layerTest),
       );
-      yield* service.execute({
-        threadId,
-        providerThreadId,
-        checkpointId,
-        scopeId,
-        restoreFiles: true,
-      });
+      yield* service.execute(
+        {
+          threadId,
+          providerThreadId,
+          checkpointId,
+          scopeId,
+          restoreFiles: true,
+        },
+        Effect.void,
+      );
       assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
-      assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env.local")), "SECRET=1\n");
+      // Jones keeps the original folder set aside beside the new checkout instead of merging it.
+      const asides = (yield* fs.readDirectory(path.dirname(worktreePath))).filter((entry) =>
+        entry.startsWith(".t3-replaced-"),
+      );
+      assert.lengthOf(asides, 1);
+      assert.equal(
+        yield* fs.readFileString(
+          path.join(path.dirname(worktreePath), asides[0]!, "folder", ".env.local"),
+        ),
+        "SECRET=1\n",
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),

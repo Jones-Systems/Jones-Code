@@ -227,6 +227,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const shellReads: ThreadId[] = [];
   const catchUp = { activitySnapshotReads: 0 };
   const threads = ThreadManagementService.ThreadManagementService.of({
+    awaitActiveSteerDelivery: unused,
     reviewImportedHistory: unused,
     startWithImportedHistory: unused,
     observeImportedHistoryStart: unused,
@@ -268,7 +269,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadRecords: () => Effect.die("unused record read"),
     getWorkspaceMoveBlocker: unused,
     hasUnsettledCheckpointCapture: unused,
-    awaitActiveSteerDelivery: unused,
+    getLegacyBootstrapRecords: () => Effect.die("unused legacy bootstrap record read"),
     getThreadProjection: unused,
     getCheckpointContext: unused,
     getThreadSnapshot: unused,

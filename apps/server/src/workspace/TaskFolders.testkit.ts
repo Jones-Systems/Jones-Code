@@ -74,6 +74,8 @@ export const layerTaskFoldersWithGit = (
             Effect.map((commit) => commit !== null),
           ),
         currentBranch: (cwd) => succeeds(cwd, ["symbolic-ref", "--short", "--quiet", "HEAD"]),
+        // Removing a plain worktree resolves the repository that owns it.
+        repositoryRoot: (cwd) => succeeds(cwd, ["rev-parse", "--show-toplevel"]),
       });
     }),
   );
@@ -134,11 +136,18 @@ export const layerTaskFoldersWithGit = (
           get: () => Effect.succeedSome(project()),
           listShells: () =>
             Effect.sync(() =>
-              [state.workspaceRoot, ...(state.otherProjectRoots ?? [])].map((workspaceRoot) => ({
+              [
+                state.workspaceRoot,
+                ...(state.additionalProjectRoots ?? []),
+                ...(state.otherProjectRoots ?? []),
+              ].map((workspaceRoot, index) => ({
                 ...project(),
-                id: taskFoldersTestProjectId,
+                id:
+                  index === 0 ? taskFoldersTestProjectId : ProjectId.make(`project:other-${index}`),
                 title: workspaceRoot.split(/[\\/]/).at(-1)!,
                 workspaceRoot,
+                repositoryIdentity: null,
+                trackedFolders: index === 0 ? state.trackedFolders : [],
               })),
             ),
           findActiveByWorkspaceRoot: (workspaceRoot) =>

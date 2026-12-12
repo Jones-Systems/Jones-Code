@@ -108,6 +108,7 @@ const registry = Registry.ProviderRegistry.of({
   runtimeModeLimits: () => Effect.succeed([]),
   invalidateModelCaches: () => Effect.void,
   refreshModelCatalog: Effect.void,
+  prepareUpdate: () => Effect.void,
   applySecretAndRefresh: () => Effect.die("unused"),
   refreshInstance: () => Effect.succeed(catalog),
   refreshAfterUpdate: () => Effect.succeed(catalog),

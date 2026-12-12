@@ -49,7 +49,12 @@ import {
 } from "./ShellStream.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
-import { compactHistoryPageForWire, projectThreadProjectionForWire } from "./WireProjection.ts";
+import {
+  compactHistoryPageForWire,
+  legacyThreadMoveItem,
+  legacyThreadMoveProjection,
+  projectThreadProjectionForWire,
+} from "./WireProjection.ts";
 
 const isInvalidThreadHistoryCursorError = Schema.is(InvalidThreadHistoryCursorError);
 
@@ -425,6 +430,17 @@ export const layer = HttpApiBuilder.group(
                   ? { ...deduped, idTable: true as const }
                   : deduped;
               }),
+              Effect.map((page) =>
+                args.query.threadMoveEvents === "1"
+                  ? page
+                  : {
+                      ...page,
+                      items: page.items.map((row) => ({
+                        ...row,
+                        item: legacyThreadMoveItem(row.item),
+                      })),
+                    },
+              ),
               traceLocalHandlerWork,
               Effect.catch(
                 Effect.fnUntraced(function* (cause) {

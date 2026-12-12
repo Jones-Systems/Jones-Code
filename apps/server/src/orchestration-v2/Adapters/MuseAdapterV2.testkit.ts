@@ -32,6 +32,11 @@ import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderRep
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
 import { makeMuseAdapterV2 } from "@t3tools/provider-muse/server";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 export const MUSE_PROVIDER_KIND = "muse";
 export const MUSE_MSP_REPLAY_PROTOCOL = "muse.msp-jsonl";
 const MUSE_REPLAY_ANY = "<any>";
@@ -431,8 +436,15 @@ export function layer(input: {
     }),
   ).pipe(
     Layer.provide(
-      Layer.mergeAll(TestProviderHost.layer(), IdAllocator.layer).pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.mergeAll(
+        // Production's ProviderHostLive binds Jones identity; replay must send the same prompt.
+        Layer.effect(
+          ProviderHost.ProviderHost,
+          Effect.map(ProviderHost.ProviderHost, (host) => ({ ...host, appIdentity: APP_IDENTITY })),
+        ).pipe(Layer.provide(TestProviderHost.layer()), Layer.provide(NodeServices.layer)),
+        NodeServices.layer,
+        NodeCrypto.layer,
+        layerIdAllocatorWithRandom,
       ),
     ),
   );

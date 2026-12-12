@@ -4,9 +4,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { describe, expect, it } from "vite-plus/test";
+
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { isEntrypoint } from "./entrypoint.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
