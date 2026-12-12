@@ -757,7 +757,8 @@ describe("QueuedRunsControl selected run start", () => {
     expect(sendButton(screen.container).disabled).toBe(true);
     await act(() => {
       sendButton(screen.container).click();
-      expect(ref.current?.steerNext(false)).toBe(false);
+      // The shortcut stays with the queued head so it cannot submit the composer draft.
+      expect(ref.current?.steerNext(false)).toBe(true);
     });
     expect(state.promote).not.toHaveBeenCalled();
   });
@@ -841,7 +842,8 @@ describe("QueuedRunsControl selected run start", () => {
     ).toBe(true);
     await act(() => {
       sendButton(screen.container).click();
-      expect(ref.current?.steerNext(false)).toBe(false);
+      // The shortcut stays with the queued head so it cannot submit the composer draft.
+      expect(ref.current?.steerNext(false)).toBe(true);
     });
     expect(state.promote).not.toHaveBeenCalled();
   });

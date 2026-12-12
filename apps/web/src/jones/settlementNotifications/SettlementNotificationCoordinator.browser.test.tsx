@@ -863,8 +863,9 @@ describe("persistent settlement notification", () => {
         await act(async () => threadLink.click());
         expect(chevron.getAttribute("aria-expanded")).toBe("true");
 
+        // A descriptive label renders as the file link itself rather than a chip.
         const file = row.querySelector<HTMLAnchorElement>(
-          'a.chat-markdown-file-link[href*="view.md"]',
+          'a[data-markdown-copy][href*="view.md"]:not([target])',
         )!;
         expect(file).not.toBeNull();
         await act(async () => file.click());
