@@ -143,7 +143,7 @@ export function ThreadDetailsCard({
         data-side-chat-details=""
         data-thread-details-panel="inline"
         data-density={density}
-        className="min-h-0 max-h-full min-w-0"
+        className="grid min-h-0 max-h-full min-w-0 grid-rows-[minmax(0,1fr)]"
       >
         {card}
       </aside>,

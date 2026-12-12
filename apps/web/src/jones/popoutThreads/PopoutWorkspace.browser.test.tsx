@@ -247,6 +247,21 @@ it("keeps details open alongside the chat and stacks them clear of narrow chats"
   await toggleDetails("left").click();
   await expect.element(toggleDetails("left")).toHaveAttribute("aria-pressed", "false");
   await expect.element(toggleDetails("right")).toHaveAttribute("aria-pressed", "true");
+
+  // In a short window the card must scroll inside its slot, clear of the timeline.
+  await page.viewport(1512, 600);
+  const frame = details("right")!.querySelector<HTMLElement>("[data-thread-details-card]")!;
+  const viewport = frame.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  await expect.poll(() => viewport.scrollHeight > viewport.clientHeight).toBe(true);
+  expect(frame.getBoundingClientRect().bottom).toBeLessThanOrEqual(canvas().top);
+  viewport.scrollTop = viewport.scrollHeight;
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+  const changes = page.elementLocator(viewport).getByRole("button", { name: /^Changes/ });
+  await expect.element(changes).toBeVisible();
+  expect(changes.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    frame.getBoundingClientRect().bottom,
+  );
+  await page.viewport(1512, 982);
   await page.elementLocator(composer).click();
   await detailsShortcut();
   await expect.poll(() => details("right")).toBeNull();
