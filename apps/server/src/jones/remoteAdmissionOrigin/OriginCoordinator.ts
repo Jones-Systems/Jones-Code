@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type EnvironmentId,
   MessageId,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
@@ -18,6 +19,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
+import { isPeerTransportFailure } from "../peerTransport/PeerMcpTransport.ts";
 import { evidenceDigest } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
 import { DependencyWakeCommit } from "../threadResultDependencies/DependencyCommit.ts";
 import * as Bindings from "./OriginPeerBindings.ts";
@@ -43,12 +45,10 @@ export const cacheIsStale = (observedAt: string, now: number) =>
 export class OriginCoordinator extends Context.Service<
   OriginCoordinator,
   {
-    /** Parent calls on startup, intent change and reconnect; repeated calls coalesce. */
-    readonly reconcile: () => Effect.Effect<
-      void,
-      OrchestratorMcpFailure,
-      import("effect/Scope").Scope
-    >;
+    /** Changed generations only, or all active links on startup, intent and fallback. Null retires a follower. */
+    readonly reconcile: (
+      changes: ReadonlyMap<EnvironmentId, string | null>,
+    ) => Effect.Effect<void, OrchestratorMcpFailure, import("effect/Scope").Scope>;
   }
 >()("t3/jones/remoteAdmissionOrigin/OriginCoordinator") {}
 const make = Effect.gen(function* () {
@@ -260,6 +260,7 @@ const make = Effect.gen(function* () {
     peer: Bindings.OriginPeerBinding,
     status: Review.RemoteAdmissionPeerStatus,
     rows: ReadonlyArray<ObservationRow>,
+    observeRow: typeof isolateRow,
   ) {
     // Inline success/refusal released its waiter without a wake. It may not
     // have learned the receiver admission ID. Retry discovery fills only that
@@ -280,7 +281,7 @@ const make = Effect.gen(function* () {
           !delivery.isSending(row.observation_key),
       )) {
         if (!(yield* current(peer))) return;
-        yield* isolateRow(
+        yield* observeRow(
           root,
           Effect.gen(function* () {
             const observed = yield* call(
@@ -336,7 +337,7 @@ const make = Effect.gen(function* () {
           limits: intent(root).limits ?? Bindings.protocolLimits,
         }),
       };
-      yield* isolateRow(
+      yield* observeRow(
         row,
         sql.withTransaction(store.prepareInTransaction(row)).pipe(
           Effect.flatMap((prepared) => registerRetry(peer, prepared)),
@@ -391,7 +392,7 @@ const make = Effect.gen(function* () {
         }),
       );
       if (!intent(row).registered)
-        yield* isolateRow(
+        yield* observeRow(
           row,
           Effect.gen(function* () {
             yield* call(
@@ -411,10 +412,50 @@ const make = Effect.gen(function* () {
         );
     }
   });
-  const run = Effect.fn("OriginCoordinator.run")(function* (
+  const resolveReplaced = Effect.fn("OriginCoordinator.resolveReplaced")(function* (
     peer: Bindings.OriginPeerBinding,
+    retained: ReadonlyArray<ObservationRow>,
+  ) {
+    for (const row of retained) {
+      if (
+        row.peer_environment_id !== peer.environmentId ||
+        row.link_generation === peer.generation ||
+        !["intent", "pending"].includes(row.state) ||
+        intent(row).legacyWire ||
+        delivery.isSending(row.observation_key)
+      )
+        continue;
+      const timestamp = yield* now;
+      yield* store.resolve(
+        row.observation_key,
+        {
+          outcome: "unknown",
+          stages: {
+            creation: "unknown",
+            availability: "unknown",
+            initialMessage: "unconfirmed",
+            preparation: "unknown",
+            providerProgress: "unknown",
+          },
+          threadId: null,
+          recordedAt: timestamp,
+          reasonCode: "link_replaced",
+        },
+        row.admission_id,
+        timestamp,
+      );
+      const resolved = yield* store.get(row.observation_key);
+      if (resolved) yield* isolateRow(resolved, wake(resolved));
+    }
+  });
+  const run = Effect.fn("OriginCoordinator.run")(function* (
+    environmentId: EnvironmentId,
+    generation: string,
     wakeup: Queue.Queue<void>,
   ) {
+    const peer = yield* bindings.current(environmentId);
+    if (!peer || peer.generation !== generation) return;
+    yield* resolveReplaced(peer, yield* store.list());
     const capabilities = yield* call(
       peer,
       "orchestrator_capabilities",
@@ -468,6 +509,20 @@ const make = Effect.gen(function* () {
           row.session_id === peer.receiverSessionId &&
           row.link_generation === peer.generation,
       );
+      // A failed row must neither stop its siblings nor sleep through a
+      // reconnect on a peer without long polling.
+      let disconnected = false;
+      const observeRow: typeof isolateRow = (row, effect) =>
+        isolateRow(
+          row,
+          effect.pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                if (isPeerTransportFailure(error)) disconnected = true;
+              }),
+            ),
+          ),
+        );
       const clock = Date.parse(yield* now);
       let relevant = rows.some(
         (row) =>
@@ -479,7 +534,7 @@ const make = Effect.gen(function* () {
       // a long poll). A lost accepted reply must not depend on re-listing a child.
       for (const row of rows) {
         if (row.kind === "retry" && !intent(row).registered)
-          yield* isolateRow(row, follow(peer, row));
+          yield* observeRow(row, follow(peer, row));
       }
       if (projection) {
         const status = yield* call(
@@ -523,9 +578,13 @@ const make = Effect.gen(function* () {
             notices: recovered && registration ? status.notices : [],
           },
           rows,
+          observeRow,
         );
       }
-      const pendingRows = (yield* store.list()).filter(
+      // A sender on the previous link may have released its fence during this pass.
+      const retained = yield* store.list();
+      yield* resolveReplaced(peer, retained);
+      const pendingRows = retained.filter(
         (row) =>
           row.peer_environment_id === peer.environmentId &&
           row.session_id === peer.receiverSessionId &&
@@ -535,14 +594,15 @@ const make = Effect.gen(function* () {
       for (const row of pendingRows) {
         if (!(yield* current(peer))) return;
         if (row.kind !== "retry" || intent(row).registered)
-          yield* isolateRow(row, follow(peer, row));
+          yield* observeRow(row, follow(peer, row));
       }
-      if (!relevant) return;
-      yield* Effect.race(Effect.sleep(longPoll ? 1_000 : FALLBACK_MS), Queue.take(wakeup));
+      if (!relevant && !disconnected && (yield* Queue.size(wakeup)) === 0) return;
+      const delay = longPoll ? 1_000 : disconnected ? 5_000 : FALLBACK_MS;
+      yield* Effect.race(Effect.sleep(delay), Queue.take(wakeup));
     }
   });
   const reconcile = Effect.fn("OriginCoordinator.reconcile")(
-    function* () {
+    function* (changes: ReadonlyMap<EnvironmentId, string | null>) {
       if (!(yield* store.available)) return;
       const retained = yield* store.list();
       // A committed result already belongs to its original waiter. Its local
@@ -550,67 +610,41 @@ const make = Effect.gen(function* () {
       for (const row of retained) {
         if (row.state === "resolved") yield* isolateRow(row, wake(row));
       }
-      for (const peer of yield* bindings.relevant()) {
-        for (const row of retained) {
-          if (
-            row.peer_environment_id !== peer.environmentId ||
-            row.link_generation === peer.generation ||
-            !["intent", "pending"].includes(row.state) ||
-            intent(row).legacyWire ||
-            delivery.isSending(row.observation_key)
-          )
-            continue;
-          const timestamp = yield* now;
-          yield* store.resolve(
-            row.observation_key,
-            {
-              outcome: "unknown",
-              stages: {
-                creation: "unknown",
-                availability: "unknown",
-                initialMessage: "unconfirmed",
-                preparation: "unknown",
-                providerProgress: "unknown",
-              },
-              threadId: null,
-              recordedAt: timestamp,
-              reasonCode: "link_replaced",
-            },
-            row.admission_id,
-            timestamp,
-          );
-          const resolved = yield* store.get(row.observation_key);
-          if (resolved) yield* isolateRow(resolved, wake(resolved));
-        }
-        const old = running.get(peer.environmentId);
-        if (old?.generation === peer.generation) {
+      for (const [environmentId, generation] of changes) {
+        const old = running.get(environmentId);
+        if (old?.generation === generation) {
           yield* Queue.offer(old.wakeup, undefined);
           continue;
         }
         if (old?.fiber) yield* Fiber.interrupt(old.fiber);
+        running.delete(environmentId);
+        if (generation === null) continue;
         const entry: { generation: string; wakeup: Queue.Queue<void>; fiber?: Fiber.Fiber<void> } =
-          { generation: peer.generation, wakeup: yield* Queue.sliding<void>(1) };
-        running.set(peer.environmentId, entry);
-        entry.fiber = yield* run(peer, entry.wakeup).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              if (running.get(peer.environmentId) === entry) running.delete(peer.environmentId);
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.gen(function* () {
+          { generation, wakeup: yield* Queue.sliding<void>(1) };
+        running.set(environmentId, entry);
+        // Discovery can itself be offline. Keep it in the same per-peer fiber as
+        // delivery so neither a slow handshake nor a retry holds up other links.
+        entry.fiber = yield* Effect.gen(function* () {
+          let delay = 1_000;
+          while (true) {
+            const result = yield* Effect.result(run(environmentId, generation, entry.wakeup));
+            if (result._tag === "Success") break;
+            const error = result.failure;
+            if (delay === 1_000)
               yield* Effect.logWarning(
                 "Origin launch follower paused or deferred; durable intent retained.",
-                { environmentId: peer.environmentId },
+                { environmentId },
               );
-              // Auth failures pause this exact generation. No refresh/re-pair/admin path.
-              if (isOrchestratorMcpFailure(error) && ["capability_denied"].includes(error.code))
-                return;
-              if (running.get(peer.environmentId) === entry) running.delete(peer.environmentId);
-            }),
-          ),
-          Effect.forkScoped,
-        );
+            // Auth failures pause this exact generation. No refresh/re-pair/admin path.
+            if (isOrchestratorMcpFailure(error) && error.code === "capability_denied") return;
+            if (!isOrchestratorMcpFailure(error) || error.code !== "orchestration_error") break;
+            // A route failure may precede recordOutcome. Recheck even if no
+            // other caller is around to report a successful connection.
+            yield* Effect.race(Effect.sleep(delay), Queue.take(entry.wakeup));
+            delay = Math.min(delay * 2, isPeerTransportFailure(error) ? 5_000 : 30_000);
+          }
+          if (running.get(environmentId) === entry) running.delete(environmentId);
+        }).pipe(Effect.forkScoped);
       }
     },
     Effect.mapError(
