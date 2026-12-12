@@ -1,4 +1,5 @@
 import { randomUUID } from "../../lib/utils";
+import * as Equal from "effect/Equal";
 import type { EnvironmentId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import {
   MonitorActionLedger,
@@ -114,6 +115,7 @@ export class MonitorStore {
   private retainedEditorRow: ThreadMonitorRow | null = null;
   private detailRevision = 0;
   snapshotRevision = 0;
+  actionRevision = 0;
   revision = 0;
   private listeners = new Set<() => void>();
   private invalidator: DesktopThreadMonitorMainBridge["invalidateEnvironment"] | null = null;
@@ -161,10 +163,18 @@ export class MonitorStore {
     });
     this.viewState = { ...state, list: anchors(state.list), detail: anchors(state.detail) };
     const editor = state.editor?.ref;
+    const retained = this.retainedEditorRow;
     this.retainedEditorRow = editor
       ? (this.rows.find((row) => sameThread(row, editor)) ??
-        (sameThread(this.retainedEditorRow, editor) ? this.retainedEditorRow : null))
+        (sameThread(retained, editor) ? retained : null))
       : null;
+    // Closing the editor can remove an expired Done row without a shell update.
+    if (
+      retained &&
+      !sameThread(this.retainedEditorRow, retained) &&
+      !this.rows.some((row) => sameThread(row, retained))
+    )
+      this.snapshotRevision++;
     this.changed();
     return true;
   }
@@ -185,12 +195,21 @@ export class MonitorStore {
     rows: ReadonlyArray<ThreadMonitorRow>,
     counts: ThreadMonitorCounts,
   ) {
-    this.environments = environments.filter((env) => this.fence.accepts(env));
+    const acceptedEnvironments = environments.filter((env) => this.fence.accepts(env));
+    const acceptedRows = rows.filter((row) => this.fence.accepts(row));
+    const acceptedCounts = acceptedRows.length === rows.length ? counts : countRows(acceptedRows);
+    if (
+      Equal.equals(this.counts, acceptedCounts) &&
+      Equal.equals(this.environments, acceptedEnvironments) &&
+      Equal.equals(this.rows, acceptedRows)
+    )
+      return;
+    this.environments = acceptedEnvironments;
     const editor = this.viewState.editor?.ref;
     if (editor)
       this.retainedEditorRow =
         this.rows.find((row) => sameThread(row, editor)) ?? this.retainedEditorRow;
-    this.rows = rows.filter((row) => this.fence.accepts(row));
+    this.rows = acceptedRows;
     const retained = this.retainedEditorRow;
     if (retained && !this.rows.some((row) => sameThread(row, retained))) {
       const completed = retained.completedAt === null ? NaN : Date.parse(retained.completedAt);
@@ -201,7 +220,7 @@ export class MonitorStore {
       )
         this.retainedEditorRow = null;
     }
-    this.counts = counts;
+    this.counts = acceptedCounts;
     this.snapshotRevision++;
     this.changed();
   }
@@ -336,6 +355,7 @@ export class MonitorStore {
     if (identity && (identity.commandId !== result.commandId || !sameThread(identity, result)))
       return null;
     this.results.set(result.actionId, result);
+    this.actionRevision++;
     let cleared: ThreadMonitorDraft | null = null;
     if (result.status === "accepted" && result.submittedDraftRevision !== undefined && identity) {
       const key = monitorDraftKey(

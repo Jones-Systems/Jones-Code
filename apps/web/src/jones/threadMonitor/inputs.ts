@@ -4,6 +4,7 @@ import {
   AuthOrchestrationOperateScope,
   sessionGrantsScope,
   type EnvironmentId,
+  type OrchestrationV2ShellSnapshot,
 } from "@t3tools/contracts";
 import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
@@ -14,9 +15,28 @@ import { environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { monitorStore } from "./store";
 
-export const monitorInputsAtom = Atom.make((get): ReadonlyArray<MonitorEnvironmentInput> => {
+// Keep observing removals while the hidden monitor has no list subscription.
+export const monitorCatalogAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   monitorStore.observeCatalog(new Set(catalog.entries.keys()));
+  return catalog;
+}).pipe(Atom.withLabel("jones-thread-monitor-catalog"));
+
+const labelsByProjects = new WeakMap<
+  OrchestrationV2ShellSnapshot["projects"],
+  MonitorEnvironmentInput["projectLabels"]
+>();
+function projectLabels(projects: OrchestrationV2ShellSnapshot["projects"]) {
+  let labels = labelsByProjects.get(projects);
+  if (!labels) {
+    labels = new Map(projects.map((project) => [project.id, project.title]));
+    labelsByProjects.set(projects, labels);
+  }
+  return labels;
+}
+
+export const monitorInputsAtom = Atom.make((get): ReadonlyArray<MonitorEnvironmentInput> => {
+  const catalog = get(monitorCatalogAtom);
   const suppressed = get(environmentThreadShells.delegatedUnderParentAtom);
   const inputs: MonitorEnvironmentInput[] = [];
   for (const environmentId of enabledEnvironmentIds(catalog)) {
@@ -53,9 +73,7 @@ export const monitorInputsAtom = Atom.make((get): ReadonlyArray<MonitorEnvironme
             : "Environment is not connected",
       },
       threads: snapshot?.threads ?? [],
-      projectLabels: new Map(
-        snapshot?.projects.map((project) => [project.id, project.title]) ?? [],
-      ),
+      projectLabels: projectLabels(snapshot?.projects ?? []),
       canOperate: session !== null && sessionGrantsScope(session, AuthOrchestrationOperateScope),
       canQueue:
         presentation?.serverConfig?.environment.capabilities.serverResolvedCommandContext ===
@@ -72,7 +90,6 @@ export const monitorInputsAtom = Atom.make((get): ReadonlyArray<MonitorEnvironme
         parentThreadId,
         request,
       })),
-      pendingActionThreadIds: monitorStore.pendingThreads(environmentId),
     });
   }
   return inputs;

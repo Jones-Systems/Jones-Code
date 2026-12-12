@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useAtomValue } from "@effect/atom-react";
-import type { ThreadId } from "@t3tools/contracts";
-import { buildMonitorCohort, monitorDraftKey } from "@t3tools/client-runtime/jones/thread-monitor";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { monitorDraftKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import {
   seedUserInputDraftAnswers,
   derivePendingThreadRequests,
@@ -10,13 +8,15 @@ import {
   type ThreadMonitorPublisherFrame,
   type ThreadMonitorTheme,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { pendingDecisionRequestIds } from "./pendingDecisionRequestIds";
 import type { AppRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
 import { monitorStore, refOf, sameThread } from "./store";
-import { monitorInputsAtom, monitorInputFor } from "./inputs";
+import { monitorCatalogAtom, monitorInputsAtom, monitorInputFor } from "./inputs";
+import { createMonitorList, type MonitorList } from "./cohort";
 import { MonitorActionController, monitorPlanUnavailableReason } from "./actions";
 import { monitorSnapshot } from "./snapshots";
 import { observeMonitorTheme } from "./theme";
@@ -31,79 +31,92 @@ import {
 export function MonitorController({ router }: { readonly router: AppRouter }) {
   return window.desktopBridge?.threadMonitor ? <NativeMonitorPublisher router={router} /> : null;
 }
-const readMonitorSelection = () => monitorStore.selection;
-function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
-  const inputs = useAtomValue(monitorInputsAtom);
-  const selection = useSyncExternalStore(monitorStore.subscribe, readMonitorSelection);
-  const native = useSyncExternalStore(subscribeMonitorNativeState, readMonitorNativeState);
-  const [now, setNow] = useState(Date.now);
-  const transport = useRef<((frame: ThreadMonitorPublisherFrame) => Promise<void>) | null>(null);
-  const replay = useRef<(() => void) | null>(null);
-  const readPendingKey = () =>
-    JSON.stringify(
-      inputs.map((input) => [
-        input.environment.environmentId,
-        [...monitorStore.pendingThreads(input.environment.environmentId)],
-      ]),
-    );
-  const pendingKey = useSyncExternalStore(monitorStore.subscribe, readPendingKey);
-  const cohort = (() => {
-    const pending = new Map(
-      JSON.parse(pendingKey) as ReadonlyArray<readonly [string, ReadonlyArray<ThreadId>]>,
-    );
-    return buildMonitorCohort(
-      inputs.map((input) => ({
+
+function observeMonitorList(onReveal: () => void) {
+  const stopCatalog = appAtomRegistry.mount(monitorCatalogAtom);
+  let project: ReturnType<typeof createMonitorList> | null = null;
+  let previous: MonitorList | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopInputs: (() => void) | null = null;
+  let actionRevision = monitorStore.actionRevision;
+
+  const refresh = () => {
+    const inputs = appAtomRegistry
+      .get(monitorInputsAtom)
+      .filter((input) => monitorStore.fence.accepts(input.environment))
+      .map((input) => ({
         ...input,
-        pendingActionThreadIds: new Set(pending.get(input.environment.environmentId) ?? []),
-      })),
-      now,
-    );
-  })();
-  const expiry = cohort.nextDoneExpiryMs;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the rendered cohort to the external monitor store and native peer.
-  useEffect(() => {
-    monitorStore.setCohort(
-      inputs.map((input) => input.environment),
-      cohort.rows.map((row) => ({
-        ...row,
-        actions: {
-          ...row.actions,
-          restore: {
-            available: readEnvironmentSupportsSettlementRestore(row.environmentId),
-            reason: readEnvironmentSupportsSettlementRestore(row.environmentId)
-              ? null
-              : "Server does not support exact settlement restoration",
-          },
+        pendingActionThreadIds: monitorStore.pendingThreads(input.environment.environmentId),
+        canRestore: readEnvironmentSupportsSettlementRestore(input.environment.environmentId),
+      }));
+    // A hidden peer can explicitly request replay without resuming its list subscription.
+    const list = (project ?? createMonitorList())(inputs, Date.now());
+    if (project && (timer === null || previous?.nextChange !== list.nextChange)) {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(
+        () => {
+          timer = null;
+          refresh();
         },
-      })),
-      cohort.counts,
-    );
-    // Draft and view-state notifications retain this compiler-memoized cohort.
-  }, [inputs, cohort]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the wall clock with expiry timers and native resume events.
-  useEffect(() => {
-    const refresh = () => setNow(Date.now());
-    const minute = setInterval(refresh, 60_000);
-    const timer = expiry === null ? null : setTimeout(refresh, Math.max(1, expiry - Date.now()));
+        Math.max(1, Math.min(60_000, list.nextChange - Date.now())),
+      );
+    }
+    if (list === previous) return;
+    previous = project ? list : null;
+    monitorStore.setCohort(list.environments, list.rows, list.counts);
+  };
+  const stop = () => {
+    stopInputs?.();
+    stopInputs = null;
+    project = null;
+    previous = null;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    document.removeEventListener("visibilitychange", refresh);
+    window.removeEventListener("focus", refresh);
+    window.removeEventListener("pageshow", refresh);
+  };
+  const visibilityChanged = () => {
+    if (!readMonitorNativeState()?.visible) {
+      stop();
+      return;
+    }
+    if (stopInputs) return;
+    project = createMonitorList();
+    stopInputs = appAtomRegistry.subscribe(monitorInputsAtom, refresh);
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("focus", refresh);
     window.addEventListener("pageshow", refresh);
-    return () => {
-      clearInterval(minute);
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("pageshow", refresh);
-    };
-  }, [expiry]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to native visibility changes so hidden time is reflected on reveal.
-  useEffect(
-    () =>
-      subscribeMonitorNativeState(() => {
-        if (readMonitorNativeState()?.visible) setNow(Date.now());
-      }),
-    [],
-  );
+    refresh();
+    onReveal();
+  };
+  const stopVisibility = subscribeMonitorNativeState(visibilityChanged);
+  const stopActions = monitorStore.subscribe(() => {
+    if (actionRevision === monitorStore.actionRevision) return;
+    actionRevision = monitorStore.actionRevision;
+    if (project) refresh();
+  });
+  visibilityChanged();
+  return {
+    refresh,
+    invalidate() {
+      if (project) project = createMonitorList();
+      previous = null;
+    },
+    dispose() {
+      stopVisibility();
+      stopActions();
+      stopCatalog();
+      stop();
+    },
+  };
+}
+
+const readMonitorSelection = () => monitorStore.selection;
+function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
+  const selection = useSyncExternalStore(monitorStore.subscribe, readMonitorSelection);
+  const native = useSyncExternalStore(subscribeMonitorNativeState, readMonitorNativeState);
+  const transport = useRef<((frame: ThreadMonitorPublisherFrame) => Promise<void>) | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the native bridge subscriptions and release them with this authenticated renderer.
   useEffect(() => {
     const bridge = window.desktopBridge!.threadMonitor!;
@@ -141,23 +154,42 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     };
     const publish = (frame: ThreadMonitorPublisherFrame) => publishBatch([frame]);
     transport.current = publish;
-    const viewFrames = () => {
-      displayRevision = displayRevision + 1;
+    const readView = () => ({
+      environments: monitorStore.environments,
+      rows: monitorStore.visibleRows(),
+      counts: monitorStore.counts,
+    });
+    let previousView: ReturnType<typeof readView> | null = null;
+    const viewFrames = (replay: boolean) => {
+      scheduledViewRevision = monitorStore.snapshotRevision;
+      const view = readView();
+      // A row below a group's cap may have changed without changing any visible data.
+      if (!replay && Equal.equals(view, previousView)) return [];
+      previousView = view;
       return monitorSnapshot({
         publisherGeneration: monitorStore.fence.publisherGeneration,
-        revision: displayRevision,
-        environments: monitorStore.environments,
-        rows: monitorStore.visibleRows(),
-        counts: monitorStore.counts,
+        revision: ++displayRevision,
+        ...view,
       });
     };
     const publishView = async () => {
-      if (!alive || !initialized) return;
-      await publishBatch(viewFrames());
+      if (
+        !alive ||
+        !initialized ||
+        !readMonitorNativeState()?.visible ||
+        scheduledViewRevision === monitorStore.snapshotRevision
+      )
+        return;
+      const frames = viewFrames(false);
+      if (frames.length > 0) await publishBatch(frames);
     };
+    const list = observeMonitorList(() => {
+      void publishView().catch(() => undefined);
+    });
     const fullReplay = async (restoreIdentityReplay = false) => {
       if (!alive || !initialized) return;
-      const frames: ThreadMonitorPublisherFrame[] = [...viewFrames()];
+      list.refresh();
+      const frames: ThreadMonitorPublisherFrame[] = [...viewFrames(true)];
       if (theme)
         frames.push({
           type: "theme",
@@ -185,15 +217,16 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       await publishBatch(frames);
     };
     const scheduleView = () => {
-      if (scheduled === null && scheduledViewRevision !== monitorStore.snapshotRevision)
+      if (
+        initialized &&
+        readMonitorNativeState()?.visible &&
+        scheduled === null &&
+        scheduledViewRevision !== monitorStore.snapshotRevision
+      )
         scheduled = setTimeout(() => {
           scheduled = null;
-          scheduledViewRevision = monitorStore.snapshotRevision;
           void publishView().catch(() => undefined);
         }, 16);
-    };
-    replay.current = () => {
-      void fullReplay().catch(() => undefined);
     };
     const actions = new MonitorActionController(router, publish);
     const unsubscribe = bridge.onIntent((intent) => {
@@ -260,7 +293,11 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         return;
       void actions.dispatch(intent).catch(() => undefined);
     });
-    monitorStore.bindInvalidator((frame) => bridge.invalidateEnvironment(frame));
+    monitorStore.bindInvalidator((frame) => {
+      list.invalidate();
+      previousView = null;
+      return bridge.invalidateEnvironment(frame);
+    });
     const stopState = bridge.onState(setMonitorNativeState);
     const stopStore = monitorStore.subscribe(scheduleView);
     const stopTheme = observeMonitorTheme((next) => {
@@ -274,12 +311,16 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     });
     void publish({ type: "reset", publisherGeneration: monitorStore.fence.publisherGeneration })
       .then(async () => {
+        const before = readMonitorNativeState();
+        const state = await bridge.getState();
+        if (!alive) return;
+        if (before === readMonitorNativeState()) setMonitorNativeState(state);
         initialized = true;
-        setMonitorNativeState(await bridge.getState());
         await fullReplay();
-        document.documentElement.dataset.threadMonitorPublisherReady = "true";
+        if (alive) document.documentElement.dataset.threadMonitorPublisherReady = "true";
       })
       .catch(() => {
+        if (!alive) return;
         setMonitorNativeState({
           supported: false,
           enabled: false,
@@ -300,7 +341,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       if (scheduled !== null) clearTimeout(scheduled);
       monitorStore.bindInvalidator(null);
       transport.current = null;
-      replay.current = null;
+      list.dispose();
       setMonitorNativeState(null);
     };
   }, [router]);

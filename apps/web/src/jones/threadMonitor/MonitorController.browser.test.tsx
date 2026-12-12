@@ -1,19 +1,21 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { CommandId, type EnvironmentId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
 import { buildMonitorCohort } from "@t3tools/client-runtime/jones/thread-monitor";
 import {
   DESKTOP_THREAD_MONITOR_PROTOCOL,
   decodeThreadMonitorFrame,
+  type ThreadMonitorNativeState,
   type ThreadMonitorPeerIntent,
   type ThreadMonitorPublisherFrame,
+  type ThreadMonitorViewChunk,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
 import { AsyncResult } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { act, render, stubGlobal } from "../../../test/render";
-import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import type { AppRouter } from "../../router";
 
 const ports = vi.hoisted(() => ({
@@ -21,23 +23,18 @@ const ports = vi.hoisted(() => ({
   run: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   listeners: new Set<() => void>(),
 }));
-vi.mock("@effect/atom-react", async () => {
-  const { useSyncExternalStore } = await import("react");
-  return {
-    useAtomValue: () =>
-      useSyncExternalStore(
-        (listener) => {
-          ports.listeners.add(listener);
-          return () => {
-            ports.listeners.delete(listener);
-          };
-        },
-        () => ports.inputs,
-      ),
-  };
-});
-vi.mock("../../rpc/atomRegistry", () => ({ appAtomRegistry: { get: () => ports.inputs } }));
+vi.mock("../../rpc/atomRegistry", () => ({
+  appAtomRegistry: {
+    get: () => ports.inputs,
+    mount: () => () => undefined,
+    subscribe: (_atom: unknown, listener: () => void) => {
+      ports.listeners.add(listener);
+      return () => ports.listeners.delete(listener);
+    },
+  },
+}));
 vi.mock("./inputs", () => ({
+  monitorCatalogAtom: "catalog",
   monitorInputsAtom: "inputs",
   monitorInputFor: (inputs: ReadonlyArray<MonitorEnvironmentInput>, id: EnvironmentId) =>
     inputs.find((input) => input.environment.environmentId === id),
@@ -72,6 +69,126 @@ import { testEnvironment } from "./fixtures.test-support";
 import "./monitor.css";
 
 describe("authenticated publisher replay into recreated peers", () => {
+  it("publishes current rows on reveal and replay, skipping hidden and streaming-only changes", async () => {
+    using _timers = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const thread = makeThreadFixture({ id: ThreadId.make("streaming") }).source;
+    const input: MonitorEnvironmentInput = {
+      environment: { ...testEnvironment, environmentId: EnvironmentId.make("visibility") },
+      threads: [thread],
+      projectLabels: new Map(),
+      canOperate: true,
+      canQueue: true,
+    };
+    ports.inputs = [input];
+    monitorStore.register(input.environment.environmentId);
+    const state = {
+      supported: true,
+      enabled: false,
+      visible: false,
+      mainVisible: true,
+      mainFocused: true,
+      expanded: false,
+      reason: null,
+    };
+    let visibility!: (state: ThreadMonitorNativeState) => void;
+    let intent!: (value: ThreadMonitorPeerIntent) => void;
+    const views: ThreadMonitorViewChunk[] = [];
+    using _bridge = stubGlobal("desktopBridge", {
+      threadMonitor: {
+        getState: async () => state,
+        onState: (listener: typeof visibility) => {
+          visibility = listener;
+          return () => undefined;
+        },
+        onIntent: (listener: typeof intent) => {
+          intent = listener;
+          return () => undefined;
+        },
+        publish: async (frame: ThreadMonitorPublisherFrame) => {
+          if (frame.type === "view") views.push(frame);
+        },
+        invalidateEnvironment: async (frame: object) => ({
+          ...frame,
+          type: "environmentInvalidated",
+        }),
+      },
+    });
+    const update = (title: string, itemCount = 1) => {
+      ports.inputs = [{ ...input, threads: [{ ...thread, title, itemCount }] }];
+      for (const listener of ports.listeners) listener();
+    };
+    const flush = () => act(() => vi.advanceTimersByTimeAsync(20));
+    const router = { navigate: vi.fn() } as unknown as AppRouter;
+    await using _publisher = await render(<MonitorController router={router} />, { router: false });
+    await flush();
+    expect(views.map((view) => view.upserts[0]?.title)).toEqual([thread.title]);
+    const initial = monitorStore.snapshotRevision;
+    update("Hidden");
+    await flush();
+    expect(monitorStore.snapshotRevision).toBe(initial);
+    expect(views).toHaveLength(1);
+    intent({ type: "requestSnapshot" });
+    await flush();
+    expect(views.at(-1)?.upserts[0]?.title).toBe("Hidden");
+    update("Revealed");
+    await act(() => visibility({ ...state, visible: true, enabled: true }));
+    await flush();
+    expect(views.map((view) => view.upserts[0]?.title)).toEqual([
+      thread.title,
+      "Hidden",
+      "Revealed",
+    ]);
+    const shown = monitorStore.snapshotRevision;
+    update("Revealed", 2);
+    await flush();
+    expect(monitorStore.snapshotRevision).toBe(shown);
+    expect(views).toHaveLength(3);
+    update("New title");
+    await act(() => visibility(state));
+    await flush();
+    expect(views).toHaveLength(3);
+    await act(() => visibility({ ...state, visible: true, enabled: true }));
+    await flush();
+    expect(views.at(-1)?.upserts[0]?.title).toBe("New title");
+    intent({ type: "ready" });
+    await flush();
+    expect(views.map((view) => view.revision)).toEqual([1, 2, 3, 4, 5]);
+
+    const earlier = { ...thread, id: ThreadId.make("older"), updatedAt: DateTime.makeUnsafe(0) };
+    const updateEarlier = (title: string) => {
+      ports.inputs = [{ ...input, threads: [thread, { ...earlier, title }] }];
+      for (const listener of ports.listeners) listener();
+    };
+    updateEarlier("Earlier");
+    await flush();
+    expect(views.at(-1)?.counts.waiting).toBe(2);
+    expect(views.at(-1)?.upserts).toHaveLength(1);
+    updateEarlier("Edited offscreen");
+    await flush();
+    expect(views).toHaveLength(6);
+    intent({ type: "requestMore", group: "waiting" });
+    await flush();
+    expect(views.at(-1)?.upserts[1]?.title).toBe("Edited offscreen");
+    const action = {
+      ...refOf(views.at(-1)!.upserts[0]!),
+      type: "actionResult" as const,
+      actionId: "pending-reply",
+      commandId: CommandId.make("pending-reply-command"),
+      reason: null,
+    };
+    monitorStore.result({ ...action, status: "unknown" });
+    await flush();
+    expect(views.at(-1)?.upserts[0]?.actions.reply.available).toBe(false);
+    monitorStore.result({ ...action, status: "accepted" });
+    await flush();
+    expect(views.at(-1)?.upserts[0]?.actions.reply.available).toBe(true);
+    await act(() => visibility(state));
+    await monitorStore.retire(input.environment.environmentId);
+    intent({ type: "requestSnapshot" });
+    await flush();
+    expect(views.at(-1)).toMatchObject({ environments: [], upserts: [], counts: { waiting: 0 } });
+  });
+
   it("reconciles the original rowless Restore after TWO peer recreations through fullReplay", async () => {
     const now = Date.parse("2026-10-28T12:00:00Z");
     using _now = vi.spyOn(Date, "now").mockReturnValue(now);
