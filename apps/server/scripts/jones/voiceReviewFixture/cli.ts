@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Dev-only command line entry point: argument parsing, signals, stdout and the owned fixture.env file belong to the process.
+// oxlint-disable effecttsgo/node-builtin-import -- Dev-only command line entry point: argument parsing, signals, stdout and the owned fixture.env file belong to the process.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";

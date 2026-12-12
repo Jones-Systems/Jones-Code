@@ -5,6 +5,7 @@ export * from "./jones/delegatedTaskLiveness.ts";
 export * from "./jones/taskRoster.ts";
 export * from "./jones/linkedSendReceipt.ts";
 export * from "./jones/slotPool.ts";
+export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -163,3 +164,5 @@ export * from "./jones/attentionInboxRpc.ts";
 export * from "./jones/threadWait.ts";
 export * from "./jones/progressTripwire.ts";
 export * from "./jones/settlementJournal.ts";
+
+export * from "./readAloud.ts";

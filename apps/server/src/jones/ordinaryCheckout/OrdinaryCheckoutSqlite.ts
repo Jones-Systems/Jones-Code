@@ -1670,15 +1670,16 @@ const make = Effect.gen(function* () {
             )
           )
             return yield* new CheckoutError({ reason: "identity" });
-          const rows: Admission[] = [];
-          for (const input of [...inputs].sort((a, b) =>
-            a.target.checkoutKey < b.target.checkoutKey
-              ? -1
-              : a.target.checkoutKey > b.target.checkoutKey
-                ? 1
-                : 0,
-          ))
-            rows.push(yield* accept(input));
+          const rows: Admission[] = yield* Effect.forEach(
+            [...inputs].sort((a, b) =>
+              a.target.checkoutKey < b.target.checkoutKey
+                ? -1
+                : a.target.checkoutKey > b.target.checkoutKey
+                  ? 1
+                  : 0,
+            ),
+            accept,
+          );
           return rows;
         }),
       ),

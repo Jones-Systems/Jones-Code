@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../orchestration/threadMetadataReads.ts";
 import * as InProcessMcp from "../../mcp/McpHttpServer.ts";
 import { assert, it } from "@effect/vitest";

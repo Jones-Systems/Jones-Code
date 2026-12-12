@@ -24,13 +24,17 @@ export type FamilyLaunchSelection = typeof FamilyLaunchSelection.Type;
 const LaunchSelection = Schema.Union([ModelSelection, FamilyLaunchSelection]);
 const decodeLaunchSelection = SchemaParser.decodeUnknownEffect(LaunchSelection);
 
-export const RoutingLaunchSelection = Schema.Struct({
-  provider: Schema.optional(Schema.Unknown),
-  instanceId: Schema.optional(Schema.Unknown),
+const routingLaunchFields = {
   family: Schema.optional(AutoRoutingFamily),
   driverKind: Schema.optional(ProviderDriverKind.annotate({ description: "Alias for family." })),
   model: TrimmedNonEmptyString,
   options: Schema.optional(Schema.NullOr(ProviderOptionSelections)),
+};
+
+const RoutingLaunchSelectionInput = Schema.Struct({
+  provider: Schema.optional(Schema.Unknown),
+  instanceId: Schema.optional(Schema.Unknown),
+  ...routingLaunchFields,
 }).pipe(
   Schema.decodeTo(
     Schema.toType(LaunchSelection),
@@ -40,6 +44,24 @@ export const RoutingLaunchSelection = Schema.Struct({
       encode: (selection) => Effect.succeed(selection),
     }),
   ),
+);
+
+// As upstream's OrchestratorMcpModelSelection: advertise a string instance id and keep the
+// legacy `provider` alias decode-only. A family is the routing alternative, so only the model
+// is required.
+const RoutingLaunchSelectionJsonSchema = Schema.toJsonSchemaDocument(
+  Schema.Struct({
+    instanceId: Schema.optional(
+      Schema.String.annotate({ description: "Required unless `family` is set." }),
+    ),
+    ...routingLaunchFields,
+  }),
+).schema;
+
+export const RoutingLaunchSelection = Schema.Any.check(
+  Schema.makeFilter(() => true, { toJsonSchema: () => RoutingLaunchSelectionJsonSchema }),
+).pipe(
+  Schema.decodeTo(RoutingLaunchSelectionInput, SchemaTransformation.passthrough({ strict: false })),
 );
 export type RoutingLaunchSelection = typeof RoutingLaunchSelection.Type;
 

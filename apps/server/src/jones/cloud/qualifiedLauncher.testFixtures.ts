@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owns the bounded native reservation-durability observation.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns the bounded native reservation-durability observation.
 import * as NodeTimersPromises from "node:timers/promises";
 import { reconcileUpdateOperation } from "../updates/launcherOperation.ts";
 

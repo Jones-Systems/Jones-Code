@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only no-follow file observation for the preserve plan; this module never writes or removes.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only no-follow file observation for the preserve plan; this module never writes or removes.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

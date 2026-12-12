@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Measures the parser of a cleanup-owned, ephemeral Node server.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Measures the parser of a cleanup-owned, ephemeral Node server.
 import * as NodeHttp from "node:http";
 import { describe, expect, it } from "@effect/vitest";
 import {

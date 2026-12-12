@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -478,6 +479,7 @@ export async function exercisePackagedDesktopStartupRefusal({
         throw new AggregateError(
           [primaryFailure, cause],
           "Startup refusal and observer closure failed.",
+          { cause },
         );
       throw cause;
     }

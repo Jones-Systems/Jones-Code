@@ -1,8 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native fixture custody hashes stay synchronous before runtime acquisition and retain the exact receipt byte encoding.
+// oxlint-disable effecttsgo/node-builtin-import -- Native fixture custody hashes stay synchronous before runtime acquisition and retain the exact receipt byte encoding.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Custody checks require native statfs observations and bounded SQLite header reads.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Custody checks require native statfs observations and bounded SQLite header reads.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Bind canonical fixture paths synchronously before runtime acquisition.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind canonical fixture paths synchronously before runtime acquisition.
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -730,6 +730,7 @@ export async function produceCurrentFixture<A>(
               Object.values((await maintenanceQuery("PRAGMA journal_mode=DELETE"))[0] ?? {})[0] !==
                 "delete"
             )
+              // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
               throw fixtureInvariant(
                 "delete_maintenance_failed",
                 "DELETE fixture maintenance failed",
@@ -747,6 +748,7 @@ export async function produceCurrentFixture<A>(
             });
             result.closeKnown = true;
           }
+          // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
           if (result.error) throw result.error;
           stage = "maintenance";
           const header = Buffer.alloc(100);
@@ -769,6 +771,7 @@ export async function produceCurrentFixture<A>(
             header[19] !== 1 ||
             Object.values(sidecars).some(Boolean)
           )
+            // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
             throw fixtureInvariant(
               "closed_delete_layout_mismatch",
               "closed DELETE header or sidecars differ",

@@ -30,6 +30,7 @@ import { environmentSession } from "../state/session";
 import { environmentThreadShells } from "../state/threads";
 import { workspaceConnections } from "../state/workspace";
 import { downloadAttachmentForPreview } from "./attachmentDownload";
+import { notifyClipboardWriteStart } from "./clipboardWriteObserver";
 import {
   persistComposerAttachmentFile,
   removePersistedComposerAttachmentFile,
@@ -71,6 +72,7 @@ export function writeComposerContextClipboard(
   text: string,
   fragment: ComposerContextClipboardFragment,
 ): Promise<void> {
+  notifyClipboardWriteStart();
   const encoded = encodeComposerContextFragment(fragment);
   if (!encoded)
     return Promise.reject(
@@ -85,6 +87,7 @@ export function attachComposerContextClipboard(
   fragment: ComposerContextClipboardFragment,
   expectedText?: string,
 ): Promise<void> {
+  notifyClipboardWriteStart();
   const encoded = encodeComposerContextFragment(fragment);
   if (!encoded)
     return Promise.reject(

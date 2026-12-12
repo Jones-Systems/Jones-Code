@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
 import {

@@ -71,6 +71,15 @@ export function claimScopedCommand(
   return retained.launch;
 }
 
+/** The scope or Windows job unit a retained launch runs in, for `AgentScope.hold`. */
+export function scopedCommandUnit(
+  command: ChildProcess.Command,
+  owner: AgentScopeShape,
+): string | undefined {
+  const retained = scopes.get(command);
+  return retained?.owner === owner ? retained.launch.unit : undefined;
+}
+
 export function captureScopedCommandRetirement(
   command: ChildProcess.Command,
   owner: AgentScopeShape,

@@ -110,6 +110,7 @@ it.effect(
             yield* Deferred.succeed(writerCommitted, undefined);
             return sequence;
           }).pipe(
+            // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
             Effect.onExit((exit) =>
               Exit.isFailure(exit) ? Deferred.failCause(writerCommitted, exit.cause) : Effect.void,
             ),

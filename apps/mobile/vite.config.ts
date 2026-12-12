@@ -11,6 +11,7 @@ guardLaptopTests("vite");
 const reactTests = [
   "src/jones/usage/AntigravityLimits.test.tsx",
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
+  "src/features/settings/ReadAloudSection.test.tsx",
   "src/features/threads/ThreadGuestShareSheet.test.tsx",
   "src/features/threads/PendingUserInputCard.test.tsx",
   "src/features/threads/useSubmitAfterNativeImages.test.tsx",
@@ -27,6 +28,7 @@ const reactTests = [
   "src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx",
   "src/jones/settings/SettingsFileHealthNotice.test.tsx",
   "src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx",
+  "src/features/threads/useHandoffProject.test.tsx",
   "src/features/threads/git/GitBranchesSheet.test.tsx",
   "src/features/threads/git/GitConfirmSheet.test.tsx",
   "src/features/threads/git/GitCommitSheet.test.tsx",
@@ -49,8 +51,10 @@ const reactTests = [
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
   "src/components/ui/AppBar.android.test.tsx",
+  "src/components/ui/AppBar.test.tsx",
   "src/components/ui/SearchField.test.tsx",
   "src/features/files/ZipArchiveView.test.tsx",
+  "src/features/files/WorkspaceFileWebPreview.test.tsx",
   "src/features/pull-requests/guide/useReviewGuide.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
@@ -75,6 +79,7 @@ const reactTests = [
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/keyboard/keyboardControllerState.test.tsx",
+  "src/widgets/SubscriptionUsageCoordinator.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

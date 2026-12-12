@@ -406,7 +406,7 @@ export const FollowUpEnvelope = Schema.Struct({
 export type FollowUpEnvelope = typeof FollowUpEnvelope.Type;
 export interface FollowUpIntent extends Omit<Intent, "envelope" | "launched"> {
   readonly envelope: FollowUpEnvelope;
-  readonly launched: typeof OrchestratorMcpThreadSendResult.Type | null;
+  readonly launched: OrchestratorMcpThreadSendResult | null;
 }
 interface FollowUpRequest {
   readonly environmentId: EnvironmentId;
@@ -606,7 +606,7 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(storageFailure),
       ),
-    accepted: (id: CommandId, sent: typeof OrchestratorMcpThreadSendResult.Type) =>
+    accepted: (id: CommandId, sent: OrchestratorMcpThreadSendResult) =>
       sql`UPDATE jones_remote_delegation_intents SET launched_json = ${encodeJson(sent)}
       WHERE command_id = ${id} AND status = 'pending' AND (launched_json IS NULL OR launched_json = ${encodeJson(sent)}) RETURNING command_id`.pipe(
         Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),

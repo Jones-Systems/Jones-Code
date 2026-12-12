@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -22,6 +23,7 @@ import * as CompanionConfig from "../jones/previewCompanion/CompanionConfig.ts";
 import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
+import * as DesktopCustomFrontend from "./DesktopCustomFrontend.ts";
 import * as DesktopCliShim from "./DesktopCliShim.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
@@ -174,7 +176,9 @@ export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function
   yield* CompanionConfig.prepareStartup;
   const settings = yield* desktopSettings.get;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
+  const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
   yield* electronProtocol.registerDesktopProtocol({
+    custom: frontend.current,
     scheme: ElectronProtocol.getDesktopScheme(environment.isDevelopment),
     ...(environment.isDevelopment
       ? { targetOrigin: Option.getOrThrow(environment.devServerUrl) }
@@ -204,7 +208,7 @@ export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function
   // A backend started while another server holds this home's lock can only exit with code 78.
   if (
     !(settings.wslOnly && settings.wslBackendEnabled) &&
-    !(yield* DesktopHomeOwner.awaitHomeOwnershipRelease())
+    !(yield* DesktopHomeOwner.awaitHomeAvailable())
   ) {
     const owner = yield* DesktopHomeOwner.readLiveHomeOwner();
     yield* logBootstrapWarning("bootstrap found another server owning the T3 home", {
@@ -298,7 +302,10 @@ export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarte
     return;
   }
 
-  yield* snapShot.initialize;
+  // Register capture shortcuts concurrently so window creation does not wait on OS shortcut APIs.
+  const snapShotInitFiber = yield* Effect.forkScoped(snapShot.initialize, {
+    startImmediately: true,
+  });
   if (yield* CompanionConfig.isBrowserOnly) {
     if (!(yield* Ref.get(state.quitting))) {
       yield* desktopWindow.createMainIfBackendReady;
@@ -307,7 +314,8 @@ export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarte
   }
 
   const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
-  const startAppActivation = appActivation.start.pipe(
+  const startAppActivation = Fiber.join(snapShotInitFiber).pipe(
+    Effect.andThen(appActivation.start),
     Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),
     Effect.catch((error) => logStartupError("desktop app control socket unavailable", { error })),
   );
@@ -420,11 +428,17 @@ const startup = Effect.gen(function* () {
   // Sets canInstallUpdates, which the backend bootstrap payload reads.
   yield* updates.configure;
   yield* DesktopRemoteUpdates.listen;
+  // Resolve the saved frontend alongside the backend so the first window usually loads it.
+  const frontendStarted = yield* Effect.forkScoped(
+    (yield* DesktopCustomFrontend.DesktopCustomFrontend).start,
+    { startImmediately: true },
+  );
   const backendStarted = yield* startLocalBackend(
     installDesktopIpcHandlers(),
     DesktopStartupRecovery.listen,
   ).pipe(Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)));
   yield* previewPasskeys.configure;
+  yield* Fiber.join(frontendStarted);
   yield* applicationMenu.configure;
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);

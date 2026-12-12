@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // This module is also imported by the standalone service launcher. Keep its
 // runtime dependencies limited to Node built-ins.
 import * as NodeCrypto from "node:crypto";
@@ -32,6 +32,7 @@ export type NativeStoreAuthorityErrorCode =
   | "generation_regression"
   | "source_unavailable";
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class NativeStoreAuthorityPersistenceError extends Error {
   readonly code: NativeStoreAuthorityErrorCode;
   override readonly cause: unknown;

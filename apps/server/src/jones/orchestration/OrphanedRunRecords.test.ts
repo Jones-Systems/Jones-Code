@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -30,10 +31,17 @@ import {
 import * as Fixture from "./OrphanedRunRecords.testkit.ts";
 import * as OrphanedRunRecords from "./OrphanedRunRecords.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const stores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
   Layer.provideMerge(Sqlite.layerMemory),
 );
-const eventLayer = Layer.merge(EventSink.layer, IdAllocator.layer).pipe(Layer.provideMerge(stores));
+const eventLayer = Layer.merge(EventSink.layer, layerIdAllocatorWithRandom).pipe(
+  Layer.provideMerge(stores),
+);
 const testLayer = OrphanedRunRecords.layer.pipe(Layer.provideMerge(eventLayer));
 
 // Read the projection rows directly: deleted threads have no readable thread projection.

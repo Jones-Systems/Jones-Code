@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as SetupCustody from "./NativeWorkspaceSetupCustody.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
@@ -247,6 +248,7 @@ const scenario = Effect.fnUntraced(function* (
           }).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new NativeSetup.NativeSetupControlError({
                   operation: "open",
                   message: "Synthetic spawn refused",
@@ -274,6 +276,7 @@ const scenario = Effect.fnUntraced(function* (
           }).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new NativeSetup.NativeSetupControlError({
                   operation: "write",
                   message: "Synthetic write refused",

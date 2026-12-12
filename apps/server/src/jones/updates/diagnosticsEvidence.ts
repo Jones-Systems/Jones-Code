@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Read-only evidence from the owning host's native update runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only evidence from the owning host's native update runtime.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";

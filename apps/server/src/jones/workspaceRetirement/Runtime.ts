@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only target observations; all effects flow through the common executor.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only target observations; all effects flow through the common executor.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as EffectPath from "effect/Path";

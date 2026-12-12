@@ -28,6 +28,7 @@ export type PeerEnvelopeDecodeReason =
   | "invalid_payload_frame";
 
 /** A peer answer whose envelope does not decode. The whole answer is unusable. */
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 export class PeerEnvelopeDecodeError extends Data.TaggedError("PeerEnvelopeDecodeError")<{
   readonly reason: PeerEnvelopeDecodeReason;
   /** The envelope key at fault, such as `schemaVersion` or `error.code`, when there is one. */
