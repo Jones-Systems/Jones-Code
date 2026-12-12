@@ -80,6 +80,7 @@ import {
   restartHoldsEndedBy,
 } from "../jones/orchestration/QueueHold.ts";
 import {
+  checkoutFailedBeforeStart,
   readAutomaticQueueHolds,
   WORKSPACE_PREPARATION_INPUT,
 } from "../jones/orchestration/QueueHoldProvenance.ts";
@@ -3627,16 +3628,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
-      const failureClass =
+      const failure =
         failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
-          : undefined;
-      const worktreeMissing =
-        endedRunId !== undefined &&
-        failedRun?.id === endedRunId &&
-        failedRun.startedAt === null &&
-        failedRun.workspacePreparation?.type === "worktree" &&
-        projection.thread.worktreePath === null;
+          ? latestRootProviderFailure(failedRun, projection.turnItems)
+          : null;
+      const workspaceUnavailable =
+        checkoutFailedBeforeStart(failedRun, failure) ||
+        (endedRunId !== undefined &&
+          failedRun?.id === endedRunId &&
+          failedRun.startedAt === null &&
+          failedRun.workspacePreparation?.type === "worktree" &&
+          projection.thread.worktreePath === null);
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const instanceDisabled = instanceDisabledForProject(
         settings,
@@ -3644,10 +3646,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRun.providerInstanceId,
       );
       const providerFailed =
-        failureClass !== undefined &&
-        failureClass !== "validation_error" &&
+        failure !== null &&
+        failure.class !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (workspaceUnavailable || instanceDisabled || providerFailed) {
         if (options?.reviewed !== undefined)
           return yield* new OrchestratorDispatchError({
             commandId: options.reviewed.commandId,
@@ -3656,7 +3658,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         // Buffered provider notifications replay output rather than starting a prompt.
         const wakes =
-          worktreeMissing || instanceDisabled
+          workspaceUnavailable || instanceDisabled
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(

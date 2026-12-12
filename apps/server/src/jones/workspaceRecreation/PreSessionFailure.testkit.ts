@@ -159,11 +159,9 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
         expect(harness.open).not.toHaveBeenCalled();
         expect(harness.startRootRun).not.toHaveBeenCalled();
         expect(yield* fs.exists(worktree)).toBe(false);
-        if (driver === "codex") {
-          const error = after.turnItems[0]!;
-          expect(error.type).toBe("error");
-          if (error.type === "error") yield* assertTerminalQueueReaction(error);
-        }
+        const error = after.turnItems[0]!;
+        expect(error.type).toBe("error");
+        if (error.type === "error") yield* assertTerminalQueueReaction(error, driver, worktree);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
