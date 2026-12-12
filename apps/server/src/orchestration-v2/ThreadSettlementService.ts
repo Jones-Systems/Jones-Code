@@ -439,10 +439,8 @@ export const make = Effect.gen(function* () {
         !resolveAutoSettlement({ ...input, thread: current })?.byPullRequest
       )
         return false;
-      if (current.status !== "queued") return true;
-
-      // The shell omits background tasks while a wake is queued. Settlement can cancel that
-      // wake, so check the outstanding child results and monitors behind it.
+      // Settlement candidates omit goals, and a queued wake hides background work.
+      // Check the underlying records before allowing settlement to cancel a wake.
       const records = yield* projections
         .getThreadRecords(current.id, ["subagents", "providerThreads", "turnItems", "runs"], {
           omitSettledSubagents: true,
@@ -468,7 +466,8 @@ export const make = Effect.gen(function* () {
         records.providerThreads.some(
           (provider) =>
             (activeProvider === null || provider.id === activeProvider) &&
-            provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor"),
+            ((provider.goal != null && provider.goal.status !== "complete") ||
+              provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor")),
         ) ||
         records.turnItems.some(
           (item) =>
@@ -553,6 +552,11 @@ export const make = Effect.gen(function* () {
         }
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        // Capture before the final reads so a same-millisecond write during or after them
+        // invalidates this decision in the settlement transaction.
+        const pullRequestSettlementSequence = prDecision
+          ? yield* orchestrator.getThreadEventSequence(thread.id).pipe(backgroundRead)
+          : undefined;
         if (prDecision && !(yield* pullRequestStillSettles(prDecision))) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
@@ -560,6 +564,7 @@ export const make = Effect.gen(function* () {
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
+          ...(pullRequestSettlementSequence === undefined ? {} : { pullRequestSettlementSequence }),
           ...(settledAt === undefined ? {} : { settledAt }),
         });
         return null;
