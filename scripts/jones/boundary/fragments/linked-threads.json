@@ -7,9 +7,24 @@
     "packages/client-runtime/src/jones/linkedThreads/",
     "packages/shared/src/jones/linkedThreads/"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/web/src/components/chat/threadDetailsItems.ts",
+    "apps/web/src/components/chat/useSideChat.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/linkedThreads/sideChatRender.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/linkedThreads/sideChatDigest.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
+      "to": "apps/web/src/jones/linkedThreads/StartSideChat.tsx"
+    },
     {
       "from": "apps/server/src/environment/ServerEnvironment.ts",
       "to": "packages/contracts/src/jones/linkedThreadsCapability.ts"

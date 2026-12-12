@@ -623,7 +623,11 @@ export const Thread = {
   fork: (
     sourceThreadId: ThreadId,
     targetThreadId: ThreadId,
-    options: { readonly title?: string; readonly sideChat?: boolean } = {},
+    options: {
+      readonly title?: string;
+      readonly sideChat?: boolean;
+      readonly digestOnly?: boolean;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `${options.sideChat === true ? "sideChat" : "thread.fork"} (${sourceThreadId} → ${targetThreadId})`,
@@ -635,7 +639,7 @@ export const Thread = {
         commandId: ctx.nextCommandId("fork"),
         sourceThreadId: source,
         targetThreadId: target,
-        sourcePoint: { type: "latest_stable" },
+        sourcePoint: options.digestOnly ? { type: "side_chat_digest" } : { type: "latest_stable" },
         ...(options.title === undefined ? {} : { title: options.title }),
         ...(options.sideChat === undefined ? {} : { sideChat: options.sideChat }),
         createdBy: "user",

@@ -252,8 +252,12 @@ const make = Effect.gen(function* () {
       });
     // Local subjects follow environment read access, like thread reads. Foreign subjects use
     // only touching copies and still require the linked origin and endpoint checks below.
-    if (localSubject) yield* requireLocalLinkThread(input.thread.threadId);
+    const subject = localSubject ? yield* requireLocalLinkThread(input.thread.threadId) : null;
     const limit = input.limit ?? 100;
+    const sideChats =
+      subject !== null && actor.type === "thread" && actor.threadId === input.thread.threadId
+        ? yield* Repository.sideChats(input.thread, subject.lineage.rootThreadId, limit + 1)
+        : undefined;
     const rows = yield* Repository.touching(here, input.thread, limit + 1);
     if (!localSubject) {
       if (rows.length === 0)
@@ -288,7 +292,13 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    return { environmentId: here, links, siblings, truncated };
+    return {
+      environmentId: here,
+      links,
+      siblings,
+      ...(sideChats === undefined ? {} : { sideChats: sideChats.slice(0, limit) }),
+      truncated: truncated || (sideChats?.length ?? 0) > limit,
+    };
   }, NodeSqliteClient.readOnly);
   const link = Effect.fn("LinkedThreads.link")(function* (
     actor: LinkActor,

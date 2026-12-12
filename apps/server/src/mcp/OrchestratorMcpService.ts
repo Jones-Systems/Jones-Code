@@ -19,6 +19,7 @@ import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngre
 import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "../jones/remoteDelegation/LaunchCancellation.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
+import { makeSideChatRenderReader } from "../jones/linkedThreads/sideChatRender.ts";
 import { remoteAdmissionFeatures } from "../jones/mcp/remoteAdmissionFeatures.ts";
 import * as DelegatedTaskWorkspace from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { refuseUnsolicitedSupervision } from "../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
@@ -1412,7 +1413,7 @@ function withoutWebhookSigningSecret(toolInput: unknown): unknown {
   return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
 }
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+function turnItemText(item: OrchestrationV2TurnItem, savedHtml?: string): string | null {
   switch (item.type) {
     case "notification":
       return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
@@ -1510,6 +1511,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
         toolName: item.toolName,
         input: withoutWebhookSigningSecret(item.input),
         output: item.output,
+        savedHtml,
       });
   }
 }
@@ -1532,12 +1534,13 @@ function textPageStart(text: string | null, offset: number): number {
 
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
+  readonly savedHtml?: string | undefined;
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
   readonly cancellations: RequestCancellations | undefined;
 }): OrchestratorMcpThreadTimelineItem {
-  const itemText = turnItemText(input.row.item);
+  const itemText = turnItemText(input.row.item, input.savedHtml);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
@@ -1672,6 +1675,7 @@ const make = Effect.gen(function* () {
       : undefined;
   const random = yield* SecureRandom.SecureRandom;
   const linkedThreads = yield* Effect.serviceOption(LinkedThreads.LinkedThreads);
+  const readSideChatRender = yield* makeSideChatRenderReader;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const sendIngress = yield* SendIngress.make(threadManagement);
   const attachmentForwarding = Option.getOrUndefined(
@@ -4866,7 +4870,21 @@ const make = Effect.gen(function* () {
         .map((run) => threadRun(target, run));
       let items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
       let start: number;
-      const rows = timeline.items.map((row) => ({ row, messagesByThreadId, cancellations }));
+      // Listing activity stays lightweight. An exact read pages the selected snapshot
+      // through the same redaction, character and response byte limits as tool text.
+      const savedHtml =
+        view === "activity" &&
+        input.itemId !== undefined &&
+        input.contentEvidence === undefined &&
+        timeline.items.length === 1
+          ? yield* readSideChatRender(parent?.thread.id, shell, input.itemId, timeline.items[0])
+          : undefined;
+      const rows = timeline.items.map((row) => ({
+        row,
+        messagesByThreadId,
+        cancellations,
+        savedHtml,
+      }));
       if (input.contentEvidence !== undefined) {
         const rendered = rows.map((row) =>
           timelineItem({ ...row, maxChars: Number.MAX_SAFE_INTEGER }),
