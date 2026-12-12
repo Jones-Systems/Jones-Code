@@ -3,6 +3,7 @@
   "feature": "worktree-project-folders",
   "jonesOwnedPaths": [
     "apps/server/src/jones/git/managedWorktreeDestination.ts",
+    "apps/server/src/jones/git/managedWorktreeRollback.ts",
     "apps/server/src/jones/git/worktreeFolders.ts",
     "apps/server/src/jones/git/worktreeFolders.test.ts"
   ],

@@ -9410,22 +9410,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           newBranch,
           lockReason,
           execute,
-          // Keep the linked-worktree checks and junction-safe removal, without pruning on failure.
+          // Managed rollback has already emptied and removed the checkout directory.
           (target) =>
-            removeLinkedWorktree({
-              operation: "GitVcsDriver.createWorktree.rollback",
-              cwd: managed.commonDir,
-              worktreePath: target,
-              force: false,
-              execute,
-              run: (args, cwd) =>
-                runGit("GitVcsDriver.createWorktree.rollback", cwd, args, {
-                  timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
-                }),
-            }).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+            runGit(
+              "GitVcsDriver.createWorktree.rollback",
+              managed.commonDir,
+              ["--git-dir", managed.commonDir, "worktree", "remove", "--", target],
+              { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
             ),
         );
         const verifyCreated = registration?.verifyCreated ?? Effect.void;
@@ -9548,8 +9539,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ? // A failed hook keeps its worktree, as Git does; only a cancel abandons it.
                 (Cause.hasInterrupts(cause) && lockReason ? abandon : Effect.void).pipe(
                   Effect.andThen(
-                    registration?.deleteBranch ??
-                      deleteLocalBranch({ cwd, refName: newRefName, force: true }),
+                    // Generated branches can only be deleted while their registration
+                    // still reserves them. A failed add without a reservation keeps the ref.
+                    registration
+                      ? Effect.void
+                      : deleteLocalBranch({ cwd, refName: newRefName, force: true }),
                   ),
                   Effect.catch((cause) =>
                     Effect.logWarning("could not clean up a failed worktree or its branch", {

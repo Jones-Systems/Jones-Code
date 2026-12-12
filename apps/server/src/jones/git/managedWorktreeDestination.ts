@@ -9,6 +9,7 @@ import type {
   GitVcsDriver,
   LegacyWorktreePreparationHooks,
 } from "../../vcs/GitVcsDriver.ts";
+import { drainManagedCheckout } from "./managedWorktreeRollback.ts";
 
 const inspect = (target: string) =>
   NodeFSP.lstat(target, { bigint: true }).catch((cause: unknown) => {
@@ -164,7 +165,7 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
     branch: { readonly name: string; readonly startCommit: string } | undefined,
     lockReason: string | undefined,
     execute: GitVcsDriver["Service"]["execute"],
-    removeCleanCheckout: (target: string) => Effect.Effect<void, GitCommandError>,
+    removeRegistration: (target: string) => Effect.Effect<void, GitCommandError>,
   ) => {
     let expectedBranch = branch && `branch refs/heads/${branch.name}`;
     const lock = lockReason && `locked ${lockReason}`;
@@ -204,7 +205,10 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         lockIdentity = identity;
       });
     const verify = Effect.fn("GitVcsDriver.verifyManagedWorktree")(
-      function* (expect: "created" | "absent" | "failed" | "rollback", release = false) {
+      function* (
+        expect: "created" | "absent" | "failed" | "rollback" | "drained",
+        release = false,
+      ) {
         // An outer finalizer must never regain custody after an inner check failed.
         if (state === "uncertain") return yield* failure("Worktree ownership was lost");
         const { stdout, stdoutTruncated, exitCode } = yield* list;
@@ -213,15 +217,16 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         const target = `worktree ${path.sep === "\\" ? registeredPath.replaceAll("\\", "/") : registeredPath}`;
         // A move followed by git worktree repair leaves the lock and branch at a different
         // path. The old directory being absent is insufficient even on a failed add.
-        const matches = stdout
+        const records = stdout
           .split("\0\0")
-          .map((record) => record.split("\0"))
-          .filter(
-            (fields) =>
-              fields[0] === target ||
-              (lock && fields.includes(lock)) ||
-              (expectedBranch && expectedBranch !== "detached" && fields.includes(expectedBranch)),
-          );
+          .filter(Boolean)
+          .map((record) => record.split("\0"));
+        const matches = records.filter(
+          (fields) =>
+            fields[0] === target ||
+            (lock && fields.includes(lock)) ||
+            (expectedBranch && expectedBranch !== "detached" && fields.includes(expectedBranch)),
+        );
         if (matches.length === 0 && (expect === "absent" || expect === "failed")) {
           if (verifiedAdmin && expect === "failed")
             return yield* failure("Lost worktree registration");
@@ -253,13 +258,33 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           fields[0] !== target ||
           actualLock !== (released ? undefined : lock) ||
           (expectedBranch && actualBranch !== expectedBranch) ||
-          (branch &&
-            (expect === "failed" || expect === "rollback") &&
-            !fields.includes(`HEAD ${branch.startCommit}`)) ||
+          (branch && expect !== "created" && !fields.includes(`HEAD ${branch.startCommit}`)) ||
           !fields.includes(actualBranch) ||
           fields.some((field) => field === "prunable" || field.startsWith("prunable "))
         )
           return yield* failure("Missing or ambiguous worktree registration");
+        if (expect === "drained") {
+          const admin = verifiedAdmin;
+          if (!admin || released || !lockIdentity)
+            return yield* failure("Lost rollback reservation");
+          yield* beforeAdd;
+          yield* probe(async () => {
+            await directory(admin, true);
+            await directory(path.dirname(registeredPath), true);
+            if (await inspect(registeredPath)) throw new Error("Repopulated rollback checkout");
+          });
+          yield* checkLock(admin, false);
+          // update-ref can verify the main HEAD but Git 2.47 refuses transaction
+          // commands naming worktrees/<id>/HEAD. Keep the branch when another
+          // linked checkout could adopt it independently of the main HEAD.
+          const linked = yield* probe(() => NodeFSP.readdir(registrations));
+          if (records.length === 2 && linked.length === 1 && linked[0] === path.basename(admin))
+            return records[0];
+          yield* Effect.logWarning("Another checkout prevents guarded branch deletion", {
+            worktreePath,
+          });
+          return;
+        }
         yield* checkLock(yield* afterAdd, release);
         expectedBranch = actualBranch;
         state = "verified";
@@ -276,10 +301,10 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
       }),
       Effect.uninterruptible,
     );
-    const verifyCreated = verify("created");
-    const verifyAbsent = verify("absent");
+    const verifyCreated = verify("created").pipe(Effect.asVoid);
+    const verifyAbsent = verify("absent").pipe(Effect.asVoid);
     const checkFailedAdd = Effect.suspend(() =>
-      state === "uncertain" ? Effect.void : verify("failed"),
+      state === "uncertain" ? Effect.void : verify("failed").pipe(Effect.asVoid),
     ).pipe(
       Effect.catch((cause) =>
         Effect.logWarning(
@@ -289,7 +314,9 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
       ),
     );
     const release = Effect.suspend(() =>
-      state !== "verified" || released || !lockReason ? Effect.void : verify("created", true),
+      state !== "verified" || released || !lockReason
+        ? Effect.void
+        : verify("created", true).pipe(Effect.asVoid),
     );
     // A failed clone may have written part of a directory, or found somebody else's files.
     // Only try a non-overwriting checkout in the original empty --no-checkout shell.
@@ -381,8 +408,8 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           return yield* failure("No owned worktree lock");
         yield* verifyRollback;
         yield* cleanCheckout;
-        // The removal worker and Git can both wait before deleting. Never give either
-        // the public destination. A writer can repopulate it even after a clean status.
+        // Never give Git the public destination for removal. A writer can repopulate it
+        // even after a clean status.
         const staging = yield* Effect.acquireRelease(
           stagingDirectory(path.join(path.dirname(worktreePath), ".t3-rollback-")),
           (dir) =>
@@ -408,37 +435,76 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         registeredPath = isolated;
         yield* verifyRollback;
         yield* cleanCheckout;
+        // Keep the branch reserved against switch and worktree add until ref deletion.
+        // The lock also prevents pruning while the drained checkout has no directory.
+        yield* execute({
+          operation: "GitVcsDriver.createWorktree.reserveRollback",
+          cwd: physicalCwd,
+          args: [
+            "--git-dir",
+            commonDir,
+            "worktree",
+            "lock",
+            "--reason",
+            lockReason,
+            "--",
+            isolated,
+          ],
+        });
+        released = false;
+        lockIdentity = undefined;
         yield* verifyRollback;
-        yield* removeCleanCheckout(isolated);
+        const admin = yield* afterAdd;
+        const gitFile = yield* probe(() => NodeFSP.readFile(path.join(isolated, ".git")));
+        const tree = yield* execute({
+          operation: "GitVcsDriver.createWorktree.rollbackTree",
+          cwd: physicalCwd,
+          args: [
+            "--git-dir",
+            commonDir,
+            "--no-replace-objects",
+            "ls-tree",
+            "-r",
+            "-t",
+            "-z",
+            "--full-tree",
+            branch.startCommit,
+          ],
+          maxOutputBytes: 64 * 1024 * 1024,
+        });
+        if (
+          tree.exitCode !== 0 ||
+          tree.stdoutTruncated ||
+          (yield* probe(() => inspect(path.join(admin, "modules"))))
+        )
+          return yield* failure("Cannot prove the rollback tree");
+        yield* verifyRollback;
+        yield* beforeAdd;
+        yield* probe(() => drainManagedCheckout(isolated, tree.stdout, gitFile));
+        const main = yield* verify("drained");
+        const mainBranch = main?.find((field) => field.startsWith("branch "))?.slice(7);
+        const mainCommit = main?.find((field) => field.startsWith("HEAD "))?.slice(5);
+        // Git compares HEAD and the original tip under the same transaction locks.
+        // A changed checkout, advanced tip or unsupported transaction retains the ref.
+        if (mainBranch || mainCommit) {
+          const guard = mainBranch
+            ? `symref-verify HEAD\0${mainBranch}`
+            : `verify HEAD\0${mainCommit}`;
+          yield* execute({
+            operation: "GitVcsDriver.createWorktree.deleteBranch",
+            cwd: physicalCwd,
+            args: ["--git-dir", commonDir, "update-ref", "--no-deref", "--stdin", "-z"],
+            stdin: `start\0${guard}\0delete refs/heads/${branch.name}\0${branch.startCommit}\0prepare\0commit\0`,
+          }).pipe(Effect.ignore({ log: true }));
+        }
+        yield* checkLock(admin, true);
+        yield* removeRegistration(isolated);
         yield* verifyAbsent;
       },
       Effect.scoped,
       Effect.onError(() => preserve),
     );
     const abandon = Effect.suspend(() => (state === "verified" ? rollback() : Effect.void));
-    const deleteBranch = Effect.suspend(() =>
-      branch && state === "absent"
-        ? verifyAbsent.pipe(
-            // A writer can advance the ref even after the last registration check.
-            Effect.andThen(
-              execute({
-                operation: "GitVcsDriver.createWorktree.deleteBranch",
-                cwd: physicalCwd,
-                args: [
-                  "--git-dir",
-                  commonDir,
-                  "update-ref",
-                  "--no-deref",
-                  "-d",
-                  `refs/heads/${branch.name}`,
-                  branch.startCommit,
-                ],
-              }),
-            ),
-            Effect.asVoid,
-          )
-        : Effect.void,
-    );
     return {
       beforeAdd,
       verifyCreated,
@@ -448,7 +514,6 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
       checkFailedAdd,
       release,
       abandon,
-      deleteBranch,
     };
   };
   // Journaling may suspend between preflight and Git. Preserve the owner's unknown outcome

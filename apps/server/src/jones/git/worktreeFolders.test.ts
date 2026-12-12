@@ -324,8 +324,13 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "committed",
     "relocked",
     "late-tip",
+    "adopted",
+    "linked-adoption",
     "moving",
     "late-write",
+    "relative-write",
+    "ignored-write",
+    "tracked-write",
     "unchanged",
   ] as const;
   it.effect.each(cancellationCases)(
@@ -334,6 +339,17 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       Effect.gen(function* () {
         const { fs, path, root, config, git, repository } = yield* fixture();
         const cwd = yield* repository(path.join(root, "project"));
+        if (mode === "ignored-write") {
+          yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), "notes.txt\n");
+          yield* fs.makeDirectory(path.join(cwd, "docs"));
+          yield* fs.writeFileString(path.join(cwd, "docs", "nested"), "original");
+          yield* git(cwd, ["add", "docs/nested"]);
+          yield* git(cwd, ["commit", "-qm", "nested fixture"]);
+        }
+        const peer = path.join(root, "peer");
+        if (mode === "linked-adoption")
+          yield* git(cwd, ["worktree", "add", "-b", "peer", peer, "main"]);
+        const start = yield* git(cwd, ["rev-parse", "HEAD"]);
         const hook = path.join(cwd, ".git", "hooks", "post-checkout");
         // Keep the hook alive until cancellation, with no handle on the directory being moved.
         yield* fs.writeFileString(
@@ -350,16 +366,38 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         let checkout = "";
         let relocked = false;
         let lateTip = "";
+        let isolated = "";
+        let originalInode: bigint | undefined;
+        let arrival = "";
+        let adopted = false;
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             if (ChildProcess.isStandardCommand(command)) {
               const args = command.args.map(String);
+              if (args.includes("move")) {
+                originalInode = NodeFS.statSync(checkout, { bigint: true }).ino;
+                isolated = args[args.length - 1]!;
+              }
               if (mode === "moving" && args.includes("move")) {
                 NodeFS.writeFileSync(path.join(checkout, "keep"), "during move", { flag: "wx" });
               }
-              if (mode === "late-write" && args.includes("__remove-worktree-contents")) {
+              const removing =
+                args.includes("__remove-worktree-contents") ||
+                (args.includes("ls-tree") && args.includes("--full-tree"));
+              if (mode === "late-write" && removing) {
                 NodeFS.mkdirSync(checkout, { recursive: true });
                 NodeFS.writeFileSync(path.join(checkout, "keep"), "new files", { flag: "wx" });
+              }
+              if (
+                removing &&
+                (mode === "relative-write" || mode === "ignored-write" || mode === "tracked-write")
+              ) {
+                // A writer with a retained cwd follows the directory across Git's move.
+                assert.equal(NodeFS.statSync(isolated, { bigint: true }).ino, originalInode);
+                arrival = path.join(isolated, mode === "tracked-write" ? "README.md" : "notes.txt");
+                NodeFS.writeFileSync(arrival, "late work\n", {
+                  flag: mode === "tracked-write" ? "r+" : "wx",
+                });
               }
               if (mode === "relocked" && !relocked && args.includes("--ignored")) {
                 yield* git(cwd, ["worktree", "unlock", checkout]).pipe(Effect.orDie);
@@ -378,6 +416,20 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
                   "late",
                 ]).pipe(Effect.orDie);
                 yield* git(cwd, ["update-ref", "refs/heads/paused", lateTip]).pipe(Effect.orDie);
+              }
+              if (
+                (mode === "adopted" && args.includes("update-ref")) ||
+                (mode === "linked-adoption" &&
+                  !adopted &&
+                  (args.includes("update-ref") || args.includes("remove")))
+              ) {
+                // Both branches point at the same commit. Only the symbolic HEAD changes.
+                yield* git(mode === "adopted" ? cwd : peer, [
+                  "symbolic-ref",
+                  "HEAD",
+                  "refs/heads/paused",
+                ]).pipe(Effect.orDie);
+                adopted = true;
               }
             }
             return yield* delegate.spawn(command);
@@ -401,7 +453,9 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           )
           .pipe(Effect.forkChild);
         yield* Deferred.await(started);
-        const [original] = (yield* driver.listWorktreePaths(cwd)).filter((value) => value !== cwd);
+        const [original] = (yield* driver.listWorktreePaths(cwd)).filter(
+          (value) => value !== cwd && value !== peer,
+        );
         assert.isDefined(original);
         const moved = path.join(root, "moved");
         if (mode === "moved") {
@@ -428,6 +482,28 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         } else if (mode === "late-tip") {
           assert.isNotEmpty(lateTip);
           assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), lateTip);
+        } else if (mode === "adopted" || mode === "linked-adoption") {
+          assert.isTrue(adopted);
+          const adopter = mode === "adopted" ? cwd : peer;
+          assert.equal(yield* git(adopter, ["symbolic-ref", "HEAD"]), "refs/heads/paused");
+          assert.equal(yield* git(adopter, ["rev-parse", "--verify", "HEAD"]), start);
+        } else if (
+          mode === "relative-write" ||
+          mode === "ignored-write" ||
+          mode === "tracked-write"
+        ) {
+          assert.isNotEmpty(arrival);
+          assert.equal(yield* fs.readFileString(arrival), "late work\n");
+          if (mode === "ignored-write") {
+            assert.equal(yield* fs.readFileString(path.join(isolated, "README.md")), "synthetic\n");
+            assert.equal(
+              yield* fs.readFileString(path.join(isolated, "docs", "nested")),
+              "original",
+            );
+          }
+          assert.include((yield* list).split("\0"), `worktree ${isolated}`);
+          assert.equal(yield* git(isolated, ["branch", "--show-current"]), "paused");
+          assert.equal(yield* git(isolated, ["rev-parse", "HEAD"]), start);
         } else if (mode === "moving") {
           const [retained] = (yield* driver.listWorktreePaths(cwd)).filter(
             (value) => value !== cwd,
