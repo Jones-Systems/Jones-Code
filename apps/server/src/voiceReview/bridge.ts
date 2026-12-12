@@ -399,6 +399,24 @@ const { queue_delivery_omission: _brokerOmission, ...brokerRecentEntryFields } =
 const decodeVoiceReviewRecentEntryOption = Schema.decodeUnknownOption(
   Schema.Struct(brokerRecentEntryFields),
 );
+/**
+ * A broker's direct receipt this server cannot read (a newer failure category, say) is reported
+ * as an unknown outcome instead of being dropped, so its siblings never read as a complete
+ * success. Readable receipts pass through unchanged.
+ */
+const unreadableReceiptsAsUnknown = (raw: unknown): unknown => {
+  if (typeof raw !== "object" || raw === null || !("direct_delivery_receipts" in raw)) return raw;
+  const receipts = raw.direct_delivery_receipts;
+  if (!Array.isArray(receipts)) return raw;
+  return {
+    ...raw,
+    direct_delivery_receipts: receipts.map((receipt: unknown) =>
+      Option.isSome(decodeDirectDeliveryReceipt(receipt))
+        ? receipt
+        : { failureCategory: "dispatch_outcome_unknown" },
+    ),
+  };
+};
 const decodeThreadRegistrySnapshot = Schema.decodeUnknownSync(ThreadRegistrySnapshot);
 const decodeThreadRegistryComposedSnapshot = Schema.decodeSync(ThreadRegistryComposedSnapshot);
 const decodeThreadRegistryWorkstreams = Schema.decodeUnknownSync(ThreadRegistryWorkstreams);
@@ -751,7 +769,7 @@ export const makeVoiceReviewBridge = (
         ),
       );
       const readable = brokerList.entries.flatMap((raw) => {
-        const entry = decodeVoiceReviewRecentEntryOption(raw);
+        const entry = decodeVoiceReviewRecentEntryOption(unreadableReceiptsAsUnknown(raw));
         return Option.isSome(entry) ? [entry.value] : [];
       });
       const result =
@@ -815,8 +833,11 @@ export const makeVoiceReviewBridge = (
         source_id: trusted.source_id,
       });
       if (cursor !== undefined) query.set("cursor", cursor);
+      // A 403 is the broker's own grant refusing this read; it is reported, not retried soon.
       const result = decodeThreadRegistrySnapshot(
-        await request(trusted, `/v1/registry/snapshot?${query}`),
+        await request(trusted, `/v1/registry/snapshot?${query}`, undefined, {
+          reportForbidden: true,
+        }),
       );
       const memberships = new Map<string, readonly VoiceReviewPersonalMembership[]>();
       const unavailable = new Set(result.unavailable);
@@ -870,6 +891,8 @@ export const makeVoiceReviewBridge = (
         await request(
           trusted,
           `/v1/registry/workstreams?source_id=${encodeURIComponent(trusted.source_id)}`,
+          undefined,
+          { reportForbidden: true },
         ),
       );
     },

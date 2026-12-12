@@ -161,8 +161,9 @@ describe("Pending inline composition", () => {
     expect(voice.mutate).not.toHaveBeenCalled();
     await act(() => promptField().focus());
     await act(() => vi.advanceTimersByTimeAsync(1_000));
-    // Without a review-time read, the source may still release when its countdown ends.
-    expect(screen.container.textContent).toContain("Releasing in 2:59");
+    // Without a review-time read, release behavior is unknown: no promise either way.
+    expect(screen.container.textContent).toContain("2:59 left");
+    expect(screen.container.textContent).not.toContain("Releasing in");
     expect(voice.mutate).not.toHaveBeenCalled();
 
     const originalField = promptField();
@@ -572,9 +573,12 @@ describe("Pending inline composition", () => {
     expect(onReleased).toHaveBeenCalledOnce();
     expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
     expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    // Release is not delivery, and a direct send never enters the queue.
     expect(screen.container.textContent).toContain(
-      "Released to the queue. Waiting for the next Queued read.",
+      "Released. Delivery is not confirmed yet; the next Queued read shows its progress.",
     );
+    expect(screen.container.textContent).not.toContain("Released to the queue");
+    expect(screen.container.textContent).not.toContain("Sent.");
     expect(screen.container.querySelector('button[aria-label^="Send now"]')).toBeNull();
     // An older list read and then one without the prompt keep it visible and uncounted.
     voice.list.mockResolvedValueOnce({ drafts: [draft, second] });

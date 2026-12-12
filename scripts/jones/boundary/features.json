@@ -4958,6 +4958,15 @@
         "apps/server/src/jones/simulation/wakeSettleSim.dst.test.ts"
       ],
       "scope": "Deterministic simulations under apps/server/src/jones/simulation. Remote launch intents (W12 DST-3). The harness in apps/server/src/jones/simulation drives the real IntentStore, Lifecycle and OriginLookup on SQLite under Effect TestClock with a seeded PRNG. It simulates only the network, the receiving server, the local orchestrator port, owner decisions and crashes. Each history injects pre-send failures, lost replies, delayed and out-of-order replies, duplicate and mismatched retries, restarts that reopen SQLite, retention expiry, racing cancels and refusals after an earlier attempt, and checks at-most-once launch, honest disposition, payload binding, restart durability and convergence after every step. The suite runs 1,000 fixed seeds inside a 30-second budget, requires identical digests over 20 runs, keeps the harness within 700 lines and requires a planted fault for each invariant to fail. Result wakes and guarded settlement (W12 DST-2): the harness drives the real event sink, dependency store, dependency reactor, request watch and both settle guards on migrated SQLite under TestClock, and simulates only the orchestrator port, the waiting and receiving agents, settle attempts and crashes. Each history injects refused, late and duplicated wake dispatches, lost and slow dispatch replies, delayed, repeated and lost change publications, late run acknowledgements, restarts, releases, racing settles and sends that race a settle, and checks durability, at-most-once wakes, wake binding, settle safety, the outbox and convergence after every step. The suite runs 1,000 fixed seeds inside a 30-second budget on a developer machine (a wider ceiling on CI runners), requires identical digests over 20 runs, keeps its harness within 700 lines and requires seven planted faults to fail with their own invariant. Test-only: no new dependency and no production wiring."
+    },
+    {
+      "id": "prompt-read-sync",
+      "tests": [
+        "packages/client-runtime/src/jones/promptSync/readLane.test.ts",
+        "packages/client-runtime/src/jones/promptSync/promptReads.test.ts",
+        "apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx"
+      ],
+      "scope": "Prompts reads for each environment go through shared in-memory read lanes: pending drafts, recent prompts, the thread registry and workstream labels. Each lane joins reads in flight, applies results in start order, lets a refresh start past a hung read with at most two reads in flight, keeps a cadence anchored to read starts, backs off transient failures, holds refused reads (not configured, forbidden, not found) for a long interval, pauses while the document is hidden and keeps the last value for five minutes after the tab closes. One slow or forbidden source does not delay or multiply reads of the others. A release triggers a bounded recent read and two follow-ups only while a view watches. Nothing is persisted and no write is retried."
     }
   ]
 }

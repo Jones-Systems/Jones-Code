@@ -71,7 +71,9 @@ export interface DraftLocalState {
   readonly unavailable: boolean;
   /**
    * The source is known to keep prompts until someone sends them, because it serves review time.
-   * An older source, or one not read yet, may release a prompt when its countdown ends.
+   * Otherwise (an older source, or review time loading, failed or refused) whether a prompt
+   * sends by itself when its countdown ends is unknown, so the copy neither promises nor rules
+   * out an automatic release.
    */
   readonly manualSend: boolean;
 }
@@ -100,13 +102,20 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
   switch (draft.state) {
     case "held":
       if (!local.manualSend)
-        return local.seconds === null
-          ? { label: "Held", tone: "info", explanation: "Waiting to release." }
-          : {
-              label: m(msg`Releasing in ${{ time: formatCountdown(local.seconds) }}`),
-              tone: "info",
-              explanation: "Releases to the queue when the countdown ends.",
-            };
+        return {
+          label:
+            local.seconds === null
+              ? m(msg("Held"))
+              : local.seconds === 0
+                ? m(msg("Review time over"))
+                : m(msg`${{ time: formatCountdown(local.seconds) }} left`),
+          tone: "info",
+          explanation: m(
+            msg(
+              "Whether this source sends a prompt by itself is unknown. Choose Send now when it's ready, or Pause to keep it here.",
+            ),
+          ),
+        };
       // The countdown only shows review time. When it ends, or with review time off, the
       // prompt stays here: nothing sends until someone chooses Send now.
       return local.seconds === null || local.seconds === 0
@@ -131,7 +140,7 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
           : m(msg("Paused")),
         tone: "neutral",
         explanation: !local.manualSend
-          ? "Will not release until you resume or send."
+          ? m(msg("It won't send by itself while paused. Choose Send now when it's ready."))
           : local.seconds
             ? "Countdown stopped. It sends only when you choose Send now."
             : "It sends only when you choose Send now.",
@@ -157,7 +166,9 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
       return {
         label: "Released",
         tone: "neutral",
-        explanation: "Released to the queue. Waiting for the next Queued read.",
+        explanation: m(
+          msg("Released. Delivery is not confirmed yet; the next Queued read shows its progress."),
+        ),
       };
     case "deleted":
       return { label: "Deleted", tone: "neutral", explanation: null };
@@ -459,9 +470,21 @@ export function destinationNeedsAttention(destination: PromptDestination) {
 export function itemStatus(item: PromptItem, resolve: MessageResolver = m): PromptStatus {
   const direct = item.entry?.direct_delivery_receipts ?? [];
   if (item.destinations.length === 0 && direct.length > 0) {
-    return direct.some((receipt) => receipt.failureCategory != null)
-      ? { label: resolve(msg("Dispatcher needs attention")), tone: "warning", explanation: null }
-      : { label: resolve(msg("Dispatcher accepted")), tone: "success", explanation: null };
+    if (direct.some((receipt) => receipt.failureCategory != null))
+      return {
+        label: resolve(msg("Dispatcher needs attention")),
+        tone: "warning",
+        explanation: null,
+      };
+    // Every receipt is an acceptance, but only Sent proves no other delivery is still pending
+    // or unknown, so a Queued item does not read as a success.
+    return item.stage === "sent"
+      ? { label: resolve(msg("Dispatcher accepted")), tone: "success", explanation: null }
+      : {
+          label: resolve(msg("Dispatcher accepted · other deliveries not confirmed")),
+          tone: "neutral",
+          explanation: null,
+        };
   }
   if (item.stage === "sent") {
     const turn = item.destinations.find((destination) =>

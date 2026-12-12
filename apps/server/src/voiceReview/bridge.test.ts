@@ -265,6 +265,28 @@ describe("review time settings", () => {
       }
     }));
 
+  it("reports a broker that refuses the registry or label read as forbidden", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json({ detail: "registry is outside reviewer scope" }, { status: 403 }),
+      );
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
+      await expect(bridge.registrySnapshot(principal)).rejects.toBeInstanceOf(
+        VoiceReviewForbiddenError,
+      );
+      await expect(bridge.registryWorkstreams(principal)).rejects.toBeInstanceOf(
+        VoiceReviewForbiddenError,
+      );
+      // Other failures stay transient.
+      fetcher.mockImplementation(async () => Response.json({}, { status: 502 }));
+      await expect(bridge.registrySnapshot(principal)).rejects.toBeInstanceOf(
+        VoiceReviewUnavailableError,
+      );
+      await expect(bridge.registryWorkstreams(principal)).rejects.toBeInstanceOf(
+        VoiceReviewUnavailableError,
+      );
+    }));
+
   it("needs operate scope to change review time and sends only the configured source", async () => {
     const fetcher = vi.fn<typeof fetch>();
     const reader = { ...principal, scopes: new Set(["orchestration:read"] as const) };
@@ -1014,6 +1036,34 @@ describe("voice command queue receipt enrichment", () => {
         ...inlineLinks,
         unlinked_delivery_count: 1,
       });
+    }));
+
+  it("reports an unreadable inline receipt as an unknown outcome, never as a success", async () =>
+    withFixture(async (tokenFile) => {
+      const accepted = {
+        environmentId: "vps",
+        threadId: "dispatcher:fixture",
+        commandId: "native-command",
+        messageId: "native-message",
+        acceptedSequence: 7,
+      };
+      const failures = [
+        { failureCategory: "dispatcher_needs_setup" },
+        { failureCategory: "upload_failed_before_send", commandId: "native-command" },
+        { failureCategory: "dispatch_rejected", environmentId: "vps", threadId: "t" },
+      ];
+      const entry = {
+        ...inlineEntry(),
+        direct_delivery_receipts: [accepted, ...failures, { failureCategory: "future_category" }],
+      };
+      const fetcher = vi.fn<typeof fetch>(async () => Response.json(recent([entry as never])));
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.entries[0]?.direct_delivery_receipts).toEqual([
+        accepted,
+        ...failures,
+        { failureCategory: "dispatch_outcome_unknown" },
+      ]);
+      expect(result.entries[0]?.queue_delivery_links).toEqual(inlineLinks);
     }));
 
   it("withholds inline direct receipts when draft identity or text retention is lost", async () =>

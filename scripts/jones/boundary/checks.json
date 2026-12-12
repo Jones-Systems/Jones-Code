@@ -7627,6 +7627,22 @@
         "node scripts/jones/check-boundary.ts --strict",
         "vp lint apps/server/src/jones/simulation/"
       ]
+    },
+    {
+      "id": "jones-prompt-read-sync",
+      "tests": [
+        "packages/client-runtime/src/jones/promptSync/readLane.test.ts",
+        "packages/client-runtime/src/jones/promptSync/promptReads.test.ts",
+        "apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run packages/client-runtime/src/jones/promptSync/readLane.test.ts packages/client-runtime/src/jones/promptSync/promptReads.test.ts",
+        "vp run --filter @t3tools/web test src/jones/workQueue/PromptReadTiming.browser.test.tsx",
+        "vp lint packages/client-runtime/src/jones/promptSync/ apps/web/src/components/voiceReview/promptReads.ts apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
