@@ -125,6 +125,19 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
   assert.match(jobs.test_server, /vars\.JONES_SERVER_RESULT_CACHE == 'on'/);
   assert.match(jobs.test_server, /outputs\.server_cache_eligible == 'true'/);
   assert.match(jobs.test_server, /steps\.result_restore\.outcome == 'success'/);
+  assert.match(jobs.test_server, /lookup-only: \$\{\{ github\.event_name == 'push' \}\}/);
+  assert.match(
+    jobs.test_server,
+    /restore-keys: \|\s+\$\{\{ steps\.result_cache\.outputs\.prefix \}\}\s+\$\{\{ steps\.result_cache\.outputs\.seed_key \}\}/,
+  );
+  assert.match(
+    jobs.test_server,
+    /JONES_RESULT_CACHE_READY: >-\s+\$\{\{ github\.event_name == 'pull_request' &&/,
+  );
+  assert.match(
+    jobs.test_server,
+    /\*test_receipt_upload[\s\S]*?id: result_seed\s+if: >-\s+\$\{\{ github\.event_name == 'push' && steps\.tests\.outcome == 'success'[\s\S]*?seed-main\s+- \*test_receipt_cleanup/,
+  );
   assert.match(
     jobs.test_server,
     /else\n +echo "Running the server shard fresh\."\n +\$\{\{ env\.TEST_COMMAND \}\}/,

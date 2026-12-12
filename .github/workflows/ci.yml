@@ -1097,7 +1097,10 @@ jobs:
         id: result_cache
         if: >-
           ${{ vars.JONES_SERVER_RESULT_CACHE == 'on' &&
-              needs.linux_changes.outputs.server_cache_eligible == 'true' }}
+              ((github.event_name == 'pull_request' && needs.linux_changes.outputs.server_cache_eligible == 'true') ||
+               (github.event_name == 'push' && github.repository == 'Jones-Systems/Jones-Code' &&
+                github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+                matrix.shard == 1)) }}
         continue-on-error: true
         env:
           JONES_RESULT_CACHE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
@@ -1112,7 +1115,9 @@ jobs:
             echo "JONES_RESULT_CACHE_PATH=$cache"
           } >> "$GITHUB_ENV"
 
-      - name: Restore server result cache
+      # Never download a cache on main. Its ordinary test command runs fresh
+      # even on a hit. PRs prefer their own shard before trying the main sample.
+      - name: Restore PR results or check for a main seed
         id: result_restore
         if: steps.result_cache.outcome == 'success'
         continue-on-error: true
@@ -1123,11 +1128,16 @@ jobs:
         with:
           path: ${{ env.JONES_RESULT_CACHE_PATH }}
           key: ${{ steps.result_cache.outputs.key }}
-          restore-keys: ${{ steps.result_cache.outputs.prefix }}
+          lookup-only: ${{ github.event_name == 'push' }}
+          restore-keys: |
+            ${{ steps.result_cache.outputs.prefix }}
+            ${{ steps.result_cache.outputs.seed_key }}
 
       - name: Check result cache storage headroom
         id: result_budget
-        if: steps.result_restore.outcome == 'success'
+        if: >-
+          ${{ steps.result_restore.outcome == 'success' &&
+              (github.event_name == 'pull_request' || steps.result_restore.outputs.cache-matched-key == '') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1148,8 +1158,8 @@ jobs:
           T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
           JONES_SERVER_SHARD_TIMINGS_PATH: ${{ runner.temp }}/server-timings.ndjson
           JONES_RESULT_CACHE_READY: >-
-            ${{ steps.result_restore.outcome == 'success' &&
-                (steps.result_restore.outputs.cache-matched-key != '' ||
+            ${{ github.event_name == 'pull_request' && steps.result_restore.outcome == 'success' &&
+                (startsWith(steps.result_restore.outputs.cache-matched-key, steps.result_cache.outputs.prefix) ||
                  steps.result_budget.outputs.allow_save == 'true') }}
           JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
           # Private parent for the checkout-ownership SQLite and filesystem cases,
@@ -1179,20 +1189,38 @@ jobs:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
           '
 
+      - *test_receipt
+      - *test_receipt_upload
+
+      - name: Seed a bounded sample from the fresh main shard
+        id: result_seed
+        if: >-
+          ${{ github.event_name == 'push' && steps.tests.outcome == 'success' &&
+              steps.result_restore.outcome == 'success' && steps.result_restore.outputs.cache-matched-key == '' &&
+              steps.result_budget.outputs.allow_save == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          JONES_RESULT_CACHE_KEY: ${{ steps.result_cache.outputs.key }}
+          JONES_RESULT_CACHE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
+          VITE_CACHE_PATH: ${{ env.JONES_RESULT_CACHE_PATH }}
+          VP_REMOTE_CACHE: "off"
+        run: node scripts/jones/ci/server-result-cache.mjs seed-main
+
+      - *test_receipt_cleanup
+
       - name: Save validated server results
         if: >-
-          ${{ steps.tests.outcome == 'success' && steps.tests.outputs.save_cache == 'true' &&
-              steps.result_budget.outputs.allow_save == 'true' }}
+          ${{ steps.tests.outcome == 'success' && steps.result_budget.outputs.allow_save == 'true' &&
+              ((github.event_name == 'pull_request' && steps.tests.outputs.save_cache == 'true') ||
+               (github.event_name == 'push' && steps.result_seed.outcome == 'success' && steps.result_seed.outputs.save_cache == 'true')) }}
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/save@v6
         with:
           path: ${{ env.JONES_RESULT_CACHE_PATH }}
           key: ${{ steps.result_cache.outputs.key }}
-
-      - *test_receipt
-      - *test_receipt_upload
-      - *test_receipt_cleanup
 
       # Uploaded even when the shard fails, so partial timings stay inspectable.
       # The attempt and shard in the name keep reruns and shards apart. The case
