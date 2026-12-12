@@ -112,6 +112,7 @@ const client = McpSchema.McpServerClient.of({
   },
   getClient: Effect.die("The probe never calls back to a client."),
 });
+const decodeThreadId = Schema.decodeUnknownEffect(ThreadId);
 const decodeToolResult = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Union([Schema.Boolean, Schema.Struct({ code: Schema.String })])),
 );
@@ -480,7 +481,7 @@ it.effect(
           ]) {
             const child = yield* launch(request);
             assert.isString(child.taskId, JSON.stringify(child));
-            const childId = yield* Schema.decodeUnknownEffect(ThreadId)(child.childThreadId);
+            const childId = yield* decodeThreadId(child.childThreadId);
             const projection = yield* threads.getThreadProjection(childId);
             assert.isNull(yield* policy.lookup(childId));
             assert.equal(projection.runs[0]?.status, "preparing");
