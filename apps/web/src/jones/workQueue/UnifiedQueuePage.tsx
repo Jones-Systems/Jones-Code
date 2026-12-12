@@ -7,9 +7,15 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { T, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useBlocker } from "@tanstack/react-router";
-import { ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  MicOffIcon,
+  PlugZapIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import {
   readWorkQueueLocalNames,
   subscribeWorkQueueLocalNames,
@@ -35,7 +41,15 @@ import {
 import { SidebarInset } from "../../components/ui/sidebar";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../../components/ui/alert";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../../components/ui/empty";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../../components/ui/empty";
+import { Spinner } from "../../components/ui/spinner";
 import {
   Menu,
   MenuTrigger,
@@ -87,9 +101,18 @@ import {
   textStateLabel,
   turnStateLabel,
   voiceProbeFailure,
-  voiceProbeMessage,
   type VoiceProbeFailure,
 } from "./promptPresentation";
+import {
+  promptSourceStatus,
+  PromptSourcesSummary,
+  sourceNeedsAttention,
+  useSourceProblemMessages,
+  type PromptSources,
+  type SourcePresence,
+} from "./PromptSources";
+import { ReviewTimeContext, ReviewTimeStore, REVIEW_TIME_CAPABILITY_VERSION } from "./reviewTime";
+import { ReviewTimeControl, ReviewTimeSource } from "./ReviewTimeControl";
 import {
   PromptToolbar,
   PromptFilteredEmpty,
@@ -113,11 +136,6 @@ const viewLabels: Readonly<Record<PromptQueueView, string>> = {
   queued: "Queued",
   sent: "Sent",
 };
-const stageSentences: Readonly<Record<PromptQueueView, string>> = {
-  pending: "Held before release. You can still pause, edit, send, or delete these.",
-  queued: "Released and waiting to be handed to a thread. Read-only.",
-  sent: "Handoff to a thread is confirmed. This does not mean the work is finished.",
-};
 const RECENT_LIMIT = 50;
 
 interface StageCounts {
@@ -138,6 +156,7 @@ export function UnifiedQueuePage({
   navigation?: PromptNavigation | undefined;
 }) {
   const { environments } = useEnvironments();
+  const gt = useGT();
   const search = navigation?.search;
   const [localScope, setLocalScope] = useState<EnvironmentId | null>(null);
   const requestedId =
@@ -214,16 +233,6 @@ export function UnifiedQueuePage({
     const source = sources.get(environment.environmentId);
     return !source || source.voice === "unknown" || source.queue === "unknown" || source.checking;
   });
-  const unconfigured = environments.filter((environment) => {
-    const source = sources.get(environment.environmentId);
-    return (
-      environment.entry.enabled &&
-      environment.connection.phase === "connected" &&
-      source?.voice === "absent" &&
-      source.queue === "absent" &&
-      !source.checking
-    );
-  });
   const reportDirty = useStableCallback((environmentId: EnvironmentId, dirty: boolean) => {
     setDirtyEnvironments((current) => {
       if (current.has(environmentId) === dirty) return current;
@@ -279,6 +288,47 @@ export function UnifiedQueuePage({
             return [counts.get(environmentId)?.[stage] ?? null];
           }),
         );
+  const [reviewTimeStore] = useState(() => new ReviewTimeStore());
+  const statuses = environments.map((environment) =>
+    promptSourceStatus(environment, sources.get(environment.environmentId)),
+  );
+  const problems = statuses.filter(sourceNeedsAttention);
+  const problemMessages = useSourceProblemMessages();
+  const problemLines = problems.flatMap(problemMessages);
+  const checkingSources = unresolved.some(
+    (environment) => sources.get(environment.environmentId)?.checking ?? false,
+  );
+  const retrySources = () => setSourceRevision((value) => value + 1);
+  const unavailableEnvironments = environments.filter(
+    (environment) => !environment.entry.enabled || environment.connection.phase !== "connected",
+  );
+  const reachable = environments.filter(
+    (environment) => environment.entry.enabled && environment.connection.phase === "connected",
+  );
+  const offlineOnly =
+    reachable.length === 0 && unavailableEnvironments.length > 0 && problems.length === 0;
+  const unavailableLabels = unavailableEnvironments.map(({ label }) => label).join(", ");
+  const unconfiguredLabels = reachable.map(({ label }) => label).join(", ") || gt`this server`;
+  const sourcesSummary =
+    environments.length > 0 ? (
+      <PromptSourcesSummary statuses={statuses} onRetry={retrySources} checking={checkingSources} />
+    ) : null;
+  // Review time belongs to a configured prompt review on a connected server.
+  const reviewTimeEnvironments = selected.filter(
+    (environment) =>
+      sources.get(environment.environmentId)?.voice === "configured" &&
+      environment.entry.enabled &&
+      environment.connection.phase === "connected",
+  );
+  const currentCount = stageCount(pane);
+  const { view } = listControls;
+  const filtersActive =
+    view.filter !== "all" || view.query.trim() !== "" || view.workstream !== null;
+  // Filters appear once there is something to filter, and stay while any is applied.
+  const showFilters =
+    filtersActive ||
+    pane === "sent" ||
+    (currentCount !== null && (currentCount.count > 0 || currentCount.qualifier !== ""));
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader
@@ -395,136 +445,212 @@ export function UnifiedQueuePage({
       </WorkspacePageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <WorkspacePageContainer width="expanded">
-          {environments.map((environment) => (
-            <PromptSourceDiscovery
-              key={environment.environmentId}
-              environment={environment}
-              revision={sourceRevision}
-              onChange={reportSources}
-            />
-          ))}
-          {configured.length > 0 ? (
-            <div className="space-y-1 text-sm text-muted-foreground">
-              <p className="text-foreground">{stageSentences[pane]}</p>
-              <p>
-                Prompts are stored on their source server and accessible from any connected device.
-              </p>
-            </div>
-          ) : null}
-          {unresolved.length > 0 ? (
-            <div role="status" className="space-y-2 text-sm text-muted-foreground">
-              {unresolved.map((environment) => (
-                <p key={environment.environmentId}>
-                  {sources.get(environment.environmentId)?.checking
-                    ? `Checking prompt sources on ${environment.label}…`
-                    : !environment.entry.enabled
-                      ? `Cannot check prompt sources on ${environment.label}: server disabled.`
-                      : environment.connection.phase !== "connected"
-                        ? `Cannot check prompt sources on ${environment.label}: server disconnected.`
-                        : `Could not check prompt sources on ${environment.label}.`}
-                </p>
-              ))}
-              <Button
-                variant="outline"
-                size="compact"
-                onClick={() => setSourceRevision((value) => value + 1)}
-              >
-                Retry sources
-              </Button>
-            </div>
-          ) : null}
-          {configured.length === 0 && unresolved.length > 0 && unconfigured.length > 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No prompt review or queue is configured on{" "}
-              {unconfigured.map((environment) => environment.label).join(", ")}.
-            </p>
-          ) : null}
-          {blocker.status === "blocked" || pendingScope !== null ? (
-            <Alert variant="warning">
-              <AlertTitle>Leave Prompts?</AlertTitle>
-              <AlertDescription>
-                An edit or action is in progress. Leaving discards local unsaved text in
-                environments you leave; it does not resume a paused prompt or retry an uncertain
-                action.
-              </AlertDescription>
-              <AlertAction>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setPendingScope(null);
-                    if (blocker.status === "blocked") blocker.reset();
-                  }}
-                >
-                  Keep reviewing
-                </Button>
-                <Button
-                  onClick={() => {
-                    if (blocker.status === "blocked") {
+          <ReviewTimeContext value={reviewTimeStore}>
+            {environments.map((environment) => (
+              <PromptSourceDiscovery
+                key={environment.environmentId}
+                environment={environment}
+                revision={sourceRevision}
+                onChange={reportSources}
+              />
+            ))}
+            {reviewTimeEnvironments.map((environment) => (
+              <ReviewTimeSource
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+                supported={
+                  (environment.serverConfig?.environment.capabilities.voiceReview?.version ?? 0) >=
+                  REVIEW_TIME_CAPABILITY_VERSION
+                }
+                revision={sourceRevision}
+              />
+            ))}
+            {blocker.status === "blocked" || pendingScope !== null ? (
+              <Alert variant="warning">
+                <AlertTitle>
+                  <T>Leave Prompts?</T>
+                </AlertTitle>
+                <AlertDescription>
+                  <T>
+                    An edit or action is in progress. Leaving discards local unsaved text in
+                    environments you leave; it does not resume a paused prompt or retry an uncertain
+                    action.
+                  </T>
+                </AlertDescription>
+                <AlertAction>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
                       setPendingScope(null);
-                      blocker.proceed();
-                    } else if (pendingScope !== null) {
-                      applyScope(pendingScope.environmentId);
-                    }
-                  }}
-                >
-                  Leave Prompts
-                </Button>
-              </AlertAction>
-            </Alert>
-          ) : null}
-          <div
-            role="tabpanel"
-            id="queue-view-panel"
-            aria-labelledby={`queue-${pane}-tab`}
-            className="space-y-6"
-          >
-            {selected.length > 0 ? <PromptToolbar stage={pane} controls={listControls} /> : null}
-            {linkedSourceMissing ? (
-              <p role="status" className="rounded-md border p-4 text-sm">
-                This prompt is not in the current sample.
-              </p>
+                      if (blocker.status === "blocked") blocker.reset();
+                    }}
+                  >
+                    <T>Keep reviewing</T>
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      if (blocker.status === "blocked") {
+                        setPendingScope(null);
+                        blocker.proceed();
+                      } else if (pendingScope !== null) {
+                        applyScope(pendingScope.environmentId);
+                      }
+                    }}
+                  >
+                    <T>Leave Prompts</T>
+                  </Button>
+                </AlertAction>
+              </Alert>
             ) : null}
-            {selected.length === 0 ? (
-              requestedId === null && unresolved.length === 0 ? (
-                <Empty size="compact">
-                  <EmptyHeader>
-                    <EmptyTitle>No prompt sources configured.</EmptyTitle>
-                    <EmptyDescription>
-                      Connect to the server that hosts your queue or prompt review. Prompts arrive
-                      from your voice source and from work queues connected to this server.
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  {requestedId !== null
-                    ? "The selected prompt source is unavailable. Choose another source."
-                    : "Prompts from available sources appear as each check finishes. Reconnect unavailable servers to access their prompts."}
+            {configured.length > 0 && problems.length > 0 ? (
+              <Alert variant="warning">
+                <TriangleAlertIcon aria-hidden />
+                <AlertTitle>
+                  {problemLines.length === 1
+                    ? problemLines[0]
+                    : gt`Some prompt sources need attention`}
+                </AlertTitle>
+                <AlertDescription>
+                  {problemLines.length === 1 ? (
+                    gt`Prompts from it may be missing or out of date.`
+                  ) : (
+                    <ul className="m-0 list-disc space-y-0.5 ps-4">
+                      {problemLines.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                </AlertDescription>
+                <AlertAction>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={checkingSources}
+                    onClick={retrySources}
+                  >
+                    {checkingSources ? gt`Checking…` : gt`Check again`}
+                  </Button>
+                </AlertAction>
+              </Alert>
+            ) : null}
+            {configured.length > 0 ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-1 max-sm:basis-full">
+                  {showFilters ? <PromptToolbar stage={pane} controls={listControls} /> : null}
+                </div>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:ms-auto sm:shrink-0 sm:justify-end">
+                  {pane === "pending" && reviewTimeEnvironments.length > 0 ? (
+                    <ReviewTimeControl
+                      environments={reviewTimeEnvironments.map(({ environmentId, label }) => ({
+                        environmentId,
+                        label,
+                      }))}
+                    />
+                  ) : null}
+                  {sourcesSummary}
+                </div>
+              </div>
+            ) : null}
+            <div
+              role="tabpanel"
+              id="queue-view-panel"
+              aria-labelledby={`queue-${pane}-tab`}
+              className="space-y-6"
+            >
+              {linkedSourceMissing ? (
+                <p role="status" className="rounded-md border p-4 text-sm">
+                  <T>This prompt is not in the current sample.</T>
                 </p>
-              )
-            ) : (
-              selected.map((environment) => (
-                <EnvironmentPrompts
-                  key={environment.environmentId}
-                  environment={environment}
-                  pane={pane}
-                  grouped={requestedId === null && configured.length > 1}
-                  sources={sources.get(environment.environmentId)!}
-                  preserveEditor={dirtyEnvironments.has(environment.environmentId)}
-                  onDirtyChange={reportDirty}
-                  onCountsChange={reportCounts}
-                  listView={listControls.view}
-                  linkedKey={
-                    linkedPrompt && (!search?.source || search.source === environment.environmentId)
-                      ? linkedPrompt
-                      : undefined
-                  }
-                  onLinkSelection={navigation ? linkSelection : undefined}
-                  onOpenInStage={navigation ? openInStage : undefined}
-                />
-              ))
-            )}
-          </div>
+              ) : null}
+              {selected.length === 0 ? (
+                <div className="rounded-xl border border-dashed">
+                  {requestedId !== null ? (
+                    <Empty size="compact">
+                      <EmptyHeader>
+                        <EmptyTitle>{gt`This prompt source is unavailable`}</EmptyTitle>
+                        <EmptyDescription>
+                          {gt`Choose another source from the menu above.`}
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  ) : checkingSources && problems.length === 0 ? (
+                    <Empty size="compact" role="status">
+                      <EmptyMedia variant="icon">
+                        <Spinner aria-hidden />
+                      </EmptyMedia>
+                      <EmptyHeader>
+                        <EmptyTitle>{gt`Checking prompt sources…`}</EmptyTitle>
+                      </EmptyHeader>
+                    </Empty>
+                  ) : problems.length > 0 ? (
+                    <Empty size="compact">
+                      <EmptyMedia variant="icon">
+                        <TriangleAlertIcon aria-hidden />
+                      </EmptyMedia>
+                      <EmptyHeader>
+                        <EmptyTitle>{gt`Prompt sources could not be checked`}</EmptyTitle>
+                        <EmptyDescription>{problemLines.join(" ")}</EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent className="flex-row justify-center">
+                        <Button size="sm" disabled={checkingSources} onClick={retrySources}>
+                          {checkingSources ? gt`Checking…` : gt`Check again`}
+                        </Button>
+                        {sourcesSummary}
+                      </EmptyContent>
+                    </Empty>
+                  ) : offlineOnly ? (
+                    <Empty size="compact">
+                      <EmptyMedia variant="icon">
+                        <PlugZapIcon aria-hidden />
+                      </EmptyMedia>
+                      <EmptyHeader>
+                        <EmptyTitle>{gt`Prompt sources are offline`}</EmptyTitle>
+                        <EmptyDescription>
+                          {gt`Reconnect ${{ servers: unavailableLabels }} to review its prompts.`}
+                        </EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>{sourcesSummary}</EmptyContent>
+                    </Empty>
+                  ) : (
+                    <Empty size="compact">
+                      <EmptyMedia variant="icon">
+                        <MicOffIcon aria-hidden />
+                      </EmptyMedia>
+                      <EmptyHeader>
+                        <EmptyTitle>{gt`Prompt review isn't set up`}</EmptyTitle>
+                        <EmptyDescription>
+                          {gt`Voice prompts appear here for review once a prompt source is connected to ${{ servers: unconfiguredLabels }}.`}
+                        </EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>{sourcesSummary}</EmptyContent>
+                    </Empty>
+                  )}
+                </div>
+              ) : (
+                selected.map((environment) => (
+                  <EnvironmentPrompts
+                    key={environment.environmentId}
+                    environment={environment}
+                    pane={pane}
+                    grouped={requestedId === null && configured.length > 1}
+                    sources={sources.get(environment.environmentId)!}
+                    preserveEditor={dirtyEnvironments.has(environment.environmentId)}
+                    onDirtyChange={reportDirty}
+                    onCountsChange={reportCounts}
+                    listView={listControls.view}
+                    linkedKey={
+                      linkedPrompt &&
+                      (!search?.source || search.source === environment.environmentId)
+                        ? linkedPrompt
+                        : undefined
+                    }
+                    onLinkSelection={navigation ? linkSelection : undefined}
+                    onOpenInStage={navigation ? openInStage : undefined}
+                  />
+                ))
+              )}
+            </div>
+          </ReviewTimeContext>
         </WorkspacePageContainer>
       </div>
     </SidebarInset>
@@ -564,6 +690,7 @@ function EnvironmentPrompts({
     | ((environmentId: EnvironmentId, stage: PromptQueueView, key: string) => void)
     | undefined;
 }) {
+  const gt = useGT();
   const { environmentId } = environment;
   const [queueObservation, setQueueObservation] = useState<{
     readonly result: WorkQueueMetadataResult | null;
@@ -756,14 +883,16 @@ function EnvironmentPrompts({
           recentDraftIds={voiceConfigured ? recentDraftIds : undefined}
         />
       ) : pane === "pending" ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
           {linkedKey && !sources.voiceChecking
             ? "This prompt is not in the current sample."
             : sources.voice === "absent"
-              ? "No pending prompt review configured on this source."
+              ? gt`Prompt review isn't set up here. This source reports only its work queue, under Queued and Sent.`
               : sources.voiceChecking
                 ? "Checking prompt review on this source…"
-                : "Prompt review could not be checked on this source. Retry sources."}
+                : sources.voiceFlagged
+                  ? gt`Prompt review on this source could not be checked.`
+                  : gt`Prompt review isn't available on this server version.`}
         </p>
       ) : null}
       <div hidden={pane !== "queued"} className="min-w-0 space-y-3">
@@ -801,7 +930,7 @@ function EnvironmentPrompts({
           <p className="text-sm text-muted-foreground">
             {sources.queueChecking
               ? "Checking the queue on this source…"
-              : "The queue could not be checked on this source. Retry sources."}
+              : gt`The queue on this source could not be checked.`}
           </p>
         ) : null}
         {!queueConfigured && pane === "queued" ? stage("queued") : null}
@@ -1401,15 +1530,6 @@ export function PromptQueueSettingsStatus({
   );
 }
 
-type SourcePresence = "configured" | "absent" | "unknown";
-type PromptSources = {
-  voice: SourcePresence;
-  queue: SourcePresence;
-  voiceChecking: boolean;
-  queueChecking: boolean;
-  checking: boolean;
-};
-
 function PromptSourceDiscovery({
   environment,
   revision,
@@ -1424,7 +1544,6 @@ function PromptSourceDiscovery({
   const loadQueue = useWorkQueueMetadata(environmentId);
   const probeVoice = useEffectEvent(() => fetchList("pending"));
   const probeQueue = useEffectEvent((signal: AbortSignal) => loadQueue(signal));
-  const messages = useMessages();
   const connected = environment.entry.enabled && environment.connection.phase === "connected";
   const supportsQueue =
     environment.serverConfig?.environment.capabilities.workQueueMetadata === true;
@@ -1456,8 +1575,10 @@ function PromptSourceDiscovery({
         checking:
           connected &&
           (sources.voiceObservedFor !== requestKey || sources.queueObservedFor !== requestKey),
+        voiceFailure: sources.voiceFailure,
+        voiceFlagged,
       }),
-    [connected, environmentId, onChange, requestKey, sources],
+    [connected, environmentId, onChange, requestKey, sources, voiceFlagged],
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Probe voice and queue sources for the connected request identity and abort superseded reads.
   useEffect(() => {
@@ -1493,16 +1614,6 @@ function PromptSourceDiscovery({
     );
     return () => controller.abort();
   }, [connected, requestKey, supportsQueue]);
-  if (!connected || sources.voiceObservedFor !== requestKey || sources.voice === "configured")
-    return null;
-  return (
-    <p className="text-sm text-muted-foreground">
-      {voiceProbeMessage(
-        sources.voiceFailure ?? "other",
-        environment.label,
-        voiceFlagged,
-        messages,
-      )}
-    </p>
-  );
+  // Status is reported to the page, which summarizes it once instead of per server.
+  return null;
 }

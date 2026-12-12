@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { expect, it, vi } from "vite-plus/test";

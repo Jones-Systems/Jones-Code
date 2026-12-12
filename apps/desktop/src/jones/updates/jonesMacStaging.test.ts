@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic bundle integrity fixtures, never launches an app.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic bundle integrity fixtures, never launches an app.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

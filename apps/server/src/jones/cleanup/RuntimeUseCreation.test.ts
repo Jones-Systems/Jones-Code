@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -348,6 +349,7 @@ const physicalFixture = <A, E>(
           Effect.provideService(AgentScope, {
             wrap: ({ command, args }) => Effect.succeed({ command, args }),
             oomKilled: () => Effect.succeed(false),
+            hold: () => Effect.void,
             controlGroups: Effect.undefined,
             stop: () => Effect.void,
             kill: () => Effect.succeed(false),

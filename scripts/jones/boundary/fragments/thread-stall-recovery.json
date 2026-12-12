@@ -74,23 +74,11 @@
       "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
-      "to": "apps/server/src/jones/orchestration/LateSteer.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
       "to": "apps/server/src/jones/orchestration/LateSteer.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
-      "to": "apps/server/src/jones/orchestration/RestartPreparation.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/orchestration/ControlAdmission.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
       "to": "apps/server/src/jones/orchestration/RestartPreparation.ts"
     },
     {
@@ -135,10 +123,6 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.testkit.ts",
-      "to": "apps/server/src/jones/orchestration/RestartPreparation.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts",
       "to": "apps/server/src/jones/orchestration/RestartPreparation.ts"
     }
   ]

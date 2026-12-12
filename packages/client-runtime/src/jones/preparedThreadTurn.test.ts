@@ -144,6 +144,8 @@ describe("durable prepared turn envelope", () => {
           mimeType: "text/plain",
           sizeBytes: 4,
         };
+        // A bootstrap group is optional, unlike the projection's nullable one.
+        const { group: _group, ...bootstrapThread } = v2Projection.thread;
         const input: StartThreadTurnInput = {
           commandId: CommandId.make("captured-command"),
           threadId: v2ThreadId,
@@ -181,7 +183,7 @@ describe("durable prepared turn envelope", () => {
                 serverResolvesWorktreeBase: true,
                 bootstrap: {
                   createThread: {
-                    ...v2Projection.thread,
+                    ...bootstrapThread,
                     createdAt: "2026-11-02T00:00:00.000Z",
                   },
                   prepareWorktree: {

@@ -14,7 +14,7 @@ import { environmentDropIndex, moveEnvironment, sameEnvironmentOrder } from "./e
 type EnvironmentRowProps = ComponentProps<typeof ConnectionEnvironmentRow>;
 type RowActions = Pick<
   EnvironmentRowProps,
-  "onReconnect" | "onRemove" | "onSetEnabled" | "onUpdate"
+  "onReconnect" | "onRemove" | "onSetEnabled" | "onSetPinned" | "onUpdate"
 >;
 
 type Drag = {
@@ -26,6 +26,10 @@ export function SettingsEnvironmentOrderList(props: {
   readonly environments: ReadonlyArray<EnvironmentRowProps["environment"]>;
   readonly onOpen: (id: EnvironmentId) => void;
   readonly rowActions: RowActions;
+  /** Saved ahead of this list. The saved order covers every environment, so a drag keeps them. */
+  readonly orderBefore?: readonly EnvironmentId[];
+  /** Saved after this list. */
+  readonly orderAfter?: readonly EnvironmentId[];
 }) {
   const gt = useGT();
   const reorder = useAtomCommand(environmentCatalog.reorderEnvironments, "environment reorder");
@@ -55,7 +59,11 @@ export function SettingsEnvironmentOrderList(props: {
     if (savingRef.current || visiblePending !== null || next === order) return;
     savingRef.current = true;
     setPending({ previous: savedOrder, next });
-    const result = await reorder(next);
+    const result = await reorder([
+      ...(props.orderBefore ?? []),
+      ...next,
+      ...(props.orderAfter ?? []),
+    ]);
     savingRef.current = false;
     if (result._tag === "Failure") {
       setPending(null);

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Redacted from "effect/Redacted";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -19,6 +20,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { headlessServeOutput } from "../startupAccess.ts";
 import {
@@ -105,6 +107,8 @@ it.effect("prints foreground readiness even when pairing credential creation wou
           }),
           browserConfigLayer(true),
           Layer.succeed(HostProcess.Platform, "darwin"),
+          // Serve is off here, so no tailnet endpoint is read.
+          Layer.mock(DirectEndpoints.DirectEndpoints)({}),
         ),
       ),
     );

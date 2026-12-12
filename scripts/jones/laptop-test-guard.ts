@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Test configs run before workspace services are available.
+// oxlint-disable effecttsgo/node-builtin-import -- Test configs run before workspace services are available.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

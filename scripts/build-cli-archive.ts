@@ -83,6 +83,15 @@ export class CliArchiveLinuxArm64PageError extends Schema.TaggedError<CliArchive
   }
 }
 
+export class CliArchiveProductionSigningError extends Schema.TaggedError<CliArchiveProductionSigningError>()(
+  "CliArchiveProductionSigningError",
+  { contentDir: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Production signing failed for ${this.contentDir}.`;
+  }
+}
+
 export class CliArchiveCommandFailedError extends Schema.TaggedError<CliArchiveCommandFailedError>()(
   "CliArchiveCommandFailedError",
   { command: Schema.String, exitCode: Schema.Int },
@@ -350,6 +359,7 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
 
 const MacSigningConfig = Config.all({
   identity: Config.String("T3CODE_CLI_MAC_SIGN_IDENTITY").pipe(Config.option),
+  // oxlint-disable-next-line t3code/prefer-redacted-config -- not the key: notarytool's --key takes the path of the .p8 file
   appleApiKey: Config.String("APPLE_API_KEY").pipe(Config.option),
   appleApiKeyId: Config.String("APPLE_API_KEY_ID").pipe(Config.option),
   appleApiIssuer: Config.String("APPLE_API_ISSUER").pipe(Config.option),
@@ -698,15 +708,17 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
   let productionSeal: CliPayloadSeal | undefined;
   if (production) {
-    productionSeal = yield* Effect.try(() =>
-      signProductionCli(
-        {
-          contentDir,
-          entitlements: path.join(repoRoot, "apps/server/resources/cli-entitlements.plist"),
-        },
-        process.env,
-      ),
-    );
+    productionSeal = yield* Effect.try({
+      try: () =>
+        signProductionCli(
+          {
+            contentDir,
+            entitlements: path.join(repoRoot, "apps/server/resources/cli-entitlements.plist"),
+          },
+          process.env,
+        ),
+      catch: (cause) => new CliArchiveProductionSigningError({ contentDir, cause }),
+    });
   } else if (input.platform === "mac") {
     yield* signMacArchiveContents({
       repoRoot,

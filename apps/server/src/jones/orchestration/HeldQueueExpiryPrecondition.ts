@@ -141,6 +141,7 @@ export interface HeldQueueExpiryAcceptance {
 }
 
 /** The run left the hold the sweep found, so the expiry no longer applies. Leaves no receipt. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class HeldQueueExpiryStale extends Error {}
 
 /** Reads the acceptance an expiry cancel owes; undefined for every other command. */

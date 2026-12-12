@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Build-time plugin, before the application runtime exists.
+// oxlint-disable effecttsgo/node-builtin-import -- Build-time plugin, before the application runtime exists.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

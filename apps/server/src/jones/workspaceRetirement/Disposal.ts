@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- unlinkat with no-follow parent descriptors prevents disposal from traversing symlinks.
+// oxlint-disable effecttsgo/node-builtin-import -- unlinkat with no-follow parent descriptors prevents disposal from traversing symlinks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";

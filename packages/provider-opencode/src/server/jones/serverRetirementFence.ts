@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
 /** A retired scope's cleanup failed, and no exit signal confirmed that its process is gone. */
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- module-private failure that carries a Cause and never crosses an encoded boundary.
 class UnconfirmedRetirement extends Data.TaggedError("UnconfirmedRetirement")<{
   readonly cause: Cause.Cause<unknown>;
 }> {}

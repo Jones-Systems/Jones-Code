@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fixtures inspect exact process cleanup and filesystem change receipts.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Fixtures inspect exact process cleanup and filesystem change receipts.
 import * as NodeURL from "node:url";
 import {
   closeOwnedFixtureGroups,

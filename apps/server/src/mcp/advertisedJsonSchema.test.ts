@@ -94,10 +94,11 @@ it("advertises target.options and modelSelection.options as an object map, not a
   });
   expect(delegate).not.toHaveProperty("anyOf");
 
+  // Jones account routing: a launch names an instance or a family, so only the model is required.
   const launch = advertisedOptions(ProjectToolkit.tools.t3_thread_launch, ["modelSelection"]);
   expect(launch).toMatchObject({ type: "object", required: ["model"] });
   expect(launch).not.toHaveProperty("anyOf");
-  for (const key of ["provider", "instanceId", "family", "driverKind", "options"]) {
+  for (const key of ["instanceId", "family", "driverKind", "options"]) {
     expect(launch).toHaveProperty(["properties", key]);
   }
 
@@ -110,4 +111,37 @@ it("advertises target.options and modelSelection.options as an object map, not a
     expect(options, tool.name).not.toHaveProperty("anyOf");
     expect(options, tool.name).not.toHaveProperty("items");
   }
+});
+
+it("advertises instanceId as a required string wherever an agent picks a model", () => {
+  for (const [tool, key] of [
+    [ProjectToolkit.tools.t3_thread_launch, "modelSelection"],
+    [ThreadToolkit.tools.t3_thread_configure, "modelSelection"],
+    [ProjectToolkit.tools.t3_project_create, "defaultModelSelection"],
+    [ProjectToolkit.tools.t3_project_update, "defaultModelSelection"],
+  ] as const) {
+    const selection = advertisedOptions(tool, [key]);
+    expect(selection, tool.name).toMatchObject({
+      properties: { instanceId: { type: "string" }, model: { type: "string" } },
+      // Jones: t3_thread_launch also accepts an account-routing `family` in place of the instance.
+      required: tool.name === "t3_thread_launch" ? ["model"] : ["instanceId", "model"],
+    });
+    expect(selection, tool.name).not.toHaveProperty("properties.provider");
+
+    const fields: Record<string, Schema.Codec<unknown, unknown>> = tool.parametersSchema.fields;
+    const decode = Schema.decodeUnknownSync(Schema.toCodecJson(fields[key]!));
+    expect(decode({ provider: "codex", model: "gpt-6-astra" }), tool.name).toEqual({
+      instanceId: "codex",
+      model: "gpt-6-astra",
+    });
+  }
+});
+
+it("advertises null for t3_queue beforeRunId, which moves a queued message to the end", () => {
+  const schema = advertisedJsonSchema(ThreadToolkit.tools.t3_queue) as {
+    properties: Record<string, unknown>;
+  };
+  expect(schema.properties.beforeRunId).toEqual({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
 });

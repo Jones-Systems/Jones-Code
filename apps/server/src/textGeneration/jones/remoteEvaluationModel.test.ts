@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ServerSettings from "../../serverSettings.ts";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId, type ModelSelection, type ServerProvider } from "@t3tools/contracts";

@@ -1,4 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic replica files are inspected byte for byte.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
+/* oxlint-disable effecttsgo/node-builtin-import -- synthetic replica files are inspected byte for byte. */
 import * as NodeFS from "node:fs";
 import { NodeServices } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -131,7 +133,7 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
     Layer.succeed(ServerSecretStore.ServerSecretStore, memorySecrets(secrets)),
     Layer.mock(Environment.ServerEnvironment)({ getEnvironmentId: Effect.succeed(id) }),
     Layer.mock(Settings.ServerSettingsService)({
-      getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, linkedEnvironmentsEnabled: true }),
+      getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
     }),
     Layer.mock(Auth.EnvironmentAuth)({
       authenticateMcpClient: (request) => {

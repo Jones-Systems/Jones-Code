@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Build-only adapter over a task-owned staged CLI distribution.
+// oxlint-disable effecttsgo/node-builtin-import -- Build-only adapter over a task-owned staged CLI distribution.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

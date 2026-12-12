@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic Git fixtures own and remove their exact root.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Git fixtures own and remove their exact root.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

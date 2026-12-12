@@ -324,7 +324,7 @@ export function createPersonalWorkstreamsController(options: {
   let actionId = 0;
   let disposed = false;
   const now = options.now ?? (() => DateTime.formatIso(DateTime.nowUnsafe()));
-  // @effect-diagnostics-next-line cryptoRandomUUID:off - Promise controller runs outside Effect; platforms can inject their UUID generator.
+  // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Promise controller runs outside Effect; platforms can inject their UUID generator.
   const uuid = options.randomUUID ?? (() => crypto.randomUUID());
   const current = (e: Entry) => !disposed && entries.get(e.connection.environmentId) === e;
   const writable = (e: Entry) =>

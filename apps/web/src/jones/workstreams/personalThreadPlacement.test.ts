@@ -883,6 +883,45 @@ describe("placePersonalThread", () => {
       };
     };
 
+    it.each([true, false])(
+      "distinguishes leading-slot refusals and a successful retry without exposing rows (DEV=%s)",
+      async (dev) => {
+        const f = fixture(["a1", "a2", "a3", "u1"], lane(["a1", "a2", "a3"]), undefined, "u1");
+        f.setOrderKey("a3", "m");
+        f.setOrderKey("u1", "t");
+        const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+        try {
+          vi.stubEnv("MODE", "development");
+          vi.stubEnv("DEV", dev);
+          const first = f.input("a", "a1");
+          expect(await placePersonalThread(hide(first, "a2", true))).toBe(false);
+          expect(await placePersonalThread(snooze(first, "a2"))).toBe(false);
+          expect(
+            await placePersonalThread({ ...first, supportsExpectedPosition: () => false }),
+          ).toBe(false);
+          expect(f.positionRejections).toHaveLength(3);
+          expect(f.assignmentWrites).toEqual([]);
+          expect(f.orderWrites).toEqual([]);
+
+          expect(await placePersonalThread(f.input("a", "a2", true))).toBe(true);
+          expect(f.orderWrites).toEqual([{ id: "u1", orderKey: "g" }]);
+          expect(f.groupOrder("a")).toEqual(["a1", "a2", "u1", "a3"]);
+          const reasons = dev
+            ? ["unwritable-sibling", "unsafe-order", "guard-unavailable", null]
+            : [];
+          expect(debug.mock.calls).toEqual(
+            reasons.map((cancelReason) => [
+              "[workstream thread drop plan]",
+              { plannerBranch: "leading-slot", cancelReason },
+            ]),
+          );
+        } finally {
+          debug.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
     it("places beside a hidden read-only arranged sibling with one write", async () => {
       const f = fixture(["h", "b", "c", "d"], lane(["h", "b", "c", "d"]), undefined, "h");
       f.setOrderKey("c", "m");

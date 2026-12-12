@@ -162,7 +162,7 @@ export class NativeCreationGrantResolver extends Context.Service<
       NativeCreationAuthorityError
     >;
   }
-  // @effect-diagnostics-next-line deterministicKeys:off - Preserve the pre-extraction service key for compatibility.
+  // oxlint-disable-next-line effecttsgo/deterministic-keys -- Preserve the pre-extraction service key for compatibility.
 >()("t3/nativeCreation/NativeCreationAuthority/NativeCreationGrantResolver") {}
 
 // This port must read current native environment, project, enabled provider and qualified account mapping.
@@ -173,7 +173,7 @@ export class NativeCreationBindingResolver extends Context.Service<
       preparation: ValidatedNativeCreationPreparation,
     ) => Effect.Effect<NativeCreationHistoricalBinding, NativeCreationAuthorityError>;
   }
-  // @effect-diagnostics-next-line deterministicKeys:off - Preserve the pre-extraction service key for compatibility.
+  // oxlint-disable-next-line effecttsgo/deterministic-keys -- Preserve the pre-extraction service key for compatibility.
 >()("t3/nativeCreation/NativeCreationAuthority/NativeCreationBindingResolver") {}
 
 const unavailable = () =>
@@ -217,7 +217,7 @@ export class NativeCreationAuthority extends Context.Service<
       input: NativeCreationExecutionStageInput,
     ) => Effect.Effect<NativeCreationHistoricalBinding, NativeCreationAuthorityError>;
   }
-  // @effect-diagnostics-next-line deterministicKeys:off - Preserve the pre-extraction service key for compatibility.
+  // oxlint-disable-next-line effecttsgo/deterministic-keys -- Preserve the pre-extraction service key for compatibility.
 >()("t3/nativeCreation/NativeCreationAuthority") {}
 const decodeNativeCreationExecutionReferenceV2 = Schema.decodeEffect(
   NativeCreationExecutionReferenceV2,
@@ -281,6 +281,7 @@ const makeNativeCreationAuthority = Effect.gen(function* () {
     const binding = yield* decodeHistoricalBinding(currentBinding).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new NativeCreationAuthorityError({
             code: "binding_mismatch",
             message: "Current qualified native binding is invalid",
@@ -339,6 +340,7 @@ const makeNativeCreationAuthority = Effect.gen(function* () {
       const reference = yield* decodeNativeCreationExecutionReferenceV2(input.reference).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeCreationAuthorityError({
               code: "unresolved_claim",
               message: "Native execution reference is invalid",
@@ -366,6 +368,7 @@ const makeNativeCreationAuthority = Effect.gen(function* () {
       ).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeCreationAuthorityError({
               code: "unresolved_claim",
               message: "Native execution preparation cannot be recovered from its immutable claim",
@@ -384,6 +387,7 @@ const makeNativeCreationAuthority = Effect.gen(function* () {
       const actorSessionId = yield* decodeAuthSessionId(intent.actorSessionId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeCreationAuthorityError({
               code: "unresolved_claim",
               message: "Native execution claim has an invalid actor session",

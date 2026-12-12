@@ -70,6 +70,7 @@ export const partialCloneRefusal = (args: ReadonlyArray<string>): string | null 
   return null;
 };
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 export class CloneCompletenessUnavailable extends Data.TaggedError("CloneCompletenessUnavailable")<{
   readonly message: string;
 }> {}

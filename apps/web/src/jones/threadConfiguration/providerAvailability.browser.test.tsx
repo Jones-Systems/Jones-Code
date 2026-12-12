@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -181,15 +182,14 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
             subscribeServerConfig: (
               input: Parameters<typeof lease.session.subscribeServerConfig>[0],
             ) =>
-              lease.session
-                .subscribeServerConfig(input)
-                .pipe(
-                  Stream.map((event) =>
-                    "config" in event
-                      ? { ...event, config: disabledSavedProvider(event.config) }
-                      : event,
-                  ),
+              lease.session.subscribeServerConfig(input).pipe(
+                Stream.map((event) =>
+                  // The synthetic server sends full snapshots, never compact ones.
+                  event.type === "snapshot"
+                    ? { ...event, config: disabledSavedProvider(event.config) }
+                    : event,
                 ),
+              ),
           },
         })),
     }),

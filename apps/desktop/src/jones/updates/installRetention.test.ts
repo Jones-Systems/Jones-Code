@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Serial disposable Python/Node protocol fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Serial disposable Python/Node protocol fixtures.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import * as NodeProcess from "node:process";

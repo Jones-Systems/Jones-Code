@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Canonical realpath matching and SHA-256 request digests.
+// oxlint-disable effecttsgo/node-builtin-import -- Canonical realpath matching and SHA-256 request digests.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts";
@@ -753,6 +753,12 @@ const make = Effect.gen(function* () {
                 fenceId: fence?.fenceId ?? null,
               })
               .pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("Worktree publish could not record a failed execution.", {
+                    requestId: latest.item.requestId,
+                    cause,
+                  }),
+                ),
                 Effect.mapError(
                   () =>
                     new WorktreePublishError({

@@ -35,6 +35,11 @@ import {
   replayServer,
 } from "../../../orchestration-v2/Adapters/OpenCode2AdapterV2.testkit.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 // The adapter retires an event producer only when a reconnect lends a different connection.
 // RunExecutionService and ProviderSessionManager revalidate an event's captured producer when
 // they dequeue it, so these tests check already-queued events the same way.
@@ -163,6 +168,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
     // A replacement lends a distinct connection on reconnect, as a restarted server does.
     const lending = OpenCode2Server.OpenCode2Server.of({
       forget: server.forget,
+      closeIdle: Effect.void,
       connections: server.connections,
       withConnection: (use, hooks, kind) =>
         server.withConnection(
@@ -271,7 +277,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
         TestProviderHost.layer().pipe(
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,

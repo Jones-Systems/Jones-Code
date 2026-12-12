@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic receipt fixtures hash their exact retained bytes.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic receipt fixtures hash their exact retained bytes.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -593,12 +594,10 @@ const nativeRecoveryFixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
-  if (
-    !(
-      (platform === "darwin" && architecture === "arm64") ||
-      (platform === "linux" && (architecture === "arm64" || architecture === "x64"))
-    )
-  )
+  if (!(
+    (platform === "darwin" && architecture === "arm64") ||
+    (platform === "linux" && (architecture === "arm64" || architecture === "x64"))
+  ))
     throw new Error("Native recovery fixture requires a qualified host.");
   const host = { platform, architecture };
   const workflow =

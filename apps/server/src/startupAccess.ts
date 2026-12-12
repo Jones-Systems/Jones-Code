@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The private-network gate guards the node:http server.
+// oxlint-disable effecttsgo/node-builtin-import -- The private-network gate guards the node:http server.
 import type * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -11,6 +11,7 @@ import {
 } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { QrCode } from "@t3tools/shared/qrCode";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -18,6 +19,7 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as ServerConfig from "./config.ts";
 import { formatHeadlessStartupOutput } from "./jones/startupAccessLogging.ts";
 import * as Clock from "effect/Clock";
+import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -36,13 +38,12 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
 };
 
 /**
- * Container and VM networks (Docker, libvirt, VMware, VirtualBox, Hyper-V, and
- * macOS's `bridge100`+) have private addresses only this machine reaches. A
- * host bridge such as `br0` or Proxmox's `vmbr0` carries the LAN address, so
- * it stays listed.
+ * Container, VM and Kubernetes networks have private addresses only this machine
+ * reaches. Docker bridges are `br-` plus 12 hex digits of the network ID; host
+ * bridges such as `br0`, `br-lan` or Proxmox's `vmbr0` carry the LAN address.
  */
 const VIRTUAL_INTERFACE =
-  /^(docker|br-|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|lxcbr|lxdbr|bridge[1-9]\d\d)/;
+  /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|bridge[1-9]\d\d)/;
 
 // VirtualBox and VMware host-only adapters on Windows. Their names are mutable; Linux bridges can inherit these MACs.
 export const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
@@ -153,9 +154,14 @@ const resolveHeadlessConnectionHost = (
     return normalizeHost(host);
   }
 
-  const interfaceEntries = Object.entries(interfaces).flatMap(([name, entries]) =>
-    privateNetworkOnly && isVirtualInterface(name, platform) ? [] : (entries ?? []),
-  );
+  // The private-network filter keeps non-Docker `br-*` bridges, and an isolated one can be listed
+  // before the NIC. Unfiltered, a host bridge must stay ahead of `docker0`.
+  const isLastResort = (name: string) => privateNetworkOnly && name.startsWith("br-");
+  const interfaceEntries = Object.entries(interfaces)
+    .toSorted(([a], [b]) => Number(isLastResort(a)) - Number(isLastResort(b)))
+    .flatMap(([name, entries]) =>
+      privateNetworkOnly && isVirtualInterface(name, platform) ? [] : (entries ?? []),
+    );
   const externalIpv4Entries = interfaceEntries.filter(
     (entry) =>
       !entry.internal &&
@@ -253,9 +259,48 @@ const resolveServeConnectionString = Effect.gen(function* () {
   );
 });
 
+// Tailscale's first HTTPS request may take seconds to provision a certificate.
+const TAILSCALE_SERVE_ENDPOINT_ATTEMPTS = 5;
+const TAILSCALE_SERVE_ENDPOINT_RETRY_DELAY = Duration.seconds(1);
+
+/**
+ * The Tailscale Serve HTTPS origin once Serve setup has ended and the address answers as this
+ * server. Setup runs beside startup, so reading the address before it ends finds nothing.
+ */
+const resolveTailscaleServeConnectionString = Effect.fn("resolveTailscaleServeConnectionString")(
+  function* (awaitPublished: Effect.Effect<boolean>) {
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    if (!serverConfig.tailscaleServeEnabled || !(yield* awaitPublished)) {
+      return undefined;
+    }
+    const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
+    for (let attempt = 0; attempt < TAILSCALE_SERVE_ENDPOINT_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) {
+        yield* Effect.sleep(TAILSCALE_SERVE_ENDPOINT_RETRY_DELAY);
+      }
+      const served = (yield* directEndpoints.resolve()).find(
+        (endpoint) => endpoint.kind === "tailnet" && endpoint.httpBaseUrl.startsWith("https://"),
+      );
+      if (served) {
+        return new URL(served.httpBaseUrl).origin;
+      }
+    }
+    return undefined;
+  },
+);
+
 /** Foreground and service startup advertise the listener and explicit pairing command. */
 export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
   readonly serviceManaged: boolean;
+  /** Ends with whether Tailscale Serve setup published this server. */
+  readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
 }) {
-  return formatHeadlessStartupOutput(yield* resolveServeConnectionString, options);
+  // Jones: startup output never carries a pairing credential; only the address is upstream's.
+  const connectionString =
+    (options.serviceManaged
+      ? undefined
+      : yield* resolveTailscaleServeConnectionString(
+          options.awaitTailscaleServePublished ?? Effect.succeed(true),
+        )) ?? (yield* resolveServeConnectionString);
+  return formatHeadlessStartupOutput(connectionString, options);
 });

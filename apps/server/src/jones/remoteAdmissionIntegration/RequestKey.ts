@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Hashes bind durable receiving intents.
+// oxlint-disable effecttsgo/node-builtin-import -- Hashes bind durable receiving intents.
 import * as NodeCrypto from "node:crypto";
 import { canonicalJson } from "../remoteDelegation/shared.ts";
 

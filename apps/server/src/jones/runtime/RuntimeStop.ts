@@ -869,6 +869,7 @@ const make = Effect.gen(function* () {
                   return yield* error("runtime_stop_observation_pending", result.cause);
                 return result.value;
               },
+              // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
               Effect.retry({ schedule: Schedule.spaced("1 second") }),
             );
             // The service scope owns this worker; a caller's deadline or cancellation only stops its wait.
