@@ -135,6 +135,8 @@ describe("composer quick controls", () => {
       await expect
         .element(screen.getByRole("button", { name: "Ultrafast mode" }))
         .toHaveAttribute("aria-pressed", "true");
+      const badge = screen.container.querySelector("[data-chat-provider-model-picker]")!;
+      expect(badge.querySelector("svg:not([data-composer-effort-glyph])")).toBeNull();
       await userEvent.dblClick(medium);
       await expect
         .element(screen.getByRole("button", { name: "Low reasoning" }))
@@ -150,9 +152,10 @@ describe("composer quick controls", () => {
     "toggles $id both ways and preserves reasoning, other options and the draft selection",
     async (speed) => {
       reset();
-      await using screen = await render(<Fixture descriptors={[effort, speed]} />, {
-        router: false,
-      });
+      await using screen = await render(
+        <Fixture descriptors={[effort, speed]} badgeEffortDisplay="label" />,
+        { router: false },
+      );
       const fastButton = screen.container.querySelector<HTMLButtonElement>(
         "[data-composer-quick-fast]",
       )!;
@@ -168,6 +171,8 @@ describe("composer quick controls", () => {
       await act(() => fastButton.click());
       expect(fastButton.getAttribute("aria-pressed")).toBe("true");
       expect(fastButton.querySelector("svg")?.classList.contains("fill-current")).toBe(true);
+      const badge = screen.container.querySelector("[data-chat-provider-model-picker]")!;
+      expect(badge.querySelector("svg")).toBeNull();
       await act(() => extra.click());
       expect(extra.getAttribute("aria-pressed")).toBe("true");
       expect(
