@@ -1,5 +1,6 @@
 import * as HistoryMirrorSignals from "../jones/historyMirror/signals.ts";
 import { peerEnvironmentLinksTable } from "../jones/peerPersistence/table.ts";
+import * as PeerStatus from "../jones/peerTransport/PeerStatus.ts";
 import * as InFlight from "../jones/peerTransport/InFlight.ts";
 import {
   AuthMcpClientAccess,
@@ -62,8 +63,6 @@ const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
  */
 export const probeTimeout = (origin: string) =>
   isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
-/** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
-const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -360,6 +359,10 @@ const make = Effect.gen(function* () {
     return Option.filter(found, ({ peer }) => peer.environmentId === environmentId);
   });
 
+  const status = yield* PeerStatus.make(answersAs, (environmentId) =>
+    signalMirror({ _tag: "reachable", environmentId }),
+  );
+
   const toLink = Effect.fn("PeerLinks.toLink")(function* (row: PeerLinkRow) {
     return {
       environmentId: EnvironmentId.make(row.environment_id),
@@ -392,6 +395,7 @@ const make = Effect.gen(function* () {
     sql<{
       secret_name: string;
     }>`SELECT secret_name FROM ${sql(peerEnvironmentLinksTable)} WHERE environment_id = ${environmentId}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.catch(failStorage),
       Effect.map((rows) => Option.fromNullishOr(rows[0]?.secret_name)),
     );
@@ -676,9 +680,11 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.catch(failStorage));
       return previous;
     }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
+    status.linked(linked.environmentId, secretName, now);
     // Linking again replaces the old token. A racing link may leave its own
     // behind; it is unused either way.
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
+      status.forget(linked.environmentId, previous.value.secret_name);
       yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
     }
     return { link: linked, alreadyLinked: false };
@@ -712,18 +718,11 @@ const make = Effect.gen(function* () {
     now: DateTime.Utc,
   ): Effect.fn.Return<PeerLinkSummary> {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
-    // A race over no addresses never settles.
-    if (link.urls.length === 0) return { ...link, status: "unreachable" };
-    const answered = yield* Effect.raceAll(
-      link.urls.map((url) =>
-        answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
-      ),
-    ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return {
-      ...(yield* withLabel(link, generation, answered.value.peer.label)),
-      status: "reachable",
-    };
+    const label = yield* status.list(link, generation);
+    if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now))
+      return { ...link, status: "expired" };
+    if (Option.isNone(label)) return { ...link, status: "unreachable" };
+    return { ...(yield* withLabel(link, generation, label.value)), status: "reachable" };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
@@ -809,6 +808,7 @@ const make = Effect.gen(function* () {
           RETURNING secret_name, urls_json
         `.pipe(Effect.catch(failStorage));
         if (row === undefined) return undefined;
+        status.forget(environmentId, row.secret_name);
         // Unreadable only skips the revocation; the secret is still removed below.
         const token = yield* secrets
           .get(row.secret_name)
@@ -873,17 +873,8 @@ const make = Effect.gen(function* () {
           message: `The link to ${link.label} lost its credential. Link it again.`,
         });
       }
-      // The token goes only to an address that still answers as this peer,
-      // so one that now answers as another machine never receives it. The
-      // addresses race, so a silent one never delays one that answers.
-      const answered =
-        link.urls.length === 0
-          ? Option.none()
-          : yield* Effect.raceAll(
-              link.urls.map((url) =>
-                answersAs(url, environmentId).pipe(Effect.flatMap(Effect.fromOption)),
-              ),
-            ).pipe(Effect.option);
+      // A listing never authorizes sending a token. Recheck identity even on a known route.
+      const answered = yield* status.resolve(link, generation);
       if (Option.isNone(answered)) {
         return yield* new PeerLinkError({
           reason: "unreachable",
@@ -914,31 +905,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (
-    environmentId,
-    generation,
-    outcome,
-  ) =>
-    DateTime.now.pipe(
-      Effect.flatMap((now) =>
-        outcome.error === null
-          ? sql`
-              UPDATE ${sql(peerEnvironmentLinksTable)}
-              SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
-              WHERE environment_id = ${environmentId} AND secret_name = ${generation}
-            `
-          : sql`
-              UPDATE ${sql(peerEnvironmentLinksTable)} SET last_error = ${outcome.error}
-              WHERE environment_id = ${environmentId} AND secret_name = ${generation}
-            `,
-      ),
-      Effect.asVoid,
-      Effect.tap(() =>
-        outcome.error === null ? signalMirror({ _tag: "reachable", environmentId }) : Effect.void,
-      ),
-      Effect.ignoreCause({ log: true }),
-    );
-
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (
     environmentId,
     generation,
@@ -964,7 +930,7 @@ const make = Effect.gen(function* () {
     resolve,
     currentGeneration,
     describe: describeUrl,
-    recordOutcome,
+    recordOutcome: status.recordOutcome,
     recordExpiry,
   });
 });
