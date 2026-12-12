@@ -1,6 +1,9 @@
 import { defineConfig } from "vite-plus";
+import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 
-// Astro reads astro.config.mjs. This file only configures `vp run` tasks.
+guardLaptopTests("vite");
+
+// Astro reads astro.config.mjs.
 export default defineConfig({
   run: {
     tasks: {

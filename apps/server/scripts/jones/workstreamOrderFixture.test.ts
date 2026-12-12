@@ -11,12 +11,19 @@ import {
 } from "./workstreamOrderFixture.ts";
 
 const alpha = "workstream-order-alpha";
+const primary = "workstream-order-primary";
+const secondary = "workstream-order-secondary";
 const baseline = [
   { id: "workstream-order-a1", title: "A1", orderKey: "m", workstreamId: alpha },
   { id: "workstream-order-a2", title: "A2", orderKey: "m", workstreamId: alpha },
   { id: "workstream-order-a3", title: "A3", orderKey: "n", workstreamId: alpha },
   { id: "workstream-order-u1", title: "U1", orderKey: "t", workstreamId: null },
-];
+].map((row) => ({
+  ...row,
+  projectId: row.title === "A3" ? secondary : primary,
+  anchorEpochMs: 1,
+  snoozed: row.title === "A3",
+}));
 
 describe("workstream order fixture", () => {
   it("checks every baseline key and membership for a refused drop", () => {
@@ -42,6 +49,7 @@ describe("workstream order fixture", () => {
         [
           ...placed,
           {
+            ...baseline[0]!,
             id: "unexpected",
             title: "Extra",
             orderKey: "h",
@@ -51,6 +59,31 @@ describe("workstream order fixture", () => {
         "placed",
       ),
     ).toThrow("Unexpected saved Alpha order");
+  });
+
+  it("requires the filtered refusal and the saved slot after both keyless siblings", () => {
+    const a1 = { ...baseline[0]!, orderKey: null, anchorEpochMs: 2 };
+    const a2 = { ...baseline[1]!, orderKey: null, projectId: secondary };
+    const a3 = { ...baseline[2]!, orderKey: "m", projectId: primary, snoozed: false };
+    const u1 = baseline[3]!;
+    const placed = { ...u1, workstreamId: alpha, orderKey: "g" };
+    expect(() => verifyWorkstreamOrder([a2, a1, a3, u1], "refused", "keyless")).not.toThrow();
+    expect(() =>
+      verifyWorkstreamOrder([{ ...a2, anchorEpochMs: 2 }, a1, a3, u1], "refused", "keyless"),
+    ).not.toThrow();
+    expect(() => verifyWorkstreamOrder([a3, placed, a2, a1], "placed", "keyless")).not.toThrow();
+    expect(() =>
+      verifyWorkstreamOrder([a1, { ...a2, anchorEpochMs: 3 }, a3, placed], "placed", "keyless"),
+    ).toThrow("A2,A1,U1,A3");
+    expect(() =>
+      verifyWorkstreamOrder([a1, { ...a2, orderKey: "d" }, a3, u1], "refused", "keyless"),
+    ).toThrow("A2");
+    expect(() =>
+      verifyWorkstreamOrder([a1, { ...a2, projectId: primary }, a3, u1], "refused", "keyless"),
+    ).toThrow("A2");
+    expect(() =>
+      verifyWorkstreamOrder([a1, a2, a3, { ...placed, orderKey: "t" }], "placed", "keyless"),
+    ).toThrow("U1");
   });
 
   it("validates the loopback origin against the selected runtime descriptor", () => {

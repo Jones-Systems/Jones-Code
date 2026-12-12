@@ -80,6 +80,7 @@ import {
   restartHoldsEndedBy,
 } from "../jones/orchestration/QueueHold.ts";
 import {
+  checkoutFailedBeforeStart,
   readAutomaticQueueHolds,
   WORKSPACE_PREPARATION_INPUT,
 } from "../jones/orchestration/QueueHoldProvenance.ts";
@@ -3458,6 +3459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly failedRunId?: RunId;
     readonly endedRunId?: RunId;
     readonly queuedRunId?: RunId;
+    readonly recoveringQueue?: boolean;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
     readonly restoredSteerSourceRunId?: RunId;
@@ -3627,16 +3629,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
-      const failureClass =
-        failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
-          : undefined;
-      const worktreeMissing =
-        endedRunId !== undefined &&
-        failedRun?.id === endedRunId &&
-        failedRun.startedAt === null &&
-        failedRun.workspacePreparation?.type === "worktree" &&
-        projection.thread.worktreePath === null;
+      const handlingFailure = failedRunId !== undefined && failedRun?.id === failedRunId;
+      // Recovery can see checkout loss before the run-end subscriber commits the hold.
+      const failure =
+        handlingFailure || options?.recoveringQueue === true
+          ? latestRootProviderFailure(failedRun, projection.turnItems)
+          : null;
+      const workspaceUnavailable =
+        checkoutFailedBeforeStart(failedRun, failure) ||
+        (endedRunId !== undefined &&
+          failedRun?.id === endedRunId &&
+          failedRun.startedAt === null &&
+          failedRun.workspacePreparation?.type === "worktree" &&
+          projection.thread.worktreePath === null);
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const instanceDisabled = instanceDisabledForProject(
         settings,
@@ -3644,10 +3649,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRun.providerInstanceId,
       );
       const providerFailed =
-        failureClass !== undefined &&
-        failureClass !== "validation_error" &&
+        handlingFailure &&
+        failure !== null &&
+        failure.class !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (workspaceUnavailable || instanceDisabled || providerFailed) {
         if (options?.reviewed !== undefined)
           return yield* new OrchestratorDispatchError({
             commandId: options.reviewed.commandId,
@@ -3656,7 +3662,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         // Buffered provider notifications replay output rather than starting a prompt.
         const wakes =
-          worktreeMissing || instanceDisabled
+          workspaceUnavailable || instanceDisabled
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(
@@ -5266,7 +5272,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        yield* threadDispatch.withLock(
+          threadId,
+          startNextQueuedRun(threadId, { recoveringQueue: true }),
+        );
         return true;
       }).pipe(
         Effect.catch((cause) =>

@@ -65,6 +65,7 @@ const setup = Effect.fn("setup")(function* (
   engine?: (definitions: ReadonlyArray<WorkflowDefinition>) => Layer.Layer<Workflows.Workflows>,
   agents?: WorkflowAgents["Service"],
   store?: typeof WorkflowStore.layer,
+  databaseLifetime: "engine" | "runtime" = "engine",
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -73,7 +74,9 @@ const setup = Effect.fn("setup")(function* (
   const at = (name: string) => path.join(directory, name);
   yield* fileSystem.makeDirectory(directory);
   yield* fileSystem.writeFileString(at("hold.ts"), hold);
-  const database = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
+  const sqlite = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
+  const database =
+    databaseLifetime === "runtime" ? Layer.succeedContext(yield* Layer.build(sqlite)) : sqlite;
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
@@ -951,6 +954,88 @@ T3.workflow("fenced", {
         Effect.scoped,
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+const pauseWorkflow = Effect.fn("pauseWorkflow")(function* (at: "insert" | "validation") {
+  const paused = yield* Deferred.make<void>();
+  const proceed = yield* Deferred.make<void>();
+  const pause = Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(proceed)));
+  const store = Layer.effect(
+    WorkflowStore.WorkflowStore,
+    Effect.map(WorkflowStore.make, (real) =>
+      WorkflowStore.WorkflowStore.of({
+        ...real,
+        runStarted: (run) =>
+          at === "insert" ? Effect.andThen(pause, real.runStarted(run)) : real.runStarted(run),
+        unfinished:
+          at === "validation" ? Effect.tap(real.unfinished, () => pause) : real.unfinished,
+      }),
+    ),
+  );
+  // As on the server, the database outlives individual engines. Only the explicit edit reloads.
+  const { made } = yield* setup(
+    (fs) => ({ ...fs, watch: () => Stream.never }),
+    undefined,
+    undefined,
+    store,
+    "runtime",
+  );
+  const context = yield* made.pipe(
+    Effect.provideService(UpdateAdmission.UpdateAdmissionFence, yield* UpdateAdmission.make),
+  );
+  const workflows = Context.get(context, Workflows.Workflows);
+  yield* workflows.hooks;
+  return {
+    workflows,
+    definitions: Context.get(context, WorkflowRuntime.WorkflowDefinitions),
+    paused: Deferred.await(paused),
+    proceed: Deferred.succeed(proceed, undefined),
+  };
+});
+
+it.live("a definition cannot be removed while a workflow start is recording its run", () =>
+  Effect.gen(function* () {
+    const { workflows, definitions, paused, proceed } = yield* pauseWorkflow("insert");
+    const starting = yield* Effect.forkChild(workflows.start("hold", {}, { idempotencyKey: "h" }));
+    yield* paused;
+    const removing = yield* Effect.forkChild(definitions.remove("hold.ts"), {
+      startImmediately: true,
+    });
+    yield* proceed;
+    const removed = yield* Fiber.join(removing);
+    assert.isFalse(removed.changed);
+    assert.include(removed.problems[0]?.message ?? "", "hold@1 is no longer defined");
+    const { runId } = yield* Fiber.join(starting);
+    yield* workflows.sweep;
+    assert.isFalse((yield* workflows.get(runId)).run.retired);
+    yield* workflows.waitFor(runId, (run) => run.status === "waiting");
+    assert.isFalse((yield* definitions.save("hold.ts", greet("hello"))).changed);
+    yield* workflows.signal({ runId, wait: "go" }, "go on", { id: "s1" });
+    yield* workflows.waitFor(runId, (run) => run.status === "completed");
+    assert.deepStrictEqual(yield* definitions.save("hold.ts", greet("hello")), {
+      changed: true,
+      problems: [],
+    });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.live("a workflow start during definition validation uses the replacement engine", () =>
+  Effect.gen(function* () {
+    const { workflows, definitions, paused, proceed } = yield* pauseWorkflow("validation");
+    const saving = yield* Effect.forkChild(definitions.save("hold.ts", greet("hello")));
+    yield* paused;
+    const starting = yield* Effect.forkChild(
+      workflows.start("greet", {}, { idempotencyKey: "g" }),
+      {
+        startImmediately: true,
+      },
+    );
+    yield* proceed;
+    assert.deepStrictEqual(yield* Fiber.join(saving), { changed: true, problems: [] });
+    const { runId } = yield* Fiber.join(starting);
+    const done = yield* workflows.waitFor(runId, (run) => run.status === "completed");
+    assert.equal(done.result, "hello");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.live("handoff waits for a timed-out definition import to actually settle", () =>

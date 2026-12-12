@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2TurnItem,
@@ -17,6 +18,19 @@ import { RecordedEventJson } from "../../orchestration-v2/RecordedTypes.ts";
 const MAX_EVENTS = 4096;
 const MAX_BYTES = 8 * 1024 * 1024;
 export const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
+
+// A saved checkout path can outlive its source. Switching providers cannot restore it.
+export function checkoutFailedBeforeStart(
+  run: Pick<OrchestrationV2Run, "startedAt"> | null,
+  failure: OrchestrationV2ProviderFailure | null,
+): boolean {
+  return (
+    run?.startedAt === null &&
+    failure?.class === "provider_error" &&
+    failure.code === "checkout_source_unavailable"
+  );
+}
+
 interface Receipt {
   readonly command_id: string;
   readonly command_type: string;
@@ -187,6 +201,7 @@ export function classifyAutomaticQueueHolds(input: {
           !stopped.has(owner.run.id) &&
           rootError !== undefined &&
           (preparation ||
+            checkoutFailedBeforeStart(owner.run, rootError) ||
             (rootError.class !== "validation_error" &&
               owner.run.providerInstanceId === run.providerInstanceId));
         const automatic =

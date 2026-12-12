@@ -25,11 +25,14 @@ export function restingFooterClearance(input: {
   return input.resting ?? Math.max(16, input.clearance - input.keyboardHeight);
 }
 
-/** The editor scrolls its own text, so its height is fixed and typing never moves the controls. */
-export function orchestratorEditorHeight(windowHeight: number, withAttachments: boolean): number {
-  if (windowHeight >= SHORT_WINDOW_HEIGHT) return 160;
-  // The attachment row would otherwise push the composer under the header above the keyboard.
-  return withAttachments ? 80 : 112;
+/** Native content measurements exclude the eight-point inset on each edge. */
+export function orchestratorEditorHeight(
+  windowHeight: number,
+  withAttachments: boolean,
+  contentHeight: number,
+): number {
+  const maximum = windowHeight >= SHORT_WINDOW_HEIGHT ? 160 : withAttachments ? 80 : 112;
+  return Math.min(maximum, Math.max(44, maximum / 2, Math.ceil(contentHeight) + 16));
 }
 
 /** Attachments a staged request has taken stay in the draft until its outbox row exists. */
