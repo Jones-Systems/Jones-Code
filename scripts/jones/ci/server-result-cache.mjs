@@ -456,6 +456,11 @@ export function validateArchive(archive, matchedKey, prefix, seedKey) {
   return new Map(Object.entries(archive.files));
 }
 
+const seedByteLimit = 4 * 1024 * 1024;
+// Native input traces dominated an 8 MiB, 48-file replay. Allow 180 KiB per
+// task up front and still check the entire archive before asking CI to save it.
+const seedFileLimit = Math.floor(seedByteLimit / (180 * 1024));
+
 // Charge collection and imports, as the weights aggregator does. The limits
 // here bound duplicate work on the first main run for a new runner/toolchain.
 export function seedFiles(events) {
@@ -475,10 +480,23 @@ export function seedFiles(events) {
   const files = [];
   for (const { file, ms } of candidates.sort((a, b) => a.ms - b.ms)) {
     cost += ms;
-    if (files.length >= 48 || cost > 30_000) break;
+    if (files.length >= seedFileLimit || cost > 30_000) break;
     files.push(file);
   }
   return files.sort();
+}
+
+export function finishMainSeed(env, fileCount) {
+  const size = NodeFS.readdirSync(env.VITE_CACHE_PATH, { recursive: true }).reduce(
+    (sum, path) => sum + NodeFS.lstatSync(NodePath.join(env.VITE_CACHE_PATH, path)).size,
+    0,
+  );
+  if (size > seedByteLimit) {
+    console.log(`Skipping main seed save (${fileCount} files, ${size} > ${seedByteLimit} bytes).`);
+    return;
+  }
+  NodeFS.appendFileSync(env.GITHUB_OUTPUT, "save_cache=true\n");
+  console.log(`Verified ${fileCount} main seed files (${size} bytes) against the fresh shard.`);
 }
 
 async function seedMain(env) {
@@ -513,7 +531,10 @@ async function seedMain(env) {
     throw new Error("Expected an empty cache and fresh main shard evidence");
 
   const files = seedFiles(events);
-  if (files.length < 16 || end.elapsedMs > 20 * 60_000) return;
+  if (files.length < 16 || end.elapsedMs > 20 * 60_000) {
+    console.log(`Skipping main seed replay (${files.length} eligible files, ${end.elapsedMs} ms).`);
+    return;
+  }
   if (files.some((file) => !cases.has(file))) throw new Error("Seed file absent from fresh shard");
   const producer = { commit: receipt.commit, run: receipt.run, attempt: receipt.attempt };
   const { request, taskEnv } = taskPlan(files, env, env.JONES_RESULT_CACHE_DIR);
@@ -534,16 +555,7 @@ async function seedMain(env) {
       NodePath.join(env.VITE_CACHE_PATH, "server-result-receipt.json"),
       JSON.stringify(archive),
     );
-    const size = NodeFS.readdirSync(env.VITE_CACHE_PATH, { recursive: true }).reduce(
-      (sum, path) => sum + NodeFS.lstatSync(NodePath.join(env.VITE_CACHE_PATH, path)).size,
-      0,
-    );
-    if (size <= 4 * 1024 * 1024) {
-      NodeFS.appendFileSync(env.GITHUB_OUTPUT, "save_cache=true\n");
-      console.log(
-        `Verified ${files.length} main seed files (${size} bytes) against the fresh shard.`,
-      );
-    }
+    finishMainSeed(env, files.length);
   });
 }
 

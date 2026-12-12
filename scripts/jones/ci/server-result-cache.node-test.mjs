@@ -7,6 +7,7 @@ import * as NodeTest from "node:test";
 import {
   caseResults,
   combineCaseReports,
+  finishMainSeed,
   pilotCacheIdentity,
   rolloutCacheKeys,
   seedFiles,
@@ -283,7 +284,7 @@ NodeTest.test("only a canonical main push produces the one shared sample for thi
   );
 });
 
-NodeTest.test("seed selection bounds extra work and excludes fresh-only and slow files", () => {
+NodeTest.test("main seeds keep the shortest passing tasks within the replay budget", () => {
   const sample = (ms) => {
     const paths = [
       "integration/transferBudgetV2.integration.test.ts",
@@ -301,10 +302,41 @@ NodeTest.test("seed selection bounds extra work and excludes fresh-only and slow
       })),
     ]);
   };
-  NodeAssert.equal(sample(300).length, 48);
-  NodeAssert.equal(sample(1000).length, 30);
+  NodeAssert.equal(sample(300).length, 22);
+  NodeAssert.equal(sample(1000).length, 22);
   NodeAssert.deepEqual(sample(1001), []);
   NodeAssert.ok(sample(300).every((file) => /^\d+\.test\.ts$/.test(file)));
+  const events = [
+    { type: "module", event: "queued", elapsedMs: 0 },
+    { type: "module", event: "end", path: "failed.test.ts", state: "failed", elapsedMs: 1 },
+    { type: "module", event: "end", path: "slower.test.ts", state: "passed", elapsedMs: 901 },
+    ...Array.from({ length: 22 }, (_, i) => ({
+      type: "module",
+      event: "end",
+      path: `${i}.test.ts`,
+      state: "passed",
+      elapsedMs: 902 + i,
+    })),
+  ];
+  NodeAssert.deepEqual(seedFiles(events), sample(300));
+});
+
+NodeTest.test("main seed saves count all raw bytes and refuse even one byte over 4 MiB", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "main-seed-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true }));
+  const cache = NodePath.join(dir, "cache");
+  const nested = NodePath.join(cache, "nested");
+  NodeFS.mkdirSync(nested, { recursive: true });
+  const payload = NodePath.join(nested, "payload");
+  NodeFS.writeFileSync(payload, "");
+  const env = { VITE_CACHE_PATH: cache, GITHUB_OUTPUT: NodePath.join(dir, "output") };
+  const available = 4 * 1024 * 1024 - NodeFS.lstatSync(nested).size;
+  NodeFS.truncateSync(payload, available + 1);
+  finishMainSeed(env, 22);
+  NodeAssert.equal(NodeFS.existsSync(env.GITHUB_OUTPUT), false);
+  NodeFS.truncateSync(payload, available);
+  finishMainSeed(env, 22);
+  NodeAssert.equal(NodeFS.readFileSync(env.GITHUB_OUTPUT, "utf8"), "save_cache=true\n");
 });
 
 NodeTest.test("PR pushes share candidates, isolated by PR, shard and runner identity", () => {
