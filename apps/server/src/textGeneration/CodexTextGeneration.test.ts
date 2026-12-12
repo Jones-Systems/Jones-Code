@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -541,6 +542,9 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
 const PREFLIGHT_PRIMARY_STATES = [
   "ready",
   "pending",
+  "unavailable",
+  "unavailable, fallback disabled for project",
+  "unknown",
   "exhausted",
   "not installed",
   "not installed, fallback disabled for project",
@@ -570,7 +574,10 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
       options: [{ id: "thinking", value: false }],
     };
     const calls: ModelSelection[] = [];
-    const instances: ProviderInstance[] = [primary, fallback].map((instanceId) => {
+    const unavailable = primaryState.startsWith("unavailable");
+    const branchRequest = unavailable || primaryState === "unknown";
+    const liveIds = branchRequest ? [fallback] : [primary, fallback];
+    const instances: ProviderInstance[] = liveIds.map((instanceId) => {
       const driver = ProviderDriverKind.make(instanceId === primary ? "codex" : "claudeAgent");
       const snapshot: ServerProvider = {
         instanceId,
@@ -651,7 +658,11 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           generateCommitMessage: () => Effect.die("unused"),
           generatePrContent: () => Effect.die("unused"),
           evaluateRemoteRequest: () => Effect.die("unused"),
-          generateBranchName: () => Effect.die("unused"),
+          generateBranchName: (input) =>
+            Effect.sync(() => {
+              calls.push(input.modelSelection);
+              return { branch: "fix/branch-name" };
+            }),
           generateReviewGuide: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generateThreadTitle: (input) =>
@@ -668,6 +679,17 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
             getCatalogSource: (id) => instances.find((instance) => instance.instanceId === id),
             listInstances: Effect.succeed(instances),
+            listUnavailable: Effect.succeed(
+              unavailable
+                ? [
+                    yield* buildUnavailableProviderSnapshot({
+                      instanceId: primary,
+                      driverKind: "codex",
+                      reason: "Shadow home conflict",
+                    }),
+                  ]
+                : [],
+            ),
             getInstance: (id) =>
               Effect.succeed(instances.find((instance) => instance.instanceId === id)),
           }),
@@ -695,6 +717,19 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         ),
       ),
     );
+    if (branchRequest) {
+      const result = yield* service
+        .generateBranchName({ cwd: "/tmp", message: "hello", modelSelection: selection, projectId })
+        .pipe(Effect.result);
+      if (primaryState === "unavailable") {
+        expect(Result.getOrThrow(result)).toEqual({ branch: "fix/branch-name" });
+        expect(calls).toEqual([threadDefault]);
+      } else {
+        expect(Result.isFailure(result)).toBe(true);
+        expect(calls).toEqual([]);
+      }
+      return;
+    }
     const generated = yield* service
       .generateThreadTitle({
         cwd: "/tmp",
