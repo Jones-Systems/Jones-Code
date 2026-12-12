@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, RunId } from "@t3tools/contracts";
+import { CommandId, RunId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 
 import {
