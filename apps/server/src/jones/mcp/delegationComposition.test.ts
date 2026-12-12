@@ -283,7 +283,10 @@ const scenario = <E>(
           refreshInstance: () => Ref.get(catalog),
           refreshWorkspaceSnapshot: () => Ref.get(catalog),
         }),
-        Layer.mock(Launch.ThreadLaunchService)({ checkWorktreeBase: () => Effect.void }),
+        Layer.mock(Launch.ThreadLaunchService)({
+          checkWorktreeBase: () => Effect.void,
+          prepareRun: () => Effect.void,
+        }),
         Layer.mock(Git.GitVcsDriver)({}),
         Layer.mock(Projects.ProjectService)({
           workspaceScanDirectory: (path) => Effect.succeed(path),
@@ -430,7 +433,7 @@ it.effect(
 );
 
 it.effect(
-  "an unattached caller can launch and manage only independently provisioned children",
+  "an unattached caller can request new child worktrees, check their status and cancel them",
   () =>
     scenario(({ cwd }) =>
       Effect.gen(function* () {
@@ -441,7 +444,7 @@ it.effect(
           projectId: f.parent.thread.projectId,
           projectRoot: cwd,
         });
-        yield* policy.startTurn(scope.thread!.threadId, "composition:turn");
+        const turn = yield* policy.startTurn(scope.thread!.threadId, "composition:turn");
         const server = Http.layerOrchestratorToolkit.pipe(
           Layer.provideMerge(Http.layerInProcessMcpServer),
           Layer.provide(HandoffTestkit.layerUnused),
@@ -473,6 +476,19 @@ it.effect(
           ]) {
             const child = yield* launch(request);
             assert.isString(child.taskId, JSON.stringify(child));
+            assert.isString(child.childThreadId);
+            const childId = ThreadId.make(child.childThreadId);
+            const projection = yield* threads.getThreadProjection(childId);
+            assert.isNull(yield* policy.lookup(childId));
+            assert.equal(projection.runs[0]?.status, "preparing");
+            assert.deepEqual(
+              projection.runs[0]?.workspacePreparation,
+              request.workspaceStrategy ?? {
+                type: "worktree",
+                baseRef: turn!.binding.commit,
+                startFromOrigin: false,
+              },
+            );
             assert.equal((yield* launch(request)).taskId, child.taskId);
             const status = yield* callJson("task_status", scope, { taskId: child.taskId });
             assert.equal(status.taskId, child.taskId);
