@@ -19,7 +19,8 @@ import {
 } from "react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { InboxIcon } from "lucide-react";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Skeleton } from "../ui/skeleton";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
@@ -60,6 +61,7 @@ import {
   type PromptRowView,
 } from "../../jones/workQueue/PromptRow";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { formatReviewTimeLong, useReviewTime } from "../../jones/workQueue/reviewTime";
 import { useVoiceReview } from "./useVoiceReview";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import {
@@ -90,6 +92,15 @@ const DELETED_MEMORY = 50;
 interface ReleasedEntry {
   readonly draft: VoiceReviewDraft | null;
   readonly until: number;
+}
+
+/** Share of a running review countdown still left, for the row's progress line. */
+function countdownShare(draft: VoiceReviewDraft, seconds: number | null) {
+  if (draft.state !== "held" || seconds === null || seconds <= 0 || draft.due_at === null)
+    return null;
+  const total = Date.parse(draft.due_at) - Date.parse(draft.created_at);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return Math.min(1, (seconds * 1000) / total);
 }
 
 function releasedDeadline(draft: VoiceReviewDraft, observedAt: number) {
@@ -599,6 +610,7 @@ export function EnvironmentVoiceReview({
     else commitSelection(key);
   };
   const formatTime = usePromptTime();
+  const reviewTime = useReviewTime(environmentId);
   // A released or ended prompt with no local work shows only its text-free draft, never the
   // text a controller still holds from before the release.
   const textFree = (id: string) => {
@@ -619,6 +631,7 @@ export function EnvironmentVoiceReview({
       conflict: view?.reviewRequired ?? false,
       ownsEdit: view?.ownsEdit ?? false,
       unavailable: blocked,
+      manualSend: reviewTime?.status === "ready",
     });
     const status = releasedWaiting.has(draft.id)
       ? { ...observed, label: RELEASED_WAITING_LABEL }
@@ -645,6 +658,8 @@ export function EnvironmentVoiceReview({
       time: item.time,
       dirty: view?.dirty ?? false,
       gone: false,
+      lead: "prompt",
+      countdown: countdownShare(draft, seconds),
     };
   };
   return (
@@ -714,23 +729,27 @@ export function EnvironmentVoiceReview({
             listView && items.length > 0 ? (
               <PromptFilteredEmpty view={listView} />
             ) : error ? null : (
-              <Empty size="compact">
-                <EmptyHeader>
-                  <EmptyTitle>
-                    {omittedDrafts > 0
-                      ? gt`No readable prompts in this sample.`
-                      : gt`Nothing waiting for review.`}
-                  </EmptyTitle>
-                  {omittedDrafts === 0 ? (
-                    <EmptyDescription>
-                      <T>
-                        Prompts arrive from your voice source and from work queues connected to this
-                        server.
-                      </T>
-                    </EmptyDescription>
-                  ) : null}
-                </EmptyHeader>
-              </Empty>
+              <div className="rounded-xl border border-dashed">
+                <Empty size="compact">
+                  <EmptyMedia variant="icon">
+                    <InboxIcon aria-hidden />
+                  </EmptyMedia>
+                  <EmptyHeader>
+                    <EmptyTitle>
+                      {omittedDrafts > 0
+                        ? gt`No readable prompts in this sample.`
+                        : gt`No prompts waiting`}
+                    </EmptyTitle>
+                    {omittedDrafts === 0 ? (
+                      <EmptyDescription>
+                        {reviewTime?.status === "ready" && reviewTime.settings.hold_seconds > 0
+                          ? gt`New voice prompts wait here with ${{ duration: formatReviewTimeLong(reviewTime.settings.hold_seconds) }} to review. Nothing sends until you choose Send now.`
+                          : gt`New voice prompts wait here until you send them. You can edit, pause or delete them first.`}
+                      </EmptyDescription>
+                    ) : null}
+                  </EmptyHeader>
+                </Empty>
+              </div>
             )
           }
           detail={
@@ -763,8 +782,8 @@ export function EnvironmentVoiceReview({
                   : "This prompt left Pending. It may now be under Queued."}
               </section>
             ) : (
-              <section className="rounded-md border p-4 text-sm text-muted-foreground">
-                Select a prompt to see where it is going and what you can do.
+              <section className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+                <T>Select a prompt to review it.</T>
               </section>
             )
           }
@@ -869,6 +888,7 @@ function PendingPromptDetail({
   const availableWorkstreamIds = new Set(workstreams.map(({ id }) => id));
   const workstreamId = view?.workstreamId ?? null;
   const selectedWorkstream = workstreams.find(({ id }) => id === workstreamId);
+  const reviewTime = useReviewTime(environmentId);
   const seconds = remainingSeconds(draft, Math.max(0, now - (view?.observedAt ?? now)));
   const status = draftStatus(draft, {
     seconds,
@@ -877,6 +897,7 @@ function PendingPromptDetail({
     conflict: view?.reviewRequired ?? false,
     ownsEdit,
     unavailable,
+    manualSend: reviewTime?.status === "ready",
   });
   const reason = !view
     ? terminal
@@ -940,14 +961,14 @@ function PendingPromptDetail({
     !legacyRouting && draft.routing_state === "owner_required"
       ? null
       : !legacyRouting && draft.routing_state === "proposed"
-        ? "The proposed destination applies to automatic release."
+        ? "The proposed destination is used when it sends."
         : routing.detail;
   return (
     <PromptDetail
       title={destination}
       status={
         !legacyRouting && status.explanation === NEEDS_DESTINATION
-          ? { ...status, explanation: "Automatic release is waiting for a destination." }
+          ? { ...status, explanation: "It can't send until it has a destination." }
           : status
       }
       meta={

@@ -146,7 +146,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /**
    * The voice prompt review routes exist on this server. The descriptor is unauthenticated, so this
    * says only that; whether review is configured or this caller may use it is learned from the
-   * routes. Absent means unknown: older servers serve the routes without it.
+   * routes. Absent means unknown: older servers serve the routes without it. Version 2 adds the
+   * review-time settings routes; version 1 servers lack them.
    */
   voiceReview: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
   queuedSteerBatch: Schema.optionalKey(QueuedSteerBatchCapability),

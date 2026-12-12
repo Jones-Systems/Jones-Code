@@ -162,7 +162,8 @@ describe("Pending inline composition", () => {
     expect(voice.mutate).not.toHaveBeenCalled();
     await act(() => promptField().focus());
     await act(() => vi.advanceTimersByTimeAsync(1_000));
-    expect(screen.container.textContent).toContain("Releasing in 179s");
+    // Without a review-time read, the source may still release when its countdown ends.
+    expect(screen.container.textContent).toContain("Releasing in 2:59");
     expect(voice.mutate).not.toHaveBeenCalled();
 
     const originalField = promptField();
@@ -402,9 +403,7 @@ describe("Pending inline composition", () => {
     await using screen = await render(pending(), { router: false });
     const send = screen.getByRole("button", { name: "Send now", exact: true });
     const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
-    expect(screen.container.textContent).toContain(
-      "Automatic release is waiting for a destination.",
-    );
+    expect(screen.container.textContent).toContain("It can't send until it has a destination.");
     expect(send.element().hasAttribute("aria-disabled")).toBe(false);
     await act(() => input(textarea.element() as HTMLTextAreaElement, "Local follow-up"));
     await act(() => (send.element() as HTMLButtonElement).click());
@@ -475,7 +474,7 @@ describe("Pending inline composition", () => {
     const group = (label: string) =>
       screen.container.querySelector(`ul[aria-label="Pending prompts: ${label}"]`)?.textContent ??
       "";
-    expect(group("Releasing")).toContain("Review fixture");
+    expect(group("In review")).toContain("Review fixture");
     voice.list.mockReturnValue(new Promise(() => undefined));
     const pause = screen.getByRole("button", { name: "Pause prompt to Review fixture" });
     await act(() => (pause.element() as HTMLButtonElement).click());
@@ -485,8 +484,8 @@ describe("Pending inline composition", () => {
     // The narrow layout focuses the expanded row, which pins list order while focus stays there.
     await act(() => (document.activeElement as HTMLElement | null)?.blur());
     await vi.waitFor(() => expect(group("Paused")).toContain("Review fixture"));
-    expect(group("Releasing")).not.toContain("Review fixture");
-    expect(group("Releasing")).toContain("Other fixture");
+    expect(group("In review")).not.toContain("Review fixture");
+    expect(group("In review")).toContain("Other fixture");
   });
 
   it("reports a failed list read as a stale list, not an uncertain action", async () => {
@@ -526,13 +525,13 @@ describe("Pending inline composition", () => {
     expect(group("Paused")).toContain("Review fixture");
     await act(() => resolveList({ drafts: [draft, second] }));
     expect(group("Paused")).toContain("Review fixture");
-    expect(group("Releasing")).not.toContain("Review fixture");
+    expect(group("In review")).not.toContain("Review fixture");
     // A newer list sample wins over the controller's older observation.
     voice.list.mockResolvedValue({
       drafts: [{ ...draft, revision: draft.revision + 2, state: "held" }, second],
     });
     await act(() => vi.advanceTimersByTimeAsync(3_000));
-    expect(group("Releasing")).toContain("Review fixture");
+    expect(group("In review")).toContain("Review fixture");
     expect(group("Paused")).not.toContain("Review fixture");
   });
 

@@ -230,6 +230,115 @@ describe("reviewed send broker transport", () => {
     }));
 });
 
+describe("review time settings", () => {
+  const settingsUrl = "http://127.0.0.1:7000/v1/prompt-review/settings?source_id=microphone";
+  const view = { source_id: "microphone", hold_seconds: 30, revision: 1 };
+
+  it("reads the configured source and reports a broker without the route as unsupported", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>();
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
+      fetcher.mockImplementationOnce(async (url, init) => {
+        expect(url).toBe(settingsUrl);
+        expect(init?.method).toBe("GET");
+        return Response.json(view);
+      });
+      await expect(bridge.holdSettings(principal)).resolves.toEqual(view);
+      // An older broker's fixed hold still reads, for display only.
+      fetcher.mockImplementationOnce(async () => Response.json({ ...view, hold_seconds: 180 }));
+      await expect(bridge.holdSettings(principal)).resolves.toEqual({ ...view, hold_seconds: 180 });
+      fetcher.mockImplementationOnce(async () =>
+        Response.json({ detail: "Not Found" }, { status: 404 }),
+      );
+      await expect(bridge.holdSettings(principal)).resolves.toBeNull();
+      // A broker grant that does not cover the source answers 403.
+      fetcher.mockImplementationOnce(async () =>
+        Response.json({ detail: "source is outside reviewer scope" }, { status: 403 }),
+      );
+      await expect(bridge.holdSettings(principal)).rejects.toBeInstanceOf(
+        VoiceReviewForbiddenError,
+      );
+      for (const body of [{ ...view, source_id: "foreign" }, { ...view, revision: 0 }, null]) {
+        fetcher.mockImplementationOnce(async () => Response.json(body));
+        await expect(bridge.holdSettings(principal)).rejects.toBeInstanceOf(
+          VoiceReviewUnavailableError,
+        );
+      }
+    }));
+
+  it("needs operate scope to change review time and sends only the configured source", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const reader = { ...principal, scopes: new Set(["orchestration:read"] as const) };
+    await expect(
+      makeVoiceReviewBridge(config("/not-read"), fetcher).updateHoldSettings(reader, {
+        hold_seconds: 0,
+        expected_revision: 1,
+      }),
+    ).rejects.toBeInstanceOf(VoiceReviewForbiddenError);
+    await expect(
+      makeVoiceReviewBridge(null, fetcher).holdSettings(principal),
+    ).rejects.toBeInstanceOf(VoiceReviewNotConfiguredError);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    await withFixture(async (tokenFile) => {
+      fetcher.mockImplementationOnce(async (url, init) => {
+        expect(url).toBe(settingsUrl);
+        expect(init?.method).toBe("PUT");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          source_id: "microphone",
+          hold_seconds: 0,
+          expected_revision: 1,
+        });
+        return Response.json({ ...view, hold_seconds: 0, revision: 2 });
+      });
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
+      await expect(
+        bridge.updateHoldSettings(principal, { hold_seconds: 0, expected_revision: 1 }),
+      ).resolves.toEqual({ ...view, hold_seconds: 0, revision: 2 });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("reports a stale revision as a conflict and never treats an unconfirmed answer as saved", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>();
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
+      const update = () =>
+        bridge.updateHoldSettings(principal, { hold_seconds: 10, expected_revision: 3 });
+      fetcher.mockImplementationOnce(async () =>
+        Response.json({ detail: "stale revision" }, { status: 409 }),
+      );
+      await expect(update()).rejects.toBeInstanceOf(VoiceReviewConflictError);
+      for (const body of [
+        { ...view, hold_seconds: 10, revision: 3 },
+        { ...view, hold_seconds: 30, revision: 4 },
+        { ...view, source_id: "foreign", hold_seconds: 10, revision: 4 },
+      ]) {
+        fetcher.mockImplementationOnce(async () => Response.json(body));
+        await expect(update()).rejects.toBeInstanceOf(VoiceReviewUnavailableError);
+      }
+      fetcher.mockImplementationOnce(async () =>
+        Response.json({ detail: "Not Found" }, { status: 404 }),
+      );
+      await expect(update()).rejects.toBeInstanceOf(VoiceReviewNotFoundError);
+      // A grant without both pause and play is forbidden; a rejected body is not a stale revision.
+      fetcher.mockImplementationOnce(async () =>
+        Response.json({ detail: "review action is not granted" }, { status: 403 }),
+      );
+      await expect(update()).rejects.toBeInstanceOf(VoiceReviewForbiddenError);
+      fetcher.mockImplementationOnce(async () =>
+        Response.json({ detail: "settings update rejected" }, { status: 422 }),
+      );
+      await expect(update()).rejects.toBeInstanceOf(VoiceReviewUnavailableError);
+      // Out-of-range values are refused before any request.
+      const calls = fetcher.mock.calls.length;
+      await expect(
+        bridge.updateHoldSettings(principal, { hold_seconds: 31, expected_revision: 3 }),
+      ).rejects.toThrow();
+      expect(fetcher.mock.calls.length).toBe(calls);
+    }));
+});
+
 describe("voice review server bridge", () => {
   it("accepts broker configuration without enrollment and ignores stale allowlist variables", () => {
     const env = {

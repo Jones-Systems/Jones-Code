@@ -93,6 +93,10 @@ export const voiceReviewHttpApiLayer = HttpApiBuilder.group(
       .handle("sendReviewed", ({ params, payload }) =>
         call((principal) => bridge.sendReviewed(principal, params.id, payload)),
       )
+      .handle("holdSettings", () => call((principal) => bridge.holdSettings(principal)))
+      .handle("updateHoldSettings", ({ payload }) =>
+        call((principal) => bridge.updateHoldSettings(principal, payload)),
+      )
       .handle("delete", ({ params, payload }) =>
         call((principal) => bridge.mutate(principal, params.id, "delete", payload)),
       );
