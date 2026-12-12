@@ -201,6 +201,7 @@
     "apps/desktop/src/backend/DesktopBackendPool.ts": "accepted-shared",
     "apps/desktop/src/backend/DesktopHomeOwner.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/ChatView.bootstrapThreadModel.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.queuedEdit.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx": "jones-tests-in-upstream",

@@ -462,7 +462,10 @@ describe("sidebar render isolation", () => {
 
     const rowRenders = () => vi.mocked(SortableThreadRow).mock.calls.length;
     const beforeOpen = rowRenders();
-    await userEvent.click(screen.getByRole("combobox", { name: "Projects", exact: true }));
+    // Jones: the project scope trigger keeps its "Filter threads by project" label.
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Filter threads by project", exact: true }),
+    );
     const searchInput = page.getByPlaceholder("Search projects...");
     await expect.element(searchInput).toBeVisible();
 
@@ -475,7 +478,8 @@ describe("sidebar render isolation", () => {
     expect(rowRenders() - beforeOpen, "opening Projects menu re-rendered thread rows").toBe(0);
 
     const mountedOnOpen = document.querySelectorAll('[data-slot="combobox-item"]');
-    expect(mountedOnOpen[0]?.getAttribute("aria-setsize")).toBe("122");
+    // Jones: Add project is a separate header button, so the menu lists All projects and 120.
+    expect(mountedOnOpen[0]?.getAttribute("aria-setsize")).toBe("121");
     expect(requestedMenuProjectCwds().size).toBeLessThan(mountedOnOpen.length);
 
     // Highlight an early option via keyboard before manually scrolling far away;
@@ -534,7 +538,9 @@ describe("sidebar render isolation", () => {
     ]);
 
     vi.mocked(projectFaviconUrlAtom).mockClear();
-    await userEvent.click(screen.getByRole("combobox", { name: "Projects: project-095" }));
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Filter threads by project: project-095" }),
+    );
     const reopenedSearch = page.getByPlaceholder("Search projects...");
     await expect.element(page.getByText("project-095")).toBeVisible();
     await vi.waitFor(() => expect(requestedMenuProjectCwds().size).toBeGreaterThan(0));
