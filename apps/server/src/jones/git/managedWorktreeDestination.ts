@@ -84,13 +84,14 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
     return { ancestor, physical, parents, base: child(parent, folder) };
   });
   const identities = new Map<string, string>();
+  const directoryId = (stat: NodeFS.BigIntStats) => `${stat.dev}/${stat.ino}/${stat.birthtimeNs}`;
   const directory = async (target: string, required: boolean, identityKey = target) => {
     const stat = await inspect(target);
     const previous = identities.get(identityKey);
     if (!stat && !required && previous === undefined) return;
     if (!stat?.isDirectory() || stat.ino === 0n || (await NodeFSP.realpath(target)) !== target)
       throw new Error("Missing or redirected managed worktree directory");
-    const identity = `${stat.dev}/${stat.ino}/${stat.birthtimeNs}`;
+    const identity = directoryId(stat);
     if (previous !== undefined && identity !== previous)
       throw new Error("Replaced managed worktree directory");
     identities.set(identityKey, identity);
@@ -437,9 +438,20 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         const staging = yield* Effect.acquireRelease(
           stagingDirectory(path.join(path.dirname(worktreePath), ".t3-rollback-")),
           (dir) =>
-            probe(async () => {
-              await directory(dir, true);
-              await NodeFSP.rmdir(dir);
+            Effect.try({
+              try: () => {
+                for (const target of [path.dirname(dir), dir]) {
+                  const stat = NodeFS.lstatSync(target, { bigint: true });
+                  if (
+                    !stat.isDirectory() ||
+                    directoryId(stat) !== identities.get(target) ||
+                    NodeFS.realpathSync.native(target) !== target
+                  )
+                    throw new Error("Replaced rollback staging directory");
+                }
+                NodeFS.rmdirSync(dir);
+              },
+              catch: failure,
             }).pipe(
               Effect.catch(() =>
                 Effect.logWarning("Inspect the retained worktree before retrying", {
@@ -560,12 +572,7 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           yield* probe(checkout.verify);
           yield* checkIsolation(true);
           yield* checkLock(admin, false);
-          yield* probe(() =>
-            registrationFiles.drain((file, target) => {
-              confirmLock(file);
-              NodeFS.renameSync(file, target);
-            }),
-          ).pipe(Effect.uninterruptible);
+          yield* probe(() => registrationFiles.drain(confirmLock)).pipe(Effect.uninterruptible);
           // Staging the admin files can itself race a writer. This is the last
           // reversible decision. Git cannot lock file descriptors, so discard
           // still checks each inode immediately before unlinking after commit.

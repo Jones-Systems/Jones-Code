@@ -5,8 +5,18 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { parseIndex } from "../../vcs/gitIndexStat.ts";
 
+const identity = (stat: NodeFS.BigIntStats) => `${stat.dev}/${stat.ino}/${stat.birthtimeNs}`;
 const stamp = (stat: NodeFS.BigIntStats) =>
-  `${stat.dev}/${stat.ino}/${stat.ctimeNs}/${stat.mtimeNs}/${stat.size}`;
+  `${identity(stat)}/${stat.ctimeNs}/${stat.mtimeNs}/${stat.size}`;
+
+// Keep the event loop responsive even when every step in a cleanup pass is synchronous.
+async function* inBatches<T>(entries: Iterable<T>) {
+  let count = 0;
+  for (const entry of entries) {
+    if (++count % 128 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    yield entry;
+  }
+}
 
 async function matchesBlob(file: string, stat: NodeFS.BigIntStats, oid: string) {
   const hash = NodeCrypto.createHash(oid.length === 64 ? "sha256" : "sha1");
@@ -171,30 +181,42 @@ function prepareFiles(
 ) {
   let saved = "";
   const savedDirectories: string[] = [];
-  const removeEmptyDirectories = async () => {
-    for (const directory of savedDirectories.reverse()) await NodeFSP.rmdir(directory);
-  };
-  const moved: Array<{ source: string; target: string; identity: string; restored: boolean }> = [];
+  const moved = new Map<string, { target: string; id: string; stamp: string; restored: boolean }>();
   const removed: Array<{ directory: string; mode: number }> = [];
   let removedRootMode: number | undefined;
-  const checkDirectory = async (directory: string) => {
-    const stat = await NodeFSP.lstat(directory);
-    if (!stat.isDirectory() || (await NodeFSP.realpath(directory)) !== directory)
-      throw new Error("Redirected rollback directory");
-    return stat;
-  };
-  const identity = (stat: NodeFS.BigIntStats) => `${stat.dev}/${stat.ino}/${stat.birthtimeNs}`;
-  const directoryIdentity = (directory: string) => {
+  const directories = new Map<string, string>();
+  const base = NodePath.dirname(root);
+  const directoryStat = (directory: string) => {
     const stat = NodeFS.lstatSync(directory, { bigint: true });
     if (!stat.isDirectory() || !stat.ino || NodeFS.realpathSync.native(directory) !== directory)
-      throw new Error("Unsafe rollback root");
-    return identity(stat);
+      throw new Error("Unsafe rollback directory");
+    return stat;
   };
-  const base = NodePath.dirname(root);
-  const baseIdentity = directoryIdentity(base);
-  let rootIdentity = directoryIdentity(root);
+  const pinDirectory = (directory: string) => {
+    directories.set(directory, identity(directoryStat(directory)));
+  };
+  for (const directory of new Set([parent, base, root])) pinDirectory(directory);
+  const checkDirectory = (directory: string) => {
+    const stat = directoryStat(directory);
+    if (identity(stat) !== directories.get(directory))
+      throw new Error("Replaced rollback directory");
+    return Number(stat.mode);
+  };
   const checkRoot = () => {
-    if (directoryIdentity(root) !== rootIdentity) throw new Error("Replaced rollback root");
+    checkDirectory(base);
+    checkDirectory(root);
+  };
+  const checkSaved = (directory: string) => {
+    checkDirectory(parent);
+    checkDirectory(saved);
+    if (directory !== saved) checkDirectory(directory);
+  };
+  const removeEmptyDirectories = async () => {
+    for await (const directory of inBatches(savedDirectories.reverse())) {
+      checkSaved(directory);
+      if (directory !== saved) checkDirectory(NodePath.dirname(directory));
+      NodeFS.rmdirSync(directory);
+    }
   };
   // Directory changes are expected while draining. The reciprocal links, branch
   // and lock must still be the original files, whether staged or already restored.
@@ -208,12 +230,15 @@ function prepareFiles(
     }),
   );
   const checkOwnership = () => {
+    if (saved) checkSaved(saved);
     if (removedRootMode !== undefined) {
+      checkDirectory(base);
       if (NodeFS.lstatSync(root, { throwIfNoEntry: false }))
         throw new Error("Reused rollback root");
     } else checkRoot();
     for (const [source, { value, id }] of ownership) {
-      const leaf = moved.find((entry) => entry.source === source && !entry.restored);
+      const entry = moved.get(source);
+      const leaf = entry?.restored ? undefined : entry;
       if (leaf && NodeFS.lstatSync(source, { throwIfNoEntry: false }))
         throw new Error("Occupied rollback registration");
       const file = leaf?.target ?? source;
@@ -229,12 +254,13 @@ function prepareFiles(
         throw new Error("Changed rollback registration");
     }
   };
+  const observed = new Map<string, string>();
   const visit = async (
     directory: string,
     prefix: string,
-    takeLock?: (file: string, target: string) => void,
+    confirmLock?: (file: string) => void,
   ): Promise<void> => {
-    const stat = await checkDirectory(directory);
+    checkDirectory(directory);
     const names = await NodeFSP.readdir(directory);
     if (!prefix) {
       if (!names.includes(last)) throw new Error("Missing rollback reservation");
@@ -248,20 +274,39 @@ function prepareFiles(
       const target = NodePath.join(saved, relative);
       if (!entry) throw new Error("Unexpected rollback path");
       expected.delete(relative);
+      // An await can leave the same names pointing at another checkout. Recheck
+      // both sides and claim the destination exclusively in this turn. Separate
+      // filesystem calls still cannot exclude a concurrent OS rename.
+      checkOwnership();
+      if (directory !== root) {
+        checkDirectory(directory);
+        checkDirectory(NodePath.dirname(target));
+      }
       if (entry === "directory") {
-        await NodeFSP.mkdir(target);
+        checkDirectory(source);
+        NodeFS.mkdirSync(target);
+        pinDirectory(target);
         savedDirectories.push(target);
         await visit(source, relative + "/");
         continue;
       }
-      if ((await NodeFSP.lstat(source)).isDirectory())
-        throw new Error("Directory replaced rollback file");
-      if (relative === last && takeLock) takeLock(source, target);
-      else await NodeFSP.rename(source, target);
-      const leaf = { source, target, identity: "", restored: false };
-      moved.push(leaf);
+      const current = NodeFS.lstatSync(source, { bigint: true });
+      if (stamp(current) !== observed.get(source)) throw new Error("Replaced rollback file");
+      observed.delete(source);
+      if (relative === last) confirmLock?.(source);
+      NodeFS.linkSync(source, target);
+      const id = identity(current);
+      if (
+        identity(NodeFS.lstatSync(source, { bigint: true })) !== id ||
+        identity(NodeFS.lstatSync(target, { bigint: true })) !== id
+      )
+        throw new Error("Changed rollback link");
+      NodeFS.unlinkSync(source);
+      const leaf = { target, id, stamp: "", restored: false };
+      moved.set(source, leaf);
       const taken = await NodeFSP.lstat(target, { bigint: true });
-      leaf.identity = stamp(taken);
+      if (identity(taken) !== id) throw new Error("Replaced staged file");
+      leaf.stamp = stamp(taken);
       const mode = taken.isSymbolicLink() ? "120000" : taken.mode & 0o100n ? "100755" : "100644";
       if (
         taken.ino === 0n ||
@@ -274,25 +319,42 @@ function prepareFiles(
       )
         throw new Error("Modified rollback file");
     }
-    if (!prefix) checkRoot();
-    await NodeFSP.rmdir(directory);
-    if (!prefix) removedRootMode = stat.mode;
-    else removed.push({ directory, mode: stat.mode });
-  };
-  const drain = async (takeLock?: (file: string, target: string) => void) => {
     checkOwnership();
-    saved = await NodeFSP.mkdtemp(NodePath.join(parent, ".t3-files-"));
+    checkDirectory(NodePath.dirname(directory));
+    const mode = checkDirectory(directory);
+    NodeFS.rmdirSync(directory);
+    if (!prefix) removedRootMode = mode;
+    else removed.push({ directory, mode });
+  };
+  const drain = async (confirmLock?: (file: string) => void) => {
+    checkOwnership();
+    // Pin every expected child before enumeration. A later lstat alone could
+    // accept a replacement that arrived while reading names or staging a sibling.
+    for (const [relative, entry] of expected) {
+      const source = NodePath.join(root, relative);
+      checkDirectory(NodePath.dirname(source));
+      const stat = await NodeFSP.lstat(source, { bigint: true });
+      if (!stat.ino) throw new Error("Missing rollback identity");
+      if (entry === "directory" && stat.isDirectory()) directories.set(source, identity(stat));
+      else if (entry !== "directory" && (stat.isFile() || stat.isSymbolicLink()))
+        observed.set(source, stamp(stat));
+      else throw new Error("Unexpected rollback entry type");
+    }
+    checkOwnership();
+    checkDirectory(parent);
+    saved = NodeFS.mkdtempSync(NodePath.join(parent, ".t3-files-"));
+    pinDirectory(saved);
     savedDirectories.push(saved);
-    await visit(root, "", takeLock);
+    await visit(root, "", confirmLock);
     if (expected.size) throw new Error("Incomplete rollback tree");
     await verify();
   };
   const reserve = () => {
-    if (directoryIdentity(base) !== baseIdentity) throw new Error("Replaced rollback parent");
+    checkDirectory(base);
     if (removedRootMode !== undefined) {
       // Even an empty EEXIST here belongs to somebody else.
       NodeFS.mkdirSync(root, { mode: removedRootMode });
-      rootIdentity = directoryIdentity(root);
+      pinDirectory(root);
       removedRootMode = undefined;
     }
     checkRoot();
@@ -300,31 +362,34 @@ function prepareFiles(
   const restore = async (conflicts: unknown[], checkCounterpart: () => void) => {
     // A writer may have recreated logs/ with a backup. Recover each independent
     // entry even when a conflicting leaf or redirect blocks part of the tree.
-    for (const { directory, mode } of removed.reverse()) {
+    for await (const { directory, mode } of inBatches(removed.reverse())) {
       try {
-        await checkDirectory(NodePath.dirname(directory));
         checkRoot();
-        await NodeFSP.mkdir(directory, { mode }).catch((cause: unknown) => {
+        checkDirectory(NodePath.dirname(directory));
+        try {
+          NodeFS.mkdirSync(directory, { mode });
+        } catch (cause) {
           if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
-        });
-        await checkDirectory(directory);
+        }
+        pinDirectory(directory);
       } catch (cause) {
         conflicts.push(cause);
       }
     }
-    for (const leaf of moved) {
-      const { source, target } = leaf;
+    for await (const [source, leaf] of inBatches(moved)) {
+      const { target } = leaf;
       try {
-        await checkDirectory(NodePath.dirname(target));
-        await checkDirectory(NodePath.dirname(source));
+        checkSaved(NodePath.dirname(target));
+        checkDirectory(NodePath.dirname(source));
+        if (identity(NodeFS.lstatSync(target, { bigint: true })) !== leaf.id)
+          throw new Error("Replaced staged file");
         // Linking is exclusive and preserves edits through an open descriptor.
         // Publish the reservation last, without yielding after the reciprocal check.
         if (ownership.has(source)) {
           checkOwnership();
           checkCounterpart();
         } else checkRoot();
-        if (source === NodePath.join(root, last)) NodeFS.linkSync(target, source);
-        else await NodeFSP.link(target, source);
+        NodeFS.linkSync(target, source);
         leaf.restored = true;
       } catch (cause) {
         if (ownership.has(source) || (last === "locked" && NodePath.dirname(source) === root))
@@ -334,15 +399,15 @@ function prepareFiles(
     }
   };
   const release = async (conflicts: unknown[]) => {
-    for (const { source, target, restored } of moved) {
+    for await (const [source, { target, id, restored }] of inBatches(moved)) {
       if (!restored) continue;
       try {
-        await checkDirectory(NodePath.dirname(target));
-        await checkDirectory(NodePath.dirname(source));
+        checkSaved(NodePath.dirname(target));
+        checkDirectory(NodePath.dirname(source));
         checkRoot();
         if (
-          identity(NodeFS.lstatSync(source, { bigint: true })) !==
-          identity(NodeFS.lstatSync(target, { bigint: true }))
+          identity(NodeFS.lstatSync(source, { bigint: true })) !== id ||
+          identity(NodeFS.lstatSync(target, { bigint: true })) !== id
         )
           throw new Error("Replaced restored file");
         NodeFS.unlinkSync(target);
@@ -353,17 +418,18 @@ function prepareFiles(
     await removeEmptyDirectories().catch((cause: unknown) => conflicts.push(cause));
   };
   const verify = async () => {
-    for (const { target, identity } of moved) {
-      if (stamp(await NodeFSP.lstat(target, { bigint: true })) !== identity)
-        throw new Error("Rollback file changed during removal");
+    for (const { target, stamp: expectedStamp } of moved.values()) {
+      const stat = await NodeFSP.lstat(target, { bigint: true });
+      checkSaved(NodePath.dirname(target));
+      if (stamp(stat) !== expectedStamp) throw new Error("Rollback file changed during removal");
     }
   };
   // Yield between batches on large trees, never between the final identity check
   // and the unlink of that private entry.
   const discard = async () => {
-    for (const [index, { target, identity }] of moved.entries()) {
-      if (index % 128 === 127) await new Promise<void>((resolve) => setImmediate(resolve));
-      if (stamp(NodeFS.lstatSync(target, { bigint: true })) !== identity)
+    for await (const { target, stamp: expectedStamp } of inBatches(moved.values())) {
+      checkSaved(NodePath.dirname(target));
+      if (stamp(NodeFS.lstatSync(target, { bigint: true })) !== expectedStamp)
         throw new Error("Rollback file changed before unlink");
       NodeFS.unlinkSync(target);
     }

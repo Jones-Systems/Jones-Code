@@ -321,26 +321,74 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect.each(["backup", "recreated logs", "conflicting reflog", "redirected logs"] as const)(
-    "restores the registration after a late arrival (%s)",
-    (mode) =>
+  const rollbackFixture = Effect.fn("worktreeFolders.test.rollback")(function* () {
+    const { path, root, git, repository, fs } = yield* fixture();
+    const cwd = yield* repository(path.join(root, "project"));
+    const startCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+    const add = (name: string) =>
       Effect.gen(function* () {
-        const { fs, path, root, git, repository } = yield* fixture();
-        const cwd = yield* repository(path.join(root, "project"));
-        const checkout = path.join(root, "checkout");
-        const startCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const checkout = path.join(root, name);
         yield* git(cwd, [
           "worktree",
           "add",
           "--lock",
           "--reason",
-          "fixture",
+          name,
           "-b",
-          "paused",
+          name,
           checkout,
           "main",
         ]);
         const admin = yield* git(checkout, ["rev-parse", "--absolute-git-dir"]);
+        return { checkout, admin };
+      });
+    const { checkout, admin } = yield* add("paused");
+    const prepare = yield* Effect.promise(() =>
+      readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "paused"),
+    );
+    const tree = yield* git(cwd, ["ls-tree", "-rtz", "HEAD"]);
+    const rollback = prepare(checkout, tree, NodeFS.readFileSync(path.join(checkout, ".git")));
+    return { path, root, git, fs, cwd, startCommit, add, checkout, admin, rollback };
+  });
+
+  const afterEnumeration = (directory: string, replace: () => void) => {
+    const { readdir } = NodeFS.promises;
+    return vi.spyOn(NodeFS.promises, "readdir").mockImplementation(async (...args) => {
+      const names = await readdir(...args);
+      if (args[0] === directory) replace();
+      return names;
+    });
+  };
+  const afterStage = (target: () => string, replace: () => void) => {
+    const { lstat } = NodeFS.promises;
+    let staged = false;
+    return vi.spyOn(NodeFS.promises, "lstat").mockImplementation(async (...args) => {
+      const stat = await lstat(...args);
+      if (!staged && args[0] === target()) {
+        staged = true;
+        replace();
+      }
+      return stat;
+    });
+  };
+  const withInterception = async (
+    spy: { mockRestore: () => void },
+    action: () => Promise<void>,
+  ) => {
+    try {
+      NodeModule.syncBuiltinESMExports();
+      await action();
+    } finally {
+      spy.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+  };
+
+  it.effect.each(["backup", "recreated logs", "conflicting reflog", "redirected logs"] as const)(
+    "restores the registration after a late arrival (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const { path, root, git, fs, cwd, checkout, admin, rollback } = yield* rollbackFixture();
         const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
         const before = yield* list;
         const logs = path.join(admin, "logs");
@@ -351,21 +399,20 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           mode === "backup" ? admin : mode === "redirected logs" ? outside : logs,
           mode === "conflicting reflog" ? "HEAD" : "local-backup.patch",
         );
-        const prepare = yield* Effect.promise(() =>
-          readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "fixture"),
-        );
-        const rollback = prepare(checkout, "", NodeFS.readFileSync(path.join(checkout, ".git")));
         const conflict = mode === "conflicting reflog" || mode === "redirected logs";
         yield* Effect.promise(() =>
           expect(
-            rollback.registration
-              .drain((file, target) => {
-                NodeFS.renameSync(file, target);
-                if (mode === "redirected logs") NodeFS.symlinkSync(outside, logs, "junction");
-                else if (mode !== "backup") NodeFS.mkdirSync(logs);
-                NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
-              })
-              .finally(rollback.restore),
+            withInterception(
+              afterStage(
+                () => path.join(rollback.registration.saved, "locked"),
+                () => {
+                  if (mode === "redirected logs") NodeFS.symlinkSync(outside, logs, "junction");
+                  else if (mode !== "backup") NodeFS.mkdirSync(logs);
+                  NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
+                },
+              ),
+              () => rollback.registration.drain().finally(rollback.restore),
+            ),
           ).rejects.toThrow(conflict ? /retained.*\.t3-files-/i : /ENOTEMPTY|EEXIST/),
         );
         assert.equal(yield* fs.readFileString(backup), "only copy");
@@ -382,6 +429,135 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           assert.deepEqual(yield* fs.readDirectory(outside), ["local-backup.patch"]);
         const retained = conflict ? path.join(common, saved[0]!) : admin;
         assert.equal(yield* fs.readFileString(path.join(retained, "logs", "HEAD")), reflog);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each([
+    "admin enumerated",
+    "admin partially staged",
+    "checkout enumerated",
+    "checkout partially staged",
+  ] as const)("leaves a replacement worktree intact (%s)", (mode) =>
+    Effect.gen(function* () {
+      const { path, root, git, cwd, startCommit, add, checkout, admin, rollback } =
+        yield* rollbackFixture();
+      const peer = yield* add("peer");
+      const registration = mode.startsWith("admin");
+      const first = registration ? "HEAD" : "README.md";
+      const partial = mode.endsWith("partially staged");
+      const source = registration ? admin : checkout;
+      const displaced = path.join(root, "original");
+      const peerCheckout = registration ? peer.checkout : checkout;
+      const peerAdmin = registration ? admin : peer.admin;
+      NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
+      NodeFS.writeFileSync(path.join(peer.checkout, ".git"), `gitdir: ${peerAdmin}\n`);
+      NodeFS.writeFileSync(path.join(peer.admin, "gitdir"), `${path.join(peerCheckout, ".git")}\n`);
+      const snapshot = (dir: string) =>
+        Object.fromEntries(
+          NodeFS.readdirSync(dir, { recursive: true, encoding: "utf8" }).flatMap((name) => {
+            const file = path.join(dir, name);
+            const stat = NodeFS.lstatSync(file, { bigint: true });
+            return stat.isFile() ? [[name, [stat.ino, NodeFS.readFileSync(file)]]] : [];
+          }),
+        );
+      const original = snapshot(source);
+      const peerFiles = snapshot(peer.checkout);
+      const peerRegistration = snapshot(peer.admin);
+      if (registration) yield* Effect.promise(() => rollback.files.drain());
+      const tree = registration ? rollback.registration : rollback.files;
+      let replaced = false;
+      const replace = () => {
+        NodeFS.renameSync(source, displaced);
+        NodeFS.renameSync(registration ? peer.admin : peer.checkout, source);
+        replaced = true;
+      };
+      // Return the old names or the stat of the first staged file after the swap.
+      yield* Effect.promise(() =>
+        expect(
+          withInterception(
+            partial
+              ? afterStage(() => path.join(tree.saved, first), replace)
+              : afterEnumeration(source, replace),
+            () => tree.drain().finally(rollback.restore),
+          ),
+        ).rejects.toThrow(/retained.*\.t3-files-/i),
+      );
+      assert.isTrue(replaced);
+      assert.deepEqual(snapshot(peerAdmin), peerRegistration);
+      assert.deepEqual(snapshot(peerCheckout), peerFiles);
+      assert.equal(yield* git(peerCheckout, ["branch", "--show-current"]), "peer");
+      assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), startCommit);
+      assert.deepEqual(Object.keys(snapshot(tree.saved)), partial ? [first] : []);
+      assert.deepEqual({ ...snapshot(displaced), ...snapshot(tree.saved) }, original);
+      if (registration) assert.isFalse(NodeFS.existsSync(checkout));
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["logs", "refs", "index", "staging root", "staged logs", "staged lock"] as const)(
+    "refuses a replacement while staging the registration (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const { path, root, git, checkout, admin, rollback } = yield* rollbackFixture();
+        const { registration } = rollback;
+        const original = path.join(root, "original");
+        const logs = path.join(admin, "logs");
+        const enumerated =
+          mode === "logs" || mode === "staged logs"
+            ? logs
+            : mode === "refs"
+              ? path.join(admin, "refs")
+              : admin;
+        const index = NodeFS.readFileSync(path.join(admin, "index"));
+        const log = NodeFS.readFileSync(path.join(logs, "HEAD"));
+        let replacement = "";
+        let inode: bigint | undefined;
+        const replace = () => {
+          switch (mode) {
+            case "staged lock":
+              replacement = path.join(registration.saved, "locked");
+              NodeFS.writeFileSync(replacement, "peer lock", { flag: "wx" });
+              break;
+            case "index":
+              replacement = path.join(admin, "index");
+              NodeFS.renameSync(replacement, original);
+              NodeFS.copyFileSync(original, replacement);
+              break;
+            default:
+              replacement =
+                mode === "staging root"
+                  ? registration.saved
+                  : mode === "staged logs"
+                    ? path.join(registration.saved, "logs")
+                    : enumerated;
+              NodeFS.renameSync(replacement, original);
+              NodeFS.mkdirSync(replacement);
+              if (mode === "logs")
+                NodeFS.writeFileSync(path.join(replacement, "HEAD"), "peer history");
+          }
+          inode = NodeFS.lstatSync(replacement, { bigint: true }).ino;
+        };
+        yield* Effect.promise(() =>
+          expect(
+            withInterception(afterEnumeration(enumerated, replace), () =>
+              registration.drain().finally(rollback.restore),
+            ),
+          ).rejects.toThrow(/Replaced rollback|retained.*\.t3-files-/i),
+        );
+        assert.isDefined(inode);
+        assert.equal(NodeFS.lstatSync(replacement, { bigint: true }).ino, inode);
+        if (mode === "staged lock")
+          assert.equal(NodeFS.readFileSync(replacement, "utf8"), "peer lock");
+        else if (mode === "index") assert.deepEqual(NodeFS.readFileSync(original), index);
+        else if (mode === "logs")
+          assert.equal(NodeFS.readFileSync(path.join(logs, "HEAD"), "utf8"), "peer history");
+        else assert.deepEqual(NodeFS.readdirSync(replacement), []);
+        assert.deepEqual(NodeFS.readFileSync(path.join(admin, "index")), index);
+        assert.deepEqual(
+          NodeFS.readFileSync(path.join(mode === "logs" ? original : logs, "HEAD")),
+          log,
+        );
+        assert.equal(NodeFS.readFileSync(path.join(admin, "locked"), "utf8"), "paused\n");
+        assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
@@ -614,31 +790,30 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         ) {
           // Git is waiting for commit or abort. A new physical root can take the
           // same name either side of rmdir, even if the replacement has no lock.
-          const rmdir = NodeFS.promises.rmdir;
-          const spy = vi
-            .spyOn(NodeFS.promises, "rmdir")
-            .mockImplementation(async (dir, options) => {
-              if (dir === admin && mode === "admin-swapped") {
-                NodeFS.renameSync(admin, path.join(root, "original-admin"));
-                replaceAdmin();
-              }
-              await rmdir(dir, options);
-              if (dir !== admin) return;
-              if (mode === "admin-reused") replaceAdmin();
-              else if (mode === "checkout-reused") {
-                NodeFS.mkdirSync(isolated);
-                NodeFS.writeFileSync(path.join(isolated, "foreign"), "only copy");
-              } else writeThroughDescriptor();
-            });
-          const link = NodeFS.promises.link;
+          const builtins = process.getBuiltinModule("node:fs");
+          const rmdir = builtins.rmdirSync;
+          const spy = vi.spyOn(builtins, "rmdirSync").mockImplementation((dir, options) => {
+            if (dir === admin && mode === "admin-swapped") {
+              NodeFS.renameSync(admin, path.join(root, "original-admin"));
+              replaceAdmin();
+            }
+            rmdir(dir, options);
+            if (dir !== admin) return;
+            if (mode === "admin-reused") replaceAdmin();
+            else if (mode === "checkout-reused") {
+              NodeFS.mkdirSync(isolated);
+              NodeFS.writeFileSync(path.join(isolated, "foreign"), "only copy");
+            } else writeThroughDescriptor();
+          });
+          const link = NodeFS.linkSync;
           const failedLink =
             mode === "backlink-failure"
-              ? vi.spyOn(NodeFS.promises, "link").mockImplementation(async (from, to) => {
+              ? vi.spyOn(builtins, "linkSync").mockImplementation((from, to) => {
                   if (to === path.join(admin, "gitdir")) {
                     backlinkFailed = true;
                     throw new Error("Cannot restore backlink");
                   }
-                  await link(from, to);
+                  link(from, to);
                 })
               : undefined;
           yield* Effect.addFinalizer(() =>
