@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Check the MCP tool composition without starting a server.
 import * as NodeFS from "node:fs";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 
 // registrationComposition.test.ts covers only the orchestrator toolkit, and the upstream byte
 // budget notices a removal only by its size. This inventory names every Jones registration that
@@ -27,12 +27,8 @@ const jonesRegistrations = [
   "layerThreadSelfConfigurationToolkit",
 ] as const;
 
-describe("McpHttpServer layerTools", () => {
-  it("is found in the upstream source", () => {
-    assert.isAbove(layerTools.length, 0);
-  });
-
-  it.each(jonesRegistrations)("keeps the %s registration", (registration) => {
-    assert.include(layerTools, registration);
-  });
+it("McpHttpServer layerTools keeps every Jones registration", () => {
+  assert.isAbove(layerTools.length, 0);
+  const missing = jonesRegistrations.filter((registration) => !layerTools.includes(registration));
+  assert.deepEqual(missing, []);
 });
