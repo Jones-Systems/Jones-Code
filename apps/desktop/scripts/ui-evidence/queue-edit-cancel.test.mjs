@@ -12,6 +12,7 @@ import {
   queueRpc,
   resolveQueueCase,
   assertFullQueueEvidence,
+  openLocalAcpProviderForm,
   openProviderSettings,
   withQueueCleanup,
   selectQueueTarget,
@@ -587,5 +588,76 @@ NodeTest.test(
       NodeAssert.equal(context.composerReady(), false);
       NodeAssert.ok(context.clicks.every((id) => id === "target"));
     }
+  },
+);
+
+NodeTest.test(
+  "local ACP provider form scopes to the Add provider dialog and expands Show more first",
+  async () => {
+    const events = [];
+    let addProviderOpen = false;
+    let showMoreExpanded = false;
+    const dialog = {
+      waitFor: async ({ state }) => {
+        NodeAssert.equal(state, "visible");
+        NodeAssert.equal(addProviderOpen, true);
+        events.push("dialog:visible");
+      },
+      getByRole: (role, options) => {
+        NodeAssert.equal(role, "button");
+        if (options?.name === "Show more") {
+          NodeAssert.deepEqual(options, { name: "Show more", exact: true });
+          return {
+            click: async () => {
+              showMoreExpanded = true;
+              events.push("click:Show more");
+            },
+          };
+        }
+        if (options?.name === "Local ACP command") {
+          NodeAssert.deepEqual(options, { name: "Local ACP command", exact: true });
+          return {
+            click: async () => {
+              NodeAssert.equal(
+                showMoreExpanded,
+                true,
+                "Local ACP command requires expanding Show more",
+              );
+              events.push("click:Local ACP command");
+            },
+          };
+        }
+        throw new Error(`Unexpected dialog button: ${JSON.stringify(options)}`);
+      },
+    };
+    const returned = await openLocalAcpProviderForm({
+      page: {
+        getByRole: (role, options) => {
+          if (role === "button") {
+            NodeAssert.deepEqual(options, { name: "Add provider", exact: true });
+            return {
+              first: () => ({
+                click: async () => {
+                  addProviderOpen = true;
+                  events.push("click:Add provider");
+                },
+              }),
+            };
+          }
+          if (role === "dialog") {
+            NodeAssert.deepEqual(options, { name: "Add provider", exact: true });
+            return dialog;
+          }
+          throw new Error(`Unexpected page role: ${role}`);
+        },
+      },
+    });
+    NodeAssert.equal(returned, dialog);
+    NodeAssert.deepEqual(events, [
+      "click:Add provider",
+      "dialog:visible",
+      "click:Show more",
+      "click:Local ACP command",
+    ]);
   },
 );
