@@ -395,6 +395,7 @@ function fingerprintInputs() {
     "scripts/lib/cached-tests.ts",
     "scripts/lib/sharded-tests.ts",
     "scripts/jones/ci/server-result-cache.mjs",
+    "scripts/jones/ci/server-result-cache.vitest.mjs",
   ];
   return digest(
     JSON.stringify(files.map((file) => digest(NodeFS.readFileSync(NodePath.join(root, file))))),
@@ -542,11 +543,20 @@ function executeRollout(env) {
       JSON.stringify(report) + "\n",
     );
     NodeFS.writeFileSync(NodePath.join(env.RUNNER_TEMP, "server-result-cache.json"), evidence);
-    const hasNewResults = [...records].some(
+    const newResults = [...records].filter(
       ([file, record]) => record.execution === "fresh" && !alwaysFresh.includes(file),
     );
-    if (hasNewResults) {
-      NodeFS.writeFileSync(archivePath, evidence);
+    if (newResults.length) {
+      // Vite keeps entries when files move off this shard. Keep their producers
+      // with the archive, while the run evidence above covers only this selection.
+      const receipts = Object.fromEntries(restored);
+      for (const [file, record] of newResults) {
+        receipts[file] = { producer, reportSha256: record.reportSha256 };
+      }
+      NodeFS.writeFileSync(
+        archivePath,
+        JSON.stringify({ schema: rolloutSchema, key, files: receipts }),
+      );
       NodeFS.appendFileSync(env.GITHUB_OUTPUT, "save_cache=true\n");
     }
     NodeFS.appendFileSync(
