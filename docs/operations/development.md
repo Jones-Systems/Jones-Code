@@ -393,6 +393,19 @@ for the security model.
 
 ## Checks
 
+On a MacBook, delegate tests to a linked environment or use GitHub CI.
+The [test guard](../../scripts/jones/laptop-test-guard.ts) checks the macOS
+product name before Vitest or Playwright starts. If that probe is unavailable,
+the guard lets the run proceed. A Mac user can also create
+`~/.config/jones-code/block-local-tests` to block runs independently of the probe.
+CI bypasses the guard. The [agent testing rules](../../AGENTS.md) still apply.
+
+For an explicitly approved single non-browser test, prefix
+`vp test run path/to/file.test.ts` with `JONES_ALLOW_LAPTOP_TESTS=1`.
+Use a literal file path and no extra flags. Vitest treats paths as substring
+filters, so the guard rejects ambiguous names. Only the owner should use
+`JONES_ALLOW_LAPTOP_TESTS=all` for a manual run. Keep overrides local to one command.
+
 `vp run check:changed` runs CI's fast checks for your branch's changes: format and lint of the
 changed files, `knip:check` when code or a manifest changes, the generated GraphQL checks, typecheck
 of the affected packages and their dependents, and the test files beside the changed files. It maps

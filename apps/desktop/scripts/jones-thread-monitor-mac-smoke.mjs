@@ -8,6 +8,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeTimersPromises from "node:timers/promises";
+import { guardLaptopTests } from "../../../scripts/jones/laptop-test-guard.ts";
 import { createScenarioContext, assertLoopbackEndpoint } from "./ui-evidence/scenario-api.mjs";
 import { waitForMainPage } from "./ui-evidence/main-window.mjs";
 const repo = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
@@ -107,6 +108,7 @@ async function nativeState(handle) {
   }));
 }
 export async function runSmoke() {
+  guardLaptopTests("playwright");
   const evidenceRoot = NodePath.join(repo, "artifacts/thread-monitor-mac");
   await NodeFSP.mkdir(evidenceRoot, {
     recursive: true,

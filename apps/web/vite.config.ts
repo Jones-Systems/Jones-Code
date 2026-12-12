@@ -1,3 +1,4 @@
+import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import * as NodeZlib from "node:zlib";
 
@@ -30,6 +31,7 @@ import { wordCiTraceCommand } from "./src/jones/wordCiTrace";
 import { installRehearsalCommand } from "./src/jones/installStatus/fleetRehearsalCommand";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
+guardLaptopTests("vite");
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
 

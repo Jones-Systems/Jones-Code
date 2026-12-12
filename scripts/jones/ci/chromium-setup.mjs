@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { guardLaptopTests } from "../laptop-test-guard.ts";
 
 export function resolvePlaywright(workspace) {
   const packageName = { "apps/web": "playwright", "apps/server": "playwright-core" }[workspace];
@@ -54,6 +55,7 @@ export async function run(
   } else if (mode === "path") {
     log(headlessShellPath(playwright.registry()));
   } else if (mode === undefined) {
+    guardLaptopTests("playwright");
     await ensureChromium({
       chromium: playwright.chromium,
       installDependencies() {

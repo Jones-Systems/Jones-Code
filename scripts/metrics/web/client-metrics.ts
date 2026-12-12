@@ -29,6 +29,7 @@ import { HttpClient, HttpClientResponse, HttpServer, HttpServerResponse } from "
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 
+import { guardLaptopTests } from "../../jones/laptop-test-guard.ts";
 import { DOM_CENSUS, Census, ProbeReading, RENDER_PROBE, rendersOf } from "./probes.ts";
 import {
   CASES,
@@ -1677,6 +1678,7 @@ const runCommand = Command.make(
     ),
   },
   Effect.fn("clientMetrics.run")(function* (input) {
+    guardLaptopTests("playwright");
     const path = yield* Path.Path;
     const checkout = path.resolve(
       Option.getOrElse(input.checkout, () => path.resolve(import.meta.dirname, "../../..")),
@@ -1737,6 +1739,7 @@ const abCommand = Command.make(
     floors: floorsFlag,
   },
   Effect.fn("clientMetrics.ab")(function* (input) {
+    guardLaptopTests("playwright");
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const outDir = path.resolve(input.outDir);
