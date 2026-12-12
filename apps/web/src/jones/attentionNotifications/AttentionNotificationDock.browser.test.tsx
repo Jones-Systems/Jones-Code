@@ -4,6 +4,8 @@ import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/c
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -60,6 +62,7 @@ vi.mock(import("../../lib/openPullRequestLink"), async (importOriginal) => ({
 
 import { render, stubGlobal, type Screen } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { makeThreadFixture } from "../../test-fixtures";
@@ -156,6 +159,8 @@ it("checks snooze only once for the question shared by the dock and pop-out", as
   const seeded = { skipInitialRun: true };
   const registry = AtomRegistry.make({
     initialValues: [
+      // Keep connection discovery from replacing the seeded shells during the browser clicks.
+      [connectionAtomRuntime.layer, Layer.effectContext(Effect.never), seeded],
       [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }, seeded],
       [environmentCatalog.networkStatusValueAtom, "online", seeded],
       [environmentPresentations.presentationsAtom, new Map(), seeded],
@@ -163,6 +168,7 @@ it("checks snooze only once for the question shared by the dock and pop-out", as
     ],
   });
   try {
+    registry.mount(connectionAtomRuntime);
     registry.mount(environmentCatalog.catalogValueAtom);
     registry.mount(environmentCatalog.networkStatusValueAtom);
     registry.mount(environmentPresentations.presentationsAtom);
