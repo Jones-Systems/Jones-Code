@@ -50,6 +50,29 @@ function projection(
 }
 
 describe("pending sends", () => {
+  it("keeps delivery subscribers current while the sidebar stays quiet", () => {
+    const store = createPendingSendStore();
+    const key = store.admit(env, thread, message);
+    const delivery: string[] = [];
+    const sidebar = vi.fn();
+    const stopDelivery = store.subscribe(() => {
+      const entry = store.getSnapshot()[0]!;
+      delivery.push(entry.inFlight ? "in-flight" : entry.delivery);
+    });
+    const stopSidebar = store.subscribeSidebar(sidebar);
+    store.issuing(key);
+    store.finish(key, "unknown");
+    expect(delivery).toEqual(["in-flight", "uncertain"]);
+    expect(sidebar).not.toHaveBeenCalled();
+    store.finish(key, "rejected");
+    expect(sidebar).toHaveBeenCalledTimes(1);
+    stopSidebar();
+    stopDelivery();
+    store.dismiss(key);
+    expect(sidebar).toHaveBeenCalledTimes(1);
+    expect(delivery).toEqual(["in-flight", "uncertain", "failed"]);
+  });
+
   it.each(["preparing", "starting", "running", "waiting"])(
     "keeps sidebar activity through %s acknowledgement until the shell catches up",
     (status) => {

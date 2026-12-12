@@ -34,7 +34,7 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 ]);
 /**
  * A side chat's own commands, run from anywhere in its pane: its find, its queue, and the Thread
- * Details popover its host may give it.
+ * Details dock its host may give it.
  */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
@@ -140,7 +140,9 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return;
     }
     if (!input.enabled || isCommandPaletteOpen()) return;
-    const inSideChatPane = sideChatOwnerFor(event.target) !== null;
+    const sideChat = sideChatOwnerFor(event.target);
+    const inSideChatPane = sideChat !== null;
+    if (sideChat?.closest("[data-jones-popout-slot]")) return;
     const terminalFocusOwner = getTerminalFocusOwner();
     if (event.defaultPrevented && terminalFocusOwner === null) return;
     const shortcutContext = input.getShortcutContext(event.target);
@@ -211,18 +213,28 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;
-    if (sideChatOwnerFor(event.target) !== pane) return;
+    const owner = sideChatOwnerFor(event.target);
+    const ownsPanel = owner?.closest("[data-jones-popout-slot]") === pane;
+    if (owner !== pane && !ownsPanel) return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       context: input.getShortcutContext(event.target),
     });
-    // Its Thread Details popover portals out of the pane, so the toggle also runs from inside it.
-    const inOwnDetails =
-      command === "threadPanel.toggle" &&
-      event.target instanceof Element &&
-      event.target.closest("[data-side-chat-details]") !== null;
-    if (!inOwnDetails && !isSideChatCommandTarget(event.target)) return;
+    if (!isSideChatCommandTarget(event.target)) return;
     let run: ChatShortcutHandler | undefined;
-    if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
+    // A nested side chat keeps its own composer and delegates panel chords to this gutter.
+    const popoutControl =
+      ownsPanel &&
+      (command === "rightPanel.toggle" ||
+        command === "rightPanel.close" ||
+        (owner === pane && command === "terminal.toggle"));
+    if (!popoutControl && owner !== pane) return;
+    if (
+      popoutControl &&
+      (isRightPanelShortcutBlockedByContextMenu(command) || document.querySelector(OPEN_LAYER))
+    )
+      return;
+    if (command && (SIDE_CHAT_OWN_COMMANDS.has(command) || popoutControl))
+      run = input.commands[command];
     else if (
       command &&
       (isInsideComposerFloatingLayer(event.target) ||
