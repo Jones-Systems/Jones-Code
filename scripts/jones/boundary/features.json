@@ -752,6 +752,11 @@
       "scope": "Every Jones-owned module imported by the install and update entry points selects the update qualification workflow, its macOS gate and, for the renderer fixture's imports, its Preview gate. The test parses the three path gates from the workflow and walks Jones-owned imports, stopping at listed shared infrastructure. It runs in the required Test job."
     },
     {
+      "id": "jones-action-pins",
+      "tests": ["scripts/jones/ci/action-pins.node-test.mjs"],
+      "scope": "Every external action and reusable workflow referenced from .github/workflows and .github/actions is pinned to a 40-character SHA. The test checks the form only; pins name the commit an annotated tag peels to, not the tag object. Local ./ actions are exempt and docker:// images must name a sha256 digest. The test scans every uses: line and runs with the CI contract node tests in the Test job."
+    },
+    {
       "id": "jones-pr-cache-capacity",
       "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
