@@ -841,20 +841,15 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # Every shard runs the same unit and browser projects. Bound the work per
-  # Chromium process after repeated browser disconnects in the four-shard runs.
+  # Run both projects once to avoid repeating setup and Chromium startup across shards.
   test_web:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_web != 'false' }}
-    name: Test Web ${{ matrix.shard }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+    name: Test Web
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TEST_COMMAND: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
+      TEST_COMMAND: vp run --filter @t3tools/web test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - name: Checkout
         shell: bash

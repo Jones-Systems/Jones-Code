@@ -6,7 +6,7 @@ package script names it, so name new ones by the pattern below.
 | Kind              | Filename pattern                           | Runner command                             | Where CI runs it                                                                       |
 | ----------------- | ------------------------------------------ | ------------------------------------------ | -------------------------------------------------------------------------------------- |
 | Vitest            | `*.test.{ts,tsx}`                          | `vp test run <files>`                      | The package test jobs of `ci.yml`, chosen by changed files                             |
-| Browser (web)     | `*.browser.test.{ts,tsx}` in `apps/web`    | `vp test run <files>`                      | `Test Web` jobs                                                                        |
+| Browser (web)     | `*.browser.test.{ts,tsx}` in `apps/web`    | `vp test run <files>`                      | `Test Web` job                                                                         |
 | Node standalone   | `*.node-test.{mjs,cjs}`                    | `node --test --test-concurrency=1 <files>` | As the manifest's `kind` says: `ci` via `ci.yml`, `advisory` in another workflow       |
 | Node, older style | `*.test.{mjs,cjs}` that import `node:test` | `node --test --test-concurrency=1 <files>` | The same. New files use `*.node-test.*`, which Vitest's default include does not match |
 | Python            | `*.test.py`                                | `python3 -B <file>`                        | The same                                                                               |
