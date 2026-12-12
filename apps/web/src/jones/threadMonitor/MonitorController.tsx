@@ -173,9 +173,10 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         delivered.revision = revision;
         return;
       }
+      displayRevision = displayRevision + 1;
       const frames = monitorSnapshot({
         publisherGeneration: monitorStore.fence.publisherGeneration,
-        revision: ++displayRevision,
+        revision: displayRevision,
         ...view,
       });
       // A rejected IPC call may already have reached the peer. Require a complete replacement.
