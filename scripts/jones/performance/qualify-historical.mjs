@@ -232,6 +232,13 @@ function saveEvidence(request, value) {
   }
   return path;
 }
+export function assertReceivingRuntime(runtime) {
+  const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(checkout, "package.json"), "utf8"));
+  NodeAssert.equal(runtime.nodeVersion, manifest.engines.node, "receiving Node pin differs");
+  NodeAssert.equal(process.execPath, runtime.executablePath);
+  NodeAssert.equal(process.versions.node, runtime.nodeVersion);
+}
+
 let retainedImportPreflight;
 export async function qualifyHistorical(request, signal) {
   NodeAssert.equal(
@@ -246,9 +253,7 @@ export async function qualifyHistorical(request, signal) {
     request.preparationReceiptSha256,
   );
   const runtime = readRuntimeBinding();
-  NodeAssert.equal(process.execPath, runtime.executablePath);
-  NodeAssert.equal(process.versions.node, runtime.nodeVersion);
-  NodeAssert.equal(runtime.nodeVersion, "26.12.1");
+  assertReceivingRuntime(runtime);
   NodeAssert.ok(request.maxEvidenceBytes <= preparation.bounds.maxOutputBytes);
   NodeAssert.equal(
     request.evidenceParent,

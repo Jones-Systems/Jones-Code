@@ -125,8 +125,38 @@ export function assertFreshAdmission({ projection, trace, nativeThreadId, priorR
   return run;
 }
 
+// Codex acknowledges the RPC separately from recording the steer as a user message.
+// Without the matching clientId the server recovers the unread steer as another turn.
+export function respondToSteer({ id, params, threadId, turn, itemId, write }) {
+  if (
+    !threadId ||
+    params.threadId !== threadId ||
+    turn?.status !== "inProgress" ||
+    params.expectedTurnId !== turn.id ||
+    turn.items.length !== 0 ||
+    typeof params.clientUserMessageId !== "string" ||
+    !params.clientUserMessageId.trim() ||
+    params.input?.length !== 1 ||
+    params.input[0].type !== "text" ||
+    params.input[0].text !== "NATIVE_ORDINARY_FOLLOWUP"
+  )
+    throw new Error("Unexpected or duplicate synthetic steer");
+
+  const item = {
+    type: "userMessage",
+    id: itemId,
+    clientId: params.clientUserMessageId,
+    content: params.input,
+  };
+  turn.items.push(item);
+  const event = { threadId, turnId: turn.id, item };
+  write({ id, result: { turnId: turn.id } });
+  write({ method: "item/started", params: { ...event, startedAtMs: 1000 } });
+  write({ method: "item/completed", params: { ...event, completedAtMs: 1000 } });
+}
+
 // Serialized into a disposable executable. Nothing reads ambient account state.
-export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
+export async function syntheticCodexPeer(connectionFromStart, decodeResponse, respondToSteer) {
   const fs = await import("node:fs");
   const readline = await import("node:readline");
   const { randomUUID } = await import("node:crypto");
@@ -309,10 +339,14 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
       completedAtMs: 2000,
       item,
     });
-    notify("turn/completed", {
-      threadId: nativeThreadId,
-      turn: { ...activeTurn, items: [item], status, completedAt: 2, durationMs: 1 },
-    });
+    activeTurn = {
+      ...activeTurn,
+      items: [...activeTurn.items, item],
+      status,
+      completedAt: 2,
+      durationMs: 1,
+    };
+    notify("turn/completed", { threadId: nativeThreadId, turn: activeTurn });
     trace({ method: "synthetic/completed", status, marker: text });
   };
   const journey = async (input) => {
@@ -488,7 +522,14 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
         input: input === "NATIVE_ORDINARY_FOLLOWUP" ? input : "unexpected",
         expectedTurnId: params.expectedTurnId ?? null,
       });
-      write({ id, result: { turnId: activeTurn.id } });
+      respondToSteer({
+        id,
+        params,
+        threadId: nativeThreadId,
+        turn: activeTurn,
+        itemId: randomUUID(),
+        write,
+      });
       save("after-steer", { observation: await read(), processId, nativeThreadId });
     } else if (method === "turn/interrupt") {
       trace({
@@ -540,6 +581,8 @@ export async function installFixture(workspace) {
     issuedConnection.toString() +
     "," +
     decodeMcpResponse.toString() +
+    "," +
+    respondToSteer.toString() +
     ").catch(() => { process.exitCode = 1; });\n";
   await NodeFSP.writeFile(fixtureRoot + "/peer.mjs", source, { flag: "wx", mode: 0o600 });
   for (const letter of ["A", "B"])

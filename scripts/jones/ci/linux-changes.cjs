@@ -28,14 +28,18 @@ function packageBatch(packages) {
 
 // These scripts control selection, execution and sharding across packages.
 // Every workspace Vite config imports the typecheck task cache, and the root
-// Vite config, which every vp task loads, imports the remote cache.
+// Vite config, which every vp task loads, imports the remote cache and laptop test guard.
 function requiresFullQualification(files) {
   return (
     files === null ||
-    files.some((file) =>
-      /^scripts\/jones\/(ci\/|server-shard-weights\/|ci-test-progress-reporter\.ts$|tsrs\/task-cache\.ts$)|^infra\/task-cache\/src\/remoteCache\.ts$/.test(
-        file,
-      ),
+    files.some(
+      (file) =>
+        file.startsWith("scripts/jones/ci/") ||
+        file.startsWith("scripts/jones/server-shard-weights/") ||
+        file === "scripts/jones/ci-test-progress-reporter.ts" ||
+        file === "scripts/jones/laptop-test-guard.ts" ||
+        file === "scripts/jones/tsrs/task-cache.ts" ||
+        file === "infra/task-cache/src/remoteCache.ts",
     )
   );
 }

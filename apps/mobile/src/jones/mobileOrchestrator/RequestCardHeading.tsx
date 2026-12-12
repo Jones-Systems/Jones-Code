@@ -28,11 +28,7 @@ export function RequestCardHeading({
   return (
     <>
       <RequestIdentityCue identity={identity} />
-      <Text
-        accessibilityLiveRegion="polite"
-        className="text-sm text-foreground-muted"
-        numberOfLines={1}
-      >
+      <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
         {status}
       </Text>
     </>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Link, useLinkProps } from "@tanstack/react-router";
+import { ArrowUpRightIcon } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -927,14 +928,17 @@ function ReviewRows({
               </p>
               {event.requestId ? (
                 <Link
-                  className="underline"
+                  className="inline-flex items-center gap-1 underline underline-offset-2"
                   aria-disabled={diagnostics.isGone(event)}
                   onClick={(action) => {
                     if (diagnostics.isGone(event)) action.preventDefault();
                   }}
                   {...requestLink(environmentId, event.requestId)}
                 >
-                  Review exact held message ↗
+                  <span>
+                    <T>Review exact held message</T>
+                  </span>
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
                 </Link>
               ) : (
                 <p className="text-muted-foreground">Retained message unavailable</p>
@@ -1021,9 +1025,9 @@ function CompactRequest({
       <Link
         {...requestLink(environmentId, item.record.id, item.record.bindingDigest)}
         aria-label="Open exact request"
-        className="absolute top-1 right-1 grid size-8 shrink-0 place-items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+        className="absolute top-1 right-1 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
       >
-        ↗
+        <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
       </Link>
     </article>
   );
@@ -1084,10 +1088,10 @@ function CompactAccess({
       {access.destinationThreadId ? (
         <Link
           aria-label="Open exact thread"
-          className="m-1 grid size-8 shrink-0 place-items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="m-1 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
           {...threadLink(environmentId, access.destinationThreadId)}
         >
-          ↗
+          <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
         </Link>
       ) : null}
     </article>
