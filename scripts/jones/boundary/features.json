@@ -1117,6 +1117,7 @@
     {
       "id": "remote-host-status",
       "tests": [
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx",
         "apps/server/src/hostStatus/gateway.test.ts",
         "apps/web/src/hostStatus.test.ts",
         "apps/web/src/components/ChatView.browser.test.tsx",
@@ -1128,7 +1129,7 @@
         "apps/web/src/jones/hostStatus/useHeaderControlsClearance.browser.test.tsx",
         "apps/server/src/hostStatus/http.test.ts"
       ],
-      "scope": "Host status badges discover a registered connected gateway with configured VPS telemetry using shared HTTP authentication. Gateway selection survives thread switches and temporary disconnection; explicit removal clears selection and old samples. Host chips retain both readings through measured spacing, individual name reductions, diagonal and vertical layouts; the title keeps priority and expansion restores full detail. Header clearance follows the measured fixed controls so telemetry stays outside their hit targets. Hover and focus expose one semantic bullet per CPU, available/total RAM, Mac swap I/O and optional single-filesystem free/total storage reading; old collectors retain CPU and RAM without storage. Fresh gateway readings tolerate the same five-second future clock skew as the server and survive transient transport failures only until their original thirty-second expiry; explicit per-host unavailable responses replace retained values."
+      "scope": "The collapsed slow request warning names each affected environment using its outstanding requests, independently of telemetry. Host status badges discover a registered connected gateway with configured VPS telemetry using shared HTTP authentication. Gateway selection survives thread switches and temporary disconnection; explicit removal clears selection and old samples. Host chips retain both readings through measured spacing, individual name reductions, diagonal and vertical layouts; the title keeps priority and expansion restores full detail. Header clearance follows the measured fixed controls so telemetry stays outside their hit targets. Hover and focus expose one semantic bullet per CPU, available/total RAM, Mac swap I/O and optional single-filesystem free/total storage reading; old collectors retain CPU and RAM without storage. Fresh gateway readings tolerate the same five-second future clock skew as the server and survive transient transport failures only until their original thirty-second expiry; explicit per-host unavailable responses replace retained values."
     },
     {
       "id": "desktop-background-preparation",

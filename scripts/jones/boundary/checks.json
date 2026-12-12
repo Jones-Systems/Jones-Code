@@ -1663,6 +1663,7 @@
     {
       "id": "jones-remote-host-status",
       "tests": [
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx",
         "apps/server/src/hostStatus/gateway.test.ts",
         "apps/web/src/hostStatus.test.ts",
         "apps/web/src/components/ChatView.browser.test.tsx",
@@ -1676,6 +1677,7 @@
         "apps/server/src/hostStatus/http.test.ts"
       ],
       "commands": [
+        "vp run --filter @t3tools/web test src/jones/hostStatus/slowRequestHosts.browser.test.tsx",
         "vp test run apps/server/src/hostStatus/gateway.test.ts apps/web/src/hostStatus.test.ts packages/client-runtime/src/state/environmentHttpAuth.test.ts apps/web/src/jones/hostStatus/responsiveLayout.test.ts",
         "vp test run --root apps/web --config vite.config.ts --project browser src/components/chat/HostStatusIndicators.browser.test.tsx src/jones/hostStatus/GlobalHostStatusIndicators.browser.test.tsx src/jones/hostStatus/ResponsiveHostStatusPills.browser.test.tsx src/jones/hostStatus/useHeaderControlsClearance.browser.test.tsx src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/components/ChatView.browser.test.tsx -t 'compresses host readings before they reach the chat toolbar' --maxWorkers=1 --no-file-parallelism",
