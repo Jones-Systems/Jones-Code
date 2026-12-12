@@ -466,6 +466,7 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
     );
   const settings = {
     fallbackModelSelection: input.fallbackModel ?? null,
+    ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
     ...(input.defaultThreadEnvMode === undefined
       ? {}
       : { defaultThreadEnvMode: input.defaultThreadEnvMode }),

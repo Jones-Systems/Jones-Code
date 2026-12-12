@@ -230,6 +230,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 jones",
   "t3 jones updates",
   "t3 jones updates status",
+  "t3 jones updates inspect",
   "t3 jones updates operation",
   "t3 jones updates refresh-outcome",
   "t3 jones updates inspect-cleanup",
