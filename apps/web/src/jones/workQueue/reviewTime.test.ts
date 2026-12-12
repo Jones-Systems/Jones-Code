@@ -39,6 +39,26 @@ describe("review time formatting", () => {
 });
 
 describe("ReviewTimeStore", () => {
+  it("discards a late save after Check again finds no settings route on the same attachment", async () => {
+    const store = new ReviewTimeStore();
+    const pending = Promise.withResolvers<VoiceReviewHoldSettings>();
+    const read = vi
+      .fn<ReviewTimeApi["read"]>()
+      .mockResolvedValueOnce(view(30, 1))
+      .mockResolvedValueOnce(null);
+    store.attach(environmentId, { read, update: () => pending.promise });
+    await settle();
+    const saving = store.save(environmentId, 0, 1);
+    await store.load(environmentId);
+    expect(store.getSnapshot().get(environmentId)).toEqual({ status: "unsupported" });
+    const changed = vi.fn();
+    store.subscribe(changed);
+    pending.resolve(view(0, 2));
+    expect(await saving).toEqual({ kind: "failed", settings: null });
+    expect(changed).not.toHaveBeenCalled();
+    expect(store.getSnapshot().get(environmentId)).toEqual({ status: "unsupported" });
+  });
+
   it.each(["save", "recovery"] as const)(
     "discards a late %s when an unsupported source replaces the attachment",
     async (phase) => {

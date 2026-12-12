@@ -328,7 +328,7 @@ const layerWsServices = Layer.mergeAll(
     recordClientConnection: () => Effect.void,
     markConnected: () => Effect.void,
     markDisconnected: () => Effect.void,
-    watchInvalidation: () => Effect.succeed(Effect.never),
+    watchInvalidation: () => Effect.succeed({ admit: Effect.succeed(true), wait: Effect.never }),
   }),
   Layer.mock(AnalyticsService.AnalyticsService)({
     recordOwners: () => Effect.void,

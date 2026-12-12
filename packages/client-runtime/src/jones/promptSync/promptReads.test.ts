@@ -49,6 +49,44 @@ function reads() {
 
 describe("prompt reads", () => {
   it.each(["pending", "recent"] as const)(
+    "withdraws %s on a late refusal unless a newer read succeeded",
+    async (name) => {
+      const { sources, reads: prompt } = reads();
+      const lane = prompt[name];
+      const { calls } = sources[name];
+      const forbidden = { _tag: "VoiceReviewForbiddenError" };
+      const initial = lane.read();
+      calls[0]!.resolve("private text");
+      await initial;
+
+      const older = lane.refresh();
+      await settle();
+      const newer = lane.refresh();
+      calls[2]!.reject(new Error("offline"));
+      await expect(newer).rejects.toThrow("offline");
+      expect(lane.getSnapshot().observation?.value).toBe("private text");
+      calls[1]!.reject(forbidden);
+      await expect(older).rejects.toBe(forbidden);
+      expect(lane.getSnapshot().observation).toBeNull();
+      const retry = lane.refresh();
+      calls[3]!.reject(new Error("timeout"));
+      await expect(retry).rejects.toThrow("timeout");
+      expect(lane.getSnapshot().observation).toBeNull();
+
+      const late = lane.read();
+      const authorized = lane.refresh();
+      calls[5]!.resolve("authorized text");
+      await authorized;
+      calls[4]!.reject(forbidden);
+      await expect(late).rejects.toBe(forbidden);
+      expect(lane.getSnapshot()).toMatchObject({
+        observation: { value: "authorized text" },
+        failure: null,
+      });
+    },
+  );
+
+  it.each(["pending", "recent"] as const)(
     "withdraws %s after refusal until a new read succeeds",
     async (name) => {
       const { sources, reads: prompt } = reads();

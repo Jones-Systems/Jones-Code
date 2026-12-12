@@ -5240,13 +5240,17 @@ export const layer = Layer.unwrap(
             }),
           ),
         );
+        // Finish the committed check after RPC setup, before starting connection bookkeeping
+        // or allowing the HTTP effect to upgrade the socket.
+        if (!(yield* invalidation.admit))
+          return yield* failEnvironmentAuthInvalid("invalid_credential");
         return yield* Effect.acquireUseRelease(
           // Jones: counts the socket without waiting for the database; its client hints and
           // presence are written off the upgrade path.
           sessions.markConnected(session.sessionId, clientPresentation),
           () =>
             Effect.raceFirst(
-              Effect.as(invalidation, HttpServerResponse.empty()),
+              Effect.as(invalidation.wait, HttpServerResponse.empty()),
               framedRpcWebSocketHttpEffect,
             ),
           () => sessions.markDisconnected(session.sessionId),

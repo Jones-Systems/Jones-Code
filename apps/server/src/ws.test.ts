@@ -228,6 +228,7 @@ import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
+import * as AuthSessions from "./persistence/AuthSessions.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { layerReaderDatabase } from "./persistence/testkit/SqliteRouting.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -2013,7 +2014,8 @@ it.live.each([
           recordClientConnection: () => Effect.void,
           markConnected: () => Effect.void,
           markDisconnected: () => Effect.void,
-          watchInvalidation: () => Effect.succeed(Effect.never),
+          watchInvalidation: () =>
+            Effect.succeed({ admit: Effect.succeed(true), wait: Effect.never }),
         }),
         Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -2162,7 +2164,8 @@ const socketAdmissionFixture = (afterAuth: Effect.Effect<void>) =>
       ),
       (socket) => Effect.sync(() => socket.terminate()),
     );
-    return { sessions, sql, issued, connect, dispatched };
+    const repository = Context.get(context, AuthSessions.AuthSessionRepository);
+    return { sessions, repository, sql, issued, connect, dispatched };
   });
 
 const requestReport = (socket: WebSocket) =>
@@ -2176,6 +2179,17 @@ const requestReport = (socket: WebSocket) =>
     }),
   );
 
+const requestReportOnOpen = (socket: WebSocket) =>
+  Effect.callback<number, Error>((finish) => {
+    socket.once("open", () => requestReport(socket));
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      finish(Effect.succeed(response.statusCode ?? 0));
+    });
+    socket.once("close", () => finish(Effect.succeed(101)));
+    socket.once("error", (error) => finish(Effect.fail(error)));
+  }).pipe(Effect.forkScoped({ startImmediately: true }));
+
 it.live("rejects revocation committed after authentication before any RPC dispatch", () =>
   Effect.gen(function* () {
     const authenticated = yield* Deferred.make<void>();
@@ -2183,16 +2197,7 @@ it.live("rejects revocation committed after authentication before any RPC dispat
     const { sessions, issued, connect, dispatched } = yield* socketAdmissionFixture(
       Deferred.succeed(authenticated, undefined).pipe(Effect.andThen(Deferred.await(resume))),
     );
-    const socket = yield* connect;
-    const outcome = yield* Effect.callback<number, Error>((finish) => {
-      socket.once("open", () => requestReport(socket));
-      socket.once("unexpected-response", (_request, response) => {
-        response.resume();
-        finish(Effect.succeed(response.statusCode ?? 0));
-      });
-      socket.once("close", () => finish(Effect.succeed(101)));
-      socket.once("error", (error) => finish(Effect.fail(error)));
-    }).pipe(Effect.forkScoped({ startImmediately: true }));
+    const outcome = yield* requestReportOnOpen(yield* connect);
     yield* Deferred.await(authenticated);
     assert.isTrue(yield* sessions.revoke(issued.sessionId));
     yield* Deferred.succeed(resume, undefined);
@@ -2200,6 +2205,49 @@ it.live("rejects revocation committed after authentication before any RPC dispat
     assert.isFalse(yield* Deferred.isDone(dispatched));
     assert.strictEqual(status, 401);
   }).pipe(Effect.scoped),
+);
+
+it.live.each(["before", "during"] as const)(
+  "holds RPC dispatch for a queued revocation %s the final admission read",
+  (timing) =>
+    Effect.gen(function* () {
+      const { sessions, repository, issued, connect, dispatched } = yield* socketAdmissionFixture(
+        Effect.void,
+      );
+      const checked = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const watch = sessions.watchInvalidation;
+      using _watch = vi.spyOn(sessions, "watchInvalidation").mockImplementation((...args) =>
+        watch(...args).pipe(
+          Effect.tap(() => Deferred.succeed(checked, undefined)),
+          Effect.tap(() => Deferred.await(resume)),
+        ),
+      );
+      const socket = yield* connect;
+      const outcome = yield* requestReportOnOpen(socket);
+      yield* Deferred.await(checked);
+      if (timing === "before") assert.isTrue(yield* sessions.revoke(issued.sessionId));
+
+      // Hold the committed lookup after the initial snapshot, with the client ready to send on open.
+      const rechecking = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const getById = repository.getById;
+      using _lookup = vi.spyOn(repository, "getById").mockImplementationOnce((input) =>
+        getById(input).pipe(
+          Effect.tap(() => Deferred.succeed(rechecking, undefined)),
+          Effect.tap(() => Deferred.await(release)),
+        ),
+      );
+      yield* Deferred.succeed(resume, undefined);
+      yield* Deferred.await(rechecking).pipe(Effect.timeout("5 seconds"));
+      if (timing === "during") assert.isTrue(yield* sessions.revoke(issued.sessionId));
+      const stateDuringCheck = socket.readyState;
+      yield* Deferred.succeed(release, undefined);
+      const status = yield* Fiber.join(outcome).pipe(Effect.timeout("5 seconds"));
+      assert.isFalse(yield* Deferred.isDone(dispatched));
+      assert.strictEqual(stateDuringCheck, WebSocket.CONNECTING);
+      assert.strictEqual(status, 401);
+    }).pipe(Effect.scoped),
 );
 
 it.live("upgrades an authenticated socket while the SQLite writer is busy", () =>

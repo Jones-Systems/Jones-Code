@@ -475,13 +475,15 @@ export class SessionStore extends Context.Service<
       hints: JonesAuthClientPresentation,
     ) => Effect.Effect<void, SessionCredentialVerificationError>;
     readonly streamChanges: Stream.Stream<SessionCredentialChange>;
-    /** Subscribes before checking committed state. Null refuses admission, otherwise the
-     * returned wait uses the same subscription until the caller's scope closes. */
+    /** Subscribe before setup. After setup, admit must succeed before racing wait with RPC. */
     readonly watchInvalidation: (
       sessionId: AuthSessionId,
       proofKeyThumbprint?: string,
     ) => Effect.Effect<
-      Effect.Effect<void, SessionCredentialVerificationError> | null,
+      {
+        readonly admit: Effect.Effect<boolean, SessionCredentialVerificationError>;
+        readonly wait: Effect.Effect<void, SessionCredentialVerificationError>;
+      } | null,
       SessionCredentialVerificationError,
       Scope.Scope
     >;
@@ -1358,23 +1360,27 @@ export const make = Effect.gen(function* () {
     // and the rows decide: revocations are written before they are published, and
     // clientRemoved also reports an expired session losing its last socket.
     const chain = [sessionId];
+    const removesSession = (change: SessionCredentialChange) =>
+      change.type === "clientRemoved" && chain.includes(change.sessionId);
     const nextRemoval = Effect.gen(function* () {
       while (true) {
-        const change = yield* PubSub.take(subscription);
-        if (change.type === "clientRemoved" && chain.includes(change.sessionId)) return;
+        if (removesSession(yield* PubSub.take(subscription))) return;
       }
     });
     let current = original.value;
     const check = Effect.gen(function* () {
       while (true) {
         const rows = yield* Effect.forEach(chain, readRow);
-        if (rows.some((row) => Option.isNone(row) || row.value.revokedAt !== null)) return null;
+        if (rows.some((row) => Option.isNone(row) || row.value.revokedAt !== null)) return false;
+        // A removal published while a reader was in flight may postdate its snapshot.
+        // Resolve it here, before the socket can dispatch, on the same committed reader path.
+        const queued = yield* PubSub.takeUpTo(subscription, Number.POSITIVE_INFINITY);
+        if (queued.some(removesSession)) continue;
         // Renewal moves a session's expiry in place, so the snapshot can be stale.
         const currentRow = rows.at(-1);
         if (currentRow !== undefined && Option.isSome(currentRow)) current = currentRow.value;
         const now = yield* DateTime.now;
-        const remaining = current.expiresAt.epochMilliseconds - now.epochMilliseconds;
-        if (remaining > 0) return Duration.millis(remaining);
+        if (current.expiresAt.epochMilliseconds > now.epochMilliseconds) return true;
         // A renewal can land between the read above and the clock sample.
         const latest = yield* readRow(current.sessionId);
         if (
@@ -1386,7 +1392,7 @@ export const make = Effect.gen(function* () {
         }
         const successorId =
           renewalKey === undefined ? undefined : latestSessionByProofKey.get(renewalKey);
-        if (successorId === undefined || successorId === current.sessionId) return null;
+        if (successorId === undefined || successorId === current.sessionId) return false;
         const successor = yield* readRow(successorId);
         // The socket keeps its original scopes, so the renewal must still grant all of them.
         if (
@@ -1394,23 +1400,27 @@ export const make = Effect.gen(function* () {
           successor.value.subject !== original.value.subject ||
           !original.value.scopes.every((scope) => successor.value.scopes.includes(scope))
         ) {
-          return null;
+          return false;
         }
         chain.push(successorId);
         current = successor.value;
       }
     });
-    const initial = yield* check;
-    if (initial === null) return null;
-    return Effect.gen(function* () {
-      let delay: Duration.Duration | null = initial;
-      while (delay !== null) {
-        yield* nextRemoval.pipe(
-          Effect.timeoutOrElse({ duration: delay, orElse: () => Effect.void }),
-        );
-        delay = yield* check;
-      }
+    const wait = Effect.gen(function* () {
+      do {
+        const remaining =
+          current.expiresAt.epochMilliseconds - (yield* DateTime.now).epochMilliseconds;
+        if (remaining > 0) {
+          yield* nextRemoval.pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(remaining),
+              orElse: () => Effect.void,
+            }),
+          );
+        }
+      } while (yield* check);
     });
+    return { admit: check, wait };
   });
 
   const awaitInvalidation: SessionStore["Service"]["awaitInvalidation"] = (
@@ -1418,9 +1428,10 @@ export const make = Effect.gen(function* () {
     proofKeyThumbprint,
   ) =>
     Effect.scoped(
-      watchInvalidation(sessionId, proofKeyThumbprint).pipe(
-        Effect.flatMap((wait) => wait ?? Effect.void),
-      ),
+      Effect.gen(function* () {
+        const watch = yield* watchInvalidation(sessionId, proofKeyThumbprint);
+        if (watch !== null && (yield* watch.admit)) yield* watch.wait;
+      }),
     );
 
   const recordClientConnection: SessionStore["Service"]["recordClientConnection"] = (

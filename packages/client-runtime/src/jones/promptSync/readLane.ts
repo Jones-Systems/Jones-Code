@@ -106,6 +106,7 @@ export class ReadLane<A> {
   private sequence = 0;
   /** Sequence of the newest read whose outcome applied. */
   private applied = 0;
+  private lastSuccess = 0;
   /** Discards reads started before the last idle eviction. */
   private epoch = 0;
   private readonly inFlight: InFlight<A>[] = [];
@@ -240,13 +241,14 @@ export class ReadLane<A> {
       const index = this.inFlight.findIndex((read) => read.sequence === sequence);
       if (index !== -1) this.inFlight.splice(index, 1);
       const receivedAt = this.clock.now();
-      // Only the newest settled read of the current epoch applies.
+      // The newest settled read controls failure reporting and cadence.
       const applies = epoch === this.epoch && sequence > this.applied;
       if (applies) this.applied = sequence;
       if (result.status === "fulfilled") {
         const value = corrections.reduce((value, correct) => correct(value), result.value);
         const observation = { value, startedAt, receivedAt };
         if (applies) {
+          this.lastSuccess = sequence;
           this.failures = 0;
           this.publish({ observation, failure: null });
         } else this.publish({});
@@ -261,6 +263,14 @@ export class ReadLane<A> {
           observation: kind === "refused" ? null : this.snapshot.observation,
           failure: { error, kind, startedAt, receivedAt },
         });
+      } else if (
+        epoch === this.epoch &&
+        sequence > this.lastSuccess &&
+        this.snapshot.observation !== null &&
+        this.classify(error) === "refused"
+      ) {
+        // A newer timeout cannot authorize retaining a sample that this read refused.
+        this.publish({ observation: null });
       } else this.publish({});
       this.continueCadence();
       throw error;

@@ -80,7 +80,7 @@ export class ReviewTimeStore {
   private states: ReadonlyMap<EnvironmentId, ReviewTimeState> = new Map();
   private readonly attachments = new Map<
     EnvironmentId,
-    { api: ReviewTimeApi | null; sequence: number }
+    { api: ReviewTimeApi | null; sequence: number; saveGeneration: number }
   >();
   private readonly listeners = new Set<() => void>();
 
@@ -104,7 +104,7 @@ export class ReviewTimeStore {
   /** Registers an environment's reader; an unsupported environment is never asked. */
   attach(environmentId: EnvironmentId, api: ReviewTimeApi | null) {
     // Each attachment owns its own requests, even when a later mount reuses the same API.
-    const attachment = { api, sequence: 0 };
+    const attachment = { api, sequence: 0, saveGeneration: 0 };
     this.attachments.set(environmentId, attachment);
     if (api === null) {
       this.set(environmentId, { status: "unsupported" });
@@ -131,6 +131,8 @@ export class ReviewTimeStore {
     try {
       const settings = await attachment.api.read();
       if (!latest()) return null;
+      // A replacement source can lose the route without the environment detaching.
+      if (settings === null) attachment.saveGeneration++;
       this.set(
         environmentId,
         settings === null ? { status: "unsupported" } : { status: "ready", settings },
@@ -154,7 +156,10 @@ export class ReviewTimeStore {
   ): Promise<ReviewTimeSaveOutcome> {
     const attachment = this.attachments.get(environmentId);
     if (!attachment?.api) return { kind: "failed", settings: null };
-    const current = () => this.attachments.get(environmentId) === attachment;
+    const generation = attachment.saveGeneration;
+    const current = () =>
+      this.attachments.get(environmentId) === attachment &&
+      attachment.saveGeneration === generation;
     try {
       const settings = await attachment.api.update({
         hold_seconds: holdSeconds,
