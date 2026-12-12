@@ -1285,7 +1285,9 @@ it.effect(
       Effect.provide(
         PeerForwarding.layer.pipe(
           Layer.provide(NodeCrypto.layer),
-          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) })),
+          Layer.provide(
+            Layer.mock(PeerLinks.PeerLinks)({ disabled: undefined, enabled: Effect.succeed(true) }),
+          ),
           Layer.provide(
             Layer.mock(ProjectService.ProjectService)({
               getById: (id) => Effect.succeedSome({ id, title: "Source project" } as never),
@@ -1406,7 +1408,12 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
     Effect.provide(
       PeerForwarding.layer.pipe(
         Layer.provide(NodeCrypto.layer),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(false) })),
+        Layer.provide(
+          Layer.mock(PeerLinks.PeerLinks)({
+            disabled: "Linked environments is turned off by policy.",
+            enabled: Effect.succeed(false),
+          }),
+        ),
         Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({

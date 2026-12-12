@@ -39,6 +39,9 @@ describe("Spec: Selection Restart & Account Switches", () => {
       // outbox retry opens the replacement session cleanly and completes the run.
       Story.when(Thread.restart(t1, "second", { modelSelection: modelB })),
       Story.turnInterrupts(t1),
+      // Jones: the replaced session's writer retires before a replacement opens.
+      Story.call(Provider.unloadThread, { threadId: t1 }),
+      Story.succeed(Provider.unloadThread),
       Story.call(Provider.openSession, { threadId: t1, model: modelB.model }),
       Story.fail(Provider.openSession, Provider.openSessionError("simulated open failure")),
       Story.advance("10 seconds"),
@@ -119,6 +122,7 @@ describe("Spec: Selection Restart & Account Switches", () => {
       const t1 = Thread.ref(`switch-${mode}`);
       let originalProviderThreadId = "";
       let originalSessionId = "";
+      let originalNativeThreadRef: unknown = null;
 
       return story(
         Story.when(Thread.create(t1)),
@@ -130,6 +134,7 @@ describe("Spec: Selection Restart & Account Switches", () => {
           assert.isDefined(current);
           originalProviderThreadId = current.id;
           originalSessionId = current.providerSessionId ?? "";
+          originalNativeThreadRef = current.nativeThreadRef;
         }),
 
         Story.when(
@@ -137,36 +142,25 @@ describe("Spec: Selection Restart & Account Switches", () => {
             ? Thread.restart(t1, "second", { modelSelection: shadowSelection })
             : Thread.send(t1, "second", { modelSelection: shadowSelection }),
         ),
-        ...(active ? [Story.turnInterrupts(t1, { provider: primary })] : []),
-        ...(pooled
-          ? [
-              Story.call(primary.unloadThread, { threadId: t1 }),
-              Story.succeed(primary.unloadThread),
-            ]
-          : []),
-
         ...(separateHome
           ? [
-              // Incompatible account home creates a fresh thread with handoff, never resumes.
-              Story.turnStarts(t1, /first[\s\S]*second/, { provider: shadow }),
-              Story.emit(Provider.turnCompleted(t1)),
+              // Jones: an account switch keeps its saved conversation, so an incompatible
+              // account home is refused before any handoff and the thread stays put.
+              Story.rejected("OrchestratorDispatchError", /\(ProviderSwitchPlanError\)/),
               Story.projection(t1, (p) => {
-                const target = p.providerThreads.find(
-                  (pt) => pt.id === p.thread.activeProviderThreadId,
-                );
-                assert.isDefined(target);
-                assert.notEqual(target.id, originalProviderThreadId);
-                assert.lengthOf(p.contextHandoffs, 1);
-                assert.lengthOf(p.contextTransfers, 1);
-                assert.deepEqual(
-                  p.turnItems.flatMap((item) =>
-                    item.type === "handoff" ? [item.contextHandoffId] : [],
-                  ),
-                  [p.contextHandoffs[0]!.id],
-                );
+                assert.equal(p.thread.activeProviderThreadId, originalProviderThreadId);
+                assert.deepEqual(p.thread.modelSelection, primarySelection);
+                assert.lengthOf(p.runs, 1);
+                assert.isEmpty(p.contextHandoffs);
+                assert.isEmpty(p.contextTransfers);
               }),
             ]
           : [
+              ...(active ? [Story.turnInterrupts(t1, { provider: primary })] : []),
+              // Jones: the captured writer retires before another account resumes the thread.
+              Story.call(primary.unloadThread, { threadId: t1 }),
+              Story.succeed(primary.unloadThread),
+
               // Compatible account home resumes the native thread directly with no handoff,
               // then round-trips back to the original instance just as cleanly.
               Story.call(shadow.resumeThread, { threadId: t1 }),
@@ -178,7 +172,9 @@ describe("Spec: Selection Restart & Account Switches", () => {
                   (pt) => pt.id === p.thread.activeProviderThreadId,
                 );
                 assert.isDefined(target);
-                assert.equal(target.id, originalProviderThreadId);
+                // Jones: each account owns its runtime binding to the shared native conversation.
+                assert.notEqual(target.id, originalProviderThreadId);
+                assert.deepEqual(target.nativeThreadRef, originalNativeThreadRef);
                 assert.equal(target.providerInstanceId, shadowId);
                 assert.notEqual(target.providerSessionId, originalSessionId);
                 assert.isEmpty(p.contextHandoffs);
@@ -186,12 +182,8 @@ describe("Spec: Selection Restart & Account Switches", () => {
               }),
 
               Story.when(Thread.send(t1, "third", { modelSelection: primarySelection })),
-              ...(pooled
-                ? [
-                    Story.call(shadow.unloadThread, { threadId: t1 }),
-                    Story.succeed(shadow.unloadThread),
-                  ]
-                : []),
+              Story.call(shadow.unloadThread, { threadId: t1 }),
+              Story.succeed(shadow.unloadThread),
               Story.call(primary.resumeThread, { threadId: t1 }),
               Story.succeed(primary.resumeThread),
               Story.turnStarts(t1, "third", { provider: primary }),

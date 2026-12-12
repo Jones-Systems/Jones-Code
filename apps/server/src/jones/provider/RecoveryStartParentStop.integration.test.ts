@@ -185,14 +185,15 @@ const replay = Layer.unwrap(
                 return yield* new Projections.ProjectionStoreReadError({ threadId });
               return yield* store.getThreadRecords(threadId, fields, filter);
             }),
-          getRuntimeRecoveryProjection: (threadId) =>
+          // The pre-session recovery read: upstream reads only the inherited background items.
+          getInheritedBackgroundTurnItems: (input) =>
             Effect.gen(function* () {
               const gate = yield* StartFailureGate;
-              if (gate?.boundary !== "preflight" || threadId !== childId)
-                return yield* store.getRuntimeRecoveryProjection(threadId);
+              if (gate?.boundary !== "preflight" || input.threadId !== childId)
+                return yield* store.getInheritedBackgroundTurnItems(input);
               yield* Deferred.succeed(gate.entered, undefined);
               yield* Deferred.await(gate.release);
-              return yield* new Projections.ProjectionStoreReadError({ threadId });
+              return yield* new Projections.ProjectionStoreReadError({ threadId: input.threadId });
             }),
         }),
         runEffectWorker: false,
@@ -203,7 +204,9 @@ const replay = Layer.unwrap(
   }),
 ).pipe(Layer.provide(NodeServices.layer));
 const runtime = Layer.mergeAll(
-  Recovery.layer,
+  // The replay harness builds its own recovery service without unattended admission;
+  // a fresh build keeps that memoized copy from standing in for this one.
+  Layer.fresh(Recovery.layer),
   NativeStartAdmission.layer,
   RecoveryStartDenial.layer,
 ).pipe(

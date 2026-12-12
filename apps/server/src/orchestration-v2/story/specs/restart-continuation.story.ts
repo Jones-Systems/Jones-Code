@@ -97,12 +97,18 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
         // Restart cancels run 1 and runs continuation FIRST while keeping the queued follow-up held.
         Story.reconcile("startup"),
         Story.turnStarts(t1),
-        Story.emit(Provider.turnCompleted(t1)),
-
         Story.projection(t1, (p) => {
           const queued = p.runs.find((r) => r.status === "queued");
           assert.isDefined(queued);
           assert.isTrue(queued.queueHeld);
+        }),
+        Story.emit(Provider.turnCompleted(t1)),
+
+        // Jones: the completed continuation ends the restart holds recorded before it, so
+        // the follow-up runs next. A Stop hold would stay held.
+        Story.turnStarts(t1, "queued follow-up"),
+        Story.projection(t1, (p) => {
+          assert.isUndefined(p.runs.find((r) => r.queueHeld === true));
         }),
       );
     },

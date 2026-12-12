@@ -62,7 +62,9 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       const t1 = Thread.ref("queued-before-switch");
       return story(
         Story.runningTurn(t1, "codex turn 1"),
-        Story.when(Thread.queue(t1, "codex turn 2")),
+        // Jones: a queued send that names no model follows the thread's current selection, and
+        // queuing turn 3 with Claude switches the thread, so turn 2 names Codex to stay on it.
+        Story.when(Thread.queue(t1, "codex turn 2", { modelSelection: codexModel })),
         Story.when(Thread.queue(t1, "claude turn 3", { modelSelection: claudeModel })),
         Story.runs(t1, ["running", "queued", "queued"]),
 

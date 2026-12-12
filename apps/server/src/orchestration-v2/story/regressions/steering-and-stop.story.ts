@@ -76,12 +76,15 @@ describe("Regressions: Steering & Stop Safety", () => {
         Story.turnInterrupts(t1),
         Story.runs(t1, ["interrupted", "queued:held"]),
 
-        // Plain user send runs immediately, releases the hold, and held-first runs right after.
+        // Jones: a plain user send runs immediately but preserves the Stop-held cohort;
+        // an explicit resume then runs held-first, so no item is dropped.
         Story.when(Thread.send(t1, "second-after-stop")),
         Story.turnStarts(t1, "second-after-stop"),
-        Story.runs(t1, ["interrupted", "queued", "running"]),
+        Story.runs(t1, ["interrupted", "queued:held", "running"]),
 
         Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["interrupted", "queued:held", "completed"]),
+        Story.when(Thread.resumeQueue(t1)),
         Story.turnStarts(t1, "held-first"),
         Story.runs(t1, ["interrupted", "completed", "running"]),
       );

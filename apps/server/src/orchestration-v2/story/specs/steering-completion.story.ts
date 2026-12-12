@@ -227,8 +227,8 @@ describe("Spec: Steering & Completion Races", () => {
         // A pending live request expires when its session stream ends; responding afterwards is rejected.
         Story.emit(Provider.approvalRequest(t1, { id: "req-expired", supportsFeedback: true })),
         Story.emit(Provider.streamEnded(t1)),
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
-        Story.succeed(Provider.interruptTurn),
+        // Jones: the ended session is no longer the turn's control target, so no interrupt
+        // reaches it.
         Story.when(
           Thread.respond(t1, "req-expired", {
             decision: "decline",

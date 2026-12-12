@@ -27,6 +27,7 @@ export interface LegacyMemoryRecords {
 }
 import type {
   ProjectionStoreV2Shape,
+  ProjectionInheritedBackgroundTurnItem,
   ProjectionOperatingCountsCandidate,
   ProjectionRecoveryKind,
   ProjectionThreadPullRequests,
@@ -243,6 +244,38 @@ interface ProjectionReplayState {
 
   readonly providerSessionThreadIds: Map<ProviderSessionId, ReadonlySet<ThreadId>>;
   readonly providerThreadInstanceIds: Map<ProviderThreadId, ProviderInstanceId>;
+}
+
+/** Active background items of earlier ended runs on the current provider thread, as SQL reads them. */
+export function inheritedBackgroundTurnItemsOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+  input: Omit<Parameters<ProjectionStoreV2Shape["getInheritedBackgroundTurnItems"]>[0], "threadId">,
+): ReadonlyArray<ProjectionInheritedBackgroundTurnItem> {
+  const ended = new Set(
+    projection.runs
+      .filter(
+        (run) =>
+          run.ordinal < input.currentRunOrdinal &&
+          (run.status === "interrupted" || run.status === "failed" || run.status === "cancelled"),
+      )
+      .map((run) => run.id),
+  );
+  return projection.turnItems
+    .filter(
+      (item) =>
+        item.providerThreadId === input.currentProviderThreadId &&
+        (item.type === "command_execution" ||
+          item.type === "dynamic_tool" ||
+          item.type === "subagent") &&
+        (item.status === "pending" || item.status === "running" || item.status === "waiting") &&
+        item.runId !== null &&
+        ended.has(item.runId),
+    )
+    .toSorted(
+      (left, right) =>
+        left.ordinal - right.ordinal || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+    )
+    .flatMap((item) => (item.runId === null ? [] : [{ id: item.id, runId: item.runId }]));
 }
 
 export const makeMemoryLayer = (
@@ -2050,34 +2083,9 @@ export const makeMemoryLayer = (
               ),
             ),
         getInheritedBackgroundTurnItems: (input) =>
-          service.getThreadProjection(input.threadId).pipe(
-            Effect.map((projection) => {
-              const ended = new Map(
-                projection.runs
-                  .filter(
-                    (run) =>
-                      run.ordinal < input.currentRunOrdinal &&
-                      (run.status === "interrupted" ||
-                        run.status === "failed" ||
-                        run.status === "cancelled"),
-                  )
-                  .map((run) => [run.id, run] as const),
-              );
-              return projection.turnItems.flatMap((item) =>
-                item.providerThreadId === input.currentProviderThreadId &&
-                (item.type === "command_execution" ||
-                  item.type === "dynamic_tool" ||
-                  item.type === "subagent") &&
-                (item.status === "pending" ||
-                  item.status === "running" ||
-                  item.status === "waiting") &&
-                item.runId !== null &&
-                ended.has(item.runId)
-                  ? [{ id: item.id, runId: item.runId }]
-                  : [],
-              );
-            }),
-          ),
+          service
+            .getThreadProjection(input.threadId)
+            .pipe(Effect.map((projection) => inheritedBackgroundTurnItemsOf(projection, input))),
         getCheckpointRefresh: (threadId, runId) =>
           service.getThreadProjection(threadId).pipe(
             Effect.map((projection) => {

@@ -220,6 +220,28 @@ describe("automatic queue hold recorded provenance", () => {
     ).toEqual([]);
     expect(eligible(f, f.events, f.receipts, { ...completion, sequence: 9 })).toEqual([]);
   });
+  it("proves recovery from the completion repeated when its checkpoint capture commits", () => {
+    const f = fixture();
+    const first = f.events.at(-1)!;
+    const captured = update(9, { ...f.recovery, checkpointId: null });
+    const events = [...f.events, captured];
+    expect(eligible(f, events, f.receipts, captured)).toEqual([f.queued.id]);
+    // The first completion is no longer the current one once the capture repeated it.
+    expect(eligible(f, events, f.receipts, first)).toEqual([]);
+    // A repeat for a different attempt is not the same execution's completion.
+    const replaced = update(9, {
+      ...f.recovery,
+      activeAttemptId: RunAttemptId.make("replacement"),
+    });
+    expect(
+      eligible(
+        { ...f, recovery: { ...f.recovery, activeAttemptId: RunAttemptId.make("replacement") } },
+        [...f.events, replaced],
+        f.receipts,
+        replaced,
+      ),
+    ).toEqual([]);
+  });
   it("later bookkeeping on an earlier execution cannot demonstrate recovery", () => {
     const f = fixture();
     const earlier = run("recovery", 1, "completed");

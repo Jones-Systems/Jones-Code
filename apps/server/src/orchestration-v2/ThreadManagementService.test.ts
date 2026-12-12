@@ -1115,6 +1115,8 @@ it.effect("waitForThread returns the cut run once its continuation is declined",
             Effect.succeed({
               thread: { id: threadId, projectId, deletedAt: null },
               runs: [{ id: runId, status: "cancelled" }],
+              // A cancelled run's message is read to follow a send it moved; this one stayed.
+              messages: [],
             } as unknown as OrchestrationV2ThreadProjection),
         }),
       ),

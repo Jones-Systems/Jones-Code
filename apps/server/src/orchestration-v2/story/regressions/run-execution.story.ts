@@ -74,9 +74,8 @@ describe("Regressions: Run Execution", () => {
         Story.runningTurn(t1, "run the tests"),
         Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
         Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
-        // The dead process cannot take the interrupt either.
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
-        Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+        // Jones: the dead process is no longer the turn's control target, so no interrupt
+        // reaches it; an unanswered interrupt call would fail the story.
         Story.runs(t1, ["failed"]),
         Story.projection(t1, (p) => {
           assert.isTrue(
@@ -95,8 +94,8 @@ describe("Regressions: Run Execution", () => {
     return story(
       Story.runningTurn(t1, "work"),
       Story.emit(Provider.streamEnded(t1)),
-      Story.call(Provider.interruptTurn, { threadId: t1 }),
-      Story.succeed(Provider.interruptTurn),
+      // Jones: the ended session is no longer the turn's control target, so no interrupt
+      // reaches it; an unanswered interrupt call would fail the story.
       Story.runs(t1, ["failed"]),
       Story.projection(t1, (p) => {
         assert.isTrue(

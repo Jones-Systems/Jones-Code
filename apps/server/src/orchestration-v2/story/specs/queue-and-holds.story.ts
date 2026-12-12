@@ -6,6 +6,9 @@ import { Provider, Story, Thread } from "../Story.ts";
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const altModel = { instanceId: ProviderInstanceId.make("codex_alt"), model: "gpt-5.5" };
 const claudeModel = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+// Jones: a Codex account switch keeps its saved conversation, so both accounts share one
+// sessions directory; Jones refuses a switch between incompatible homes.
+const sharedCodexHome = "codex:home:/shared";
 
 describe("Spec: Queue and Holds", () => {
   it.effect.each(["provider_error", "usage_limit"] as const)(
@@ -75,8 +78,8 @@ describe("Spec: Queue and Holds", () => {
         name: `queue-limit-switch-${release}`,
         defaultModel: codexModel,
         providers: {
-          codex: { driver: "codex" },
-          codex_alt: { driver: "codex" },
+          codex: { driver: "codex", continuationKey: sharedCodexHome },
+          codex_alt: { driver: "codex", continuationKey: sharedCodexHome },
         },
       });
       const t1 = Thread.ref(`limit-switch-${release}`);
@@ -129,8 +132,8 @@ describe("Spec: Queue and Holds", () => {
         name: "queue-later-model-pick",
         defaultModel: codexModel,
         providers: {
-          codex: { driver: "codex" },
-          codex_alt: { driver: "codex" },
+          codex: { driver: "codex", continuationKey: sharedCodexHome },
+          codex_alt: { driver: "codex", continuationKey: sharedCodexHome },
         },
       });
       const t1 = Thread.ref("later-pick-agent");

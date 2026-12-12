@@ -1149,7 +1149,7 @@ const laterWakeAfterCancellation = (cancel: (typeof cancelCommands)[number]) =>
         ProviderReplayHarness.layerWithRegistry(
           { name: "claude-cancelled-continuation" },
           registry,
-          { runEffectWorker: false },
+          { runEffectWorker: false, runContinuationWorker: true },
         ),
       ),
     );
@@ -2298,7 +2298,7 @@ const exitWhileIdle = (options: {
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-idle-exit-awaited-task" },
             registry,
-            { runEffectWorker: false },
+            { runEffectWorker: false, runContinuationWorker: true },
           ),
         ),
       );
