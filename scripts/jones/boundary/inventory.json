@@ -4329,6 +4329,7 @@
     "apps/web/src/components/settings/LabsSettingsPanel.tsx": "accepted-shared",
     "apps/web/src/components/sidebar/mainAppLocation.browser.test.tsx": "jones-tests-in-upstream",
     "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json": "accepted-shared",
+    "oxlint-plugin-t3code/test/utils.ts": "accepted-shared",
     "packages/client-runtime/src/connection/routes.ts": "accepted-shared",
     "packages/client-runtime/src/state/steadyShells.ts": "accepted-shared",
     "packages/contracts/src/orchestrationV2ShellWire.ts": "accepted-shared",
