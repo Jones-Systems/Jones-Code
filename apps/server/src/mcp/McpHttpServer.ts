@@ -100,7 +100,7 @@ import {
 import * as OrganizationMetadata from "../jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
-import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import { parseBearerToken, type ServerAuthInternalError } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -232,12 +232,20 @@ const unauthorized = (input: {
   );
 };
 
+const authenticationUnavailable = HttpServerResponse.jsonUnsafe(
+  { error: "mcp_authentication_unavailable" },
+  { status: 503, headers: { "cache-control": "no-store", "retry-after": "1" } },
+);
+
 export class McpClientAuthenticator extends Context.Service<
   McpClientAuthenticator,
   {
     readonly authenticate: (
       request: HttpServerRequest.HttpServerRequest,
-    ) => Effect.Effect<McpInvocationContext.McpInvocationScope | undefined>;
+    ) => Effect.Effect<
+      McpInvocationContext.McpInvocationScope | undefined,
+      ServerAuthInternalError
+    >;
   }
 >()("t3/mcp/McpHttpServer/McpClientAuthenticator") {}
 
@@ -459,8 +467,17 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const invocation =
       (yield* registry.resolve(token)) ??
       (Option.isSome(clients) && token.length > 0
-        ? yield* clients.value.authenticate(request)
+        ? yield* clients.value
+            .authenticate(request)
+            .pipe(
+              Effect.catch(() =>
+                Effect.logWarning("MCP client authentication unavailable.").pipe(
+                  Effect.as(authenticationUnavailable),
+                ),
+              ),
+            )
         : undefined);
+    if (HttpServerResponse.isHttpServerResponse(invocation)) return invocation;
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:

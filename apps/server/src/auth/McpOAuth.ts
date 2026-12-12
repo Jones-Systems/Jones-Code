@@ -664,12 +664,10 @@ export const layerMcpClientAuthenticator = Layer.effect(
                 issuedAt,
               }),
             ),
-            Effect.catch((error) =>
-              (EnvironmentAuth.isServerAuthCredentialError(error)
-                ? Effect.void
-                : Effect.logWarning("MCP client authentication failed.", { cause: error })
-              ).pipe(Effect.as(undefined)),
-            ),
+            Effect.catchTags({
+              ServerAuthMissingCredentialError: () => Effect.undefined,
+              ServerAuthInvalidCredentialError: () => Effect.undefined,
+            }),
           );
         },
       ),
