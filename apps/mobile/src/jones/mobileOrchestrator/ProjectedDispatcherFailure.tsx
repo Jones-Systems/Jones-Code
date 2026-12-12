@@ -44,7 +44,7 @@ interface Actions {
   readonly target: DispatcherRecoveryTarget;
   readonly composerVisible?: boolean | undefined;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
-  readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
+  readonly onOpenDispatcher: ((ref: ScopedThreadRef) => void) | undefined;
   readonly onUseManualThread?: (() => void) | undefined;
   readonly onRotateDispatcher: ((target: DispatcherRecoveryTarget) => void) | undefined;
   readonly rotationPending: boolean | undefined;
@@ -132,12 +132,7 @@ function RecoveryDestination({
 }) {
   const gt = useGT();
   return (
-    <Button
-      label={gt`Open routed thread ${{ thread: target.threadId }}`}
-      tone="text"
-      size="compact"
-      onPress={() => onOpen(target)}
-    />
+    <Button label={gt`Open Thread`} tone="text" size="compact" onPress={() => onOpen(target)} />
   );
 }
 
@@ -290,7 +285,6 @@ function ProjectedRecoveryCard({
       identity={identity}
       environmentId={target.environmentId}
       composerVisible={actions.composerVisible}
-      tile
       notification="failure"
       attachmentNames={recovery.message?.attachments.map(({ name }) => name)}
       destinations={destinations}
@@ -337,8 +331,13 @@ function ProjectedRecoveryCard({
         actions.onUseManualThread
           ? [{ label: gt`Use a thread on this phone`, onPress: actions.onUseManualThread }]
           : []),
-        ...(recovery.kind !== "needs_reset"
-          ? [{ label: gt`Open dispatcher`, onPress: () => actions.onOpenDispatcher(target) }]
+        ...(recovery.kind !== "needs_reset" && actions.onOpenDispatcher
+          ? [
+              {
+                label: gt`View original dispatcher`,
+                onPress: () => actions.onOpenDispatcher?.(target),
+              },
+            ]
           : []),
       ]}
     >

@@ -12,6 +12,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ThreadId,
   type ModelSelection,
+  type OrchestrationV2ThreadProjection,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ScopedThreadRef,
@@ -31,6 +32,7 @@ import {
 } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { Notice } from "../../components/ui/Notice";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -116,7 +118,15 @@ export function DispatcherFailureRecovery(
     readonly renderAnswer?: ((answer: AnswerNotice) => ReactNode) | undefined;
   },
 ) {
+  const gt = useGT();
+  const [showReceipts, setShowReceipts] = useState(false);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const receipt = props.receipt;
+  const detail = useEnvironmentThread(
+    receipt?.thread.environmentId ?? null,
+    receipt?.thread.id ?? null,
+  );
+  const projection = Option.getOrUndefined(detail.data);
   const outbox = useThreadOutboxMessages();
   if (!AsyncResult.isSuccess(preferences)) return null;
 
@@ -150,19 +160,75 @@ export function DispatcherFailureRecovery(
       return [key, target] as const;
     }),
   );
-  const receipt = props.receipt;
   const receiptScope = receipt
     ? scopedThreadKey(receipt.thread.environmentId, receipt.thread.id)
     : null;
   if (receiptScope) scopes.add(receiptScope);
 
-  return [...scopes].map((scope) => {
+  // A restored answer may predate both the latest submission and the local recovery log.
+  // Use the same request selection for the disclosure and the cards it reveals.
+  const candidates: NonNullable<ReturnType<typeof recentOrchestratorReceipt>>[] = [];
+  if (receipt && receiptScope && projection?.thread.id === receipt.thread.id) {
+    const environmentId = receipt.thread.environmentId;
+    const claimed = new Set(
+      recordsByScope
+        .get(receiptScope)
+        ?.filter((record) => record.dismissed)
+        .map((record) => record.routingRequestId),
+    );
+    const latest = recentOrchestratorReceipt(
+      environmentId,
+      projection,
+      receipt.latestSubmitted,
+      "request",
+    );
+    if (latest && !claimed.has(latest.requestId)) {
+      candidates.push(latest);
+      claimed.add(latest.requestId);
+    }
+    for (const answer of answersByScope.get(receiptScope) ?? []) {
+      if (claimed.has(answer.requestId)) continue;
+      const paired = recentOrchestratorReceipt(
+        environmentId,
+        projection,
+        null,
+        "request",
+        answer.requestId,
+      );
+      if (paired) candidates.push(paired);
+    }
+  }
+  const hasReceipts =
+    candidates.some(
+      (candidate) =>
+        candidate.status === "completed" &&
+        !candidate.waitingForInput &&
+        candidate.entries.length > 0 &&
+        candidate.entries.every(
+          (entry) => entry.evidence?.kind === "routed" || entry.fetch || entry.unattributed,
+        ) &&
+        candidate.entries.some((entry) => entry.evidence?.kind === "routed" || entry.fetch),
+    ) ||
+    [...recordsByScope.values()].some((records) =>
+      records.some(
+        (record) =>
+          !record.dismissed &&
+          !record.attention &&
+          !record.retry &&
+          !record.failure &&
+          record.terminalStatus === "completed" &&
+          record.destinations?.length,
+      ),
+    );
+  const cards = [...scopes].map((scope) => {
     const records = recordsByScope.get(scope) ?? [];
     const target = projectedTargets.get(scope);
     const scopedReceipt = receiptScope === scope ? receipt : undefined;
     const renderRequests = (projected?: ProjectedDispatcherNotice) => (
       <DispatcherScopeRequests
-        actions={props}
+        actions={{ ...props, showReceipts }}
+        candidates={scopedReceipt ? candidates : []}
+        projection={scopedReceipt ? projection : undefined}
         answers={answersByScope.get(scope) ?? []}
         records={records}
         receipt={scopedReceipt}
@@ -179,7 +245,7 @@ export function DispatcherFailureRecovery(
         localRecords={records}
         composerVisible={props.composerVisible}
         onChangeModel={props.onChangeModel}
-        onOpenDispatcher={props.onOpenDispatcher}
+        onOpenDispatcher={scopedReceipt ? undefined : props.onOpenDispatcher}
         onRotateDispatcher={props.onRotateDispatcher}
         onUseManualThread={props.onUseManualThread}
         rotationBusy={props.rotationBusy}
@@ -191,9 +257,24 @@ export function DispatcherFailureRecovery(
       <Fragment key={scope}>{renderRequests()}</Fragment>
     );
   });
+  return (
+    <>
+      {hasReceipts || showReceipts ? (
+        <Button
+          label={showReceipts ? gt`Hide receipts` : gt`Routing receipts`}
+          tone="text"
+          size="compact"
+          onPress={() => setShowReceipts(!showReceipts)}
+        />
+      ) : null}
+      {cards}
+    </>
+  );
 }
 
 function DispatcherScopeRequests({
+  candidates,
+  projection,
   actions,
   answers,
   records,
@@ -202,7 +283,9 @@ function DispatcherScopeRequests({
   outboxIds,
   renderAnswer,
 }: {
-  readonly actions: RecoveryActions;
+  readonly actions: RecoveryActions & { readonly showReceipts: boolean };
+  readonly candidates: readonly NonNullable<ReturnType<typeof recentOrchestratorReceipt>>[];
+  readonly projection: OrchestrationV2ThreadProjection | undefined;
   readonly answers: readonly AnswerNotice[];
   readonly records: readonly DispatcherRecovery[];
   readonly receipt: DispatcherReceiptProps | undefined;
@@ -212,8 +295,6 @@ function DispatcherScopeRequests({
 }) {
   const environmentId = receipt?.thread.environmentId;
   const threadId = receipt?.thread.id;
-  const detail = useEnvironmentThread(environmentId ?? null, threadId ?? null);
-  const projection = Option.getOrUndefined(detail.data);
   const groups = new Map<string, ReactNode[]>();
   for (const answer of answers) {
     groups.set(answerNoticeKey(answer), [
@@ -247,34 +328,20 @@ function DispatcherScopeRequests({
   }
 
   if (receipt && environmentId && threadId && projection?.thread.id === threadId) {
-    const latest = recentOrchestratorReceipt(
-      environmentId,
-      projection,
-      receipt.latestSubmitted,
-      "request",
-    );
-    function addReceipt(candidate: typeof latest) {
-      if (!candidate || !receipt || !environmentId || !threadId) return;
+    for (const candidate of candidates) {
       const key = dispatcherNoticeKey({ environmentId, threadId, requestId: candidate.requestId });
-      if (claimed.has(key) || outboxIds.has(candidate.messageId)) return;
+      if (claimed.has(key) || outboxIds.has(candidate.messageId)) continue;
       claimed.add(key);
       addDispatcher(
         key,
         <DispatcherReceipt
           key="receipt"
           {...receipt}
+          showReceipts={actions.showReceipts}
           receipt={candidate}
           projection={projection}
         />,
       );
-    }
-    addReceipt(latest);
-    for (const answer of answers) {
-      if (!claimed.has(answerNoticeKey(answer))) {
-        addReceipt(
-          recentOrchestratorReceipt(environmentId, projection, null, "request", answer.requestId),
-        );
-      }
     }
   }
 
@@ -292,31 +359,37 @@ function DispatcherFailureCard({
   record,
   receipt: fallback,
   suppressPresentation,
+  showReceipts,
   ...actions
 }: RecoveryActions & {
   readonly record: DispatcherRecovery;
   readonly receipt: DispatcherReceiptProps | undefined;
   readonly suppressPresentation: boolean;
+  readonly showReceipts: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
   const thread = useThreadShell(record);
   const state = useEnvironmentThread(record.environmentId, record.threadId);
-  const projection = Option.getOrUndefined(state.data);
+  const projection = Option.isSome(state.data) ? state.data.value : undefined;
   const observation = observeDispatcherRequest(record, projection, thread?.source);
-  const calls = dispatcherRoutingCalls(record, projection);
-  const candidateReceipt = recentOrchestratorReceipt(
-    record.environmentId,
-    projection,
-    record.messageId,
-  );
-  const receipt = candidateReceipt?.requestId === record.routingRequestId ? candidateReceipt : null;
-  const entries =
-    receipt?.entries ??
-    routingReceiptEntries(record.environmentId, record.routingRequestId, calls).map((entry) => ({
-      ...entry,
-      unattributed: entry.evidence === null,
-    }));
+  const { calls, receipt, entries } = useMemo(() => {
+    const calls = dispatcherRoutingCalls(record, projection);
+    const candidateReceipt = recentOrchestratorReceipt(
+      record.environmentId,
+      projection,
+      record.messageId,
+    );
+    const receipt =
+      candidateReceipt?.requestId === record.routingRequestId ? candidateReceipt : null;
+    const entries =
+      receipt?.entries ??
+      routingReceiptEntries(record.environmentId, record.routingRequestId, calls).map((entry) => ({
+        ...entry,
+        unattributed: entry.evidence === null,
+      }));
+    return { calls, receipt, entries };
+  }, [record, projection]);
   const routing = useRoutingOutcomes(record.environmentId, record.routingRequestId, entries);
   const destinations = confirmedDestinations(routing, record.destinations);
   const routingObserved = calls.length > 0;
@@ -352,7 +425,6 @@ function DispatcherFailureCard({
     needsInput: receipt?.waitingForInput === true,
     retryUnconfirmed: record.retry !== undefined,
     routing,
-    confirmed: destinations.length > 0,
     routingUnconfirmed:
       routing.includes(null) || (destinations.length === 0 && deferredWork.length > 0),
   });
@@ -399,10 +471,18 @@ function DispatcherFailureCard({
     reportFailure: false,
   });
 
+  const historyInFlight = useRef(false);
   const [checking, setChecking] = useState(false);
+  const [requestedCheck, setRequestedCheck] = useState(false);
+  const missingOriginal =
+    state.history.hasMoreHistory && state.history.historyCursor !== null && !observation?.message;
+  const canCheck =
+    state.status === "live" &&
+    projection?.thread.id === record.threadId &&
+    (deferredWork.length > 0 || (missingOriginal && !destinationCount));
   const [historyError, setHistoryError] = useState(false);
 
-  async function loadRoutingHistory() {
+  async function loadRoutingHistory(manual: boolean) {
     const input = { environmentId: record.environmentId, input: { threadId: record.threadId } };
     const results = await Promise.all([
       ...(state.history.hasMoreHistory && deferredWork.length === 0
@@ -412,16 +492,27 @@ function DispatcherFailureCard({
         loadHistory({ ...input, input: { ...input.input, workAnchorId } }),
       ),
     ]);
-    return results.some((result) => result._tag === "Failure" || result.value._tag === "error");
+    return results.some(
+      (result) =>
+        result._tag === "Failure" ||
+        result.value._tag === "error" ||
+        (manual && result.value._tag !== "loaded"),
+    );
   }
 
-  function checkRouting() {
+  function checkRouting(manual = false) {
+    if (historyInFlight.current || state.history.loading || (manual && !canCheck)) return;
+    historyInFlight.current = true;
+    setRequestedCheck(manual);
     setChecking(true);
     setHistoryError(false);
-    return loadRoutingHistory()
+    return loadRoutingHistory(manual)
       .then(setHistoryError)
       .catch(() => setHistoryError(true))
-      .finally(() => setChecking(false));
+      .finally(() => {
+        historyInFlight.current = false;
+        setChecking(false);
+      });
   }
 
   // An accepted request can outlive the bounded snapshot window while mobile is away.
@@ -683,7 +774,15 @@ function DispatcherFailureCard({
     }
   }
 
-  if (suppressPresentation || (presentation.tile === "clear" && !presentation.notification))
+  if (
+    suppressPresentation ||
+    (presentation.tile === "clear" &&
+      !requestedCheck &&
+      !storageError &&
+      !historyError &&
+      !retryError &&
+      (!showReceipts || !destinationCount))
+  )
     return null;
 
   const issue = presentation.tile === "issue" ? presentation.issue : null;
@@ -691,7 +790,7 @@ function DispatcherFailureCard({
     ? dispatcherIssueTitle(issue, status, observation?.run?.startedAt === null, gt)
     : presentation.tile === "working"
       ? gt`Dispatcher is working`
-      : gt`Dispatcher sent`;
+      : gt`Routing receipt`;
   const failureDetail = issue
     ? dispatcherIssueDetail(issue, failure?.message || retainedFailure?.message, gt)
     : undefined;
@@ -714,7 +813,6 @@ function DispatcherFailureCard({
       title={title}
       subtitle={thread?.title}
       composerVisible={actions.composerVisible}
-      tile={presentation.tile !== "clear"}
       notification={presentation.notification}
       detail={failureDetail}
       text={text}
@@ -776,18 +874,44 @@ function DispatcherFailureCard({
                 : [{ label: gt`Change dispatcher`, onPress: actions.onChangeDispatcher }]),
             ]
           : []),
-        { label: gt`Open dispatcher`, onPress: () => actions.onOpenDispatcher(record) },
-        ...(state.history.hasMoreHistory || deferredWork.length > 0
+        ...(!fallback
           ? [
               {
-                label: gt`Check routing`,
+                label: gt`View original dispatcher`,
+                onPress: () => actions.onOpenDispatcher(record),
+              },
+            ]
+          : []),
+        ...(requestedCheck && !checking
+          ? [
+              {
+                label: gt`Dismiss check`,
+                onPress: () => {
+                  setRequestedCheck(false);
+                  setHistoryError(false);
+                },
+              },
+            ]
+          : []),
+        ...(canCheck || checking
+          ? [
+              {
+                label:
+                  checking || state.history.loading ? gt`Checking routing…` : gt`Check routing`,
                 disabled: checking || state.history.loading,
-                onPress: () => void checkRouting(),
+                onPress: () => void checkRouting(true),
               },
             ]
           : []),
       ]}
     >
+      {requestedCheck && !checking && !historyError ? (
+        <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
+          {destinationCount
+            ? gt`Verified destination found.`
+            : gt`No verified destination found. Review the dispatcher before sending again.`}
+        </Text>
+      ) : null}
       {displayedFailure && outcome.held ? (
         <Text className="text-sm text-foreground-muted">{gt`Routing is held for review.`}</Text>
       ) : null}
@@ -823,7 +947,7 @@ function DispatcherFailureCard({
             retryError ??
             (storageError
               ? gt`Could not save dispatcher recovery.`
-              : gt`Could not load the original routing history.`)
+              : gt`Could not load the original routing history. Review the dispatcher or try again.`)
           }
           tone="danger"
         />

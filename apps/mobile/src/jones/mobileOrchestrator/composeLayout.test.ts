@@ -26,10 +26,14 @@ describe("Orchestrator compose layout", () => {
     expect(restingFooterClearance({ clearance: 16, keyboardHeight: 336, resting: null })).toBe(16);
   });
 
-  it("gives a short window a shorter editor", () => {
-    expect(orchestratorEditorHeight(667, false)).toBe(112);
-    expect(orchestratorEditorHeight(667, true)).toBe(80);
-    expect(orchestratorEditorHeight(844, true)).toBe(160);
+  it("grows from half height with measured lines and caps before pushing the header off screen", () => {
+    expect(orchestratorEditorHeight(844, false, 0)).toBe(80);
+    expect(orchestratorEditorHeight(844, false, 81.5)).toBe(98);
+    expect(orchestratorEditorHeight(667, false, 0)).toBe(56);
+    expect(orchestratorEditorHeight(667, true, 0)).toBe(44);
+    expect(orchestratorEditorHeight(667, false, 200)).toBe(112);
+    expect(orchestratorEditorHeight(667, true, 200)).toBe(80);
+    expect(orchestratorEditorHeight(844, true, 200)).toBe(160);
   });
 
   it("hides attachments a staged request has taken", () => {

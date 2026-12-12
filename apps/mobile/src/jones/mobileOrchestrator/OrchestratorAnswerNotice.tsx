@@ -3,7 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useState } from "react";
+import { use, useMemo, useState } from "react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -19,7 +19,9 @@ import { RequestCardHeading, requestAccentRail } from "./RequestCardHeading";
 import { resolveRequestIdentity } from "./requestIdentity";
 
 import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
-import { OrchestratorNotification } from "./OrchestratorNotification";
+import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { confirmedDestinations, useRoutingOutcomes } from "./DispatcherReceipt";
+import { recentOrchestratorReceipt } from "./receipts";
 
 export function OrchestratorAnswerNotice(props: {
   readonly answer: AnswerNotice;
@@ -46,7 +48,7 @@ export function OrchestratorAnswerNotice(props: {
     canReadOriginal ? dispatcher.environmentId : null,
     canReadOriginal ? dispatcher.threadId : null,
   );
-  const projection = Option.getOrUndefined(detail.data);
+  const projection = Option.isSome(detail.data) ? detail.data.value : undefined;
   const preferences = useAtomValue(mobilePreferencesAtom);
   const recoveries = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileDispatcherRecoveries
@@ -68,6 +70,38 @@ export function OrchestratorAnswerNotice(props: {
       : undefined,
     m,
   );
+  const openThread = useOpenThreadLink(dispatcher.environmentId);
+  const receipt = useMemo(
+    () =>
+      authorized && projectionThreadId === dispatcher.threadId
+        ? recentOrchestratorReceipt(
+            dispatcher.environmentId,
+            projection,
+            null,
+            "request",
+            answer.requestId,
+          )
+        : null,
+    [
+      authorized,
+      projectionThreadId,
+      dispatcher.environmentId,
+      dispatcher.threadId,
+      projection,
+      answer.requestId,
+    ],
+  );
+  const routing = useRoutingOutcomes(dispatcher.environmentId, answer.requestId, receipt?.entries);
+  const retained = recoveries?.findLast(
+    (record) =>
+      record.environmentId === dispatcher.environmentId &&
+      record.threadId === dispatcher.threadId &&
+      record.routingRequestId === answer.requestId,
+  );
+  const destinations = confirmedDestinations(routing, [
+    ...(origin ? [{ environmentId: origin.environmentId, threadId: origin.threadId }] : []),
+    ...(authorized && !retained?.dismissed ? (retained?.destinations ?? []) : []),
+  ]);
   const verifiedTitle =
     originShell?.title.trim() ||
     origin?.title.trim() ||
@@ -108,10 +142,6 @@ export function OrchestratorAnswerNotice(props: {
 
   return (
     <>
-      <OrchestratorNotification
-        notice={{ ...dispatcher, requestId: answer.requestId, kind: "answer" }}
-        onOpen={openAnswer}
-      />
       <DismissibleOrchestratorNotice
         noticeKey={`orchestrator-answer:${answerNoticeKey(answer)}`}
         title={title}
@@ -121,25 +151,43 @@ export function OrchestratorAnswerNotice(props: {
         accentRail={requestAccentRail(identity)}
       >
         {(closeSwipe) => (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityHint={gt`Open the full answer`}
-            className="min-w-0 flex-1 gap-1"
-            onPress={() => {
-              closeSwipe();
-              openAnswer();
-            }}
-          >
-            <RequestCardHeading
-              identity={identity}
-              status={verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
-            />
-            {excerpt ? (
-              <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                {excerpt}
-              </Text>
-            ) : null}
-          </Pressable>
+          <View className="min-w-0 flex-1">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint={gt`Open the full answer`}
+              className="min-h-11 min-w-0 gap-1"
+              onPress={() => {
+                closeSwipe();
+                openAnswer();
+              }}
+            >
+              <RequestCardHeading
+                identity={identity}
+                status={verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
+              />
+              {excerpt ? (
+                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                  {excerpt}
+                </Text>
+              ) : null}
+            </Pressable>
+            {destinations.map((target, index) => (
+              <Button
+                key={JSON.stringify([target.environmentId, target.threadId])}
+                label={
+                  destinations.length === 1
+                    ? gt`Open Thread`
+                    : gt`Open Thread ${{ number: index + 1 }}`
+                }
+                size="compact"
+                tone="text"
+                onPress={() => {
+                  closeSwipe();
+                  openThread(target);
+                }}
+              />
+            ))}
+          </View>
         )}
       </DismissibleOrchestratorNotice>
       {open ? (

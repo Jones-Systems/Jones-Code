@@ -160,7 +160,14 @@ export function resolveRequestIdentity(
   evidence?: RequestEvidence,
   resolve: M = mFallback,
 ): RequestIdentity {
-  const original = resolveOriginal(scope, evidence);
+  return requestCardIdentity(scope, resolveOriginal(scope, evidence), resolve);
+}
+
+export function requestCardIdentity(
+  scope: RequestScope,
+  original: OriginalRequest,
+  resolve: M,
+): RequestIdentity {
   const key = requestIdentityKey(scope);
   const firstLine =
     original.availability === "resolved"
