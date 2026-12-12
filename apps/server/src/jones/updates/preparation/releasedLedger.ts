@@ -1,8 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Preparation also runs in the standalone worker.
-import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
-import * as NodeFSP from "node:fs/promises";
-import * as NodePath from "node:path";
 import {
   QualifiedRuntimeBlockedError,
   withQualifiedRuntimeLock,
@@ -11,6 +6,7 @@ import {
   decodePreparationResult,
   isPreparationJobId,
   PREPARATION_LIMITS,
+  preparationHistoryIO as historyIO,
   preparationJobLock,
   preparationJobsDirectory,
   readBoundedJson,
@@ -18,18 +14,20 @@ import {
   type PreparationJob,
 } from "./protocol.ts";
 
+const { join, dirname } = historyIO;
+
 // Full pages become immutable. The head names its predecessor by digest. A separate
 // commitment pins the latest head so a valid older page cannot resurrect retired IDs.
 const PAGE_IDS = 1024;
 const PAGE_BYTES = 48 * 1024;
 const LOCK_FILE = /^job-owner-([a-f0-9-]{36})\.sqlite$/;
-const root = (base: string) => NodePath.join(base, "runtime", "jones-preparation");
-export const releasedLedgerPath = (base: string) => NodePath.join(root(base), "released-ids");
+const root = (base: string) => join(base, "runtime", "jones-preparation");
+export const releasedLedgerPath = (base: string) => join(root(base), "released-ids");
 
 const missing = (cause: unknown) => (cause as NodeJS.ErrnoException).code === "ENOENT";
 async function inspect(path: string) {
   try {
-    return await NodeFSP.lstat(path, { bigint: true });
+    return await historyIO.inspect(path);
   } catch (cause) {
     if (missing(cause)) return undefined;
     throw cause;
@@ -50,10 +48,7 @@ async function directory(path: string) {
 }
 
 async function syncDirectory(path: string) {
-  const fd = await NodeFSP.open(
-    path,
-    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_DIRECTORY,
-  );
+  const fd = await historyIO.openDirectory(path);
   try {
     await fd.sync();
   } finally {
@@ -62,9 +57,7 @@ async function syncDirectory(path: string) {
 }
 
 function page(previous: string | null, ids: readonly string[]) {
-  const sha256 = NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([previous, ids]))
-    .digest("hex");
+  const sha256 = historyIO.sha256(JSON.stringify([previous, ids]));
   return { schema: 1, previous, ids, sha256 };
 }
 async function readPage(path: string, expected?: string) {
@@ -95,10 +88,10 @@ async function readPage(path: string, expected?: string) {
 
 /** Refuse symlinked or writable parents before following any per-job names. */
 export async function checkPreparationHistory(base: string) {
-  await directory(NodePath.dirname(root(base)));
+  await directory(dirname(root(base)));
   await directory(root(base));
-  await directory(NodePath.join(root(base), "lifecycle"));
-  await directory(NodePath.join(base, "runtime", "jones-preparation-recovery"));
+  await directory(join(root(base), "lifecycle"));
+  await directory(join(base, "runtime", "jones-preparation-recovery"));
 }
 
 /** A job name is meaningful only under an owner-controlled jobs directory. */
@@ -109,7 +102,7 @@ export async function checkJobsDirectory(base: string) {
 export async function jobScratchIdentity(base: string, id: string) {
   const jobs = await checkJobsDirectory(base);
   if (!jobs || !isPreparationJobId(id)) return undefined;
-  const job = await inspect(NodePath.join(preparationJobsDirectory(base), id));
+  const job = await inspect(join(preparationJobsDirectory(base), id));
   if (!job?.isDirectory() || !controlled(job) || job.dev !== jobs.dev) return undefined;
   return [jobs.dev, jobs.ino, identity(job)].join(":");
 }
@@ -222,8 +215,7 @@ export async function releasedLedgerContains(
 
 // Do not remove an unknown partial left by another process or an interrupted write.
 async function publish(file: string, bytes: string, expected: string | undefined) {
-  const partial = file + "." + NodeCrypto.randomUUID() + ".partial";
-  const handle = await NodeFSP.open(partial, "wx", 0o600);
+  const { path: partial, handle } = await historyIO.createPartial(file);
   try {
     await handle.writeFile(bytes);
     await handle.sync();
@@ -232,8 +224,8 @@ async function publish(file: string, bytes: string, expected: string | undefined
       identity(await inspect(file)) !== expected
     )
       throw new Error("Preparation ledger publication changed.");
-    await NodeFSP.rename(partial, file);
-    await syncDirectory(NodePath.dirname(file));
+    await historyIO.rename(partial, file);
+    await syncDirectory(dirname(file));
   } finally {
     await handle.close();
   }
@@ -280,12 +272,12 @@ async function append(base: string, ledger: History, additions: string[]) {
 
 type Evidence = { launch: string; effects: string | undefined };
 const paths = (base: string, id: string) => {
-  const prefix = NodePath.join(root(base), "lifecycle", id);
+  const prefix = join(root(base), "lifecycle", id);
   return {
     launch: prefix + ".json",
     effects: prefix + ".effects.json",
-    job: NodePath.join(root(base), "jobs", id),
-    lock: NodePath.join(base, "runtime", preparationJobLock(id) + ".sqlite"),
+    job: join(root(base), "jobs", id),
+    lock: join(base, "runtime", preparationJobLock(id) + ".sqlite"),
   };
 };
 
@@ -298,7 +290,7 @@ export async function stageResultStatus(base: string, id: string) {
   const { job } = paths(base, id);
   const scratch = await directory(job);
   if (!scratch) return "absent";
-  const file = NodePath.join(job, RESULT_FILE);
+  const file = join(job, RESULT_FILE);
   if (scratch.dev !== jobs.dev || (await inspect(file + ".partial")))
     throw new Error("Unconfirmed preparation result.");
   const before = await inspect(file);
@@ -314,11 +306,9 @@ export async function stageResultStatus(base: string, id: string) {
     identity(scratch) !== identity(await inspect(job))
   )
     throw new Error("Invalid or changed preparation result.");
-  if (
-    !result.ok &&
-    result.error.name === "QualifiedRuntimeBlockedError" &&
-    result.error.reason === "busy"
-  ) {
+  if (!result.ok) {
+    // Scratch cleanup can wrap a detach failure, preserving only its message across the
+    // worker boundary. This warning vetoes release but cannot authorize recovery.
     const { NATIVE_EFFECTS_PRODUCER_CONTRACT } = await import("./nativeEffectsRecovery.ts");
     if (NATIVE_EFFECTS_PRODUCER_CONTRACT.reportsHeldMount(result.error.message)) return "held";
   }
@@ -352,7 +342,7 @@ async function releasedTombstone(
   )
     return undefined;
   const effectStat = await inspect(effects);
-  const recovery = NodePath.join(base, "runtime", "jones-preparation-recovery", id + ".json");
+  const recovery = join(base, "runtime", "jones-preparation-recovery", id + ".json");
   const proof = await inspect(recovery);
   if (proof) {
     if (!allowRecovery || raw.kind !== "stage" || !effectStat) return undefined;
@@ -371,7 +361,7 @@ async function releasedTombstone(
     )
       return undefined;
   }
-  await syncDirectory(NodePath.dirname(launch));
+  await syncDirectory(dirname(launch));
   if (
     identity(before) !== identity(await inspect(launch)) ||
     identity(effectStat) !== identity(await inspect(effects)) ||
@@ -389,7 +379,7 @@ async function standalone(base: string, id: string) {
     !(await inspect(job)) &&
     !(await inspect(launch + ".partial")) &&
     !(await inspect(effects + ".partial")) &&
-    !(await inspect(NodePath.join(base, "runtime", "jones-preparation-recovery", id + ".json")))
+    !(await inspect(join(base, "runtime", "jones-preparation-recovery", id + ".json")))
   );
 }
 
@@ -434,15 +424,15 @@ async function compact(input: CompactionInput): Promise<ReleasedCompaction> {
   const now = input.now ?? (() => performance.now());
   const deadline = now() + (input.budgetMs ?? 120_000);
   const ledger = await history(base, "locked");
-  const lifecycle = NodePath.join(root(base), "lifecycle");
-  const proofs = NodePath.join(base, "runtime", "jones-preparation-recovery");
+  const lifecycle = join(root(base), "lifecycle");
+  const proofs = join(base, "runtime", "jones-preparation-recovery");
   await checkJobsDirectory(base);
   const protectedIds = new Set<string>();
   const busyLocks = new Set<string>();
   // Unknown sidecars (including partial recovery records) are never discardable.
   for (const path of [lifecycle, proofs, root(base)]) {
     if (!(await directory(path))) continue;
-    for (const name of await NodeFSP.readdir(path)) {
+    for (const name of await historyIO.readdir(path)) {
       if (path === root(base) && !name.startsWith("job-owner-")) continue;
       const id =
         path === root(base)
@@ -480,7 +470,7 @@ async function compact(input: CompactionInput): Promise<ReleasedCompaction> {
     candidates.set(id, { proof, lockIdentity: identity(prior) });
   }
   // A crash after the launch unlink, or reconciliation, can leave just the lock.
-  for (const name of await NodeFSP.readdir(root(base))) {
+  for (const name of await historyIO.readdir(root(base))) {
     const id = LOCK_FILE.exec(name)?.[1];
     if (id && eligible(id) && ledger.ids.has(id) && !candidates.has(id)) {
       const { launch, effects } = paths(base, id);
@@ -530,7 +520,7 @@ async function compact(input: CompactionInput): Promise<ReleasedCompaction> {
           identity(await inspect(effects)) !== proof?.effects
         )
           return false;
-        if (proof?.effects) await NodeFSP.unlink(effects);
+        if (proof?.effects) await historyIO.unlink(effects);
         if (proof) {
           if (
             identity(await inspect(launch)) !== proof.launch ||
@@ -538,10 +528,10 @@ async function compact(input: CompactionInput): Promise<ReleasedCompaction> {
             !(await selected())
           )
             return false;
-          await NodeFSP.unlink(launch);
+          await historyIO.unlink(launch);
         }
         if (identity(await inspect(lock)) !== identity(held) || !(await selected())) return false;
-        await NodeFSP.unlink(lock);
+        await historyIO.unlink(lock);
         return true;
       });
       if (removed) compacted++;

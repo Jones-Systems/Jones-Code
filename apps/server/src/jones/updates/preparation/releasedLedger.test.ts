@@ -1,16 +1,12 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeCrypto from "node:crypto";
-import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
 import { expect, it, vi } from "vite-plus/test";
-import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
+import { bundleFileSystem, withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
 import {
   preparationLifecycle,
   preparationLifecycleJobIds,
   readTerminalRelease,
 } from "./lifecycle.ts";
-import { preparationJobLock } from "./protocol.ts";
+import { preparationHistoryIO as historyIO, preparationJobLock } from "./protocol.ts";
 import {
   compactReleasedJobs,
   readReleasedLedger,
@@ -18,15 +14,15 @@ import {
   releasedLedgerPath,
 } from "./releasedLedger.ts";
 
-vi.mock("node:fs/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs/promises")>()),
-}));
-
+const NodeFSP = bundleFileSystem().promises;
+const { join, dirname } = historyIO;
 const worker = { pid: 54321, processGroup: 54321 };
+let sequence = 0;
+const nextJobId = () => `11111111-1111-4111-8111-${String(++sequence).padStart(12, "0")}`;
 
 async function fixture(run: (baseDir: string) => Promise<void>) {
   const baseDir = await NodeFSP.realpath(
-    await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-preparation-ledger-")),
+    await NodeFSP.mkdtemp(join(NodeOS.tmpdir(), "jones-preparation-ledger-")),
   );
   try {
     await run(baseDir);
@@ -36,9 +32,9 @@ async function fixture(run: (baseDir: string) => Promise<void>) {
 }
 
 const lifecycleFile = (base: string, id: string, suffix = "json") =>
-  NodePath.join(base, "runtime", "jones-preparation", "lifecycle", `${id}.${suffix}`);
+  join(base, "runtime", "jones-preparation", "lifecycle", `${id}.${suffix}`);
 const lockFile = (base: string, id: string) =>
-  NodePath.join(base, "runtime", `${preparationJobLock(id)}.sqlite`);
+  join(base, "runtime", `${preparationJobLock(id)}.sqlite`);
 const exists = (path: string) =>
   NodeFSP.lstat(path).then(
     () => true,
@@ -47,9 +43,9 @@ const exists = (path: string) =>
 
 /** A released job as the supervisor leaves it: tombstone, effects record and owner lock inode. */
 async function releasedJob(base: string): Promise<string> {
-  const id = NodeCrypto.randomUUID();
+  const id = nextJobId();
   // The supervisor creates job storage before taking the owner lock.
-  await NodeFSP.mkdir(NodePath.join(base, "runtime", "jones-preparation"), {
+  await NodeFSP.mkdir(join(base, "runtime", "jones-preparation"), {
     recursive: true,
     mode: 0o700,
   });
@@ -99,7 +95,7 @@ it("compacts released jobs into the ledger and keeps every release reader and re
     expect(await exists(lifecycleFile(base, keep))).toBe(true);
     expect(await exists(lockFile(base, keep))).toBe(true);
     expect(await preparationLifecycleJobIds(base)).toEqual([keep]);
-    const unknown = NodeCrypto.randomUUID();
+    const unknown = nextJobId();
     expect(await readTerminalRelease(base, unknown)).toBe(false);
     expect(await preparationLifecycle(base, unknown).release(() => true)).toBe("unknown");
   }));
@@ -107,7 +103,7 @@ it("compacts released jobs into the ledger and keeps every release reader and re
 it("leaves a job whose owner lock is held, and a later pass finishes it", async () =>
   fixture(async (base) => {
     const [held, free] = [await releasedJob(base), await releasedJob(base)];
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     const result = await withQualifiedRuntimeLock(base, preparationJobLock(held), () =>
       compactReleasedJobs({ baseDir: base, released: [held, free], keepJob }),
     );
@@ -128,7 +124,7 @@ it("leaves a job whose owner lock is held, and a later pass finishes it", async 
 it("resumes after an interrupted pass and removes orphaned lock files of ledgered jobs", async () =>
   fixture(async (base) => {
     const id = await releasedJob(base);
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     // A zero budget stands in for a crash after the ledger became durable.
     expect(
       await compactReleasedJobs({ baseDir: base, released: [id], keepJob, budgetMs: 0 }),
@@ -151,14 +147,14 @@ it("resumes after an interrupted pass and removes orphaned lock files of ledgere
 it("keeps native-effects recovery tombstones that a replay re-reads", async () =>
   fixture(async (base) => {
     const id = await releasedJob(base);
-    const proofs = NodePath.join(base, "runtime", "jones-preparation-recovery");
+    const proofs = join(base, "runtime", "jones-preparation-recovery");
     await NodeFSP.mkdir(proofs, { mode: 0o700 });
-    await NodeFSP.writeFile(NodePath.join(proofs, `${id}.json`), "{}\n", { mode: 0o600 });
+    await NodeFSP.writeFile(join(proofs, `${id}.json`), "{}\n", { mode: 0o600 });
     expect(
       await compactReleasedJobs({
         baseDir: base,
         released: [id],
-        keepJob: NodeCrypto.randomUUID(),
+        keepJob: nextJobId(),
       }),
     ).toEqual({ compacted: 0, retained: 0, failed: 0 });
     expect(await exists(lifecycleFile(base, id))).toBe(true);
@@ -168,7 +164,7 @@ it("keeps native-effects recovery tombstones that a replay re-reads", async () =
 it("fails closed on a malformed or substituted ledger", async () =>
   fixture(async (base) => {
     const [compacted, pending] = [await releasedJob(base), await releasedJob(base)];
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     await compactReleasedJobs({ baseDir: base, released: [compacted], keepJob });
     const ledger = releasedLedgerPath(base);
     await NodeFSP.appendFile(ledger, "not-a-job-id\n");
@@ -202,7 +198,7 @@ it("refuses a valid older head after the newer release has been retired", async 
       await releasedJob(base),
     ];
     const file = releasedLedgerPath(base);
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     const compact = (id: string) => compactReleasedJobs({ baseDir: base, released: [id], keepJob });
     expect((await compact(first)).compacted).toBe(1);
     const oldHead = await NodeFSP.readFile(file);
@@ -224,11 +220,11 @@ it("refuses a valid older head after the newer release has been retired", async 
 it("preserves both generations across a failed commitment rename", async () =>
   fixture(async (base) => {
     const [first, next] = [await releasedJob(base), await releasedJob(base)];
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     const compact = (id: string) => compactReleasedJobs({ baseDir: base, released: [id], keepJob });
     expect((await compact(first)).compacted).toBe(1);
     const rename = NodeFSP.rename;
-    const fault = vi.spyOn(NodeFSP, "rename").mockImplementation(async (from, to) => {
+    const fault = vi.spyOn(historyIO, "rename").mockImplementation(async (from, to) => {
       if (to === releasedLedgerPath(base) + ".required") throw new Error("interrupted");
       await rename(from, to);
     });
@@ -247,16 +243,15 @@ it("preserves both generations across a failed commitment rename", async () =>
 it("allows a restart sweep to finish only a serialized, exact extension across a page boundary", async () =>
   fixture(async (base) => {
     const next = await releasedJob(base);
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     const file = releasedLedgerPath(base);
     const marker = file + ".required";
     const ids = Array.from(
       { length: 1024 },
       (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
     );
-    const sha256 = NodeCrypto.createHash("sha256")
-      .update(JSON.stringify([null, ids]))
-      .digest("hex");
+    const bytes = new TextEncoder().encode(JSON.stringify([null, ids]));
+    const sha256 = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
     const commitment = { schema: 1, count: ids.length, sha256 };
     await NodeFSP.writeFile(file, JSON.stringify({ schema: 1, previous: null, ids, sha256 }), {
       mode: 0o600,
@@ -285,7 +280,7 @@ it("allows a restart sweep to finish only a serialized, exact extension across a
 it("does not turn a missing head or contradictory residue into fresh permission", async () =>
   fixture(async (base) => {
     const id = await releasedJob(base);
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     await compactReleasedJobs({ baseDir: base, released: [id], keepJob });
     const effect = lifecycleFile(base, id, "effects.json");
     for (const path of [effect, effect + ".partial", lifecycleFile(base, id) + ".partial"]) {
@@ -332,14 +327,14 @@ it("checks terminal evidence independently of the candidate list and keeps ambig
       ),
       await setup((id) => NodeFSP.writeFile(lockFile(base, id), "unknown")),
       await setup((id) =>
-        NodeFSP.mkdir(NodePath.join(base, "runtime", "jones-preparation", "jobs", id), {
+        NodeFSP.mkdir(join(base, "runtime", "jones-preparation", "jobs", id), {
           recursive: true,
           mode: 0o700,
         }),
       ),
     ];
-    const keepJob = NodeCrypto.randomUUID();
-    const unknown = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
+    const unknown = nextJobId();
     const result = await compactReleasedJobs({
       baseDir: base,
       released: [...ids, unknown],
@@ -360,7 +355,7 @@ it("serializes ledger writers and never overwrites unknown partials", async () =
     const second = await releasedJob(base);
     const partial = releasedLedgerPath(base) + ".partial";
     await NodeFSP.writeFile(partial, "interrupted");
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     const compact = (released: string[]) =>
       compactReleasedJobs({ baseDir: base, released, keepJob });
     const concurrent = await Promise.all([compact([first]), compact([second])]);
@@ -378,13 +373,13 @@ it("serializes ledger writers and never overwrites unknown partials", async () =
 it("requires the directory sync even on a retry after visible ledger publication", async () =>
   fixture(async (base) => {
     const id = await releasedJob(base);
-    const keepJob = NodeCrypto.randomUUID();
+    const keepJob = nextJobId();
     const ledger = releasedLedgerPath(base);
     const compact = () => compactReleasedJobs({ baseDir: base, released: [id], keepJob });
-    const open = NodeFSP.open;
-    const fault = vi.spyOn(NodeFSP, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      if (args[0] === NodePath.dirname(ledger))
+    const open = historyIO.openDirectory;
+    const fault = vi.spyOn(historyIO, "openDirectory").mockImplementation(async (path) => {
+      const handle = await open(path);
+      if (path === dirname(ledger))
         handle.sync = async () => {
           throw new Error("synthetic sync failure");
         };
@@ -413,7 +408,7 @@ it("keeps a replacement effects file even when the release was already ledgered"
     const ledger = releasedLedgerPath(base);
     const effects = lifecycleFile(base, id, "effects.json");
     const rename = NodeFSP.rename;
-    const fault = vi.spyOn(NodeFSP, "rename").mockImplementation(async (from, to) => {
+    const fault = vi.spyOn(historyIO, "rename").mockImplementation(async (from, to) => {
       await rename(from, to);
       if (to === ledger) {
         await rename(effects, effects + ".saved");
@@ -425,7 +420,7 @@ it("keeps a replacement effects file even when the release was already ledgered"
         await compactReleasedJobs({
           baseDir: base,
           released: [id],
-          keepJob: NodeCrypto.randomUUID(),
+          keepJob: nextJobId(),
         }),
       ).toEqual({ compacted: 0, retained: 1, failed: 0 });
     } finally {

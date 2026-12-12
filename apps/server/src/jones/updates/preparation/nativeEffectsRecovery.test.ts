@@ -5,9 +5,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { jonesCandidateHandle, type JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
-import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
+import { OwnedScratchCleanupError, withOwnedScratch } from "../../cloud/ownedScratch.ts";
+import { extractQualifiedDarwinRuntime } from "../../cloud/qualifiedDarwinRuntime.ts";
+import {
+  QualifiedRuntimeBlockedError,
+  withQualifiedRuntimeLock,
+} from "../../cloud/qualifiedRuntime.ts";
 import { preparationLifecycle, readTerminalRelease } from "./lifecycle.ts";
-import { PREPARATION_LOCK, preparationJobLock } from "./protocol.ts";
+import { describePreparationFailure, PREPARATION_LOCK, preparationJobLock } from "./protocol.ts";
 import { releasedLedgerContains } from "./releasedLedger.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import {
@@ -219,6 +224,7 @@ async function setup(base: string, installedSource: string) {
   return {
     base,
     jobDir,
+    artifact,
     input,
     dependencies,
     candidate,
@@ -417,7 +423,10 @@ function absentWorker() {
   });
 }
 
-async function expectHeldThroughSweep(f: Awaited<ReturnType<typeof setup>>) {
+async function expectHeldThroughSweep(
+  f: Awaited<ReturnType<typeof setup>>,
+  mount = f.input.mountPath,
+) {
   const lock = NodePath.join(f.base, "runtime", preparationJobLock(jobId) + ".sqlite");
   const owner = await NodeFSP.lstat(lock);
   const sweep = await f.sweep();
@@ -426,7 +435,7 @@ async function expectHeldThroughSweep(f: Awaited<ReturnType<typeof setup>>) {
     compacted: false,
   });
   expect((await NodeFSP.lstat(lock)).ino).toBe(owner.ino);
-  expect((await NodeFSP.lstat(f.input.mountPath)).isDirectory()).toBe(true);
+  expect((await NodeFSP.lstat(mount)).isDirectory()).toBe(true);
   expect(await readTerminalRelease(f.base, jobId)).toBe(false);
   const supervisor = makePreparationSupervisor({
     baseDir: f.base,
@@ -1500,6 +1509,79 @@ describe("orphaned DMG attachment of the held payload", () => {
       }),
   );
 
+  it.each(["transfer", "clean"] as const)(
+    "keeps a wrapped detach failure through a sweep with a restored %s journal",
+    async (phase) =>
+      fixture(async (f) => {
+        using _gone = absentWorker();
+        const image = {
+          "image-path": f.payload,
+          "system-entities": [{ "dev-entry": "/dev/disk12" }],
+        };
+        let mount = "";
+        const detaches: string[][] = [];
+        const failure = await withOwnedScratch(
+          f.jobDir,
+          ".jones-extract-",
+          (destination) =>
+            extractQualifiedDarwinRuntime({
+              artifact: f.artifact,
+              baseDir: f.base,
+              destination,
+              run: async ({ args, stdin }) => {
+                if (args[0] === "info")
+                  return { code: 0, stdout: JSON.stringify({ images: mount ? [image] : [] }) };
+                if (args[0] === "-convert") return { code: 0, stdout: stdin! };
+                // Attach failed after creating a device. Both detach attempts leave it behind.
+                if (args[0] === "attach") mount = args[args.indexOf("-mountpoint") + 1]!;
+                if (args[0] === "detach") detaches.push([...args]);
+                return { code: 1, stdout: "" };
+              },
+            }),
+          async () => {
+            throw new Error("Synthetic extraction scratch removal failure.");
+          },
+        ).catch((cause: unknown) => cause);
+        expect(detaches).toEqual([
+          ["detach", "/dev/disk12"],
+          ["detach", "/dev/disk12", "-force"],
+        ]);
+        if (!(failure instanceof OwnedScratchCleanupError))
+          throw new Error("Expected cleanup failure");
+        const error = describePreparationFailure(failure);
+        expect(error.name).toBe("OwnedScratchCleanupError");
+        expect(error.reason).toBeUndefined();
+        expect(error.message).toContain(mount);
+        const resultFile = NodePath.join(f.jobDir, "result.json");
+        const result = await f.write(resultFile, { protocol: 1, jobId, ok: false, error });
+        const input = { ...f.input, mountPath: mount, expected: { ...f.input.expected, result } };
+        // A wrapped result can veto ordinary release without authorizing native recovery.
+        await expect(
+          recoverNativeEffects(input, "inspect", undefined, f.dependencies),
+        ).rejects.toThrow("unproved");
+        expect(f.passes()).toBe(0);
+        await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase });
+        const files = [
+          NodePath.join(f.jobDir, "request.json"),
+          resultFile,
+          f.lifecycle,
+          f.effects,
+          f.payload,
+        ];
+        const snapshot = () => Promise.all(files.map((file) => NodeFSP.readFile(file)));
+        const before = await snapshot();
+        await expectHeldThroughSweep(f, mount);
+        expect(await preparationLifecycle(f.base, jobId).release()).toBe("cleanup-unconfirmed");
+        expect(await snapshot()).toEqual(before);
+        expect((await NodeFSP.lstat(failure.leftover.path)).isDirectory()).toBe(true);
+        await expect(
+          NodeFSP.lstat(
+            NodePath.join(f.base, "runtime", "jones-preparation-recovery", jobId + ".json"),
+          ),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }),
+  );
+
   it("rejects an ordinary release already written over a held worker result", async () =>
     fixture(async (f) => {
       await f.inspect();
@@ -1509,21 +1591,31 @@ describe("orphaned DMG attachment of the held payload", () => {
       await expectHeldThroughSweep(f);
     }));
 
-  it.each(["transfer", "clean"] as const)(
-    "releases a %s journal with an unrelated busy result",
-    async (phase) =>
-      fixture(async (f) => {
-        using _gone = absentWorker();
-        await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase });
-        await f.write(NodePath.join(f.jobDir, "result.json"), {
-          protocol: 1,
-          jobId,
-          ok: false,
-          error: { name: "QualifiedRuntimeBlockedError", reason: "busy", message: "Lock busy." },
-        });
-        expect((await f.sweep()).removedJobIds).toEqual([jobId]);
-        expect(await releasedLedgerContains(f.base, jobId)).toBe(true);
-      }),
+  it.each([
+    ["transfer", "direct"],
+    ["clean", "direct"],
+    ["clean", "wrapped"],
+  ] as const)("releases a %s journal with an unrelated %s busy result", async (phase, kind) =>
+    fixture(async (f) => {
+      using _gone = absentWorker();
+      await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase });
+      const busy = new QualifiedRuntimeBlockedError("busy", "Lock busy.");
+      const failure =
+        kind === "direct"
+          ? busy
+          : new OwnedScratchCleanupError(busy, {
+              path: f.jobDir,
+              cause: new Error("Scratch removal failed."),
+            });
+      await f.write(NodePath.join(f.jobDir, "result.json"), {
+        protocol: 1,
+        jobId,
+        ok: false,
+        error: describePreparationFailure(failure),
+      });
+      expect((await f.sweep()).removedJobIds).toEqual([jobId]);
+      expect(await releasedLedgerContains(f.base, jobId)).toBe(true);
+    }),
   );
 
   it("keeps the hold without writing proof when another image changes during detach", async () =>

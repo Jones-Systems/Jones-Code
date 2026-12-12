@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // The preparation worker runs outside any Effect runtime. Parent and worker share these
 // shapes and bounds; every value crossing the process boundary is decoded, never trusted.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -425,6 +426,27 @@ export async function readBoundedJson(file: string, limit: number): Promise<unkn
     await handle.close();
   }
 }
+
+// The standalone ledger requires inode identity and no-follow directory handles.
+// Keep its publication faults isolated from worker results and lifecycle writes.
+export const preparationHistoryIO = {
+  join: NodePath.join,
+  dirname: NodePath.dirname,
+  sha256: (bytes: string) => NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
+  inspect: (path: string) => NodeFSP.lstat(path, { bigint: true }),
+  openDirectory: (path: string) =>
+    NodeFSP.open(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_DIRECTORY,
+    ),
+  createPartial: async (file: string) => {
+    const path = file + "." + NodeCrypto.randomUUID() + ".partial";
+    return { path, handle: await NodeFSP.open(path, "wx", 0o600) };
+  },
+  rename: NodeFSP.rename,
+  readdir: (path: string) => NodeFSP.readdir(path),
+  unlink: NodeFSP.unlink,
+};
 
 /** Publishes a complete, synced file, optionally reserving a previously unused destination. */
 export async function writeDurableJson(
