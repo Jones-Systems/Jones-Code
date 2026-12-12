@@ -1045,43 +1045,127 @@ describe("RemoteEnvironmentAuthorization", () => {
     }),
   );
 
-  it.effect("refreshes a cached endpoint after its first transient failure", () =>
+  it.effect.each([
+    { cached: true, reason: "timeout" },
+    { cached: false, reason: "timeout" },
+    { cached: true, reason: "remote-unavailable" },
+  ] as const)(
+    "keeps the relay token for the next attempt after ticket $reason (cached=$cached)",
+    ({ cached, reason }) =>
+      Effect.gen(function* () {
+        const token = persistedToken();
+        const harness = yield* makeHarness({
+          ...(cached ? { initialToken: token } : {}),
+          descriptor: DESCRIPTOR,
+          responses: [
+            ...(cached ? [] : [accessToken(token.accessToken)]),
+            reason === "timeout"
+              ? () => new Promise<Response>(() => {})
+              : new Response("endpoint unavailable", { status: 503 }),
+            websocketTicket("next-ticket"),
+          ],
+        });
+
+        yield* Effect.gen(function* () {
+          const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+          const authorize = remote.authorizeDpop({ expectedEnvironmentId: ENVIRONMENT_ID });
+          const first = yield* authorize.pipe(Effect.flip, Effect.forkChild);
+          if (reason === "timeout") yield* TestClock.adjust("10 seconds");
+          const error = yield* Fiber.join(first);
+          expect(yield* Ref.get(harness.bootstrapCalls)).toBe(cached ? 0 : 1);
+          expect(error).toMatchObject({
+            _tag: "ConnectionTransientError",
+            reason,
+            via: "relay",
+          });
+          expect(requestsTo(harness, "/api/auth/websocket-ticket/rpc")).toBe(1);
+          expect((yield* Ref.get(harness.tokens)).get(ENVIRONMENT_ID)?.accessToken).toBe(
+            token.accessToken,
+          );
+
+          const retried = yield* authorize;
+          expect(retried.socketUrl).toContain("wsTicket=next-ticket");
+          expect(retried.httpAuthorization).toMatchObject({ accessToken: token.accessToken });
+          expect(requestsTo(harness, "/api/auth/websocket-ticket/rpc")).toBe(2);
+          expect(yield* Ref.get(harness.bootstrapCalls)).toBe(cached ? 0 : 1);
+          expect(requestsTo(harness, "/oauth/token")).toBe(cached ? 0 : 1);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect.each([
+    { failure: { reason: "missing_credential" }, cause: "missing_credential" },
+    { failure: { dpopFailureReason: "key_mismatch" }, cause: "dpop_proof_rejected" },
+    { failure: { credentialFailureReason: "session_revoked" }, cause: "session_revoked" },
+  ] as const)("propagates relay ticket $cause without a new bootstrap", ({ failure, cause }) =>
     Effect.gen(function* () {
-      const cached = new TokenStore.RemoteDpopAccessToken({
-        environmentId: ENVIRONMENT_ID,
-        accountId: "account-1",
-        label: DESCRIPTOR.label,
-        endpoint: ENDPOINT,
-        accessToken: "cached-access-token",
-        expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
-        dpopThumbprint: "thumbprint-1",
-      });
       const harness = yield* makeHarness({
-        initialToken: cached,
+        initialToken: persistedToken(),
         descriptor: DESCRIPTOR,
         responses: [
-          new Response("endpoint unavailable", { status: 503 }),
-          accessToken("replacement-access-token"),
-          websocketTicket("replacement-ticket"),
+          Response.json(
+            {
+              _tag: "EnvironmentAuthInvalidError",
+              code: "auth_invalid",
+              reason: "invalid_credential",
+              traceId: "trace-ticket",
+              ...failure,
+            },
+            { status: 401 },
+          ),
         ],
       });
-
-      const authorized = yield* Effect.gen(function* () {
+      const error = yield* Effect.gen(function* () {
         const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
-        return yield* remote.authorizeDpop({
-          expectedEnvironmentId: ENVIRONMENT_ID,
-        });
-      }).pipe(Effect.provide(harness.layer));
+        return yield* remote.authorizeDpop({ expectedEnvironmentId: ENVIRONMENT_ID });
+      }).pipe(Effect.provide(harness.layer), Effect.flip);
 
-      expect(authorized.socketUrl).toContain("wsTicket=replacement-ticket");
+      expect(yield* Ref.get(harness.bootstrapCalls)).toBe(0);
+      expect(error).toMatchObject({
+        _tag: "ConnectionBlockedError",
+        reason: "authentication",
+        failureCause: cause,
+        traceId: "trace-ticket",
+      });
+      expect(requestsTo(harness, "/api/auth/websocket-ticket/rpc")).toBe(1);
+    }),
+  );
+
+  it.effect("refreshes a mismatched relay endpoint once and still requires the right host", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        initialToken: persistedToken(),
+        descriptor: { ...DESCRIPTOR, environmentId: "another-environment" },
+        responses: [websocketTicket("wrong-host-ticket")],
+      });
+      const error = yield* Effect.gen(function* () {
+        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+        return yield* remote.authorizeDpop({ expectedEnvironmentId: ENVIRONMENT_ID });
+      }).pipe(Effect.provide(harness.layer), Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "configuration" });
       expect(yield* Ref.get(harness.bootstrapCalls)).toBe(1);
-      expect((yield* Ref.get(harness.tokens)).get(ENVIRONMENT_ID)).toEqual(
-        expect.objectContaining({
-          accessToken: "replacement-access-token",
-        }),
-      );
+      expect(requestsTo(harness, "/.well-known/t3/environment")).toBe(2);
+      expect(requestsTo(harness, "/oauth/token")).toBe(0);
+    }),
+  );
+
+  it.effect("evicts a rejected replacement relay token without a second renewal", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        initialToken: persistedToken(),
+        descriptor: DESCRIPTOR,
+        responses: [authInvalid(), accessToken("replacement"), authInvalid()],
+      });
+      const error = yield* Effect.gen(function* () {
+        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+        return yield* remote.authorizeDpop({ expectedEnvironmentId: ENVIRONMENT_ID });
+      }).pipe(Effect.provide(harness.layer), Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "authentication" });
+      expect((yield* Ref.get(harness.tokens)).has(ENVIRONMENT_ID)).toBe(false);
+      expect(yield* Ref.get(harness.bootstrapCalls)).toBe(1);
       expect(requestsTo(harness, "/api/auth/websocket-ticket/rpc")).toBe(2);
-      expect(requestsTo(harness, "/oauth/token")).toBe(1);
     }),
   );
 

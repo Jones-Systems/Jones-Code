@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "relay-ticket-renewal",
+  "jonesOwnedPaths": ["packages/client-runtime/src/jones/connection/relayTicket.ts"],
+  "hookPaths": ["packages/client-runtime/src/authorization/service.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/client-runtime/src/authorization/service.ts",
+      "to": "packages/client-runtime/src/jones/connection/relayTicket.ts"
+    }
+  ]
+}
