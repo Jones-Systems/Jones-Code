@@ -489,10 +489,6 @@ const make = Effect.gen(function* () {
         AND created_sequence < ${stored.sequence}
       ORDER BY created_sequence, parent_run_id`;
     if (rows.length === 0) return;
-    const used = yield* sql`SELECT 1 FROM jones_start_refusal_holds
-      WHERE thread_id = ${stored.event.threadId} AND
-        (release_event_id = ${stored.event.id} OR release_sequence >= ${stored.sequence}) LIMIT 1`;
-    if (used.length > 0) return;
     const attempts = yield* sql<{ readonly run_id: string }>`
       SELECT run_id FROM orchestration_v2_projection_run_attempts
       WHERE attempt_id = ${turn.runAttemptId} AND thread_id = ${stored.event.threadId}
@@ -512,6 +508,12 @@ const make = Effect.gen(function* () {
         AND json_extract(payload_json, '$.runId') = ${runId} ORDER BY sequence LIMIT 1`;
     const birth = births[0]?.sequence;
     if (birth === undefined) return;
+    // Usage updates repeat the running turn with new event IDs. As for peer wakes, the
+    // attempt's birth bounds its one release, including a probe still in flight.
+    const used = yield* sql`SELECT 1 FROM jones_start_refusal_holds
+      WHERE thread_id = ${stored.event.threadId} AND
+        (release_event_id = ${stored.event.id} OR release_sequence >= ${birth}) LIMIT 1`;
+    if (used.length > 0) return;
     for (const row of rows) {
       if (birth <= row.created_sequence || row.refused_run_id === runId) continue;
       // The successor is not admitted yet, but exclude its run as well if a

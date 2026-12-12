@@ -398,7 +398,57 @@ it.effect("a superseded start claim cannot certify a held control refusal", () =
   }).pipe(Effect.provide(Fixture.startingRuntime)),
 );
 
-it.effect.each(["acknowledge", "dispose"] as const)(
+const stopOriginalMember = Effect.fnUntraced(function* (f: Effect.Success<typeof Fixture.seed>) {
+  const before = yield* f.orchestrator.getThreadProjection(f.threadId);
+  const parent = before.runs.find((r) => r.id === f.parent.id)!;
+  const survivorId = f.delivery.taskIds.find((id) => id !== f.taskId)!;
+  const original = before.attempts.find((a) => a.runId === parent.id)!;
+  assert.equal(original.rootNodeId, parent.rootNodeId);
+  // The parent's original attempt spawned the stopped task. A later manual restart
+  // spawned the survivor, so the linked Stop owns only the original attempt's task.
+  const manualRoot = NodeId.make("node:refusal-parent:manual-restart");
+  yield* f.sink.write({
+    events: [
+      yield* f.event({
+        type: "run-attempt.created",
+        threadId: f.threadId,
+        runId: parent.id,
+        payload: {
+          ...original,
+          id: RunAttemptId.make("attempt:refusal-parent:manual"),
+          attemptOrdinal: original.attemptOrdinal + 1,
+          rootNodeId: manualRoot,
+          reason: "steering_restart",
+        },
+      }),
+      yield* f.event({
+        type: "subagent.updated",
+        threadId: f.threadId,
+        runId: parent.id,
+        nodeId: survivorId,
+        payload: {
+          ...before.subagents.find((t) => t.id === survivorId)!,
+          parentNodeId: manualRoot,
+        },
+      }),
+    ],
+  });
+  yield* f.orchestrator
+    .dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop:scoped-member"),
+      threadId: f.threadId,
+    })
+    .pipe(
+      Effect.provideService(ScopedTaskStop, {
+        kind: "linked",
+        originalRunId: parent.id,
+        verify: () => Effect.succeed(true),
+      }),
+    );
+});
+
+it.effect.each(["acknowledge", "dispose", "scoped Stop"] as const)(
   "%s during starting retains only the admitted survivor at certification",
   (action) =>
     Effect.gen(function* () {
@@ -406,8 +456,10 @@ it.effect.each(["acknowledge", "dispose"] as const)(
       const sql = yield* SqlClient.SqlClient;
       const offers = yield* Fixture.Offers;
       const certify = yield* startAtAdmission(f);
-      yield* resolveTask(f, action, "during-starting");
+      if (action === "scoped Stop") yield* stopOriginalMember(f);
+      else yield* resolveTask(f, action, "during-starting");
       const before = yield* f.orchestrator.getThreadProjection(f.threadId);
+      assert.equal(before.runs.find((r) => r.id === f.run.id)!.status, "starting");
       const survivor = f.delivery.taskIds.slice(1);
       assert.deepEqual(
         before.runs.find((r) => r.id === f.parent.id)!.delegatedCompletion!.delivery!.taskIds,
@@ -1071,6 +1123,34 @@ it.effect.each(["stop", "acknowledge", "supersede"] as const)(
     }).pipe(Effect.provide(Fixture.runtimeWithoutProbe)),
 );
 
+it.effect(
+  "a usage update cannot replace the original accepted start while its probe is pending",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* held;
+      const store = yield* Store.StartRefusals;
+      const witness = yield* f.witness("before-usage");
+      const [armed] = yield* store.armedBy(witness);
+      assert.isDefined(armed);
+      if (witness.event.type !== "provider-turn.updated")
+        return yield* Effect.die("Expected the synthetic provider turn");
+      const [usage] = yield* f.sink.write({
+        events: [
+          yield* f.event({
+            ...witness.event,
+            payload: {
+              ...witness.event.payload,
+              tokenUsage: { usedTokens: 10, updatedAt: DateTime.formatIso(yield* DateTime.now) },
+            },
+          }),
+        ],
+      });
+      assert.deepEqual(yield* store.armedBy(usage!), []);
+      assert.isTrue(yield* store.finishArming(armed!, true));
+      assert.isFalse(yield* store.finishArming(armed!, true));
+    }).pipe(Effect.provide(Fixture.runtimeWithoutProbe)),
+);
+
 it.effect("restart leaves armed work held and completes only an already consumed offer", () =>
   Effect.gen(function* () {
     const f = yield* held;
@@ -1532,61 +1612,17 @@ it.effect("partial acknowledgement reserves a held remainder under a fresh key",
 it.effect("a scoped Stop of one held member re-keys the survivor and delivers it once", () =>
   Effect.gen(function* () {
     const f = yield* heldTasks(2);
-    const sink = yield* EventSink.EventSinkV2;
     const offers = yield* Fixture.Offers;
     const before = yield* f.orchestrator.getThreadProjection(f.threadId);
     const parent = before.runs.find((r) => r.id === f.parent.id)!;
     const old = parent.delegatedCompletion!.delivery!;
     const survivorId = old.taskIds.find((id) => id !== f.taskId)!;
-    const original = before.attempts.find((a) => a.runId === parent.id)!;
-    assert.equal(original.rootNodeId, parent.rootNodeId);
-    // The parent's original attempt spawned the stopped task. A later manual restart
-    // spawned the survivor, so the linked Stop owns only the original attempt's task.
-    const manualRoot = NodeId.make("node:refusal-parent:manual-restart");
-    yield* sink.write({
-      events: [
-        yield* f.event({
-          type: "run-attempt.created",
-          threadId: f.threadId,
-          runId: parent.id,
-          payload: {
-            ...original,
-            id: RunAttemptId.make("attempt:refusal-parent:manual"),
-            attemptOrdinal: original.attemptOrdinal + 1,
-            rootNodeId: manualRoot,
-            reason: "steering_restart",
-          },
-        }),
-        yield* f.event({
-          type: "subagent.updated",
-          threadId: f.threadId,
-          runId: parent.id,
-          nodeId: survivorId,
-          payload: {
-            ...before.subagents.find((t) => t.id === survivorId)!,
-            parentNodeId: manualRoot,
-          },
-        }),
-      ],
-    });
     assert.deepEqual(
       (yield* f.read).map((r) => r.state),
       ["held"],
     );
 
-    yield* f.orchestrator
-      .dispatch({
-        type: "thread.stop",
-        commandId: CommandId.make("stop:scoped-held-member"),
-        threadId: f.threadId,
-      })
-      .pipe(
-        Effect.provideService(ScopedTaskStop, {
-          kind: "linked",
-          originalRunId: parent.id,
-          verify: () => Effect.succeed(true),
-        }),
-      );
+    yield* stopOriginalMember(f);
     const stopped = yield* f.orchestrator.getThreadProjection(f.threadId);
     assert.deepEqual(
       stopped.subagents.map((t) => [t.id, t.completionDelivery!.state]),

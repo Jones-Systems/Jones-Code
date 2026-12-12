@@ -498,9 +498,16 @@ const make = Effect.gen(function* () {
           const complete = Effect.fn("GoalControl.completeResume")(function* (
             result: ThreadGoalResult,
           ) {
+            observing = result.outcome === "unknown";
+            capturedBinding.uncertain = observing;
+            // Direct and reconciled rejections spend the same bounded retry budget.
+            if (result.outcome === "busy") {
+              receipt.result = answer("busy", "resume_armed_session_local_until_idle", base);
+              if (attempts >= 3) yield* dispose(capturedBinding, "dispatch_attempts_exhausted");
+              return;
+            }
             receipt.result = result;
-            capturedBinding.uncertain = result.outcome === "unknown";
-            if (result.outcome !== "unknown") {
+            if (!observing) {
               delete capturedBinding.intent;
               yield* Deferred.succeed(intent.done, undefined);
             }
@@ -588,7 +595,7 @@ const make = Effect.gen(function* () {
                 (message.delegatedCompletion !== undefined ||
                   (message.notification !== undefined &&
                     message.notification.outcome !== "updated" &&
-                    ["subagent", "background_task", "monitor"].includes(
+                    ["subagent", "background_task", "command", "monitor"].includes(
                       message.notification.source.kind,
                     )));
               if (!resultWake && run.userMessageId !== `goal:${receipt.startRequestId}`)
@@ -646,14 +653,6 @@ const make = Effect.gen(function* () {
                   reason: "dispatch_readback_unresolved",
                 })),
               );
-            if (result.outcome === "busy") {
-              observing = false;
-              capturedBinding.uncertain = false;
-              receipt.result = answer("busy", "resume_armed_session_local_until_idle", base);
-              if (attempts >= 3) yield* dispose(capturedBinding, "dispatch_attempts_exhausted");
-              return;
-            }
-            observing = result.outcome === "unknown";
             yield* complete(answer(result.outcome, result.reason, { ...base, ...result }));
           });
           yield* sink.stream({ threadId: thread.id, afterSequence: eventMark }).pipe(
