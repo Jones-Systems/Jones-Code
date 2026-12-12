@@ -527,7 +527,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       readonly beforeAdd: Effect.Effect<void, GitCommandError>;
       readonly verifyCreated: Effect.Effect<void, GitCommandError>;
       readonly verifyAbsent: Effect.Effect<void, GitCommandError>;
-      readonly rollbackCache: Effect.Effect<void, GitCommandError>;
+      readonly checkoutEmpty: Effect.Effect<{ readonly commit: string }, GitCommandError>;
       readonly preserve: Effect.Effect<void>;
     };
   }) {
@@ -644,7 +644,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       return target;
     });
     const rollback =
-      input.managed?.rollbackCache ??
+      input.managed?.preserve ??
       (input.lockReason
         ? git("unlockRollback", input.cwd, ["worktree", "unlock", "--", worktreePath])
         : Effect.void
@@ -676,11 +676,16 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
           return null;
         }
         if (input.managed) yield* input.managed.verifyCreated;
+        const managed = input.managed;
         return yield* restore(populate).pipe(
           Effect.catch((cause) =>
             Effect.logWarning("worktree checkout cache failed", {
               cause,
             }).pipe(Effect.as(null)),
+          ),
+          Effect.filterOrElse(
+            (result) => result !== null,
+            () => (managed ? restore(managed.checkoutEmpty) : Effect.succeed(null)),
           ),
           Effect.onExit((exit) =>
             Exit.isSuccess(exit) && exit.value !== null ? Effect.void : rollback,

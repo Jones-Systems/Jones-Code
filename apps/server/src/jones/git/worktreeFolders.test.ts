@@ -318,11 +318,21 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect.each(["moved", "dirty", "unchanged"] as const)(
+  const cancellationCases = [
+    "moved",
+    "dirty",
+    "committed",
+    "relocked",
+    "late-tip",
+    "moving",
+    "late-write",
+    "unchanged",
+  ] as const;
+  it.effect.each(cancellationCases)(
     "cancels a paused hook with a %s managed registration",
     (mode) =>
       Effect.gen(function* () {
-        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const { fs, path, root, config, git, repository } = yield* fixture();
         const cwd = yield* repository(path.join(root, "project"));
         const hook = path.join(cwd, ".git", "hooks", "post-checkout");
         // Keep the hook alive until cancellation, with no handle on the directory being moved.
@@ -336,6 +346,48 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         );
         yield* fs.chmod(hook, 0o755);
         const started = yield* Deferred.make<void>();
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let checkout = "";
+        let relocked = false;
+        let lateTip = "";
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command)) {
+              const args = command.args.map(String);
+              if (mode === "moving" && args.includes("move")) {
+                NodeFS.writeFileSync(path.join(checkout, "keep"), "during move", { flag: "wx" });
+              }
+              if (mode === "late-write" && args.includes("__remove-worktree-contents")) {
+                NodeFS.mkdirSync(checkout, { recursive: true });
+                NodeFS.writeFileSync(path.join(checkout, "keep"), "new files", { flag: "wx" });
+              }
+              if (mode === "relocked" && !relocked && args.includes("--ignored")) {
+                yield* git(cwd, ["worktree", "unlock", checkout]).pipe(Effect.orDie);
+                yield* git(cwd, ["worktree", "lock", "--reason", "user-kept", checkout]).pipe(
+                  Effect.orDie,
+                );
+                relocked = true;
+              }
+              if (mode === "late-tip" && (args.includes("-D") || args.includes("update-ref"))) {
+                lateTip = yield* git(cwd, [
+                  "commit-tree",
+                  "HEAD^{tree}",
+                  "-p",
+                  "HEAD",
+                  "-m",
+                  "late",
+                ]).pipe(Effect.orDie);
+                yield* git(cwd, ["update-ref", "refs/heads/paused", lateTip]).pipe(Effect.orDie);
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ServerConfig.ServerConfig, config),
+          Effect.provideService(CheckoutCloner.CheckoutCloner, undefined),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
         const creation = yield* driver
           .createWorktree(
             { cwd, path: null, refName: "main", newRefName: "paused" },
@@ -356,20 +408,43 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           yield* fs.rename(original, moved);
           yield* git(cwd, ["worktree", "repair", moved]);
         }
-        const checkout = mode === "moved" ? moved : original;
-        if (mode !== "unchanged")
+        checkout = mode === "moved" ? moved : original;
+        if (mode === "dirty" || mode === "moved" || mode === "committed")
           yield* fs.writeFileString(path.join(checkout, "keep"), "local work");
+        if (mode === "committed") {
+          yield* git(checkout, ["add", "keep"]);
+          yield* git(checkout, ["commit", "-qm", "local commit"]);
+          assert.equal(yield* git(checkout, ["status", "--porcelain"]), "");
+        }
         const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
         const before = yield* list;
         assert.include(before.split("\0"), `worktree ${checkout}`);
         assert.match(before, /locked t3-create-/);
         yield* Fiber.interrupt(creation);
-        assert.equal(yield* fs.exists(original), mode === "dirty");
-        if (mode !== "unchanged") {
+        if (mode === "relocked") {
+          assert.isTrue(relocked);
+          assert.include(yield* list, "locked user-kept");
+          assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
+        } else if (mode === "late-tip") {
+          assert.isNotEmpty(lateTip);
+          assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), lateTip);
+        } else if (mode === "moving") {
+          const [retained] = (yield* driver.listWorktreePaths(cwd)).filter(
+            (value) => value !== cwd,
+          );
+          assert.isDefined(retained);
+          assert.equal(yield* git(retained, ["branch", "--show-current"]), "paused");
+          assert.equal(yield* fs.readFileString(path.join(retained, "keep")), "during move");
+        } else if (mode === "late-write") {
+          assert.equal(yield* fs.readFileString(path.join(checkout, "keep")), "new files");
+          assert.include(yield* git(cwd, ["branch", "--list", "paused"]), "paused");
+        } else if (mode !== "unchanged") {
+          assert.equal(yield* fs.exists(original), mode !== "moved");
           assert.equal(yield* list, before);
           assert.equal(yield* fs.readFileString(path.join(checkout, "keep")), "local work");
           assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
         } else {
+          assert.isFalse(yield* fs.exists(original));
           assert.notInclude(yield* list, original);
           assert.equal(yield* git(cwd, ["branch", "--list", "paused"]), "");
         }
@@ -479,6 +554,8 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "lock",
     "relocked",
     "files",
+    "late-file",
+    "late-index",
     "index",
     "moved",
     "interrupt",
@@ -487,6 +564,19 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       const { fs, path, root, config, driver, git, repository } = yield* fixture();
       const cwd = yield* repository(path.join(root, "repo"));
       const moved = path.join(root, "moved");
+      const hookReceipt = path.join(root, "post-checkout-runs");
+      if (mode === "clean") {
+        yield* git(cwd, ["remote", "add", "origin", "."]);
+        yield* git(cwd, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        const hook = path.join(cwd, ".git", "hooks", "post-checkout");
+        yield* fs.writeFileString(
+          hook,
+          `#!/usr/bin/env node
+require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3] + "\\n");
+`,
+        );
+        yield* fs.chmod(hook, 0o755);
+      }
       const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
       let before = "";
       let checkout = "";
@@ -533,10 +623,25 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       yield* cache.build(cwd, 0);
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
       const attempts: string[] = [];
+      let arrival: string | undefined;
       const spawner = ChildProcessSpawner.make((command) => {
         if (ChildProcess.isStandardCommand(command)) {
           const args = command.args.map(String);
           const index = args.indexOf("worktree");
+          if (
+            (mode === "late-file" || mode === "late-index") &&
+            !arrival &&
+            (args.includes("remove") || args.includes("checkout-index"))
+          ) {
+            const admin = NodeFS.readFileSync(path.join(checkout, ".git"), "utf8")
+              .trim()
+              .slice("gitdir: ".length);
+            arrival =
+              mode === "late-file"
+                ? path.join(checkout, "README.md")
+                : path.resolve(checkout, admin, "index");
+            NodeFS.writeFileSync(arrival, "late arrival", { flag: "wx" });
+          }
           if (
             index >= 0 &&
             !args.includes("-h") &&
@@ -553,19 +658,36 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       );
       const result = yield* fast
         .createWorktree(
-          { cwd, path: null, refName: "main", newRefName: "cached" },
+          {
+            cwd,
+            path: null,
+            refName: mode === "clean" ? "origin/main" : "main",
+            newRefName: "cached",
+          },
           { fastCheckout: true },
         )
         .pipe(Effect.exit);
       // A cold cache or an unsupported cloner must never silently pass this test.
       assert.include(before, "branch refs/heads/cached");
+      if (mode === "late-file" || mode === "late-index") {
+        assert.isDefined(arrival);
+        assert.equal(yield* fs.readFileString(arrival), "late arrival");
+      }
+      if (mode === "clean") {
+        assert.equal(
+          yield* git(checkout, ["rev-parse", "--abbrev-ref", "@{upstream}"]),
+          "origin/main",
+        );
+        assert.equal(
+          yield* fs.readFileString(hookReceipt),
+          `${yield* git(cwd, ["rev-parse", "main"])}\n`,
+        );
+      }
       if (mode === "clean" || mode === "success") {
         assert.isTrue(Exit.isSuccess(result));
-        assert.deepEqual(
-          attempts,
-          mode === "clean" ? ["add", "unlock", "remove", "add", "unlock"] : ["add", "unlock"],
-        );
+        assert.deepEqual(attempts, ["add"]);
         assert.equal(yield* fs.readFileString(path.join(checkout, "README.md")), "synthetic\n");
+        assert.equal(yield* git(checkout, ["status", "--porcelain"]), "");
         assert.notInclude(yield* list, "locked");
         return;
       }

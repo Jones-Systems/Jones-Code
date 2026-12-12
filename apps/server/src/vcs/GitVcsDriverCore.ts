@@ -8276,14 +8276,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     operation: string,
     input: GitVcsDriver.GitCreateBranchInput,
     fallbackErrorDetail: string,
-    beforeTrack?: Effect.Effect<void, GitCommandError>,
+    managed?: {
+      readonly startCommit: string;
+      readonly beforeTrack: Effect.Effect<void, GitCommandError>;
+    },
   ) {
     // `git branch` does not read a lone - as the previous checkout.
     const startPoint = input.startPoint === "-" ? "@{-1}" : input.startPoint;
     yield* executeGitWithStableDiagnostics(
       operation,
       input.cwd,
-      ["branch", "--no-track", "--", input.branch, startPoint],
+      ["branch", "--no-track", "--", input.branch, managed?.startCommit ?? startPoint],
       { fallbackErrorDetail },
     );
     const startRef = yield* executeGit(
@@ -8295,7 +8298,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.map((result) => (result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "")),
     );
     if (!startRef.startsWith("refs/remotes/")) return;
-    if (beforeTrack) yield* beforeTrack;
+    if (managed) yield* managed.beforeTrack;
     yield* executeGitWithStableDiagnostics(
       `${operation}.track`,
       input.cwd,
@@ -9386,30 +9389,44 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ...(sparsePatterns === null ? checkoutProgressOptions : {}),
           },
         );
+        // Create the branch at the very commit rollback will compare against. Resolve
+        // tracking separately from the original spelling, including Git's previous checkout.
+        const newBranch =
+          managed && newRefName
+            ? {
+                name: newRefName,
+                startCommit: (yield* resolveCommit({
+                  cwd,
+                  revision: input.refName === "-" ? "@{-1}" : input.refName,
+                })).commitSha,
+                beforeTrack: managed.beforeAdd,
+              }
+            : undefined;
         const registration = managed?.registration(
           executeWorktreeList("GitVcsDriver.createWorktree.registration", cwd, [
             "--git-dir",
             managed.commonDir,
           ]),
-          newRefName,
+          newBranch,
           lockReason,
           execute,
           // Keep the linked-worktree checks and junction-safe removal, without pruning on failure.
-          removeLinkedWorktree({
-            operation: "GitVcsDriver.createWorktree.rollback",
-            cwd: managed.commonDir,
-            worktreePath,
-            force: false,
-            execute,
-            run: (args, cwd) =>
-              runGit("GitVcsDriver.createWorktree.rollback", cwd, args, {
-                timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
-              }),
-          }).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
-          ),
+          (target) =>
+            removeLinkedWorktree({
+              operation: "GitVcsDriver.createWorktree.rollback",
+              cwd: managed.commonDir,
+              worktreePath: target,
+              force: false,
+              execute,
+              run: (args, cwd) =>
+                runGit("GitVcsDriver.createWorktree.rollback", cwd, args, {
+                  timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
+                }),
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+            ),
         );
         const verifyCreated = registration?.verifyCreated ?? Effect.void;
         const releaseLock = (remove: boolean) =>
@@ -9487,7 +9504,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               "GitVcsDriver.createWorktree.createBranch",
               { cwd, branch: newRefName, startPoint: input.refName },
               "git branch failed",
-              managed?.beforeAdd,
+              newBranch,
             ).pipe(
               Effect.andThen(
                 Effect.sync(() => {
