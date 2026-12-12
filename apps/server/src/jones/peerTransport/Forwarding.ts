@@ -375,10 +375,12 @@ export const make = Effect.gen(function* () {
       const current = yield* links
         .currentGeneration(environmentId)
         .pipe(Effect.mapError(unavailable));
-      if (
-        Option.isNone(current) ||
-        (sendGeneration !== undefined && current.value !== sendGeneration)
-      )
+      if (Option.isNone(current))
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+        });
+      if (sendGeneration !== undefined && current.value !== sendGeneration)
         return yield* unavailable();
       sendGeneration = current.value;
     }

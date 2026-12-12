@@ -6,6 +6,7 @@ import {
   MessageId,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendReceiptLookupResult,
+  PeerLinkError,
   ProviderInstanceId,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   RunId,
@@ -90,7 +91,9 @@ const fixture = Effect.gen(function* () {
   const calls: string[] = [];
   const rows = sql`SELECT * FROM jones_linked_send_origins`;
   const peer = {
-    generation: "link-1",
+    generation: Effect.succeedSome("link-1") as ReturnType<
+      Links.PeerLinks["Service"]["currentGeneration"]
+    >,
     supported: true,
     preflightFailure: false,
     reply: undefined as unknown,
@@ -145,7 +148,7 @@ const fixture = Effect.gen(function* () {
         }),
         Layer.mock(Links.PeerLinks)({
           enabled: Effect.succeed(true),
-          currentGeneration: () => Effect.succeedSome(peer.generation),
+          currentGeneration: () => peer.generation,
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(Peers.PeerMcpClient)({ call }),
@@ -156,19 +159,45 @@ const fixture = Effect.gen(function* () {
   );
   // Rebuild the service for every read to rule out an in-memory correlation.
   const service = Forwarding.PeerForwarding.pipe(Effect.provide(layer));
+  const sendOptions: { expectedGeneration?: string } = {};
   const send = Effect.flatMap(service, (forwarding) =>
     forwarding
-      .call(scope, OrchestratorToolkit.tools.t3_thread_send, input.environmentId, {
-        ...input,
-        message,
-        mode: "steer",
-      })
+      .call(
+        scope,
+        OrchestratorToolkit.tools.t3_thread_send,
+        input.environmentId,
+        {
+          ...input,
+          message,
+          mode: "steer",
+        },
+        sendOptions,
+      )
       .pipe(Effect.flip),
   );
   const lookup = (caller: McpInvocationScope = scope, selector = input) =>
     Effect.flatMap(service, (forwarding) => forwarding.lookupSendReceipt(caller, selector));
-  return { rows, calls, send, lookup, peer, sql };
+  return { rows, calls, send, sendOptions, lookup, peer, sql };
 });
+
+it.effect(
+  "distinguishes an unlinked destination from an unreadable or stale link before sending",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      f.peer.generation = Effect.succeedNone;
+      assert.equal((yield* f.send).code, "invalid_request");
+      f.peer.generation = Effect.fail(
+        new PeerLinkError({ reason: "storage", message: "Read failed" }),
+      );
+      assert.equal((yield* f.send).code, "orchestration_error");
+      f.peer.generation = Effect.succeedSome("link-2");
+      f.sendOptions.expectedGeneration = "link-1";
+      assert.equal((yield* f.send).code, "orchestration_error");
+      assert.isEmpty(f.calls);
+      assert.isEmpty(yield* f.rows);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect(
   "recovers a lost steer response after re-issue with only the original read operations",
@@ -266,7 +295,7 @@ it.effect("keeps missing, stale and mismatched evidence unknown without replay",
     }
     f.peer.reply = { ...accepted, outcome: "rejected", sent: null };
     assert.deepEqual(yield* f.lookup(), { outcome: "rejected", sent: null });
-    f.peer.generation = "link-2";
+    f.peer.generation = Effect.succeedSome("link-2");
     f.peer.reply = accepted;
     assert.deepEqual(yield* f.lookup(), unknown);
     assert.isTrue(
