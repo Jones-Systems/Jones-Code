@@ -226,7 +226,7 @@ describe("personal Workstream thread windows", () => {
     const routed = setup.alpha[5]!;
     setup.setRouted(routed);
     localStorage.setItem(personalGroupCollapsedKey(alphaId), "true");
-    await using screen = await render(<Sidebar setup={setup} />);
+    await using screen = await render(<Sidebar setup={setup} />, { router: false });
     const alpha = section(screen.container, alphaId);
     expect(rowIds(alpha)).toEqual([routed.id]);
     expect(alpha.querySelector("[data-workstream-window-footer]")).toBeNull();
@@ -241,7 +241,9 @@ describe("personal Workstream thread windows", () => {
     using setup = fixture();
     const routed = setup.alpha[5]!;
     setup.setRouted(routed);
-    await using screen = await render(<Sidebar setup={setup} currentThread={routed} />);
+    await using screen = await render(<Sidebar setup={setup} currentThread={routed} />, {
+      router: false,
+    });
     const alpha = section(screen.container, alphaId);
     expect(rowIds(alpha)).toEqual(ids(setup.alpha.slice(0, 6)));
     expect(
@@ -257,7 +259,7 @@ describe("personal Workstream thread windows", () => {
   });
   it("preserves the expanded thread window when double-click rename is cancelled", async () => {
     using setup = fixture();
-    await using screen = await render(<Sidebar setup={setup} />);
+    await using screen = await render(<Sidebar setup={setup} />, { router: false });
     await userEvent.click(showMore("Alpha", 8));
     await userEvent.dblClick(page.getByText("Alpha", { exact: true }));
     await expect.element(page.getByRole("textbox", { name: "Workstream name" })).toHaveFocus();
@@ -269,7 +271,7 @@ describe("personal Workstream thread windows", () => {
 
   it("restores expansion for a native double-click after the first click has already collapsed", async () => {
     using setup = fixture();
-    await using screen = await render(<Sidebar setup={setup} />);
+    await using screen = await render(<Sidebar setup={setup} />, { router: false });
     await userEvent.click(showMore("Alpha", 8));
     const title = () =>
       section(screen.container, alphaId).querySelector("[data-personal-group-title]")!;
@@ -287,7 +289,7 @@ describe("personal Workstream thread windows", () => {
 
   it("shows 5/10/15 in natural order, then expands and resets the named window", async () => {
     using setup = fixture();
-    await using screen = await render(<Sidebar setup={setup} />);
+    await using screen = await render(<Sidebar setup={setup} />, { router: false });
     const alpha = section(screen.container, alphaId);
     const beta = section(screen.container, betaId);
     const unassigned = section(screen.container, null);
@@ -345,7 +347,9 @@ describe("personal Workstream thread windows", () => {
   it("opens Unassigned actions by right-click and keyboard, and resets expansion on edit or collapse", async () => {
     using setup = fixture();
     const currentThread = setup.unassigned[6]!;
-    await using screen = await render(<Sidebar setup={setup} currentThread={currentThread} />);
+    await using screen = await render(<Sidebar setup={setup} currentThread={currentThread} />, {
+      router: false,
+    });
     const unassigned = section(screen.container, null);
     const loose = setup.unassigned.slice(0, 5);
     const named = [...setup.alpha.slice(0, 5), ...setup.beta];
@@ -385,7 +389,7 @@ describe("personal Workstream thread windows", () => {
 
   it("persists each group's default and expansion independently across a remount", async () => {
     using setup = fixture(13);
-    await using screen = await render(<Sidebar setup={setup} />);
+    await using screen = await render(<Sidebar setup={setup} />, { router: false });
     const rows = (id: string) => rowIds(section(screen.container, id));
     await chooseLimit("Alpha", 10);
     expect(rows(alphaId)).toEqual(ids(setup.alpha.slice(0, 10)));
@@ -431,7 +435,9 @@ describe("personal Workstream thread windows", () => {
     using setup = fixture();
     const currentThread = setup.alpha[12]!;
     const unassigned = setup.unassigned.slice(0, 5);
-    await using screen = await render(<Sidebar setup={setup} currentThread={currentThread} />);
+    await using screen = await render(<Sidebar setup={setup} currentThread={currentThread} />, {
+      router: false,
+    });
     const navigation = (kind: "visible" | "traversal") =>
       JSON.parse(screen.container.querySelector(`[data-window-${kind}]`)!.textContent!) as string[];
     const assertNavigation = async (
@@ -478,7 +484,7 @@ describe("personal Workstream thread windows", () => {
   it("applies the Unassigned window after pin ordering and expands both render and traversal", async () => {
     using setup = fixture(5, true);
     const ordered = [setup.unassigned[6]!, setup.unassigned[5]!, ...setup.unassigned.slice(0, 5)];
-    await using screen = await render(<Sidebar setup={setup} />);
+    await using screen = await render(<Sidebar setup={setup} />, { router: false });
     const unassigned = section(screen.container, null);
     const assertWindow = async (count: number) => {
       await vi.waitFor(() => {

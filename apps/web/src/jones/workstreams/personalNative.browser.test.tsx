@@ -274,6 +274,7 @@ describe("Workstream composer reference drags", () => {
               <form data-composer>Composer</form>
             </div>
           </RegistryContext.Provider>,
+          { router: false },
         );
         const header = screen.container.querySelector<HTMLElement>("[data-workstream-header]")!;
         const column = screen.container.querySelector("[data-chat-column]")!;
@@ -354,6 +355,7 @@ describe("Workstream composer reference drags", () => {
         />
         <WorkstreamContextChip record={{ workstreamId: workstream.id, name: workstream.name }} />
       </RegistryContext.Provider>,
+      { router: false },
     );
 
     const header = screen.container.querySelector<HTMLElement>("[data-workstream-header]")!;
@@ -390,7 +392,7 @@ describe("personal thread composer reference drags", () => {
     "drops $entry.title through the composer listener with readOnly=$readOnly",
     async ({ entry, readOnly }) => {
       using setup = await composerDragFixture(readOnly);
-      await using screen = await render(setup.ui);
+      await using screen = await render(setup.ui, { router: false });
       const source = nativeRow(screen.container, entry);
       const composer = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
       const at = dragPoint(composer);
@@ -443,7 +445,7 @@ describe("personal thread composer reference drags", () => {
           ...(selected ? [scopedThreadKey(active)] : []),
         ]),
       });
-      await using screen = await render(setup.ui);
+      await using screen = await render(setup.ui, { router: false });
       const source = nativeRow(screen.container, member);
       const at = dragPoint(screen.container.querySelector("[data-thread-context-drop]")!);
       await act(() => {
@@ -459,7 +461,7 @@ describe("personal thread composer reference drags", () => {
 
   it("restores the lifted card and exact sidebar placement after leaving the composer", async () => {
     using setup = await composerDragFixture();
-    await using screen = await render(setup.ui);
+    await using screen = await render(setup.ui, { router: false });
     const source = nativeRow(screen.container, unassigned);
     const neighbor = nativeRow(screen.container, member);
     const composer = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
@@ -490,7 +492,7 @@ describe("personal thread composer reference drags", () => {
 
   it("does not use the last sidebar insertion when released outside every drop target", async () => {
     using setup = await composerDragFixture();
-    await using screen = await render(setup.ui);
+    await using screen = await render(setup.ui, { router: false });
     const source = nativeRow(screen.container, unassigned);
     const composer = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
     const outside = dragPoint(screen.container.querySelector("[data-outside-composer]")!);
@@ -516,7 +518,7 @@ describe("personal thread composer reference drags", () => {
 
   it("accepts a composer release reported as buttons=0 without a duplicate drop", async () => {
     using setup = await composerDragFixture();
-    await using screen = await render(setup.ui);
+    await using screen = await render(setup.ui, { router: false });
     const source = nativeRow(screen.container, unassigned);
     const composer = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
     let drops = 0;
@@ -541,7 +543,7 @@ describe("personal thread composer reference drags", () => {
     "cleans the composer highlight and ghost on %s",
     async (cancel) => {
       using setup = await composerDragFixture();
-      await using screen = await render(setup.ui);
+      await using screen = await render(setup.ui, { router: false });
       const source = nativeRow(screen.container, member);
       const composer = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
       const at = dragPoint(composer);
@@ -653,7 +655,7 @@ describe("personal Workstreams native presentation", () => {
         />
       </RegistryContext.Provider>
     );
-    await using screen = await render(sidebar());
+    await using screen = await render(sidebar(), { router: false });
     await expect
       .element(page.getByRole("button", { name: "Collapse Unassigned", exact: true }))
       .toMatchTextContent(/1 thread$/);
@@ -712,6 +714,7 @@ describe("personal Workstreams native presentation", () => {
           reorder={async () => {}}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     await userEvent.click(page.getByRole("button", { name: "Collapse Alpha", exact: true }));
     const header = page.getByRole("button", { name: "Expand Alpha", exact: true });
@@ -724,6 +727,7 @@ describe("personal Workstreams native presentation", () => {
     const summary = { total: 4, running: 1, attention: 2, done: 1, failed: 0 };
     await using screen = await render(
       <PersonalSidebarGroupHeader name="Alpha" collapsed onToggle={() => {}} summary={summary} />,
+      { router: false },
     );
     const header = page.getByRole("button", { name: "Expand Alpha", exact: true });
     await expect
@@ -760,6 +764,7 @@ describe("personal Workstreams native presentation", () => {
           onPendingChange={() => {}}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     await userEvent.fill(page.getByRole("textbox", { name: "Workstream name" }), "New group");
     await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
@@ -801,6 +806,7 @@ describe("personal Workstreams native presentation", () => {
             onPendingChange={() => {}}
           />
         </div>,
+        { router: false },
       );
       const name = screen.getByRole("textbox", { name: "Workstream name" });
       const picker = screen.getByRole("combobox", { name: "Icon", exact: true });
@@ -865,6 +871,7 @@ describe("personal Workstreams native presentation", () => {
           reorder={async () => {}}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     const header = page.getByRole("button", { name: "Collapse Alpha", exact: true });
     const submenu = page.getByRole("menuitem", { name: "Change icon", exact: true });
@@ -921,6 +928,7 @@ describe("personal Workstreams native presentation", () => {
           reorder={async () => {}}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     await expect
       .element(page.getByRole("button", { name: "Collapse Alpha", exact: true }))
@@ -972,6 +980,7 @@ describe("personal Workstreams native presentation", () => {
           reorder={reorder}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     const point = (node: Element) => {
       const rect = node.getBoundingClientRect();
@@ -1022,6 +1031,7 @@ describe("personal Workstreams native presentation", () => {
           reorder={async () => {}}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     const section = _screen.container.querySelector<HTMLElement>(
       '[data-native-workstream]:not([data-native-workstream="null"])',
@@ -1103,6 +1113,7 @@ describe("personal Workstreams native presentation", () => {
           reorder={async () => {}}
         />
       </RegistryContext.Provider>,
+      { router: false },
     );
     await act(() =>
       personalThreadAssignmentMenu({

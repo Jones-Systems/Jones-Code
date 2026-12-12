@@ -1,4 +1,5 @@
 import "~/index.css";
+import { Fragment, type ReactNode } from "react";
 import { RegistryContext } from "@effect/atom-react";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -163,9 +164,11 @@ function fixture(
     },
   ]);
   const controller = realController ?? mockController;
+  // Only the transport-backed controller can reject a write and display a routed toast.
+  const Notifications = realController ? ToastProvider : Fragment;
   const ui = (
     <RegistryContext.Provider value={registry}>
-      <ToastProvider>
+      <Notifications>
         <div style={{ width: 360 }}>
           <WorkstreamSidebarSection
             controller={controller}
@@ -207,7 +210,7 @@ function fixture(
             )}
           />
         </div>
-      </ToastProvider>
+      </Notifications>
     </RegistryContext.Provider>
   );
   return {
@@ -216,6 +219,12 @@ function fixture(
     initial,
     controller,
     ui,
+    render(content: ReactNode = ui, container?: HTMLElement) {
+      return render(content, {
+        router: realController ? "/" : false,
+        ...(container ? { container } : {}),
+      });
+    },
     [Symbol.dispose]() {
       realController?.dispose();
       registry.dispose();
@@ -288,7 +297,7 @@ function order(container: HTMLElement) {
 describe("Workstream options and header ordering", () => {
   it("leaves the old menu corner to disclosure and opens the context menu by keyboard", async () => {
     using setup = fixture(undefined, 14);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const group = section(screen.container, "Alpha");
     const expanded = page.getByRole("button", { name: "Collapse Alpha", exact: true });
     const collapsed = page.getByRole("button", { name: "Expand Alpha", exact: true });
@@ -331,7 +340,7 @@ describe("Workstream options and header ordering", () => {
 
   it("segments menu actions and display choices and supports inline rename", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     await options();
     await expect
       .element(page.getByRole("button", { name: "Collapse Alpha", exact: true }))
@@ -366,7 +375,7 @@ describe("Workstream options and header ordering", () => {
       sequence: ++sequence,
     }));
     using setup = fixture(put);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const alpha = section(screen.container, "Alpha");
     const accent = () => alpha.style.getPropertyValue("--jones-board-section-accent");
     const initialAccent = accent();
@@ -416,7 +425,7 @@ describe("Workstream options and header ordering", () => {
       ...setup.initial,
       workstreams: [{ ...groups[0]!, color: "#abcde0" }, ...groups.slice(1)],
     });
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const alpha = section(screen.container, "Alpha");
     const changeColor = page.getByRole("menuitem", { name: "Change color", exact: true });
     const custom = page.getByRole("menuitemradio", { name: "Custom (#ABCDE0)", exact: true });
@@ -432,7 +441,7 @@ describe("Workstream options and header ordering", () => {
 
   it("uses a compact Show more footer and updates its count while the window menu stays open", async () => {
     using setup = fixture(undefined, 12);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const alpha = section(screen.container, "Alpha");
     expect(alpha.querySelectorAll("[data-menu-member]")).toHaveLength(5);
     const showMore = page.getByRole("button", {
@@ -519,7 +528,7 @@ describe("Workstream options and header ordering", () => {
 
   it("commits typed limits on Enter or blur and restores an invalid draft without closing the menu", async () => {
     using setup = fixture(undefined, 13);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     await options();
     const input = page.getByRole("textbox", { name: "Visible threads count" });
     const memberCount = () =>
@@ -548,7 +557,7 @@ describe("Workstream options and header ordering", () => {
   it("starts a thread for the Workstream that was right-clicked", async () => {
     const startThread = vi.fn();
     using setup = fixture(undefined, 0, ({ id }) => ({ run: () => startThread(id) }));
-    await using _screen = await render(setup.ui);
+    await using _screen = await setup.render();
     await page
       .getByRole("button", { name: "Collapse Beta", exact: true })
       .click({ button: "right" });
@@ -558,7 +567,7 @@ describe("Workstream options and header ordering", () => {
 
   it("opens Workstream actions by right-click and uses the thread snooze presets", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const header = section(screen.container, "Alpha").querySelector("[data-workstream-header]")!;
     await act(() => {
       header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -576,7 +585,7 @@ describe("Workstream options and header ordering", () => {
 
   it("reveals Snooze in the count slot without shifting the title or toggling the group", async () => {
     using setup = fixture(undefined, 12);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const sectionAlpha = section(screen.container, "Alpha");
     const title = sectionAlpha.querySelector("[data-personal-group-title]")!;
     const count = sectionAlpha.querySelector('[data-personal-group-count="inline"]')!;
@@ -615,7 +624,7 @@ describe("Workstream options and header ordering", () => {
       run: () => startThread(id),
       targetLabel: "Recent Project",
     }));
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const alpha = section(screen.container, "Alpha");
     const title = alpha.querySelector("[data-personal-group-title]")!;
     const initialTitle = title.getBoundingClientRect().toJSON();
@@ -657,7 +666,7 @@ describe("Workstream options and header ordering", () => {
       id === "menu-Alpha" ? { disabledReason: reason } : { run: startThread },
     );
     setup.registry.set(setup.state, { ...setup.initial, canSnooze: false });
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const count = section(screen.container, "Alpha").querySelector(
       '[data-personal-group-count="inline"]',
     )!;
@@ -681,7 +690,7 @@ describe("Workstream options and header ordering", () => {
 
   it("places Snooze before New thread in row two of the filter-buttons layout", async () => {
     using setup = fixture(undefined, 12, () => ({ run: vi.fn() }));
-    await using _screen = await render(
+    await using _screen = await setup.render(
       <SidebarAppearanceOverride
         value={{ ...DEFAULT_SIDEBAR_APPEARANCE, workstreamFilterButtons: "visible" }}
       >
@@ -710,7 +719,7 @@ describe("Workstream options and header ordering", () => {
       groups.map(({ id }) => id),
       "working",
     );
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const indicator = () =>
       section(screen.container, "Alpha").querySelector("[data-personal-group-filter-indicator]");
     expect(indicator()).toBeNull();
@@ -747,7 +756,7 @@ describe("Workstream options and header ordering", () => {
 
   it("moves a group down and back up through the menu", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     await options();
     await userEvent.click(page.getByRole("menuitem", { name: "Move down", exact: true }));
     expect(order(screen.container)).toEqual([null, "menu-Beta", "menu-Alpha", "menu-Gamma"]);
@@ -767,7 +776,7 @@ describe("Workstream options and header ordering", () => {
   it("retains an inline rename draft through controller rollback and saves a retry", async () => {
     const request = deferredDelete();
     using setup = fixture(request.put);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     await userEvent.dblClick(page.getByText("Alpha", { exact: true }));
     const input = page.getByRole("textbox", { name: "Workstream name", exact: true });
     await expect.element(input).toHaveFocus();
@@ -801,7 +810,7 @@ describe("Workstream options and header ordering", () => {
     async (trigger) => {
       const request = deferredDelete();
       using setup = fixture(request.put);
-      await using _screen = await render(
+      await using _screen = await setup.render(
         <>
           {setup.ui}
           <input aria-label="Search threads" />
@@ -825,7 +834,7 @@ describe("Workstream options and header ordering", () => {
 
   it("shows lifecycle radios in model order and closes the current choice without writing", async () => {
     using setup = fixture();
-    await using _screen = await render(setup.ui);
+    await using _screen = await setup.render();
     await options();
     await userEvent.click(
       page.getByRole("menuitem", { name: "Workstream state Active", exact: true }),
@@ -878,7 +887,7 @@ describe("Workstream options and header ordering", () => {
       fleet: { ...fleet, operations: [] },
       pendingCloseWorkstreamIds: new Set([operation.workstreamId]),
     });
-    await using _screen = await render(setup.ui);
+    await using _screen = await setup.render();
     const members = page.getByText("Members of menu-Alpha", { exact: true });
     const closed = page.getByText("Closed Workstreams", { exact: true });
     const closedAlpha = page.getByRole("button", { name: "Alpha Completed", exact: true });
@@ -916,7 +925,7 @@ describe("Workstream options and header ordering", () => {
 
   it("focuses Cancel and cancels deletion through Cancel, Escape and the backdrop", async () => {
     using setup = fixture();
-    await using _screen = await render(setup.ui);
+    await using _screen = await setup.render();
     await deletion();
     await expect.element(page.getByRole("alertdialog")).toHaveAccessibleName("Delete “Alpha”?");
     await expect
@@ -951,7 +960,7 @@ describe("Workstream options and header ordering", () => {
   it("retains confirmation through optimistic removal and rollback after a rejected delete", async () => {
     const request = deferredDelete();
     using setup = fixture(request.put);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     await deletion();
     await userEvent.click(page.getByRole("button", { name: "Delete Workstream", exact: true }));
     expect(setup.registry.get(setup.controller.state).workstreams.map((entry) => entry.id)).toEqual(
@@ -1013,7 +1022,7 @@ describe("Workstream options and header ordering", () => {
   it("waits for delete confirmation after optimistic removal, then focuses the next header or Unassigned", async () => {
     const request = deferredDelete();
     using setup = fixture(request.put);
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     await deletion();
     expect(request.put).not.toHaveBeenCalled();
     await userEvent.click(page.getByRole("button", { name: "Delete Workstream", exact: true }));
@@ -1046,7 +1055,7 @@ describe("Workstream options and header ordering", () => {
 
   it("unmounts a remotely removed group's confirmation without sending a delete", async () => {
     using setup = fixture();
-    await using _screen = await render(setup.ui);
+    await using _screen = await setup.render();
     await deletion();
     await act(() =>
       setup.registry.set(setup.state, { ...setup.initial, workstreams: groups.slice(1) }),
@@ -1057,7 +1066,7 @@ describe("Workstream options and header ordering", () => {
 
   it("uses the header midpoint to move down even when the target group is expanded", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const transfer = await startDrag(screen.container, "Alpha");
     expect(getComputedStyle(section(screen.container, "Alpha")).opacity).toBe("0.5");
     const beta = section(screen.container, "Beta");
@@ -1093,7 +1102,7 @@ describe("Workstream options and header ordering", () => {
 
   it("moves a lower workstream above the previous header and clears its indicator", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const transfer = await startDrag(screen.container, "Beta");
     const alpha = section(screen.container, "Alpha");
     const rect = alpha.querySelector("[data-workstream-header]")!.getBoundingClientRect();
@@ -1118,7 +1127,7 @@ describe("Workstream options and header ordering", () => {
     viewport.dataset.slot = "scroll-area-viewport";
     viewport.style.cssText =
       "position:fixed;top:60px;left:8px;width:360px;height:220px;overflow:auto";
-    await using _screen = await render(setup.ui, { container: viewport });
+    await using _screen = await setup.render(setup.ui, viewport);
     const bounds = viewport.getBoundingClientRect();
     const x = bounds.left + bounds.width / 2;
     const y = bounds.top + 8;
@@ -1151,7 +1160,7 @@ describe("Workstream options and header ordering", () => {
 
   it("keeps Unassigned fixed and supports dropping after the last named Workstream", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const transfer = await startDrag(screen.container, "Alpha");
     const unassigned = section(screen.container, null);
     const headerY = unassigned.querySelector("button")!.getBoundingClientRect().top + 2;
@@ -1185,7 +1194,7 @@ describe("Workstream options and header ordering", () => {
 
   it("rejects a header drop when the controller becomes read-only during the drag", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await setup.render();
     const transfer = await startDrag(screen.container, "Gamma");
     const alpha = section(screen.container, "Alpha");
     const top = alpha.getBoundingClientRect().top + 1;
@@ -1208,7 +1217,7 @@ describe("Workstream options and header ordering", () => {
 
   it("never starts header drag from a filter and keeps header clicks working", async () => {
     using setup = fixture();
-    await using screen = await render(
+    await using screen = await setup.render(
       <SidebarAppearanceOverride
         value={{ ...DEFAULT_SIDEBAR_APPEARANCE, workstreamFilterButtons: "visible" }}
       >

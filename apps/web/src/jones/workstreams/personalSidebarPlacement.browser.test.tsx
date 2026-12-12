@@ -1,7 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 import { useAtomValue } from "@effect/atom-react";
-import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import {
   BearerConnectionCredential,
   BearerConnectionProfile,
@@ -22,7 +28,8 @@ import { Atom } from "effect/reactivity";
 import { useRef } from "react";
 import { expect, it, type Mock, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
-import { AppRoot } from "~/AppRoot";
+import { AppSidebarLayout } from "~/components/AppSidebarLayout";
+import { SharedTooltipProvider } from "~/components/ui/shared-tooltip";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import {
   threadContextDropTargetProps,
@@ -33,8 +40,7 @@ import { ToastProvider, toastManager } from "~/components/ui/toast";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { sidebarRowsAreHeld } from "~/jones/navigation/steadySidebar";
 import { useThreadTitleDrag } from "~/jones/threadTitleDrag/threadTitleDrag";
-import { getRouter } from "~/router";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { appAtomRegistry, AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import {
   readEnvironmentSupportsActiveReorder,
   readEnvironmentSupportsGuardedActiveReorder,
@@ -42,6 +48,8 @@ import {
   readEnvironmentSupportsPinning,
   readThreadShells,
 } from "~/state/entities";
+import { environmentThreadShells } from "~/state/threads";
+import { environmentServerConfigsAtom } from "~/state/server";
 import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
 import { useUiStateStore } from "~/uiStateStore";
 import {
@@ -62,6 +70,11 @@ import { personalGroupCollapsedKey } from "./personalSidebarOrder";
 import { personalThreadExpandedKey, personalThreadLimitKey } from "./personalThreadWindow";
 
 vi.mock("~/components/ChatView", () => ({ default: () => null }));
+vi.mock("~/components/sidebar/SidebarChrome", () => ({
+  SidebarBrandWidthProbe: () => null,
+  SidebarChromeHeader: () => null,
+  SidebarChromeFooter: () => null,
+}));
 vi.mock(import("~/state/workstreamsPersonal"), async (original) => ({
   ...(await original()),
   usePersonalWorkstreams: vi.fn(),
@@ -91,13 +104,27 @@ vi.mock(import("./personalThreadPlacement"), async (original) => {
   };
 });
 
-// Code-split route chunks otherwise transform inside the first test's timeout.
-const warm = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
-await Promise.all(
-  warm
-    .matchRoutes(`/${ENVIRONMENT_ID}/warm-up`)
-    .map((match) => warm.loadRouteChunk(warm.looseRoutesById[match.routeId]!)),
-);
+// Keep real route params, sidebar layout and subscriptions while omitting unrelated app hosts.
+function sidebarRouter(threadId: string) {
+  const root = createRootRoute({
+    component: () => (
+      <ToastProvider>
+        <SharedTooltipProvider>
+          <AppSidebarLayout>{null}</AppSidebarLayout>
+        </SharedTooltipProvider>
+      </ToastProvider>
+    ),
+  });
+  const getParentRoute = () => root;
+  return createRouter({
+    history: createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadId}`] }),
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute, path: "/$environmentId/$threadId" }),
+      createRoute({ getParentRoute, path: "/draft/$draftId" }),
+    ]),
+    disableGlobalCatchBoundary: true,
+  });
+}
 
 const at = "2026-03-17T19:12:28.000Z";
 const woke = { lastSnoozeWakeAt: DateTime.makeUnsafe("2026-03-18T00:00:00Z") };
@@ -470,14 +497,33 @@ async function withSidebar(
     onboardingCompletedAt: at,
   });
   useUiStateStore.getState().setSidebarProjectScopeKeys([]);
-  await page.viewport(1400, viewportHeight);
+  if (window.innerWidth !== 1400 || window.innerHeight !== viewportHeight) {
+    await page.viewport(1400, viewportHeight);
+  }
+  // Let the fake connection publish its roster and capabilities before the first sidebar render.
+  using subscriptions = new DisposableStack();
+  subscriptions.defer(appAtomRegistry.mount(environmentThreadShells.threadShellsAtom));
+  subscriptions.defer(appAtomRegistry.mount(environmentServerConfigsAtom));
+  await vi.waitFor(
+    () => {
+      expect(readEnvironmentSupportsActiveReorder(ENVIRONMENT_ID)).toBe(true);
+      expect(
+        readThreadShells().some(
+          (thread) => thread.environmentId === ENVIRONMENT_ID && thread.id === threads[0]!.id,
+        ),
+      ).toBe(true);
+    },
+    { interval: 10 },
+  );
   const mount = async () => {
-    const router = getRouter(
-      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threads[0]!.id}`] }),
-    );
+    const router = sidebarRouter(threads[0]!.id);
     await router.load();
-    await refreshFakeShell();
-    const screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+    const screen = await render(
+      <AppAtomRegistryProvider>
+        <RouterProvider router={router} />
+      </AppAtomRegistryProvider>,
+      { router: false },
+    );
     await expect.element(page.getByLabelText(/^Filter threads by project/)).toBeVisible();
     await vi.waitFor(() => {
       expect(sidebarRowsAreHeld()).toBe(false);
@@ -588,6 +634,7 @@ async function withSidebar(
         const saved = structuredClone(appAtomRegistry.get(stateAtom));
         await screen[Symbol.asyncDispose]();
         stateAtom = Atom.make(saved);
+        await refreshFakeShell();
         screen = await mount();
       },
     });
