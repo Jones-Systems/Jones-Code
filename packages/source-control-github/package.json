@@ -30,7 +30,7 @@
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "vp test run",
     "generate": "graphqlgen",
     "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
