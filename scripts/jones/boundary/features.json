@@ -1565,6 +1565,7 @@
     {
       "id": "provider-recovery-delivery",
       "tests": [
+        "apps/server/src/jones/orchestration/NestedTaskCancellation.integration.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
         "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
