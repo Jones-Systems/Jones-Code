@@ -679,12 +679,6 @@ export const layer = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
 );
 
-/**
- * Upstream splits this graph into `layerCore` over separately provided leaves. Jones keeps
- * its leaves inside `layer`, so the core graph is the whole self-provided layer.
- */
-export const layerCore = layer;
-
 export const layerScheduledTask = layerScheduledTaskProvided;
 
 import * as LegacyCleanup from "../jones/legacyBootstrap/TerminalCleanupWorker.ts";

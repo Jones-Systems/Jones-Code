@@ -2,9 +2,6 @@ import { useId, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
 import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialogStore";
-
-// Kept for callers that still import the request from the dialog module.
-export { requestCustomSnooze } from "./customSnoozeDialogStore";
 import {
   localSnoozeDate,
   localSnoozeTime,

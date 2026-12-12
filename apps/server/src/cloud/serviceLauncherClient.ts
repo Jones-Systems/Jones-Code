@@ -466,6 +466,8 @@ export const awaitServiceLauncherStop = Effect.fn("cloud.service_launcher_client
  * A protocol-3 launcher predates the launcher's 10 MiB log cap, and a remote update never
  * replaces it, so the server caps the log that launchd or systemd appends to. Caps it once,
  * then every 10 minutes for the rest of the scope.
+ *
+ * @public Upstream test seam; Jones tests do not import it.
  */
 export const capLegacyLauncherLog = Effect.fn(
   "cloud.service_launcher_client.cap_legacy_launcher_log",

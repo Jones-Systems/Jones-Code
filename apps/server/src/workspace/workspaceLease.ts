@@ -66,6 +66,7 @@ export const withGitCheckoutLease = <A, E, R>(
 
 // Terminal startup can recreate a removed worktree, so opens on one path exclude
 // each other; they hold the folder shared so they do not wait for Git work.
+/** @public Upstream terminal seam; the Jones terminal manager does not import it. */
 export const withTerminalLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,

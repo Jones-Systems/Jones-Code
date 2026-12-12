@@ -1757,6 +1757,7 @@ export const layer = Layer.effect(
   }),
 );
 
+/** @public Upstream test seam; Jones tests do not import it. */
 export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
   ProviderRegistry,
   ProviderRegistry.of({

@@ -223,6 +223,8 @@
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      // Upstream's project-scope menu, retained for sync; the Jones sidebar does not mount it.
+      "ignore": ["src/components/sidebar/SidebarProjectScopeMenu.tsx"],
     },
     "apps/docs": {
       // The blume CLI loads its config and component overrides by file name.

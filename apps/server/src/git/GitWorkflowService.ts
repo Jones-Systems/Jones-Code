@@ -662,6 +662,8 @@ export const layer = Layer.effect(GitWorkflowService, make);
 /**
  * Git-only workflow layer backed directly by `GitVcsDriver` without requiring `GitManager`
  * (pull-request / stacked-action operations fail if called).
+ *
+ * @public Upstream test seam; Jones tests do not import it.
  */
 export const layerGitOnly = Layer.effect(
   GitWorkflowService,

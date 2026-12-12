@@ -823,6 +823,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
   return { registry, mutator };
 });
 
+/** @public Upstream test seam; Jones tests do not import it. */
 export const layerEmpty: Layer.Layer<ProviderInstanceRegistry> = Layer.effect(
   ProviderInstanceRegistry,
   Effect.map(PubSub.unbounded<void>(), (changes) =>
