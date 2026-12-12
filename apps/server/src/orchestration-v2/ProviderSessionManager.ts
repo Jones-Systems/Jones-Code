@@ -4,6 +4,7 @@ import {
   makeProviderSessionClosures,
   identifyReleasedTask,
   identifyReleasedExecution,
+  isDerivedCodexTurn,
   ownsMuseParent,
   releasedTaskOutcome,
   type ReleasedNativeTask,
@@ -2247,26 +2248,16 @@ export const layerWithOptions = (
         task: OrchestrationV2Subagent,
         turn: ChildProjection["providerTurns"][number],
       ) => {
-        const { driver } = task;
-        const nativeTurnId = turn.nativeTurnRef?.nativeId;
         return (
-          driver === "codex" &&
           turn.ordinal > 1 &&
-          turn.nativeTurnRef?.driver === driver &&
-          nativeTurnId != null &&
           task.startedAt !== null &&
           turn.startedAt !== null &&
           DateTime.toEpochMillis(task.startedAt) === DateTime.toEpochMillis(turn.startedAt) &&
-          turn.id === idAllocator.derive.providerTurn({ driver, nativeTurnId }) &&
-          turn.nodeId ===
-            idAllocator.derive.nodeFromProviderItem({
-              driver,
-              nativeItemId: `${nativeTurnId}:thread-root`,
-            })
+          isDerivedCodexTurn(task, turn, idAllocator.derive)
         );
       };
 
-      const ownsChild = (
+      const ownsChildSession = (
         child: ChildProjection,
         task: OrchestrationV2Subagent,
         linkedProviderId: ProviderThreadId | null,
@@ -2277,8 +2268,6 @@ export const layerWithOptions = (
         if (
           thread.lineage.relationshipToParent !== "subagent" ||
           thread.lineage.parentThreadId !== task.threadId ||
-          thread.forkedFrom?.type !== "node" ||
-          thread.forkedFrom.nodeId !== task.id ||
           thread.creationSource !== "provider" ||
           thread.providerInstanceId !== task.providerInstanceId ||
           task.nativeTaskRef?.driver !== task.driver ||
@@ -2353,13 +2342,18 @@ export const layerWithOptions = (
               !ownsMuseParent(records, released.providerThreadId, idAllocator.derive))
           )
             continue;
-          if (child !== null && !ownsChild(child, task, linkedId, released, captured)) continue;
-          const {
-            roots,
-            nodes,
-            turn: currentTurn,
-            commands,
-          } = identifyReleasedExecution(records, child, linkedId, releasedAt);
+          if (child !== null && !ownsChildSession(child, task, linkedId, released, captured))
+            continue;
+          const execution = identifyReleasedExecution(
+            records,
+            child,
+            linkedId,
+            parentProviderId,
+            releasedAt,
+            idAllocator.derive,
+          );
+          if (execution === undefined) continue;
+          const { roots, nodes, turn: currentTurn, commands } = execution;
           if (child !== null) {
             // Claude creates the fork and parent node, then the task, then the
             // transcript root. An empty fork is distinct from a conflicting root.
@@ -2566,7 +2560,8 @@ export const layerWithOptions = (
           if (
             run === undefined
               ? item?.providerThreadId !== providerThreadId
-              : run.providerThreadId !== providerThreadId ||
+              : run.status === "queued" ||
+                run.providerThreadId !== providerThreadId ||
                 run.providerInstanceId !== released.providerInstanceId
           )
             continue;

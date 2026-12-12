@@ -277,15 +277,97 @@ export function ownsMuseParent(
   );
 }
 
-type ChildRecords = Pick<OrchestrationV2ThreadProjection, "nodes" | "providerTurns" | "turnItems">;
+type ChildRecords = Pick<
+  OrchestrationV2ThreadProjection,
+  "thread" | "providerThreads" | "nodes" | "providerTurns" | "turnItems"
+>;
 
-// Historical roots prove ancestry. Only the task's own execution can supply
-// its current outcome or extend ownership to a retained background command.
+// The first turn's root comes from the spawn item. Later turns, including
+// those observed by a fresh adapter, use the native turn ID instead.
+export function isDerivedCodexTurn(
+  task: Task,
+  turn: OrchestrationV2ProviderTurn,
+  derive: IdAllocatorV2Derive,
+) {
+  const { driver } = task;
+  const nativeTurnId = turn.nativeTurnRef?.nativeId;
+  const rootSource = turn.ordinal === 1 ? task.nativeTaskRef?.nativeId : nativeTurnId;
+  return (
+    driver === "codex" &&
+    turn.nativeTurnRef?.driver === driver &&
+    nativeTurnId != null &&
+    rootSource != null &&
+    turn.id === derive.providerTurn({ driver, nativeTurnId }) &&
+    turn.nodeId ===
+      derive.nodeFromProviderItem({ driver, nativeItemId: `${rootSource}:thread-root` })
+  );
+}
+
+function ownsReleasedFork(
+  { task, node, item }: ReleasedNativeTask,
+  child: ChildRecords,
+  parentProviderId: ProviderThreadId | null,
+  turn: OrchestrationV2ProviderTurn | undefined,
+  derive: IdAllocatorV2Derive,
+) {
+  const fork = child.thread.forkedFrom;
+  if (fork?.type !== "node") return false;
+  if (fork.nodeId === task.id) return true;
+
+  // Codex's interacted activity after restart gets a new task ID. createOnly
+  // keeps the app thread's original fork while the provider records the new parent.
+  if (turn === undefined || turn.ordinal <= 1 || !isDerivedCodexTurn(task, turn, derive))
+    return false;
+  const { driver } = task;
+  const provider = child.providerThreads.find((entry) => entry.id === task.providerThreadId);
+  const nativeThreadId = provider?.nativeThreadRef?.nativeId;
+  const nativeItemId = task.nativeTaskRef?.nativeId;
+  if (
+    provider?.nativeThreadRef?.driver !== driver ||
+    nativeThreadId == null ||
+    provider.id !== derive.providerThread({ driver, nativeThreadId }) ||
+    child.thread.id !== derive.subagentThread({ driver, nativeThreadId }) ||
+    provider.forkedFrom?.providerThreadId !== parentProviderId ||
+    provider.forkedFrom.providerTurnId === undefined ||
+    node?.providerThreadId !== provider.id ||
+    node.providerTurnId !== provider.forkedFrom.providerTurnId ||
+    node.nativeItemRef?.driver !== driver ||
+    node.nativeItemRef.nativeId === null ||
+    nativeItemId == null ||
+    !nativeItemId.endsWith(`:${nativeThreadId}`) ||
+    (node.nativeItemRef.nativeId !== nativeItemId &&
+      `${node.nativeItemRef.nativeId}:${nativeThreadId}` !== nativeItemId) ||
+    task.id !== derive.nodeFromProviderItem({ driver, nativeItemId }) ||
+    (item !== undefined &&
+      (item.providerThreadId !== provider.id ||
+        item.providerTurnId !== node.providerTurnId ||
+        item.id !== derive.turnItemFromProviderItem({ driver, nativeItemId })))
+  )
+    return false;
+  return child.nodes.some((root) => {
+    const original = root.nativeItemRef?.nativeId;
+    return (
+      root.kind === "root_turn" &&
+      root.runId === null &&
+      root.rootNodeId === root.id &&
+      root.providerThreadId === provider.id &&
+      root.nativeItemRef?.driver === driver &&
+      original != null &&
+      fork.nodeId === derive.nodeFromProviderItem({ driver, nativeItemId: original }) &&
+      root.id === derive.nodeFromProviderItem({ driver, nativeItemId: `${original}:thread-root` })
+    );
+  });
+}
+
+// Only the current execution supplies the outcome. A retained command
+// belongs to the specific turn that started it, even after a reopen.
 export function identifyReleasedExecution(
   records: ReleasedNativeTask,
   child: ChildRecords | null,
   linkedId: ProviderThreadId | null,
+  parentProviderId: ProviderThreadId | null,
   releasedAt: DateTime.Utc,
+  derive: IdAllocatorV2Derive,
 ) {
   const { task, member, node } = records;
   const roots = new Map<Node["id"], Node>();
@@ -309,19 +391,41 @@ export function identifyReleasedExecution(
       roots.set(root.id, root);
   }
   const turn = currentCodexTurn(records, roots, child?.providerTurns ?? [], releasedAt);
+  if (child !== null && !ownsReleasedFork(records, child, parentProviderId, turn, derive)) return;
   const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
   if (
+    child !== null &&
     turn?.status === "completed" &&
     task.status === "completed" &&
     task.completedAt !== null &&
     sameTime(turn.completedAt, task.completedAt)
   ) {
-    for (const item of child?.turnItems ?? []) {
-      if (item.type !== "command_execution" || item.nodeId === null) continue;
+    const completed = new Map([[turn.id, turn]]);
+    for (const prior of child.providerTurns) {
+      const root = roots.get(prior.nodeId);
+      if (
+        prior.ordinal < turn.ordinal &&
+        prior.providerThreadId === turn.providerThreadId &&
+        prior.runAttemptId === null &&
+        prior.status === "completed" &&
+        sameTime(prior.completedAt, task.completedAt) &&
+        root?.providerTurnId === prior.id &&
+        root.status === "completed" &&
+        sameTime(root.startedAt, prior.startedAt) &&
+        sameTime(root.completedAt, prior.completedAt) &&
+        isDerivedCodexTurn(task, prior, derive)
+      )
+        completed.set(prior.id, prior);
+    }
+    for (const item of child.turnItems) {
+      if (item.type !== "command_execution" || item.nodeId === null || item.providerTurnId === null)
+        continue;
       const entry = nodes.get(item.nodeId);
+      const owner = completed.get(item.providerTurnId);
       if (
         entry !== undefined &&
-        retainedCodexCommand(turn, entry, item, task.completedAt, releasedAt)
+        owner !== undefined &&
+        retainedCodexCommand(owner, entry, item, task.completedAt, releasedAt)
       )
         commands.set(entry.id, item.id);
     }
