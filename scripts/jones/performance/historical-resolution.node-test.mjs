@@ -80,6 +80,24 @@ snapshots: {}
       NodePath.join(history, "node_modules/owned/package.json"),
       '{"name":"owned","version":"9.0.0","main":"index.cjs"}',
     );
+  const packageRoot = NodePath.join(history, "node_modules/owned");
+  const scope = NodePath.join(packageRoot, "libesm/package.json");
+  if (mode.startsWith("scope-")) {
+    NodeFS.mkdirSync(NodePath.dirname(scope));
+    NodeFS.writeFileSync(scope, '{"type":"module","sideEffects":false}');
+    NodeFS.writeFileSync(
+      NodePath.join(packageRoot, "libesm/index.js"),
+      'export default "private";',
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(packageRoot, "package.json"),
+      JSON.stringify({
+        name: "owned",
+        version: mode === "scope-mismatch" ? "9.0.0" : "1.0.0",
+        main: "libesm/index.js",
+      }),
+    );
+  }
   if (["sibling", "dependency-sibling"].includes(mode)) {
     NodeFS.rmSync(NodePath.join(history, "node_modules/owned"), { recursive: true });
     NodeFS.symlinkSync(
@@ -133,6 +151,7 @@ try {
  const worker = await import(${JSON.stringify(`./scripts/jones/performance/${worker}`)});
  ${mode.startsWith("dependency") ? "await worker.load(guard);" : ""}
  ${mode === "changed" ? `NodeFS.appendFileSync(${JSON.stringify(NodePath.join(history, "node_modules/owned/index.cjs"))}, "// changed");` : ""}
+ ${mode === "scope-changed" ? `NodeFS.writeFileSync(${JSON.stringify(scope)}, '{"type":"commonjs"}');` : ""}
  console.log(JSON.stringify(guard.receipt()));
 } finally { guard.close(); }`,
   );
@@ -192,6 +211,25 @@ NodeTest.test(
     const missing = exercise(t, "manager-only");
     NodeAssert.notEqual(missing.status, 0);
     NodeAssert.match(missing.stderr, /frozen project lock missing/);
+  },
+);
+
+NodeTest.test(
+  "nested module scopes retain both the owning package and the format declaration",
+  (t) => {
+    const child = exercise(t, "scope-valid");
+    NodeAssert.equal(child.status, 0, child.stderr);
+    const { records } = JSON.parse(child.stdout);
+    const entry = records.find((record) => record.path.endsWith("/libesm/index.js"));
+    NodeAssert.equal(entry.packageIdentity.name, "owned");
+    NodeAssert.equal(entry.packageIdentity.version, "1.0.0");
+    NodeAssert.ok(entry.packageIdentity.path.endsWith("/owned/package.json"));
+    const mismatch = exercise(t, "scope-mismatch");
+    NodeAssert.notEqual(mismatch.status, 0);
+    NodeAssert.match(mismatch.stderr, /package version differs from frozen lock/);
+    const changed = exercise(t, "scope-changed");
+    NodeAssert.notEqual(changed.status, 0);
+    NodeAssert.match(changed.stderr, /resolved module changed/);
   },
 );
 
