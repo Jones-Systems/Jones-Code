@@ -94,10 +94,11 @@ it("advertises target.options and modelSelection.options as an object map, not a
   });
   expect(delegate).not.toHaveProperty("anyOf");
 
+  // Jones account routing: a launch names an instance or a family, so only the model is required.
   const launch = advertisedOptions(ProjectToolkit.tools.t3_thread_launch, ["modelSelection"]);
   expect(launch).toMatchObject({ type: "object", required: ["model"] });
   expect(launch).not.toHaveProperty("anyOf");
-  for (const key of ["provider", "instanceId", "family", "driverKind", "options"]) {
+  for (const key of ["instanceId", "family", "driverKind", "options"]) {
     expect(launch).toHaveProperty(["properties", key]);
   }
 
@@ -122,7 +123,8 @@ it("advertises instanceId as a required string wherever an agent picks a model",
     const selection = advertisedOptions(tool, [key]);
     expect(selection, tool.name).toMatchObject({
       properties: { instanceId: { type: "string" }, model: { type: "string" } },
-      required: ["instanceId", "model"],
+      // Jones: t3_thread_launch also accepts an account-routing `family` in place of the instance.
+      required: tool.name === "t3_thread_launch" ? ["model"] : ["instanceId", "model"],
     });
     expect(selection, tool.name).not.toHaveProperty("properties.provider");
 
