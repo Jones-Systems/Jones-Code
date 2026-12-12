@@ -41,6 +41,21 @@ For **New thread**, use two open Workstreams on a writable test environment with
 
 For **Change icon**, use an open Workstream and two or more registered projects on a writable test environment with icon support. Note the order in **Filter threads by project** in the sidebar toolbar. Right-click the Workstream header or focus it and press Shift+F10. Open **Change icon** beneath **Workstream state** and compare the order of the registered projects. Pick a project, confirm its icon appears beside the title, and reload. Check that the icon remains selected when the submenu reopens. Choose **None** to restore the initial state.
 
+## Check a drop across two projects
+
+The primary verification owner can run the [order fixture](../../apps/server/scripts/jones/workstreamOrderFixture.ts) from the worktree root. Use a fresh child of an existing worktree-local `.t3` directory. The fixture creates four threads without sending a message. Omitting `--scenario keyless` selects the original tied-key case.
+
+```sh
+node apps/server/scripts/jones/workstreamOrderFixture.ts serve --home-dir .t3/order --scenario keyless
+```
+
+After the ready message, [pair the Browser](README.md#common-environment-and-recipes) with that home and turn off the **Working** section. Leave the fixture running and check each result in a second terminal.
+
+1. Filter to **Primary**. Drag U1 before A1. Expect **Thread can't be placed here** and U1 still in Unassigned. Run `node apps/server/scripts/jones/workstreamOrderFixture.ts verify --home-dir .t3/order --expect refused`.
+2. Select **All projects** to reveal A2. Drag U1 after A2. Reload and check that Alpha shows A1, A2, U1, A3. Run `node apps/server/scripts/jones/workstreamOrderFixture.ts verify --home-dir .t3/order --expect placed`.
+
+The verifier checks stored positions and membership. Observe the refusal in the Browser because unchanged storage alone cannot prove the gesture happened. Stop the fixture with Ctrl+C in its original terminal to remove its home.
+
 ## Retained history boundary
 
 The old registry reader is present at `d68c5fcd65a4249b93a742fe5af1c96cd776d3fa`, the source revision preceding this retirement’s first deletion. The delivery owner records the actual deletion commit parent if it changes before commit. No key, ciphertext, activation file, historical table or external registry service is removed by this source retirement. The existing external reader and its independent key custody remain the route to that history; actual historical readback has not been verified here. The new client provides no historical registry viewer.
