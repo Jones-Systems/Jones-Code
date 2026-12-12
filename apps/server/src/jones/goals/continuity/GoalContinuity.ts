@@ -75,6 +75,7 @@ export class GoalContinuity extends Context.Service<
     readonly requirementFor: (
       environmentId: C.EnvironmentId,
       threadId: C.ThreadId,
+      mode?: "probe",
     ) => Effect.Effect<ContinuityRequirement, C.GoalContinuityError>;
     readonly context: (capability: C.ContinuityRecoveryCapability) => GoalContinuityContext;
     readonly recordRecoveryTransition: GoalContinuityContext["recordRecoveryTransition"];
@@ -499,8 +500,10 @@ const make = Effect.gen(function* () {
   });
   const requirementFor: GoalContinuity["Service"]["requirementFor"] = Effect.fn(
     "GoalContinuity.requirementFor",
-  )(function* (environmentId, threadId) {
-    yield* reconstructUnfinished(environmentId, threadId);
+  )(function* (environmentId, threadId, mode) {
+    // gateFor already holds orphaned dispatches as unknown. Only actual admission
+    // should persist their reconstruction and advance the delivery fence.
+    if (mode !== "probe") yield* reconstructUnfinished(environmentId, threadId);
     return yield* store.readOnly(
       Effect.gen(function* () {
         const gate = yield* gateFor({ environmentId, threadId });

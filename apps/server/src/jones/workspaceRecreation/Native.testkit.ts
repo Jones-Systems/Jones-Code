@@ -419,12 +419,53 @@ export const nativeCases: Record<string, () => Promise<void>> = {
       NodeAssert.equal(await g(repo, ["worktree", "list", "--porcelain", "-z"]), before);
     }),
   "locked stale registration is held and every unrelated registration survives": () =>
-    fixture(async ({ repo, checkout, input }) => {
+    fixture(async ({ root, repo, checkout, input }) => {
+      // Model a symlinked temporary directory even on hosts where tmpdir() is physical.
+      const physical = NodePath.join(root, "physical");
+      const alias = NodePath.join(root, "alias");
+      await NodeFSP.mkdir(physical);
+      await NodeFSP.symlink(physical, alias, "dir");
+      const logical = NodePath.join(alias, "restore");
+      await g(repo, ["worktree", "add", "-b", "restore", logical]);
+      const registered = NodePath.join(physical, "restore");
+      NodeAssert.equal(await NodeFSP.realpath(logical), registered);
+      await NodeFSP.writeFile(NodePath.join(registered, "tracked"), "original thread work\n");
+      await g(registered, ["add", "tracked"]);
+      await commit(registered, "original thread tip");
+      const tip = await g(registered, ["rev-parse", "HEAD"]);
+      await g(repo, ["worktree", "lock", registered]);
+      await NodeFSP.rm(registered, { recursive: true });
+
       await g(repo, ["worktree", "lock", checkout]);
       await NodeFSP.rm(checkout, { recursive: true });
       const before = await g(repo, ["worktree", "list", "--porcelain", "-z"]);
       await NodeAssert.rejects(recreate(input), held("stale_registration"));
       NodeAssert.equal(await g(repo, ["worktree", "list", "--porcelain", "-z"]), before);
+
+      await NodeAssert.rejects(missingSource(repo, logical), held("source_unavailable"));
+      const source = await missingSource(repo, registered);
+      NodeAssert.equal(source.head, tip);
+      NodeAssert.equal(source.branch, "refs/heads/restore");
+      await NodeAssert.rejects(recreate({ ...input, source }), held("stale_registration"));
+      NodeAssert.equal(await g(repo, ["worktree", "list", "--porcelain", "-z"]), before);
+
+      // Once this registration and branch are gone, only the held source can identify the tip.
+      await g(repo, ["worktree", "unlock", registered]);
+      await g(repo, ["worktree", "remove", "--", registered]);
+      await g(repo, ["update-ref", "-d", "refs/heads/restore", tip]);
+      await NodeAssert.rejects(missingSource(repo, logical), held("source_unavailable"));
+      const retained = await missingSource(repo, registered);
+      NodeAssert.deepEqual(retained, source);
+      const result = await recreate({ ...input, source: retained });
+      NodeAssert.equal(result.path, registered);
+      NodeAssert.equal(result.branch, null);
+      NodeAssert.equal(result.head, tip);
+      NodeAssert.equal(await g(registered, ["rev-parse", "HEAD"]), tip);
+      NodeAssert.equal(await g(registered, ["branch", "--show-current"]), "");
+      NodeAssert.equal(
+        await NodeFSP.readFile(NodePath.join(registered, "tracked"), "utf8"),
+        "original thread work\n",
+      );
     }),
   "an interrupted recreation intent fences later turns instead of creating another checkout": () =>
     fixture(async ({ repo, checkout, source, input }) => {
