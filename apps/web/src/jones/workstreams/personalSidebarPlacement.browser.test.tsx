@@ -47,7 +47,6 @@ import {
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
-  refreshFakeServerConfig,
   refreshFakeShell,
   rejectPendingCommand,
   threadWithHistory,
@@ -476,11 +475,9 @@ async function withSidebar(
       createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threads[0]!.id}`] }),
     );
     await router.load();
-    const screen = await render(<AppRoot router={router} />, { router: false });
     await refreshFakeShell();
+    const screen = await render(<AppRoot router={router} />, { router: false, locale: false });
     await expect.element(page.getByLabelText(/^Filter threads by project/)).toBeVisible();
-    await refreshFakeServerConfig();
-    await refreshFakeShell();
     await vi.waitFor(() => {
       expect(sidebarRowsAreHeld()).toBe(false);
       expect(readEnvironmentSupportsActiveReorder(ENVIRONMENT_ID)).toBe(true);
