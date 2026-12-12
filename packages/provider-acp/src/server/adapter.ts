@@ -3162,6 +3162,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         >(null);
         const promptInstructionStates = yield* Ref.make(new Map<string, T3AcpInstructionState>());
         const promptRuntimeInstructions = yield* Ref.make(new Map<string, string>());
+        // Advances whenever a fresh native session replaces the delivery state. A fresh session on
+        // the same runtime keeps its callback generation and can reuse the session id, so a prompt
+        // from before it must not record its notes as delivered to it.
+        let nativeSessionEpoch = 0;
         const deliveredAppContext = yield* Ref.make(new Map<string, ReadonlyMap<string, string>>());
         // Unique markers keep delayed prompt completions from clearing later compactions.
         const compactionMarkers = yield* Ref.make(new Map<string, symbol>());
@@ -10355,6 +10359,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* setActiveSessionSetup(candidate);
             yield* Ref.set(activeSelection, null);
             yield* Ref.set(activeInteractionMode, null);
+            nativeSessionEpoch += 1;
             yield* Ref.set(promptInstructionStates, new Map());
             yield* Ref.set(promptRuntimeInstructions, new Map());
             yield* Ref.set(deliveredAppContext, new Map());
@@ -12131,6 +12136,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ): Effect.Effect<void> => {
           const sequence = ++context.promptSequence;
           const superseded = () => context.promptSequence !== sequence;
+          const promptSessionEpoch = nativeSessionEpoch;
           const rollbackOfferedAppContext = () => {
             if (
               settle.appContext?.offered !== undefined &&
@@ -12177,7 +12183,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   } else if (
                     result.stopReason !== "cancelled" &&
                     result.stopReason !== "refusal" &&
-                    result.stopReason !== "error"
+                    result.stopReason !== "error" &&
+                    promptSessionEpoch === nativeSessionEpoch
                   ) {
                     const promptParts = settle.promptParts;
                     yield* Ref.update(promptInstructionStates, (current) => {

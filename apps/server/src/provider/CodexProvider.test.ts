@@ -126,7 +126,11 @@ function makeFakeCodexAppServers(
                   userAgent: `codex/${version}`,
                 });
               }
-              if (frame.method === "account/read") {
+              // A scenario's own account answer wins unless the startup-work test holds it.
+              if (
+                frame.method === "account/read" &&
+                (startupWork.holdAccount || !Object.hasOwn(responses, frame.method))
+              ) {
                 return startupWork.holdAccount
                   ? Deferred.succeed(startupWork.accountRequested, undefined)
                   : respond(frame.id, { account: null, requiresOpenaiAuth: true });

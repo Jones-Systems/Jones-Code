@@ -764,9 +764,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
               path === binaryPath ? Effect.succeed(fixture.realPath) : fs.realPath(path),
           }),
         );
-        // The updater keeps the host environment and only replaces CODEX_HOME.
+        // The updater keeps the host environment and only replaces CODEX_HOME. Like every
+        // provider env, its PATH ends with the vendor CLI install folder under HOME.
         expect((yield* instance.snapshot.resolveMaintenance()).update?.env).toEqual({
-          PATH: "/usr/bin:/bin",
+          PATH: "/usr/bin:/bin:/synthetic-home/.local/bin",
+          HOME: "/synthetic-home",
           JONES_FIXTURE_ENV: "preserved",
           CODEX_HOME: fixture.home,
         });
@@ -774,6 +776,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }).pipe(
       Effect.provideService(HostProcess.Environment, {
         PATH: "/usr/bin:/bin",
+        HOME: "/synthetic-home",
         JONES_FIXTURE_ENV: "preserved",
         CODEX_HOME: "/unrelated/account",
       }),

@@ -1,4 +1,7 @@
 // oxlint-disable effecttsgo/global-timers -- Independent monotonic auxiliary leases; no process signaling here.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous lstat sizes git grep's candidates in short slices.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
@@ -9,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { ChildProcessSpawner } from "effect/process";
 import type { ProjectSearchContentsInput } from "@t3tools/contracts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { parseIgnoreFile } from "../../workspace/IgnorePatterns.ts";
@@ -144,12 +148,153 @@ export class SearchGitProbe extends Context.Service<SearchGitProbe, SearchGitPro
   "t3/jones/workspace/SearchGitProbe",
 ) {}
 
+const probeFailureOf = (cause: unknown) =>
+  isProbeFailure(cause) ? cause : probeFailure("process-failed", cause);
+
+// Git grep reads a whole file into memory before `-I` can tell that it is binary. fff's content
+// index leaves out files over this size, so git leaves them out too.
+const GIT_GREP_MAX_FILE_BYTES = 10 * 1024 * 1024;
+// Every oversized file is a pathspec on git's command line, which Windows caps at 32,767 characters.
+const GIT_GREP_MAX_EXCLUDE_CHARS = 16_000;
+const GIT_GREP_STAT_SLICE_MS = 4;
+
+function isOversizedForGitGrep(absolutePath: string): boolean {
+  try {
+    const info = NodeFS.lstatSync(absolutePath, { throwIfNoEntry: false });
+    // Like git grep, which reads regular files only and does not follow links.
+    return info !== undefined && info.isFile() && info.size > GIT_GREP_MAX_FILE_BYTES;
+  } catch {
+    // Git cannot read a file it cannot stat either.
+    return false;
+  }
+}
+
+type GrepProbeInput = Extract<SearchGitProbeInput, { readonly kind: "grep" }>;
+
+// The pathspecs that keep one git grep away from every file over the size cap. With `--untracked`,
+// git grep reads each file from disk, tracked or not, so the files `ls-files` names for the same
+// pathspecs are measured on disk. None when they cannot be listed or the pathspecs would not fit on
+// a command line: git would read an unmeasured file whole.
+const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExcludes")(function* (
+  vcs: VcsProcess.VcsProcess["Service"],
+  input: GrepProbeInput,
+  cwd: string,
+  remainingMs: number,
+  onSpawn?: () => void,
+) {
+  const relativePaths = new Set<string>();
+  // Paths are read as they stream, so no output cap bounds the number of files.
+  let pending: Uint8Array = new Uint8Array();
+  const listing = yield* vcs
+    .run({
+      operation: "WorkspaceSearchIndex.gitGrepSizeScan",
+      command: "git",
+      cwd,
+      args: [
+        "--no-pager",
+        "--no-lazy-fetch",
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "ls-files",
+        "--cached",
+        "--others",
+        "-z",
+        ...(input.reincludedPaths === undefined
+          ? ["--exclude-standard"]
+          : ["--", ...input.reincludedPaths.map((path) => `:(literal)${path}`)]),
+      ],
+      env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+      allowNonZeroExit: true,
+      timeoutMs: Math.max(1, Math.min(30_000, Math.floor(remainingMs))),
+      maxOutputBytes: 0,
+      outputMode: "truncate",
+      appendTruncationMarker: false,
+      ...(onSpawn === undefined ? {} : { onSpawn }),
+      onStdoutChunk: (chunk) => {
+        const buffer = Buffer.concat([pending, chunk]);
+        let start = 0;
+        for (let end = buffer.indexOf(0); end !== -1; end = buffer.indexOf(0, start)) {
+          relativePaths.add(buffer.toString("utf8", start, end));
+          start = end + 1;
+        }
+        pending = buffer.subarray(start);
+      },
+    })
+    .pipe(Effect.option);
+  if (Option.isNone(listing) || listing.value.exitCode !== 0) {
+    return Option.none<ReadonlyArray<string>>();
+  }
+
+  // Synchronous lstat is several times faster than queueing each call on the thread pool, and
+  // every warmup search pays for this scan; it runs in short slices so other work still gets in.
+  const oversized: Array<string> = [];
+  let sliceEnd = performance.now() + GIT_GREP_STAT_SLICE_MS;
+  for (const relativePath of relativePaths) {
+    if (performance.now() > sliceEnd) {
+      yield* Effect.yieldNow;
+      sliceEnd = performance.now() + GIT_GREP_STAT_SLICE_MS;
+    }
+    if (isOversizedForGitGrep(NodePath.join(cwd, relativePath))) oversized.push(relativePath);
+  }
+
+  const excludes = oversized.map((relativePath) => `:(exclude,literal)${relativePath}`);
+  return excludes.join(" ").length > GIT_GREP_MAX_EXCLUDE_CHARS
+    ? Option.none<ReadonlyArray<string>>()
+    : Option.some<ReadonlyArray<string>>(excludes);
+});
+
+/**
+ * Runs one closed probe command. A grep first sizes the files it would read and leaves out those
+ * over fff's content cap; when they cannot be sized it reports exit 2, so the search waits for fff.
+ */
+export const runProbeCommand = Effect.fn("SearchGitProbe.runProbeCommand")(function* (
+  vcs: VcsProcess.VcsProcess["Service"],
+  input: SearchGitProbeInput,
+  cwd: string,
+  remainingMs: () => number,
+  wholeWord = false,
+  onSpawn?: () => void,
+) {
+  const checked = <A>(run: () => A) =>
+    Effect.try({ try: run, catch: (cause) => probeFailureOf(cause) });
+  let excludes: ReadonlyArray<string> | undefined;
+  if (input.kind === "grep") {
+    const scanMs = yield* checked(() => {
+      validateInput(input);
+      return remainingMs();
+    });
+    const planned = yield* listOversizedGrepExcludes(vcs, input, cwd, scanMs, onSpawn);
+    if (Option.isNone(planned)) {
+      const output: VcsProcess.VcsProcessOutput = {
+        exitCode: ChildProcessSpawner.ExitCode(2),
+        stdout: "",
+        stderr: "Files over the git grep size cap could not be measured.",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      };
+      return { output, maxOutputBytes: L.grepBytes };
+    }
+    excludes = planned.value;
+  }
+  const command = yield* checked(() =>
+    probeCommand(input, cwd, remainingMs(), wholeWord, excludes),
+  );
+  const output = yield* vcs.run({
+    ...command,
+    ...(onSpawn === undefined ? {} : { onSpawn }),
+  });
+  return { output, maxOutputBytes: command.maxOutputBytes! };
+});
+
 /** Closed command builder. No transport-provided argv, environment, timeout or executable. */
 export function probeCommand(
   input: SearchGitProbeInput,
   cwd: string,
   remainingMs: number,
   wholeWord = false,
+  // Trusted pathspecs from `runProbeCommand`'s size scan, never from the transport.
+  oversizedExcludes: ReadonlyArray<string> = [],
 ): VcsProcess.VcsProcessInput {
   validateInput(input);
   const prefix = [
@@ -200,8 +345,14 @@ export function probeCommand(
               "-e",
               input.pattern,
               ...(input.reincludedPaths === undefined
-                ? []
-                : ["--", ...input.reincludedPaths.map((path) => `:(literal)${path}`)]),
+                ? oversizedExcludes.length === 0
+                  ? []
+                  : ["--", ".", ...oversizedExcludes]
+                : [
+                    "--",
+                    ...input.reincludedPaths.map((path) => `:(literal)${path}`),
+                    ...oversizedExcludes,
+                  ]),
             ];
   if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw probeFailure("deadline");
   return {
@@ -227,8 +378,7 @@ export function probeCommand(
     appendTruncationMarker: false,
   };
 }
-const failure = (cause: unknown) =>
-  isProbeFailure(cause) ? cause : probeFailure("process-failed", cause);
+const failure = (cause: unknown) => probeFailureOf(cause);
 const encodePaths = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 export const make = Effect.gen(function* () {
   const vcs = yield* VcsProcess.VcsProcess;
@@ -631,17 +781,17 @@ export const make = Effect.gen(function* () {
           c.lease.operation === "searchContents"
             ? (c.lease.input as Omit<ProjectSearchContentsInput, "cwd">)
             : undefined;
-        const command = yield* trySync(() =>
-          probeCommand(
-            input,
-            actual,
-            c.lease.deadline - now() - L.cancelReserveMs,
-            search?.wholeWord === true && search.useRegex === false,
-          ),
-        );
-        const result = yield* vcs.run({
-          ...command,
-          onSpawn: () => {
+        const { output: result, maxOutputBytes } = yield* runProbeCommand(
+          vcs,
+          input,
+          actual,
+          () => {
+            const remainingMs = c.lease.deadline - now() - L.cancelReserveMs;
+            if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw probeFailure("deadline");
+            return remainingMs;
+          },
+          search?.wholeWord === true && search.useRegex === false,
+          () => {
             // VCS admission (including uninterruptible spawn acquisition) cannot reset the owner deadline.
             c.timer();
             c.timer = clock.schedule(
@@ -650,12 +800,12 @@ export const make = Effect.gen(function* () {
             );
             if (c.cancelled) interruptFiber(c);
           },
-        });
+        );
         const stdout = Buffer.byteLength(result.stdout),
           stderr = Buffer.byteLength(result.stderr);
         if (
-          stdout > command.maxOutputBytes! ||
-          stderr > command.maxOutputBytes! ||
+          stdout > maxOutputBytes ||
+          stderr > maxOutputBytes ||
           (c.lease.stdout += stdout) > L.ownerOutputBytes ||
           (c.lease.stderr += stderr) > L.ownerOutputBytes
         )
