@@ -1613,21 +1613,34 @@ export const retirementCases: Record<string, () => Promise<void>> = {
   "the absent-checkout probe reports only an intent receipt whose checkout is gone": () =>
     fixture(async ({ base, repo, worktree, input }) => {
       const f = await fixtureSql(NodePath.join(base, "interrupted-probe.sqlite3"));
-      const probe = () =>
+      const run = <A>(effect: Effect.Effect<A, RetirementError, Receipts>) =>
         Effect.runPromise(
-          interruptedCheckoutAbsent(worktree).pipe(
-            Effect.provide(layer),
-            Effect.provideService(SqlClient.SqlClient, f.sql),
-          ),
+          effect.pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql)),
         );
+      const probe = () => run(interruptedCheckoutAbsent(worktree));
       try {
         NodeAssert.equal(await probe(), null);
         await interruptedRetirement(f, input, await exitedHolder());
         NodeAssert.equal(await probe(), null);
         await command(repo, ["worktree", "remove", "--", worktree]);
-        NodeAssert.equal((await probe())?.receipt.id, "interrupted-receipt");
-        f.db.exec("UPDATE jones_workspace_retirement_receipts SET state='partial'");
+        const stale = await probe();
+        NodeAssert.ok(stale);
+        NodeAssert.equal(stale.receipt.id, "interrupted-receipt");
+        await run(
+          Effect.gen(function* () {
+            const store = yield* Receipts;
+            yield* store.finish({ ...stale.receipt, state: "partial" });
+            NodeAssert.equal((yield* store.interrupted(worktree))?.state, "partial");
+          }),
+        );
         NodeAssert.equal(await probe(), null);
+        // Changing only the indexed state must never make a partial receipt resumable.
+        f.db
+          .prepare(
+            "UPDATE jones_workspace_retirement_receipts SET state='intent' WHERE receipt_id=?",
+          )
+          .run(stale.receipt.id);
+        await NodeAssert.rejects(probe, { reason: "receipt_mismatch", target: worktree });
       } finally {
         f.close();
       }
