@@ -28,7 +28,7 @@ const draft = (draftId: string): SuperwhisperTarget => ({ kind: "draft", draftId
 
 const fixture = Effect.fnUntraced(function* (
   options: Partial<Parameters<typeof makeDesktopSuperwhisperService>[0]> = {},
-  settings = DesktopAppSettings.layerTest(),
+  settings: Layer.Layer<DesktopAppSettings.DesktopAppSettings> = DesktopAppSettings.layerTest(),
 ) {
   const fs = yield* FileSystem.FileSystem;
   const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-service-" });
