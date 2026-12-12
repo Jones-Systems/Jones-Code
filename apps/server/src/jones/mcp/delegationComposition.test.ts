@@ -471,13 +471,16 @@ it.effect(
             { clientRequestId: "composition:isolated", isolation: "worktree" },
             {
               clientRequestId: "composition:explicit",
-              workspaceStrategy: { type: "worktree", branch: "test/child", baseRef: "main" },
+              workspaceStrategy: {
+                type: "worktree" as const,
+                branch: "test/child",
+                baseRef: "main",
+              },
             },
           ]) {
             const child = yield* launch(request);
             assert.isString(child.taskId, JSON.stringify(child));
-            assert.isString(child.childThreadId);
-            const childId = ThreadId.make(child.childThreadId);
+            const childId = yield* Schema.decodeUnknownEffect(ThreadId)(child.childThreadId);
             const projection = yield* threads.getThreadProjection(childId);
             assert.isNull(yield* policy.lookup(childId));
             assert.equal(projection.runs[0]?.status, "preparing");
