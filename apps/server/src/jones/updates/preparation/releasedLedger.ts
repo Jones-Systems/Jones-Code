@@ -8,10 +8,13 @@ import {
   withQualifiedRuntimeLock,
 } from "../../cloud/qualifiedRuntime.ts";
 import {
+  decodePreparationResult,
   isPreparationJobId,
+  PREPARATION_LIMITS,
   preparationJobLock,
   preparationJobsDirectory,
   readBoundedJson,
+  RESULT_FILE,
   type PreparationJob,
 } from "./protocol.ts";
 
@@ -286,6 +289,42 @@ const paths = (base: string, id: string) => {
   };
 };
 
+// The worker writes its result after the effects journal. A held result can veto an
+// older journal, but neither a missing result nor a successful one proves release.
+export async function stageResultStatus(base: string, id: string) {
+  if (!isPreparationJobId(id)) throw new Error("Invalid preparation job ID.");
+  const jobs = await checkJobsDirectory(base);
+  if (!jobs) return "absent";
+  const { job } = paths(base, id);
+  const scratch = await directory(job);
+  if (!scratch) return "absent";
+  const file = NodePath.join(job, RESULT_FILE);
+  if (scratch.dev !== jobs.dev || (await inspect(file + ".partial")))
+    throw new Error("Unconfirmed preparation result.");
+  const before = await inspect(file);
+  if (!before) return "absent";
+  const result = decodePreparationResult(
+    await readBoundedJson(file, PREPARATION_LIMITS.resultBytes),
+    id,
+    "stage",
+  );
+  if (
+    !result ||
+    identity(before) !== identity(await inspect(file)) ||
+    identity(scratch) !== identity(await inspect(job))
+  )
+    throw new Error("Invalid or changed preparation result.");
+  if (
+    !result.ok &&
+    result.error.name === "QualifiedRuntimeBlockedError" &&
+    result.error.reason === "busy"
+  ) {
+    const { NATIVE_EFFECTS_PRODUCER_CONTRACT } = await import("./nativeEffectsRecovery.ts");
+    if (NATIVE_EFFECTS_PRODUCER_CONTRACT.reportsHeldMount(result.error.message)) return "held";
+  }
+  return "ordinary";
+}
+
 // A released launch can stand alone, including after a crash between the two unlinks.
 // A recovered native journal is terminal only with matching proof and is never compactable.
 async function releasedTombstone(
@@ -319,6 +358,8 @@ async function releasedTombstone(
     if (!allowRecovery || raw.kind !== "stage" || !effectStat) return undefined;
     const { verifiedNativeRelease } = await import("./nativeEffectsRecovery.ts");
     if (!(await verifiedNativeRelease(base, id, worker.pid))) return undefined;
+  } else if (raw.kind === "stage" && (await stageResultStatus(base, id)) === "held") {
+    return undefined;
   } else if (effectStat) {
     const effect = (await readBoundedJson(effects, 4096)) as Record<string, unknown>;
     if (

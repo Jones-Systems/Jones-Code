@@ -41,6 +41,8 @@ const BUILD_SOURCE = readJonesBuildSource(packageJson)?.sha;
 // producers. Storage reservations are released by the sweep only after this job is released.
 const STAGE_REQUEST_KEYS = ["activeVersion", "cacheRoot", "candidate", "dbPath", "host", "kind"];
 const STAGE_REQUEST_KEYS_WITH_STORAGE = [...STAGE_REQUEST_KEYS, "storage"].sort();
+const HELD_MOUNT_PREFIX = "DMG mount ownership needs reconciliation at ";
+const reportsHeldMount = (message: string) => message.startsWith(HELD_MOUNT_PREFIX);
 
 /**
  * The held geometry this recovery proves disjoint. The running build shares one commit with
@@ -67,11 +69,15 @@ export const NATIVE_EFFECTS_PRODUCER_CONTRACT = {
       NodePath.basename(mountPath) === "volume"
     );
   },
+  // A bounded worker message can report the hold but truncate the path needed for recovery.
+  reportsHeldMount,
   /** The mount path named by the producer's `busy` refusal, if that refusal is the held one. */
   heldMountPath: (message: string) =>
-    /^DMG mount ownership needs reconciliation at (.+); its directory was retained\.(?: |$)/.exec(
-      message,
-    )?.[1],
+    reportsHeldMount(message)
+      ? /^(.+); its directory was retained\.(?: |$)/.exec(
+          message.slice(HELD_MOUNT_PREFIX.length),
+        )?.[1]
+      : undefined,
 } as const;
 
 /** A listed earlier producer, or this exact build when it carries a valid source stamp. */

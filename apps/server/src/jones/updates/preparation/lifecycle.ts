@@ -13,6 +13,7 @@ import {
   readReleaseEvidence,
   readReleasedLedger,
   releasedLedgerContains,
+  stageResultStatus,
 } from "./releasedLedger.ts";
 
 type Identity = { readonly pid: number; readonly processGroup: number };
@@ -222,7 +223,8 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
             return Object.keys(raw).length === 4 &&
               raw.worker === undefined &&
               (await missing(effectFile)) &&
-              (await missing(recoveryFile))
+              (await missing(recoveryFile)) &&
+              (raw.kind !== "stage" || (await stageResultStatus(baseDir, jobId)) === "absent")
               ? "not-started"
               : "unknown";
           }
@@ -262,6 +264,8 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
           // Recovery writes its proof before replacing the launch under this same job lock.
           // Only recovery may finish that transition, even if an older safe journal resurfaces.
           if (!(await missing(recoveryFile))) return "unknown";
+          if (raw.kind === "stage" && (await stageResultStatus(baseDir, jobId)) === "held")
+            return "cleanup-unconfirmed";
           // The worker may have exited after publishing its effects but before syncing the rename.
           await syncDirectory(directory);
           // Only the parent/job-lock owner calls release after the entire captured group is absent.

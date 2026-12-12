@@ -8,6 +8,7 @@ import { jonesCandidateHandle, type JonesStagedArtifact } from "@t3tools/shared/
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
 import { preparationLifecycle, readTerminalRelease } from "./lifecycle.ts";
 import { PREPARATION_LOCK, preparationJobLock } from "./protocol.ts";
+import { releasedLedgerContains } from "./releasedLedger.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import {
   makePreparationSupervisor,
@@ -416,6 +417,25 @@ function absentWorker() {
   });
 }
 
+async function expectHeldThroughSweep(f: Awaited<ReturnType<typeof setup>>) {
+  const lock = NodePath.join(f.base, "runtime", preparationJobLock(jobId) + ".sqlite");
+  const owner = await NodeFSP.lstat(lock);
+  const sweep = await f.sweep();
+  expect({ sweep, compacted: await releasedLedgerContains(f.base, jobId) }).toMatchObject({
+    sweep: { removed: 0, failed: 0, removedJobIds: [], retainedJobIds: [jobId] },
+    compacted: false,
+  });
+  expect((await NodeFSP.lstat(lock)).ino).toBe(owner.ino);
+  expect((await NodeFSP.lstat(f.input.mountPath)).isDirectory()).toBe(true);
+  expect(await readTerminalRelease(f.base, jobId)).toBe(false);
+  const supervisor = makePreparationSupervisor({
+    baseDir: f.base,
+    cacheRoot: f.cache,
+    command: { file: "unused", args: [] },
+  });
+  expect(await supervisor.unreleasedJobs!()).toEqual([jobId]);
+}
+
 it.each([
   ["proof-durable", "transfer"],
   ["proof-durable", "clean"],
@@ -438,19 +458,7 @@ it.each([
       ];
       const snapshot = () => Promise.all(files.map((file) => NodeFSP.readFile(file)));
       const before = await snapshot();
-      const supervisor = makePreparationSupervisor({
-        baseDir: f.base,
-        cacheRoot: f.cache,
-        command: { file: "unused", args: [] },
-      });
-      expect(await f.sweep()).toMatchObject({
-        removed: 0,
-        failed: 0,
-        removedJobIds: [],
-        retainedJobIds: [jobId],
-      });
-      expect(await supervisor.unreleasedJobs!()).toEqual([jobId]);
-      expect(await readTerminalRelease(f.base, jobId)).toBe(false);
+      await expectHeldThroughSweep(f);
       const passes = f.passes();
       await expect(f.apply(proof)).rejects.toThrow("unproved");
       expect(f.passes()).toBe(passes);
@@ -1462,15 +1470,61 @@ describe("orphaned DMG attachment of the held payload", () => {
       expect(orphan.detached).toEqual([]);
     }));
 
-  it("stays held when the device survives an ordinary detach", async () =>
+  it.each(["transfer", "clean"] as const)(
+    "stays held when the device survives an ordinary detach and a %s journal resurfaces",
+    async (phase) =>
+      fixture(async (f) => {
+        using _gone = absentWorker();
+        const orphan = await withOrphan(f, { survivesDetach: true });
+        const inspected = await f.inspect();
+        await expect(f.apply(String(inspected.proofSha256))).rejects.toThrow();
+        expect(orphan.detached).toEqual(["/dev/disk12"]);
+        expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+        await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+        await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase });
+        const files = [
+          NodePath.join(f.jobDir, "request.json"),
+          NodePath.join(f.jobDir, "result.json"),
+          f.lifecycle,
+          f.effects,
+          f.payload,
+        ];
+        const snapshot = () => Promise.all(files.map((file) => NodeFSP.readFile(file)));
+        const before = await snapshot();
+        await expectHeldThroughSweep(f);
+        expect(await preparationLifecycle(f.base, jobId).release()).toBe("cleanup-unconfirmed");
+        expect(await snapshot()).toEqual(before);
+        expect(orphan.isAttached()).toBe(true);
+        expect(orphan.detached).toEqual(["/dev/disk12"]);
+      }),
+  );
+
+  it("rejects an ordinary release already written over a held worker result", async () =>
     fixture(async (f) => {
-      const orphan = await withOrphan(f, { survivesDetach: true });
-      const inspected = await f.inspect();
-      await expect(f.apply(String(inspected.proofSha256))).rejects.toThrow();
-      expect(orphan.detached).toEqual(["/dev/disk12"]);
-      expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
-      await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await f.inspect();
+      await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase: "clean" });
+      await f.write(f.lifecycle, { schema: 1, jobId, kind: "stage", state: "released", worker });
+      expect(await readTerminalRelease(f.base, jobId)).toBe(false);
+      await expectHeldThroughSweep(f);
     }));
+
+  it.each(["transfer", "clean"] as const)(
+    "releases a %s journal with an unrelated busy result",
+    async (phase) =>
+      fixture(async (f) => {
+        using _gone = absentWorker();
+        await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase });
+        await f.write(NodePath.join(f.jobDir, "result.json"), {
+          protocol: 1,
+          jobId,
+          ok: false,
+          error: { name: "QualifiedRuntimeBlockedError", reason: "busy", message: "Lock busy." },
+        });
+        expect((await f.sweep()).removedJobIds).toEqual([jobId]);
+        expect(await releasedLedgerContains(f.base, jobId)).toBe(true);
+      }),
+  );
 
   it("keeps the hold without writing proof when another image changes during detach", async () =>
     fixture(async (f) => {

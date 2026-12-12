@@ -3,11 +3,13 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it, vi } from "vite-plus/test";
+import { QualifiedRuntimeBlockedError } from "../../cloud/qualifiedRuntime.ts";
 import {
   preparationLifecycle,
   preparationLifecycleJobIds,
   readTerminalRelease,
 } from "./lifecycle.ts";
+import { describePreparationFailure, preparationJobsDirectory, RESULT_FILE } from "./protocol.ts";
 
 const jobId = "99999999-9999-4999-8999-999999999999";
 const worker = { pid: 54321, processGroup: 54321 };
@@ -113,7 +115,7 @@ it("reconciles a transfer cancellation only after the captured whole group is go
     await lifecycle.effects(worker.pid, "transfer");
     expect(await lifecycle.release(() => false)).toBe("unreaped");
     const scratch = NodePath.join(base, "runtime", "jones-preparation", "jobs", jobId);
-    await NodeFSP.mkdir(scratch, { recursive: true });
+    await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
     await NodeFSP.rm(scratch, { recursive: true });
     expect(await preparationLifecycle(base, jobId).release(() => false)).toBe("unreaped");
     expect(await preparationLifecycleJobIds(base)).toContain(jobId);
@@ -171,4 +173,55 @@ it("requires an unambiguous absence of recovery proof before ordinary release", 
     await NodeFSP.unlink(recovery);
     expect(await lifecycle.release(() => true)).toBe("released");
     expect(await readTerminalRelease(base, jobId)).toBe(true);
+  }));
+
+it("keeps a truncated ownership failure even if the launch or journal rolled back", async () =>
+  fixture(async (base) => {
+    const lifecycle = preparationLifecycle(base, jobId);
+    const launch = await lifecycle.reserve("stage");
+    const job = NodePath.join(preparationJobsDirectory(base), jobId);
+    await NodeFSP.mkdir(job, { recursive: true, mode: 0o700 });
+    const error = describePreparationFailure(
+      new QualifiedRuntimeBlockedError(
+        "busy",
+        `DMG mount ownership needs reconciliation at /${"a".repeat(512)}; its directory was retained.`,
+      ),
+    );
+    const result = NodePath.join(job, RESULT_FILE);
+    await NodeFSP.writeFile(result, JSON.stringify({ protocol: 1, jobId, ok: false, error }), {
+      mode: 0o600,
+    });
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await launch.spawning();
+    await lifecycle.effects(worker.pid, "transfer");
+    expect(await lifecycle.release(() => true)).toBe("cleanup-unconfirmed");
+  }));
+
+it("keeps ambiguous stage results and still permits a lost transfer result", async () =>
+  fixture(async (base) => {
+    const lifecycle = preparationLifecycle(base, jobId);
+    const launch = await lifecycle.reserve("stage");
+    await launch.started(worker);
+    await lifecycle.effects(worker.pid, "transfer");
+    const job = NodePath.join(preparationJobsDirectory(base), jobId);
+    await NodeFSP.mkdir(job, { recursive: true, mode: 0o700 });
+    const result = NodePath.join(job, RESULT_FILE);
+    const foreign = {
+      protocol: 1,
+      jobId: "88888888-8888-4888-8888-888888888888",
+      ok: false,
+      error: { name: "Error", message: "Transfer failed." },
+    };
+    await NodeFSP.writeFile(result, JSON.stringify(foreign), { mode: 0o600 });
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.rename(result, result + ".partial");
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.unlink(result + ".partial");
+    await NodeFSP.symlink("missing-result", result);
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.unlink(result);
+    await NodeFSP.chmod(preparationJobsDirectory(base), 0o770);
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.chmod(preparationJobsDirectory(base), 0o700);
+    expect(await lifecycle.release(() => true)).toBe("released");
   }));
