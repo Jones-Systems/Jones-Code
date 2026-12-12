@@ -25,12 +25,25 @@
     "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.test.ts"
   ],
   "hookPaths": [
+    "apps/server/src/orchestration-v2/TurnItemPositionStore.ts",
     "apps/web/src/components/ui/toast.tsx",
     "apps/web/src/routes/__root.tsx",
     "apps/mobile/src/Stack.tsx"
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
+      "to": "apps/server/src/jones/orchestration/PullRequestSettlement.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/PullRequestSettlement.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/orchestration/PullRequestSettlement.ts"
+    },
     {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/settlementNotifications/SettlementNotificationCoordinator.tsx"
