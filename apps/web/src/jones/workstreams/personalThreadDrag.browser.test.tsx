@@ -1125,6 +1125,44 @@ describe("personal thread pointer placement", () => {
     },
   );
 
+  it("rejects an external drop if the source was unpinned after the preview", async () => {
+    using setup = fixture();
+    await using screen = await render(setup.ui(), { container: container() });
+    const pinned = { ...source, pinnedAt: "2026-11-12T12:00:00.000Z" };
+    const at = point(row(screen.container, first), 0.2);
+    await act(() => {
+      expect(setup.externalDropRef.current!.locateExternal(at, pinned)).toBe(true);
+    });
+    await act(async () => {
+      expect(await setup.externalDropRef.current!.dropExternal(at, source)).toBe(false);
+    });
+    expect(setup.placeThread).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh preview after the external drop bridge is replaced", async () => {
+    using setup = fixture();
+    await using screen = await render(setup.ui(), { container: container() });
+    const at = point(row(screen.container, first), 0.2);
+    const options = { fromMember: true };
+    await act(() => {
+      expect(setup.externalDropRef.current!.locateExternal(at, source, options)).toBe(true);
+    });
+    await screen.rerender(<div />);
+    expect(setup.externalDropRef.current).toBeNull();
+    await screen.rerender(setup.ui());
+    await act(async () => {
+      expect(await setup.externalDropRef.current!.dropExternal(at, source, options)).toBe(false);
+    });
+    expect(setup.placeThread).not.toHaveBeenCalled();
+    await act(() => {
+      expect(setup.externalDropRef.current!.locateExternal(at, source, options)).toBe(true);
+    });
+    await act(async () => {
+      expect(await setup.externalDropRef.current!.dropExternal(at, source, options)).toBe(true);
+    });
+    expect(setup.placeThread).toHaveBeenCalledOnce();
+  });
+
   it.each(["source", "neighbor", "destination"])(
     "rejects external placement after stale %s",
     async (change) => {
