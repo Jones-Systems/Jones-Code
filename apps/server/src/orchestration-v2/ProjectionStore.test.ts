@@ -13,6 +13,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
@@ -2143,7 +2144,12 @@ const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(f
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
-  const create = (id: string, input: { worktreePath: string | null; archived?: boolean }) => {
+  const create = (
+    id: string,
+    input: { worktreePath: string | null; archived?: boolean } & Partial<
+      Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">
+    >,
+  ) => {
     const threadId = ThreadId.make(id);
     const thread = {
       createdBy: "user" as const,
@@ -2158,7 +2164,12 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       branch: input.worktreePath === null ? null : id,
       worktreePath: input.worktreePath,
       activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      lineage: input.lineage ?? {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: threadId,
+      },
+      delegatedFrom: input.delegatedFrom,
       forkedFrom: null,
       createdAt: now,
       updatedAt: now,
@@ -2181,6 +2192,20 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   yield* create("thread:active", { worktreePath: "/worktrees/active" });
   yield* create("thread:archived", { worktreePath: "/worktrees/archived", archived: true });
   yield* create("thread:local", { worktreePath: null });
+  const parent = ThreadId.make("thread:active");
+  const child = yield* create("thread:child", {
+    worktreePath: null,
+    archived: true,
+    lineage: { parentThreadId: parent, rootThreadId: parent, relationshipToParent: "subagent" },
+  });
+  const delegated = yield* create("thread:delegated", {
+    worktreePath: null,
+    delegatedFrom: { environmentId: EnvironmentId.make("peer"), threadId: parent, title: "Parent" },
+  });
+  const fork = yield* create("thread:fork", {
+    worktreePath: null,
+    lineage: { parentThreadId: parent, rootThreadId: parent, relationshipToParent: "fork" },
+  });
   const deleted = yield* create("thread:deleted", { worktreePath: "/worktrees/deleted" });
   yield* store.apply({
     id: EventId.make("event:thread:deleted:deleted"),
@@ -2200,11 +2225,17 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   assert.deepEqual(
     yield* store.getThreadLinkMetadata([
       deleted.id,
+      child.id,
+      delegated.id,
+      fork.id,
       ThreadId.make("thread:active"),
       ThreadId.make("thread:archived"),
       ThreadId.make("unknown"),
     ]),
     {
+      [child.id]: { title: child.title, projectId: child.projectId, isSubagent: true },
+      [delegated.id]: { title: delegated.title, projectId: delegated.projectId, isSubagent: true },
+      [fork.id]: { title: fork.title, projectId: fork.projectId },
       [ThreadId.make("thread:active")]: {
         title: "Title for thread:active",
         projectId: ProjectId.make("project:worktree-paths"),

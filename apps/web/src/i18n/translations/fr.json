@@ -8041,6 +8041,8 @@
   ],
   "4f55be1fe16f685e": "Sur une autre machine, l’agent de cette machine ne peut donc pas le lire. Retirez-le ou revenez en arrière pour envoyer.",
   "5bbac0e5afeec779": "Fil actuel",
+  "e9e7510250c1c157": "sous",
+  "cb54ed8966488e6d": ["Sous-agent, ", ["title"]],
   "1f5e04895bb5ed00": ["Fil, ", ["title"]],
   "109d9b2e249f0b3b": "Certains fils n’ont pas pu être mis à jour",
   "44ef83b3044fe629": "Le groupe du fil n’a pas pu être mis à jour",

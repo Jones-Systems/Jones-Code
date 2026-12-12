@@ -1,9 +1,14 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import {
+  isDelegatedAppThread,
+  type OrchestrationV2ThreadLinkMetadata,
+  type ThreadContextRecord,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
 
+import { SubagentTag } from "~/jones/remoteAgentLineage/SubagentTag";
 import { useLinkedThreadWorkstreamMenu } from "~/jones/workstreams/useLinkedThreadWorkstreamMenu";
 import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { textDirection } from "~/textDirection";
@@ -17,28 +22,28 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title" | "excerpt">;
-  projectId?: ProjectId | null;
+  metadata?: OrchestrationV2ThreadLinkMetadata | null;
   copyMarkdown?: string;
   unreadable?: boolean;
-  resolved?: boolean;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
   const shell = useThreadShell({ environmentId, threadId });
   const lookup = useEnvironmentQuery(
-    shell === null && props.projectId === undefined
+    shell === null && props.metadata === undefined
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId,
           input: { threadIds: [threadId] },
         })
       : null,
   );
-  const metadata = lookup.data?.[threadId];
-  const projectId = shell?.projectId ?? props.projectId ?? metadata?.projectId;
+  const metadata = props.metadata === undefined ? lookup.data?.[threadId] : props.metadata;
+  const projectId = shell?.projectId ?? metadata?.projectId;
   const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
   const title = shell?.title?.trim() || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
-  const resolved = props.resolved ?? (shell !== null || metadata !== undefined);
+  const resolved = shell !== null || metadata != null;
+  const isSubagent = shell ? isDelegatedAppThread(shell) : metadata?.isSubagent === true;
   const workstream = useLinkedThreadWorkstreamMenu(
     resolved && !props.unreadable ? { environmentId, id: threadId } : null,
   );
@@ -69,7 +74,7 @@ export function ThreadContextChip(props: {
                 onContextMenu={workstream.onContextMenu}
               />
             }
-            aria-label={gt`Thread, ${{ title }}`}
+            aria-label={isSubagent ? gt`Subagent, ${{ title }}` : gt`Thread, ${{ title }}`}
             data-markdown-copy={props.copyMarkdown}
             className="no-underline"
           >
@@ -78,6 +83,7 @@ export function ThreadContextChip(props: {
             ) : (
               <MessagesSquareIcon />
             )}
+            {isSubagent && <SubagentTag />}
             <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
           </ContextChip>
         }
