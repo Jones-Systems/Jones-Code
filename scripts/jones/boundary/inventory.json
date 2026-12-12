@@ -7,6 +7,10 @@
   },
   "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
+    "apps/server/src/provider/AntigravityProvider.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/provider/antigravityUsageLimits.test.ts": "jones-tests-in-upstream",
+    "packages/contracts/src/server.test.ts": "jones-tests-in-upstream",
+    "packages/shared/src/usageLimits.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/provider/providerAutoUpdater.test.ts": "jones-owned",
     "apps/server/src/jones/provider/providerAutoUpdater.ts": "jones-owned",
     "apps/web/src/jones/updates/providerUpdateObservation.ts": "jones-owned",

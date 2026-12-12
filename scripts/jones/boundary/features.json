@@ -997,6 +997,12 @@
     {
       "id": "usage",
       "tests": [
+        "apps/mobile/src/jones/usage/AntigravityLimits.test.tsx",
+        "apps/server/src/jones/provider/antigravityUsageIdentity.test.ts",
+        "apps/server/src/provider/AntigravityProvider.test.ts",
+        "apps/server/src/provider/antigravityUsageLimits.test.ts",
+        "packages/contracts/src/server.test.ts",
+        "packages/shared/src/usageLimits.test.ts",
         "apps/web/src/components/usage/UsagePage.jones.browser.test.tsx",
         "packages/shared/src/jones/usageMergeCompatibility.test.ts",
         "apps/web/src/jones/usage/UsageProviderChart.interaction.browser.test.tsx",
@@ -1006,7 +1012,7 @@
         "apps/web/src/jones/usage/usageComposition.browser.test.tsx",
         "apps/web/src/jones/usage/usageDateRange.test.ts"
       ],
-      "scope": "Jones usage range, refresh, provider detail, merge compatibility and chart interaction coverage retains cached content, selected dates and the restored chart geometry/hover cases. Jones-owned compact totals, model token stats and table headers provide all-token Cache %, cache-write counters and paired model cost/token percentages. UsagePage and UsageModelDialog retain small mounting hooks; the shared token segment and share-bar interfaces add an optional zero-counter legend label while positive bar segments keep their existing behavior. Existing usage integration tests retain their application harness to verify provider scope and independent percentages."
+      "scope": "Jones usage range, refresh, provider detail, merge compatibility and chart interaction coverage retains cached content, selected dates and the restored chart geometry/hover cases. Jones-owned compact totals, model token stats and table headers provide all-token Cache %, cache-write counters and paired model cost/token percentages. UsagePage and UsageModelDialog retain small mounting hooks; the shared token segment and share-bar interfaces add an optional zero-counter legend label while positive bar segments keep their existing behavior. Antigravity hooks bind the quota fingerprint to the sampled credential and select the freshest usable observation for each verified account and bucket. Existing provider, collector, contract and rendering test harnesses verify sign-in transitions, wire compatibility, quota math and the displayed rows and segments."
     },
     {
       "id": "physical-process-evidence",
