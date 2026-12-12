@@ -410,6 +410,98 @@ describe("monitor peer atomic snapshots and retirement", () => {
       expect(peer.results.size).toBe(0);
     },
   );
+  it.each(["submitted", "edited"])(
+    "applies a delayed draft clear to a recreated peer with a %s reply only at its submitted revision",
+    (scenario) => {
+      const row = testRow();
+      const main = new MonitorStore("generation");
+      main.register(row.environmentId);
+      main.setCohort([testEnvironment], [row], { ...emptyCounts(), waiting: 1 });
+      const action = {
+        ...refOf(row),
+        type: "send" as const,
+        actionId: "replayed",
+        commandId: CommandId.make("replayed-command"),
+        messageId: MessageId.make("sent-message"),
+        draftRevision: 1,
+        text: "already sent",
+      };
+      const submitted = { ...main.draft(row), revision: 1, text: action.text };
+      main.edit(submitted);
+      main.recordIdentity(action);
+      main.result({ ...acceptedDraft(action), status: "pending" });
+      const { peer } = setup();
+      snapshot(peer, [row]);
+      peer.receive({ type: "draft", draft: submitted });
+      for (const result of main.replayResults()) peer.receive(result);
+      expect(peer.actions.has(action.actionId)).toBe(false);
+      peer.receive({
+        type: "viewState",
+        state: {
+          ...emptyMonitorViewState("generation"),
+          editor: {
+            ref: refOf(row),
+            quick: true,
+            focused: true,
+            selectionStart: 0,
+            selectionEnd: 0,
+          },
+        },
+      });
+      if (scenario === "edited") peer.edit({ ...submitted, revision: 2, text: "new text" });
+      snapshot(peer, [], { ...testEnvironment, environmentId: EnvironmentId.make("other") });
+      const accepted = acceptedDraft(action);
+      const cleared = main.result(accepted)!;
+      expect(cleared.text).toBe("");
+      peer.receive(accepted);
+      peer.receive({ type: "draft", draft: { ...cleared, environmentEpoch: 7, revision: 9 } });
+      peer.receive({ type: "draft", draft: cleared });
+      peer.receive({ type: "draft", draft: submitted });
+      snapshot(peer, [row]);
+      expect(peer.quick).toBe(monitorThreadKey(row));
+      expect(peer.drafts.size).toBe(1);
+      expect(peer.draft(row).text).toBe(scenario === "edited" ? "new text" : "");
+      expect(peer.getSnapshot().results.get(action.actionId)?.status).toBe("accepted");
+    },
+  );
+  it("syncs list edits from a recreated peer before its deferred editor returns", () => {
+    const { peer, intents } = setup();
+    const row = testRow();
+    const other = { ...testEnvironment, environmentId: EnvironmentId.make("other") };
+    const second = testRow({ environmentId: other.environmentId });
+    const main = new MonitorStore("generation");
+    main.register(row.environmentId);
+    main.register(other.environmentId);
+    main.setCohort([testEnvironment, other], [row, second], { ...emptyCounts(), waiting: 2 });
+    const editor = {
+      ref: refOf(row),
+      quick: true,
+      focused: true,
+      selectionStart: 1,
+      selectionEnd: 2,
+    };
+    expect(main.editViewState({ ...main.viewState, revision: 3, editor })).toBe(true);
+    main.setCohort([other], [second], { ...emptyCounts(), waiting: 1 });
+    snapshot(peer, [second], other);
+    peer.receive({ type: "viewState", state: main.viewState });
+    peer.toggleGroup("waiting");
+    peer.updateViewState({
+      ...emptyMonitorViewState("generation"),
+      collapsed: peer.collapsed,
+      list: { scrollTop: 30, anchors: [] },
+    });
+    const edit = intents.find((intent) => intent.type === "setViewState");
+    expect(edit?.state.editor).toEqual(editor);
+    expect(main.editViewState(edit!.state)).toBe(true);
+    peer.receive({ type: "viewState", state: main.viewState });
+    expect(peer.quick).toBeNull();
+    expect(peer.authoritativeViewState?.editor).toBeNull();
+    snapshot(peer, [row]);
+    peer.receive({ type: "viewState", state: main.viewState });
+    expect(peer.quick).toBe(monitorThreadKey(row));
+    expect(peer.collapsed.waiting).toBe(true);
+    expect(peer.viewState?.list.scrollTop).toBe(30);
+  });
   it("preserves list changes while a quick editor is suspended and after its retirement", () => {
     const { peer, intents } = setup();
     const row = testRow();
