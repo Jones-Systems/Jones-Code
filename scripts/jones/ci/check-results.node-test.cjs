@@ -147,6 +147,14 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     assert.ok(jobs[job].includes(`needs.linux_changes.outputs.${output} != 'false'`), job);
   for (const [job, output] of Object.entries(NATIVE_GATES))
     assert.ok(jobs[job].includes(`needs.native_changes.outputs.${output} != 'false'`), job);
+  assert.match(
+    jobs.native_changes,
+    /darwin_checkout: \$\{\{ steps\.detect\.outputs\.darwin_checkout \}\}/,
+  );
+  assert.match(
+    jobs.jones_darwin_server_tests,
+    /needs\.native_changes\.outputs\.darwin_checkout != 'false'/,
+  );
   assert.doesNotMatch(jobs.lint, /needs:|\n    if:/);
   assert.doesNotMatch(jobs.native_enrollment_qualification, /needs:|\n    if:/);
   assert.match(jobs.test, /if: \$\{\{ !cancelled\(\) \}\}/);
@@ -340,7 +348,9 @@ for (const [name, comparison] of [
   ["object", { files: {} }],
 ]) {
   test(`Darwin stays selected when comparison files are ${name}`, () => {
-    assert.match(runNativeCompare(comparison), /^darwin_server=true$/m);
+    const output = runNativeCompare(comparison);
+    assert.match(output, /^darwin_server=true$/m);
+    assert.match(output, /^darwin_checkout=true$/m);
   });
 }
 
@@ -379,7 +389,27 @@ test("native lint gate skips only Swift E2E inputs while preserving production a
     [["pnpm-lock.yaml"], false, true, true],
     [["apps/server/package.json"], false, false, true],
     [["apps/server/src/jones/workspaceRetirement/DarwinFilesystem.ts"], false, false, true],
-    [["apps/server/src/jones/terminal/ShellIdlePrompt.ts"], false, false, true],
+    [["apps/server/src/jones/workspaceRetirement/Qualification.testkit.ts"], false, false, true],
+    [["apps/server/src/jones/workspaceLifecycle/ManagedCleanup.test.ts"], false, false, true],
+    [["apps/server/src/jones/workspaceLifecycle/ManagedConsumer.testkit.ts"], false, false, true],
+    [["apps/server/src/jones/workspaceRecreation/Native.ts"], false, false, true],
+    [["apps/server/src/jones/workspaceRecreation/Native.test.ts"], false, false, true],
+    [["apps/server/src/jones/workspaceRecreation/Native.testkit.ts"], false, false, true],
+    [["apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"], false, false, true],
+    [["apps/server/src/jones/orchestration/ProviderTurnStartService.test.ts"], false, false, true],
+    [["apps/server/src/workspace/restoreMissingWorktree.ts"], false, false, true],
+    [["apps/server/src/orchestration-v2/ProviderTurnStartService.ts"], false, false, false],
+    [["apps/server/src/jones/workspaceLifecycle/Provenance.ts"], false, false, false],
+    [["apps/server/src/jones/terminal/ShellIdlePrompt.ts"], false, false, true, false],
+    [
+      [
+        "apps/server/src/jones/terminal/ShellIdlePrompt.ts",
+        "apps/server/src/jones/workspaceRecreation/Native.ts",
+      ],
+      false,
+      false,
+      true,
+    ],
     [["apps/server/src/jones/terminal/TerminalOutput.ts"], false, false, false],
     [
       ["apps/mobile/e2e/PinTests.swift", "apps/mobile/ios/T3Code/AppDelegate.swift"],
@@ -396,7 +426,7 @@ test("native lint gate skips only Swift E2E inputs while preserving production a
   ];
   const scratch = mkdtempSync(join(tmpdir(), "jones-native-gate-"));
   try {
-    for (const [paths, mobile, enrollment, darwinServer] of cases) {
+    for (const [paths, mobile, enrollment, darwinServer, checkout = darwinServer] of cases) {
       // Both names of a rename arrive as separate paths, including a production
       // file moved into e2e. Exercise the actual workflow shell, not a copied regex.
       execFileSync("bash", ["-c", 'set -euo pipefail; paths="$PATHS_FOR_TEST";\n' + script], {
@@ -412,6 +442,7 @@ test("native lint gate skips only Swift E2E inputs while preserving production a
       assert.match(output, new RegExp(`^mobile=${mobile}$`, "m"), paths.join(", "));
       assert.match(output, new RegExp(`^enrollment=${enrollment}$`, "m"), paths.join(", "));
       assert.match(output, new RegExp(`^darwin_server=${darwinServer}$`, "m"), paths.join(", "));
+      assert.match(output, new RegExp(`^darwin_checkout=${checkout}$`, "m"), paths.join(", "));
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

@@ -1589,6 +1589,7 @@ jobs:
       mobile: ${{ steps.detect.outputs.mobile }}
       enrollment: ${{ steps.detect.outputs.enrollment }}
       darwin_server: ${{ steps.detect.outputs.darwin_server }}
+      darwin_checkout: ${{ steps.detect.outputs.darwin_checkout }}
     steps:
       - name: Detect native changes
         id: detect
@@ -1608,6 +1609,7 @@ jobs:
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "enrollment=true" >> "$GITHUB_OUTPUT"
             echo "darwin_server=true" >> "$GITHUB_OUTPUT"
+            echo "darwin_checkout=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -1698,11 +1700,14 @@ jobs:
           detect enrollment "native enrollment sources or runtime configuration" \
             '^apps/server/src/jones/workstreams/enrollment/|^apps/server/src/environment/[Nn]ativeStoreAuthority|^packages/shared/src/nodeSqliteClient|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
-          # The Darwin-only worktree retirement and zsh idle-prompt cases, plus the
-          # manifests, Vitest configuration and server setup files they load.
-          # Linux runs the rest of these files on every server change.
+          # Share the existing retirement and runtime inputs. A zsh-only change
+          # still runs the original Darwin job without the extra Git fixtures.
+          checkout_inputs='^apps/server/src/jones/workspaceRetirement/|^apps/server/src/.*\.setup\.ts$|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+          checkout_inputs+='|^apps/server/src/jones/workspaceLifecycle/(ManagedCleanup\.test|ManagedConsumer\.testkit)\.ts$|^apps/server/src/jones/workspaceRecreation/Native(\.test(kit)?)?\.ts$'
+          checkout_inputs+='|^apps/server/src/.*/ProviderTurnStartService\.test\.ts$|^apps/server/src/workspace/restoreMissingWorktree\.ts$'
+          detect darwin_checkout "Darwin settlement or checkout recovery inputs" "$checkout_inputs"
           detect darwin_server "Darwin server test sources or runtime configuration" \
-            '^apps/server/src/jones/workspaceRetirement/|^apps/server/src/jones/terminal/ShellIdlePrompt|^apps/server/src/.*\.setup\.ts$|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+            "$checkout_inputs|^apps/server/src/jones/terminal/ShellIdlePrompt"
 
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
@@ -1964,6 +1969,54 @@ jobs:
             | tee "$RUNNER_TEMP/darwin-node-test.tap"
           grep -qx 'ok [0-9]* - native Darwin process probe is complete and detects a child cwd' "$RUNNER_TEMP/darwin-node-test.tap"
           grep -qx '# skipped 0' "$RUNNER_TEMP/darwin-node-test.tap"
+
+      # Keep the original modules unfiltered. Only these additional cases need
+      # a second run on Darwin, where Git and filesystem observations differ.
+      - name: Verify Darwin settlement and checkout recovery
+        if: ${{ !cancelled() && needs.native_changes.outputs.darwin_checkout != 'false' }}
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/darwin-checkout.json" <<'NODE'
+          import { spawnSync } from "node:child_process";
+          import { globSync, readFileSync, rmSync } from "node:fs";
+          import { resolve } from "node:path";
+          if (process.platform !== "darwin" || process.arch !== "arm64") throw new Error("Expected Apple Silicon");
+          const provider = globSync("apps/server/src/**/ProviderTurnStartService.test.ts");
+          if (provider.length !== 1) throw new Error("Expected one provider turn start test module");
+          const native = "apps/server/src/jones/workspaceRecreation/Native.test.ts";
+          const required = [
+            ["apps/server/src/jones/workspaceLifecycle/ManagedCleanup.test.ts",
+              "settlement records exact native output duties with retirement disabled"],
+            ["apps/server/src/jones/workspaceRetirement/Qualification.test.ts",
+              "candidate reflog injected read failures retain bounded sanitized diagnostics"],
+            ["apps/server/src/jones/workspaceRetirement/LinuxInfrastructureEvidence.test.ts",
+              "Darwin never captures Linux anchors or invokes its proof helper"],
+            [provider[0], "recovers the local or newest pushed thread tip, else the current branch, remote default, or detached HEAD"],
+            [native, "manual deletion preserves reflog-only commits before removing exactly one missing registration"],
+            [native, "locked stale registration is held and every unrelated registration survives"],
+            [native, "missing saved branch detaches if its commit exists and unknown object never creates a checkout"],
+          ];
+          const files = new Set(required.map(([file]) => file));
+          const pattern = required.map(([, title]) => RegExp.escape(title)).join("|");
+          const output = process.argv[2];
+          const run = spawnSync("vp", [
+            "test", "run", ...files, "--testNamePattern", `^(?:${pattern})$`,
+            "--reporter=default", "--reporter=json", `--outputFile.json=${output}`,
+          ], { stdio: "inherit" });
+          if (run.error) throw run.error;
+          try {
+            const report = JSON.parse(readFileSync(output, "utf8"));
+            if (run.status !== 0 || report.numPassedTests !== required.length) process.exitCode = 1;
+            for (const [file, title] of required) {
+              const matches = report.testResults.filter((item) => resolve(item.name) === resolve(file))
+                .flatMap((item) => item.assertionResults).filter((test) => test.title === title);
+              const statuses = matches.map((test) => `${test.status} (${test.duration} ms)`);
+              console.log(`${title}: ${statuses.join(", ") || "missing"}`);
+              if (matches.length !== 1 || matches[0].status !== "passed") process.exitCode = 1;
+            }
+          } finally {
+            rmSync(output, { force: true });
+          }
+          NODE
 
       # Retirement holds when the runner's launchd readback fails. Record only each
       # domain's exit status, size, service count and duration, never definitions.
