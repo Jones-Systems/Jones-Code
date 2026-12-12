@@ -45,6 +45,7 @@ import * as CheckpointRollbackService from "../../orchestration-v2/CheckpointRol
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
@@ -52,6 +53,9 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
 import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const unrelatedProject = Option.some({
   workspaceRoot: "/nonexistent/t3-rollback-project",
@@ -111,7 +115,7 @@ it.effect.each(["waiting"])(
           Layer.mock(EventSink.EventSinkV2)({
             supersededTerminalTrace: SupersededTerminalTrace.make(),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread,
             getCheckpointRollbackContext,
@@ -306,7 +310,7 @@ it.effect.each([
                 return [];
               }),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
@@ -547,7 +551,7 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
               supersededTerminalTrace: SupersededTerminalTrace.make(),
               write: () => Effect.succeed([]),
             }),
-            IdAllocator.layer,
+            layerIdAllocator,
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
@@ -876,7 +880,7 @@ const seedRollbackHistory = Effect.fnUntraced(function* (
     Layer.provide(
       Layer.mergeAll(
         ThreadCommandExecutor.layer,
-        IdAllocator.layer,
+        layerIdAllocator,
         Layer.mock(CheckpointService.CheckpointServiceV2)({
           restore: ({ targets }) =>
             Effect.sync(() => {

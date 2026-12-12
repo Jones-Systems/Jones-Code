@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded deterministic Git operations with isolated scratch objects.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded deterministic Git operations with isolated scratch objects.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -50,6 +50,7 @@ const MAX_MANIFEST_ENTRIES = 500;
 const NETWORK_TIMEOUT_MS = 60_000;
 const DEFAULT_BRANCH_NAMES = new Set(["main", "master"]);
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class WorktreePublishGitError extends Error {
   readonly code: string;
   constructor(code: string, message: string) {

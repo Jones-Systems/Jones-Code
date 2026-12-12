@@ -1978,11 +1978,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         }),
       );
     // Drain initial frames before merging enrichment with live events so marked refreshes cannot precede the initial frame.
-    const completionThenLive = (
+    const completionThenLive = <E = never, R = never>(
       afterSequence: number,
       replayed?: ReadonlyArray<ShellApplicationEvent>,
       // Jones: dependency refreshes follow the replay and precede the completion marker.
-      beforeMarker: Stream.Stream<OrchestrationV2ShellStreamItem> = Stream.empty,
+      beforeMarker: Stream.Stream<OrchestrationV2ShellStreamItem, E, R> = Stream.empty,
     ) => {
       // A verified replay advances the cursor even when every event was filtered out.
       const marker = Stream.concat(

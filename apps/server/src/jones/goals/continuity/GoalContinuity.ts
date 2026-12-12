@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mint opaque receipt identities synchronously inside the SQL transaction.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Mint opaque receipt identities synchronously inside the SQL transaction.
 import * as NodeCrypto from "node:crypto";
 import * as C from "@t3tools/contracts";
 import type {
@@ -698,6 +698,7 @@ const make = Effect.gen(function* () {
             ? ({ outcome: "receipt", receipt, replayed: true } as const)
             : refused("request_key_conflict");
         }
+        // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
           let result: C.ContinuityMutationOutcome = refused("invalid_request");
           const gate = yield* gateFor(caller.owner);

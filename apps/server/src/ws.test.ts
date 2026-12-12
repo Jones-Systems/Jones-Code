@@ -3501,6 +3501,7 @@ it.effect(
           ),
         }),
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getCatalogSource: () => undefined,
           listInstances: Effect.succeed([
             {
               instanceId,
@@ -5723,6 +5724,8 @@ it.effect("resends a file manager reveal kind that missed the snapshot", () =>
       },
       { resolveTargets: () => Effect.succeed([]) },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeed("Test environment"),
+      Effect.succeedNone,
     ).pipe(Stream.runCollect);
 
     const [late] = Array.from(events);
@@ -7359,6 +7362,13 @@ const txCleanupRpcs = WsRpcGroup.omit(
       (typeof txCleanupTags)[number]
     > => !(txCleanupTags as ReadonlyArray<string>).includes(tag),
   ),
+);
+
+// Upstream defined this beside its workflow RPC tests; Jones keeps only the tests that use it.
+const layerWorkflowRpcTest = Layer.mergeAll(
+  Layer.fresh(layerConfigSources),
+  Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+  Layer.mock(ServerBrowser.ServerBrowser)({}),
 );
 
 it.effect(

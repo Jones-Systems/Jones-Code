@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -55,6 +56,11 @@ import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const makeQueuedProviderFixture = ({
   cwd,
   driver,
@@ -66,6 +72,7 @@ const makeQueuedProviderFixture = ({
   readonly driver: ProviderDriverKind;
   readonly modelSelection: { readonly instanceId: ProviderInstanceId; readonly model: string };
 }) =>
+  // oxlint-disable-next-line eslint/require-yield -- legacy Jones generator keeps the Effect.gen shape
   Effect.gen(function* () {
     const instanceId = modelSelection.instanceId;
     const eventsByThread = new Map<ThreadId, Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>>();
@@ -1015,7 +1022,7 @@ it.effect.each(batchScenarios)(
               targetRunId: started[0]!.runId,
               queuedRunIds: nextMembers.map(({ run }) => run.id),
             });
-            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            const recovery = yield* Recovery.make.pipe(Effect.provide(layerIdAllocatorWithRandom));
             yield* recovery.reconcile("startup");
             yield* orchestrator.recoverDelegatedTasks;
             const again = yield* orchestrator.getThreadProjection(threadId);
@@ -1093,7 +1100,7 @@ it.effect.each(batchScenarios)(
               })
               .pipe(withOwnerSelectionIngress);
             yield* TestClock.adjust("1 millis");
-            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            const recovery = yield* Recovery.make.pipe(Effect.provide(layerIdAllocatorWithRandom));
             yield* recovery.reconcile("startup");
             yield* orchestrator.recoverDelegatedTasks;
             const restored = yield* orchestrator.getThreadProjection(threadId);
@@ -1673,7 +1680,9 @@ it.effect.each(batchScenarios)(
                   yield* sql`DROP TRIGGER refuse_middle_batch_message`;
                 }
                 if (lateRefusal === "start") {
-                  const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                  const recovery = yield* Recovery.make.pipe(
+                    Effect.provide(layerIdAllocatorWithRandom),
+                  );
                   yield* recovery.reconcile("startup");
                   yield* orchestrator.recoverDelegatedTasks;
                   const replay = yield* resume();
@@ -1708,7 +1717,9 @@ it.effect.each(batchScenarios)(
               assert.isEmpty(afterFailure.runs.filter((row) => row.status === "queued"));
               assert.equal(started.length, 1);
               if (restartAfterDecline) {
-                const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                const recovery = yield* Recovery.make.pipe(
+                  Effect.provide(layerIdAllocatorWithRandom),
+                );
                 const readRestore = sql<{
                   status: string;
                   attempt_count: number;
@@ -1784,7 +1795,9 @@ it.effect.each(batchScenarios)(
               }
               if (missingRestoration)
                 yield* sql`DELETE FROM orchestration_events WHERE command_id = ${steerBatchRestoreReceiptId(prior)}`;
-              const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+              const recovery = yield* Recovery.make.pipe(
+                Effect.provide(layerIdAllocatorWithRandom),
+              );
               yield* recovery.reconcile("startup");
               yield* orchestrator.recoverDelegatedTasks;
               const again = yield* orchestrator.getThreadProjection(threadId);

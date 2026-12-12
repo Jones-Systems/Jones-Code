@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -61,6 +62,11 @@ import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import * as SupersededTerminalTrace from "./SupersededTerminalTrace.ts";
 import * as ThreadMetadataReads from "./threadMetadataReads.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const now = DateTime.makeUnsafe("2026-10-01T00:00:00.000Z");
 const projectId = ProjectId.make("metadata-callers:project");
@@ -411,7 +417,7 @@ it.live(
             Layer.mock(EventSink.EventSinkV2)({
               supersededTerminalTrace: SupersededTerminalTrace.make(),
             }),
-            IdAllocator.layer,
+            layerIdAllocatorWithRandom,
             Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({}),
           ),
         ),

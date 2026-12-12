@@ -860,8 +860,8 @@ const make = Effect.gen(function* () {
       );
       if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
         return yield* new PeerLinkError({
-          reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
+          reason: "expired",
+          message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
         });
       }
       const stored = yield* secrets.get(generation).pipe(Effect.catch(failStorage));

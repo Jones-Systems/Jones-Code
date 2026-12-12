@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -7,6 +9,11 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 it.effect("retains a completed child's claim when its admitted delivery is control-held", () =>
   Effect.gen(function* () {
@@ -92,7 +99,7 @@ const consumeOffer = Effect.fnUntraced(function* (
   yield* Deferred.await(drained).pipe(
     Effect.provide(
       ProviderContinuationService.layer.pipe(
-        Layer.provide(Layer.mergeAll(requests, threads, IdAllocator.layer)),
+        Layer.provide(Layer.mergeAll(requests, threads, layerIdAllocatorWithRandom)),
       ),
     ),
     Effect.scoped,

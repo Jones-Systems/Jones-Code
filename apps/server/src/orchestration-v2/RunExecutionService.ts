@@ -2076,7 +2076,7 @@ export const layer: Layer.Layer<
                 ? event.providerTurn.id
                 : undefined;
           firstRootProviderTurnId ??= rootProviderTurnId;
-          const storedEvents = yield* providerEventIngestor.ingestNormalized({
+          const ingestInput = {
             analyticsContext: nativeChildTurn
               ? {
                   ...analyticsContext,
@@ -2300,6 +2300,7 @@ export const layer: Layer.Layer<
                   ),
                 )
                 .pipe(
+                  // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
                   Effect.retry({
                     schedule: Schedule.exponential("1 second").pipe(
                       Schedule.modifyDelay(({ duration }) =>
@@ -2608,7 +2609,13 @@ export const layer: Layer.Layer<
                     latestItemOrdinal + 1,
                   );
                   let nextRetryWarningAt = completedAt;
-                  const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
+                  // A unique violation repeats on every retry, and the turn snapshot is the one
+                  // row keyed by provider data: settle without it, and stop if that still collides.
+                  const failedRunSnapshot =
+                    acceptedTerminal === null
+                      ? abandonedProviderTurn
+                      : (acceptedTerminal.providerTurn ?? null);
+                  const writeFailedRun = (withSnapshot: boolean) =>
                     writeFinalRunEvents({
                       run: input.run,
                       rootNode: input.rootNode,
@@ -2620,35 +2627,34 @@ export const layer: Layer.Layer<
                         expectedStatus: "running",
                       },
                       openRunOwnedSubagents: openSubagents,
-                      ...(snapshot === null ? {} : { abandonedProviderTurn: snapshot }),
+                      lostToolCalls,
                       ...(recoveredHandoffs === undefined
                         ? {}
                         : { restoredHandoffs: recoveredHandoffs }),
-                      lostToolCalls,
-                      completedAt,
-                      terminal: {
-                        ...makeFailedTerminalEvent(
-                          makeProviderFailure({
-                            cause: squashed,
-                            message:
-                              knownProviderFailureMessage(squashed) ??
-                              userFacingDatabaseErrorMessage(squashed),
-                            class: "unknown",
+                      ...(acceptedTerminal === null
+                        ? abandonedProviderTurn === null || !withSnapshot
+                          ? {}
+                          : { abandonedProviderTurn }
+                        : {
+                            acceptedNativeTerminal: acceptedTerminal,
+                            ...(accepted === null
+                              ? {}
+                              : { acceptedNativeCompletedAt: accepted.completedAt }),
+                            ...(acceptedTerminal.providerTurn === undefined || !withSnapshot
+                              ? {}
+                              : { abandonedProviderTurn: acceptedTerminal.providerTurn }),
                           }),
-                          latestItemOrdinal + 1,
-                        ),
-                        ...(droppedPrompt ? { promptDropped: true as const } : {}),
-                      },
+                      completedAt,
+                      terminal: failureTerminal,
+                      publicationTerminal: accepted?.event ?? failureTerminal,
+                      publicationStage: "failure-finalization",
                       failureItemPersisted: false,
                       refreshAfterTurn,
                     });
-                  yield* writeFailedRun(abandonedProviderTurn).pipe(
-                    // A unique violation repeats on every retry, and the turn snapshot is the one
-                    // row keyed by provider data: settle without it, and stop if that still collides.
+                  yield* writeFailedRun(true).pipe(
                     Effect.catchCauseIf(
-                      (writeCause) =>
-                        abandonedProviderTurn !== null && hasUniqueViolation(writeCause),
-                      () => writeFailedRun(null),
+                      (writeCause) => failedRunSnapshot !== null && hasUniqueViolation(writeCause),
+                      () => writeFailedRun(false),
                     ),
                     // Storage failures can be defects; retry both failure channels.
                     Effect.catchCause((writeCause) =>

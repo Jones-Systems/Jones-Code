@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Git checkout and configured destination validation.
+// oxlint-disable effecttsgo/node-builtin-import -- Git checkout and configured destination validation.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";

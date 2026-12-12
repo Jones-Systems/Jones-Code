@@ -385,7 +385,7 @@ it.layer(NodeServices.layer)("t3 uninstall on a Jones-managed runtime", (it) => 
       assert.include(text, "CliUninstallError");
       assert.include(text, expected);
       assert.include(text, "nothing was removed");
-      assert.include(text, `${home.runtimeDir}`);
+      assert.include(text, home.runtimeDir);
       assert.deepStrictEqual(result.serviceUninstalls, []);
       assert.isTrue(yield* home.fs.exists(home.exe));
       assert.isTrue(yield* home.fs.exists(home.path.join(home.runtimeDir, "launchers")));

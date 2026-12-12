@@ -13,10 +13,12 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 
 import { ClaudeOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.testkit.ts";
 import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { provideDeterministicTestRuntime } from "../../orchestration-v2/testkit/DeterministicRuntime.ts";
@@ -30,6 +32,9 @@ import {
   decodeProviderReplayNdjson,
   materializeReplayTranscriptWorkspace,
 } from "@t3tools/provider-testing/replayTranscript";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const CODEX_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -167,7 +172,7 @@ describe("orchestration V2 thread fork", () => {
             targetThreadId,
             commands,
           };
-        }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
+        }).pipe(Effect.provide(layerIdAllocator), provideDeterministicTestRuntime);
 
         const result = yield* runOrchestratorV2ProviderReplayScenario(
           {
@@ -343,7 +348,7 @@ describe("orchestration V2 thread fork", () => {
             targetThreadId,
             commands,
           };
-        }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
+        }).pipe(Effect.provide(layerIdAllocator), provideDeterministicTestRuntime);
 
         const result = yield* runOrchestratorV2ProviderReplayScenario(
           {

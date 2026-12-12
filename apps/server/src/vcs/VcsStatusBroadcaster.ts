@@ -803,6 +803,10 @@ export const make = Effect.gen(function* () {
     remoteRead: CachedRemoteStatus | null,
     policyCwds: ReadonlyArray<string>,
   ) {
+    if (Option.isSome(repoFreshness)) {
+      yield* Effect.forEach(policyCwds, repoFreshness.value.activateWorkspace, { discard: true });
+      return null;
+    }
     const remote = remoteRead?.value;
     if (
       !remoteRead?.branch ||
@@ -818,6 +822,7 @@ export const make = Effect.gen(function* () {
     if (!enabled) return null;
 
     const expectedBranch = remoteRead.branch;
+
     return yield* Effect.gen(function* () {
       const result = yield* withoutRoutineSpans(
         workflow.autoPullDefaultBranch(cwd, expectedBranch),

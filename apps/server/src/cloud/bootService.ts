@@ -1222,6 +1222,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const logFailure = (error: { readonly message: string }) =>
     DateTime.now.pipe(
       Effect.flatMap((now) =>
+        // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
         Effect.tryPromise(() =>
           appendServiceLog(logPath, `${DateTime.formatIso(now)} ${error.message}\n`),
         ),

@@ -67,6 +67,9 @@ import * as ProviderUsageAnalytics from "../../telemetry/ProviderUsageAnalytics.
 import * as Schema from "effect/Schema";
 import { UsageLimitResetFallback } from "../../usage/UsageLimitSources.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
+
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(
   EventStore.layer,
@@ -95,7 +98,7 @@ const makeLayerTest = <E>(
     layerTestDatabase,
     layerTestStores,
     layerTestEventSink,
-    IdAllocator.layer,
+    layerIdAllocator,
     ThreadCommandExecutor.layer,
     layerGit,
     ProviderEventIngestor.layer.pipe(
@@ -104,7 +107,7 @@ const makeLayerTest = <E>(
           instances,
           layerTestStores,
           ingestorEventSink,
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           layerGit,
         ),
@@ -269,7 +272,7 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
         generateTranscriptionPostProcessing: () => Effect.die("unused"),
       },
       snapshot: {
-        refreshUsage: Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),
+        refreshUsage: () => Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),
         getSnapshot: Effect.succeed({
           auth: { status: "authenticated", endpoint: "http://hub.test:8317" },
         } as ServerProvider),

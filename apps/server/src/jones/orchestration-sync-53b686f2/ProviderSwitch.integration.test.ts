@@ -58,7 +58,6 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   CLAUDE_MODEL_SELECTION,
   CODEX_MODEL_SELECTION,
-  GROK_MODEL_SELECTION,
 } from "../../orchestration-v2/testkit/fixtures/shared.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -73,6 +72,11 @@ const projectId = ProjectId.make("project:provider-switch");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const GROK_DRIVER = ProviderDriverKind.make("acp");
+// Upstream dropped its Grok fixture; these scenarios only need an ACP instance named grok.
+const GROK_MODEL_SELECTION = {
+  instanceId: ProviderInstanceId.make("grok"),
+  model: "grok-build",
+} satisfies ModelSelection;
 
 interface CapturedTurn {
   readonly driver: ProviderDriverKind;

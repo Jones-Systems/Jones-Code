@@ -126,6 +126,9 @@ import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventInge
 import * as Stream from "effect/Stream";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
+
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 // Layer.mock answers a missing member with a defect. An own `undefined` key keeps an
 // optional capability absent, which the mock's parameter type cannot express under
@@ -391,7 +394,7 @@ function startWithMissingWorktree(
         }),
         ContinuityAdmissionTestkit.layerAbsent,
         ControlAdmission.layer,
-        IdAllocator.layer,
+        layerIdAllocator,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         FileSystem.layerNoop({
           // A native fixture reports the real checkout; the logical rows keep every path missing.
@@ -485,6 +488,7 @@ function startWithMissingWorktree(
             projectionReadCount += 1;
             return Effect.succeed({
               ...projection,
+              routableSubagents: [],
               hasConversation: projection.messages.some(
                 (m) =>
                   m.role === "user" &&
@@ -1748,6 +1752,7 @@ function makeLocalCommandHarness(
   );
   const readTurnStartContext = () => ({
     ...projection,
+    routableSubagents: [],
     hasConversation: projection.messages.some(
       (m) =>
         m.role === "user" &&
@@ -1775,6 +1780,7 @@ function makeLocalCommandHarness(
             Effect.suspend(() =>
               Effect.as(failReadIfRunning, {
                 ...projection,
+                routableSubagents: [],
                 hasConversation: projection.messages.some(
                   (m) =>
                     m.role === "user" &&
@@ -1925,7 +1931,7 @@ function makeLocalCommandHarness(
                   }),
             ),
         }),
-        IdAllocator.layer,
+        layerIdAllocator,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         layerWorktreeLocation(input.worktreesDir, input.settings),
         input.fileSystem === undefined
@@ -2912,7 +2918,7 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
               ),
             writeIfRunCurrent: harness.writeIfRunCurrent,
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
             ingestNormalized: () =>

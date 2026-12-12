@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -31,6 +33,11 @@ import * as Sink from "./EventSink.ts";
 import * as Projections from "./ProjectionStore.ts";
 import * as Recovery from "./ProviderRuntimeRecoveryService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 it.effect.each([
   "original_unsent",
@@ -141,7 +148,7 @@ it.effect.each([
       let committed: Parameters<Sink.EventSinkV2Shape["commitCommand"]>[0] | undefined;
       const layer = Layer.mergeAll(
         ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false }),
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         Layer.mock(Worker.OrchestrationEffectWorkerV2)({ runRecoveryOnce: Effect.succeed(false) }),
         Layer.mock(Projections.ProjectionStoreV2)({
           getRecoveryThreadIds: () => Effect.succeed([threadId]),

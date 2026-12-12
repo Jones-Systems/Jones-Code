@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic replica files and SHA-256 reference digests.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic replica files and SHA-256 reference digests.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

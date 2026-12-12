@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { describe, expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
@@ -15,9 +16,9 @@ import {
   ThreadRegistrySnapshot,
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - native fixtures prove credential permission and symlink defenses, with exact-root cleanup in finally.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- native fixtures prove credential permission and symlink defenses, with exact-root cleanup in finally.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - native path joins bind permission and symlink fixtures to their exact cleanup-owned root.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- native path joins bind permission and symlink fixtures to their exact cleanup-owned root.
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { makeVoiceReviewBridge } from "./bridge.ts";
@@ -782,7 +783,7 @@ describe("voice routing and registry bridge", () => {
       makeVoiceReviewBridge(config("/not-read"), fetcher).correctAssociation(principal, {
         ...association,
         workstream_ref: "native:voice",
-      } as typeof ThreadRegistryAssociationPayload.Type),
+      } as ThreadRegistryAssociationPayload),
     ).rejects.toThrow();
     expect(fetcher).not.toHaveBeenCalled();
   });

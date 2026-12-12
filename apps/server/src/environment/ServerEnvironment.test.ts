@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { resolveServerParallelismProfile } from "../jones/serverParallelism/config.ts";
 import * as Schema from "effect/Schema";
 import * as PlatformError from "effect/PlatformError";
@@ -51,8 +52,7 @@ vi.mock("../../package.json", () => ({ default: buildMetadata }));
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ServerSettings.layerTest()),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+    Layer.provide(layerIsolatedServerConfig(baseDir)),
   );
 
 const layerEmptySecretStore = Layer.succeed(
@@ -121,6 +121,8 @@ const layerDescriptorHost = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
   Layer.succeed(HostProcess.Environment, {}),
+  // Upstream's environment reads server settings; tests that need specific ones provide their own.
+  ServerSettings.layerTest(),
 );
 
 it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {

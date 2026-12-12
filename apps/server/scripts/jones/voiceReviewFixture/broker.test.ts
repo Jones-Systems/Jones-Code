@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off preferSchemaOverJson:off -- Native fixtures prove loopback binding, token and artifact modes, and exact-root cleanup; the bridge takes the global fetch as its transport and JSON reads exercise raw wire bodies.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Native fixtures prove loopback binding, token and artifact modes, and exact-root cleanup; the bridge takes the global fetch as its transport and JSON reads exercise raw wire bodies.
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

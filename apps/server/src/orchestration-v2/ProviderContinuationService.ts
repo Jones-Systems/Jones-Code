@@ -82,6 +82,7 @@ export const readContinuationTerminal = Effect.fn(
       Stream.runHead,
     ),
   ).pipe(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
     Effect.retry({
       schedule: Schedule.spaced("100 millis"),
       while: (error) =>

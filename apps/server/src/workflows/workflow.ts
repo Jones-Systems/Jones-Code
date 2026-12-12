@@ -361,9 +361,12 @@ const stepAs = <A, I, X, E>(
     const encodeResult = Schema.encodeEffect(resultCodec);
     // Made per try, so a retry numbers its signals from the start again and counts as an attempt.
     // A step that dies is a failed try like any other, so `retry` runs it again.
-    const execute = Effect.andThen(
-      run.store.stepStarted(run.runId, name, "step"),
-      Effect.suspend(() => Effect.provideContext(code, run.forStep(name))),
+    const execute = admitActivity(
+      run,
+      Effect.andThen(
+        run.store.stepStarted(run.runId, name, "step"),
+        Effect.suspend(() => Effect.provideContext(code, run.forStep(name))),
+      ),
     ).pipe(
       Effect.catchCause((cause) =>
         Cause.hasDies(cause) && !Cause.hasInterrupts(cause)
@@ -1162,8 +1165,13 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       if (currentRun === undefined || currentRun.status === "cancelled") {
         return { outcome: "stopped" as const, value: null };
       }
-      const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
-      const body = definition.body(input, { id: runId });
+      const { input, body } = yield* admission.hold(
+        Effect.map(Effect.orDie(decodePayload(payload.input)), (value) => {
+          const input = value as never;
+          return { input, body: definition.body(input, { id: runId }) };
+        }),
+      );
+      const onEnd = definition.onEnd;
       const outcome = yield* (
         definition.concurrency === undefined
           ? body

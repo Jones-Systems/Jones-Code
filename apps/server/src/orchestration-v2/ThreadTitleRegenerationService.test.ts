@@ -22,14 +22,17 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TitleStore from "../jones/threadTitle/store.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -61,49 +64,68 @@ function makeHarness(
   } = {},
 ) {
   const layerDatabase = SqlitePersistence.layerMemory;
+  const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([adapter]);
+  const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+    { name: "thread-title-regeneration" },
+    layerRegistry,
+    { databaseLayer: layerDatabase, runEffectWorker: false },
+  );
+  const layerServerSettings = ServerSettings.layerTest({});
+  const layerThreadManagement = ThreadManagement.layer.pipe(
+    Layer.provide(layerOrchestrator),
+    Layer.provide(layerServerSettings),
+    Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+  );
+  const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
   const generateThreadTitle = vi.fn(
     options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" })),
   );
-  const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "thread-title-regeneration" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    {
-      databaseLayer: layerDatabase,
-      runEffectWorker: false,
-      textGeneration: { generateThreadTitle },
-    },
+  const layerProjectedProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
+    get: (requestedProjectId) =>
+      Effect.succeed(
+        requestedProjectId === projectId
+          ? Option.some({
+              projectId,
+              title: "Project",
+              workspaceRoot: "/repo",
+              defaultModelSelection: modelSelection,
+              defaultThreadEnvMode: null,
+              hasCustomTitle: false,
+              autoPull: false,
+              faviconPath: null,
+              projectIcon: null,
+              scripts: [],
+              trackedFolders: [],
+              pinnedAt: null,
+              archivedAt: null,
+              createdAt: "2026-06-20T00:00:00.000Z",
+              updatedAt: "2026-06-20T00:00:00.000Z",
+              deletedAt: null,
+            })
+          : Option.none(),
+      ),
+  });
+  const layerTitleRegeneration = ThreadTitleRegeneration.layer.pipe(
+    // Exercise the optional upstream composition and the Jones reader on the same command DB.
+    Layer.provide(
+      options.automaticTitles ? TitleStore.layer.pipe(Layer.provide(layerDatabase)) : Layer.empty,
+    ),
+    Layer.provide(
+      Layer.mergeAll(
+        layerThreadManagement,
+        layerProjectedProjects,
+        Layer.mock(TextGeneration.TextGeneration)({ generateThreadTitle }),
+        layerServerSettings,
+        NodeServices.layer,
+      ),
+    ),
   );
-  const createdAt = "2026-06-20T00:00:00.000Z";
-  const layerProject = Layer.effectDiscard(
-    Effect.flatMap(ProjectStore.ProjectStoreV2, (projects) =>
-      projects.apply({
-        sequence: 0,
-        eventId: EventId.make(`created:${projectId}`),
-        aggregateKind: "project",
-        aggregateId: projectId,
-        occurredAt: createdAt,
-        commandId: null,
-        causationEventId: null,
-        correlationId: null,
-        metadata: {},
-        type: "project.created",
-        payload: {
-          projectId,
-          title: "Project",
-          workspaceRoot: "/repo",
-          defaultModelSelection: modelSelection,
-          scripts: [],
-          createdAt,
-          updatedAt: createdAt,
-        },
-      }),
-    ).pipe(Effect.orDie),
-  ).pipe(Layer.provide(ProjectStore.layer.pipe(Layer.provide(layerDatabase))));
   return {
     layer: Layer.mergeAll(
       layerOrchestrator,
-      layerProject,
-      EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+      layerThreadManagement,
+      layerTitleRegeneration,
+      layerOutbox,
       layerDatabase,
     ),
     generateThreadTitle,

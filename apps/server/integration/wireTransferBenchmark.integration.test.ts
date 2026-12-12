@@ -142,6 +142,12 @@ import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as PeerClientPairing from "../src/peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
+import * as PersonalWorkstreams from "../src/jones/workstreams/personal/service.ts";
+import { WorkstreamFleetWorker } from "../src/jones/workstreams/personal/fleetWorker.ts";
+import * as ShellMaterialization from "../src/jones/orchestration/shellMaterialization.ts";
+import * as ProcessAttribution from "../src/jones/resourceTelemetry/ProcessAttribution.ts";
+import * as QueueCompatibility from "../src/orchestration-v2/QueueCompatibility.ts";
+import * as TokenAccountingService from "../src/tokenAccounting/TokenAccountingService.ts";
 import * as PeerThreadRelay from "../src/peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "../src/peer/handoff/ThreadHandoff.ts";
 import * as DatabaseStorage from "../src/persistence/DatabaseStorage.ts";
@@ -254,6 +260,7 @@ const CLIENT_BOUNDED_OPT_INS = {
   deferWork: "1",
   deferTurns: "1",
   pruneOffWindowMessages: "1",
+  threadMoveEvents: "1",
 } satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
 const CLIENT_HISTORY_OPT_INS = {
   dedupeBodies: "1",
@@ -261,6 +268,7 @@ const CLIENT_HISTORY_OPT_INS = {
   compactItemBodies: "1",
   deferWork: "1",
   deferTurns: "1",
+  threadMoveEvents: "1",
 } satisfies Required<
   Omit<
     typeof EnvironmentOrchestrationThreadHistoryQuery.Type,
@@ -284,6 +292,7 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptDedupedBodies: true,
   acceptTextDeltas: true,
   acceptPrunedOffWindowMessages: true,
+  acceptCompactThreadVisits: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
@@ -292,6 +301,8 @@ const CLIENT_SHELL_SUBSCRIPTION = {
   compactShell: true,
   compactIds: true,
   acceptShellDeltas: true,
+  // Jones: sent because this server advertises shellThreadRefresh, as shellRefresh.ts does.
+  acceptThreadRefresh: true,
 } satisfies Required<
   Omit<
     OrchestrationV2SubscribeShellInput,
@@ -1357,6 +1368,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(ProviderAuthService.ProviderAuthService)({}),
         Layer.mock(ProviderInstallation.ProviderInstallation)({}),
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getCatalogSource: () => undefined,
           listInstances: Effect.succeed([
             { instanceId: CODEX_PROVIDER, snapshotForCwd: () => Effect.die("unused") } as never,
             { instanceId: CLAUDE_PROVIDER, snapshotForCwd: () => Effect.die("unused") } as never,
@@ -1436,7 +1448,21 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         layerTelemetry,
         layerEnrichment,
         Layer.succeed(TerminalManager.TerminalManager, terminalManager),
-        Layer.mock(Orchestrator.OrchestratorV2)({}),
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          // Jones: the core's remote command ports; no benchmark request reaches a linked peer.
+          remoteSendReceipts: {
+            available: Effect.succeed(false),
+            lookup: unexpectedCorePort,
+            withSendCommit: unexpectedCorePort,
+            pruneBefore: unexpectedCorePort,
+            guardPreparation: unexpectedCorePort,
+          },
+          followUpCommandOwner: {
+            inParentTransaction: unexpectedCorePort,
+            assertParentCaller: unexpectedCorePort,
+            dispatch: unexpectedCorePort,
+          },
+        }),
         Layer.mock(PullRequestService.PullRequestService)({
           diff: () => Effect.succeed(prDiffFixture),
         }),
@@ -2809,6 +2835,20 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
   );
 });
 
+const unexpectedCorePort = () =>
+  Effect.die(new Error("Unexpected remote command port in the wire benchmark."));
+
+// Jones services the RPC layer requires; the benchmark's requests never call the mocked ones.
+const layerJonesServices = Layer.mergeAll(
+  Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
+  Layer.mock(WorkstreamFleetWorker)({}),
+  Layer.mock(ShellMaterialization.ShellMaterialization)({}),
+  Layer.mock(QueueCompatibility.QueueCompatibility)({}),
+  Layer.mock(TokenAccountingService.TokenAccountingService)({ isAvailable: Effect.succeed(false) }),
+  ProcessAttribution.layer,
+  NodeCrypto.layerSecureRandom,
+);
+
 it.live("enforces bidirectional RX+TX wire transfer benchmarks across real server handlers", () =>
   Effect.gen(function* () {
     // Run modes sequentially so Effect's process-global RPC request ID counter stays deterministic across runs.
@@ -2857,5 +2897,5 @@ it.live("enforces bidirectional RX+TX wire transfer benchmarks across real serve
 
     yield* Effect.log(markdown);
     assert.deepEqual(wireTransferBenchmarkViolations(report), []);
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, layerJonesServices))),
 );

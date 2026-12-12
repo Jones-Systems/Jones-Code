@@ -20,9 +20,7 @@ import {
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
   readClaudeQueryUsage,
-  probeClaudeCapabilities,
 } from "./ClaudeProvider.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NonBlockingSpawner from "../process/NonBlockingSpawner.ts";
 import * as TestClock from "effect/testing/TestClock";
 

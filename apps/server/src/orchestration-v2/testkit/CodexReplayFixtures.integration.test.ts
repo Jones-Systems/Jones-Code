@@ -115,14 +115,14 @@ it.effect(
         harness: CodexOrchestratorReplayHarness,
         materializeWorkspace: (transcript, workspace) =>
           Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
-      }).pipe(
-        Effect.withTracer(tracer),
-        Effect.withTracerEnabled(true),
-        Effect.provide(NodeCrypto.layerSecureRandom),
-      );
-      assert.equal(
-        writes.reduce((total, count) => total + count, 0),
-        6,
+      }).pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true));
+      // Each run promotion checks its outbox claim inside a separate provider batch.
+      assert.deepEqual(
+        writes
+          .filter(({ parent }) => parent === "ProviderTurnStartService.writeWithStartClaim")
+          .map(({ count }) => count),
+        [1, 1],
+        JSON.stringify(writes),
       );
       const snapshotWrites = writes.filter(
         ({ parent }) => parent === "orchestrationV2.ProviderCommitBatch.flush",
@@ -137,5 +137,5 @@ it.effect(
         8,
       );
       assert.isTrue(writes.every(({ count }) => count <= 3));
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
 );

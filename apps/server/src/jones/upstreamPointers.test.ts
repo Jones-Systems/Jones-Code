@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - static source scan reads the checkout with Node built-ins.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- static source scan reads the checkout with Node built-ins.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - static source scan resolves checkout paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- static source scan resolves checkout paths.
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";

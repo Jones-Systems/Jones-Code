@@ -298,6 +298,7 @@ it.effect.each(["during resolution", "before dispatch"] as const)(
       const generation = yield* Ref.make("original-link");
       const replaceLink = Ref.set(generation, "replacement-link");
       const peerLinks = Layer.mock(PeerLinks.PeerLinks)({
+        disabled: undefined,
         enabled: Effect.succeed(true),
         currentGeneration: () => Ref.get(generation).pipe(Effect.asSome),
         get: () => Effect.succeedSome(link),

@@ -115,6 +115,8 @@ import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimi
 import { projectTurnItemForDetail } from "./WireProjection.ts";
 import {
   cancelledBeforeStart,
+  continuationFailedBeforePrompt,
+  isRestartContinuationSource,
   latestRestartContinuation,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
@@ -529,6 +531,19 @@ export interface ThreadManagementServiceShape
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
+  readonly getLegacyBootstrapRecords: (
+    threadId: ThreadId,
+    filter?: { readonly runIds?: ReadonlyArray<RunId> },
+  ) => Effect.Effect<
+    LegacyBootstrapRecords.LegacyBootstrapRecords,
+    Orchestrator.OrchestratorProjectionError
+  >;
+  readonly dispatchLegacyFailureDelete?: (
+    command: LegacyFailureDeleteCommand,
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
+  readonly dispatchLegacyGuardRejectionDelete?: (
+    command: LegacyGuardRejectionDeleteCommand,
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
   readonly getThreadProjection: (
     threadId: ThreadId,
@@ -1530,13 +1545,13 @@ const make = Effect.gen(function* () {
           pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter((task) => kept(task.runId)),
         })),
       };
+      if (records.runtimeRequests.some((request) => request.status === "pending")) return undefined;
       const progress = delegatedTaskProgress(records);
       if (
         progress.resultRun === undefined &&
         records.runs.every((run) => isTerminalRunStatus(run.status))
       )
         return latestRun(records);
-      }
       if (progress.state !== "result_available" || progress.resultRun === undefined)
         return undefined;
       // The thread-wide check would count the runs left out above, so check the kept runs from
@@ -1581,8 +1596,26 @@ const make = Effect.gen(function* () {
       }
       // A named run removed before it started has no work; another run's reply is not its answer.
       if (input.runId !== undefined && neverStarted(current.run)) {
-        return { ...current, resultRun: current.run };
+        return { ...current, resultRun: current.run, questions: undefined, questionChanged: false };
       }
+      let questions: RemoteBlockingQuestions | undefined;
+      if (input.observeBlockingQuestions === true) {
+        const records = yield* getProjectThreadRecords(
+          input,
+          ["runtimeRequests", "nodes", "runs", "messages"],
+          { delegatedTaskMessagesOnly: true },
+        );
+        questions = blockingQuestions(records);
+      }
+      const questionChanged =
+        questions !== undefined && questionsChanged(questions, input.questionResumeToken);
+      if (!current.settled || !untilDelegatedWorkSettled) {
+        return { ...current, resultRun: undefined, questions, questionChanged };
+      }
+
+      // A declined continuation records no event, so its effect settling wakes
+      // the wait too.
+
       const resultRun = yield* delegatedWorkResult;
       return {
         ...current,
@@ -2624,7 +2657,24 @@ const make = Effect.gen(function* () {
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
-    getThreadProjection,
+    getLegacyBootstrapRecords,
+    ...(orchestrator.dispatchLegacyFailureDelete === undefined
+      ? {}
+      : { dispatchLegacyFailureDelete: orchestrator.dispatchLegacyFailureDelete }),
+    ...(orchestrator.dispatchLegacyGuardRejectionDelete === undefined
+      ? {}
+      : { dispatchLegacyGuardRejectionDelete: orchestrator.dispatchLegacyGuardRejectionDelete }),
+    getThreadProjection: Effect.fn("ThreadManagementService.getThreadProjection")((threadId) =>
+      getThreadProjection(threadId).pipe(
+        Effect.flatMap((records) =>
+          Effect.gen(function* () {
+            const lookup = yield* RetirementOutcome.lookup;
+            return { ...records, thread: { ...records.thread, ...(yield* lookup(threadId)) } };
+          }),
+        ),
+      ),
+    ),
+
     getCheckpointContext,
     getThreadSnapshot,
     getThreadTranscript,

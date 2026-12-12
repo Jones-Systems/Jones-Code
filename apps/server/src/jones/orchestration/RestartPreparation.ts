@@ -578,6 +578,7 @@ const make = Effect.gen(function* () {
                 const result = yield* Fiber.await(observation);
                 return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
               }).pipe(
+                // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
                 Effect.retry({ schedule: Schedule.spaced("1 second") }),
                 Effect.tap((receipt) =>
                   Effect.sync(() => {

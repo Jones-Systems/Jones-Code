@@ -269,45 +269,74 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
 });
 
 it.layer(NodeServices.layer)("t3 update launcher", (it) => {
-  it.effect.each([
-    { home: "the physical T3 home", symlinked: false },
-    { home: "a symlink to the T3 home", symlinked: true },
-  ])("updates the version a legacy symlink runs using $home", ({ symlinked }) =>
+  it.effect("refuses version-only updates of a preview or desktop-owned home", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-      const home = path.join(root, "home");
-      const alias = path.join(root, "home-link");
-      const baseDir = symlinked ? alias : home;
-      const oldExe = path.join(home, "runtime/versions/1.0.0/t3");
-      const newExe = path.join(baseDir, "runtime/versions/2.0.0/t3");
-      const launcher = path.join(root, "bin/t3");
-      yield* fs.makeDirectory(home);
-      if (symlinked) yield* fs.symlink(home, alias);
-      for (const file of [oldExe, newExe]) {
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-        yield* fs.writeFileString(file, "");
-      }
-      yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
-      yield* fs.symlink(oldExe, launcher);
-      const script = path.join(root, "bin/t3-script");
-      yield* fs.writeFileString(script, posixLauncherScript(oldExe), { mode: 0o755 });
-      yield* fs.writeFileString(path.join(home, "runtime/launchers"), `${script}\n`);
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualified-update-" });
+      assert.equal(
+        (yield* assertReleaseUpdateAllowed(root, "0.0.44-preview.20261002.101.2").pipe(Effect.flip))
+          ._tag,
+        "CliUpdateError",
+      );
+      yield* assertReleaseUpdateAllowed(root, "0.0.44");
+      yield* fs.makeDirectory(path.join(root, "runtime"));
+      yield* fs.writeFileString(
+        path.join(root, "runtime", "service-state.json"),
+        `{"protocol":${SERVICE_LAUNCHER_PROTOCOL},"activeVersion":"0.0.44-preview.20261002.101.2"}`,
+      );
+      assert.equal(
+        (yield* assertReleaseUpdateAllowed(root, "0.0.44").pipe(Effect.flip))._tag,
+        "CliUpdateError",
+      );
+      yield* fs.writeFileString(path.join(root, "runtime", "jones-active-install.json"), "{}");
+      assert.equal(
+        (yield* assertReleaseUpdateAllowed(root, "0.0.44").pipe(Effect.flip))._tag,
+        "CliUpdateError",
+      );
+    }).pipe(Effect.scoped),
+  );
+  it.effect.each([
+    { home: "the physical T3 home", symlinked: false },
+    { home: "a symlink to the T3 home", symlinked: true },
+  ])(
+    "replaces a legacy symlink with a script that execs the new version using $home",
+    ({ symlinked }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+        const home = path.join(root, "home");
+        const alias = path.join(root, "home-link");
+        const baseDir = symlinked ? alias : home;
+        const oldExe = path.join(home, "runtime/versions/1.0.0/t3");
+        const newExe = path.join(baseDir, "runtime/versions/2.0.0/t3");
+        const launcher = path.join(root, "bin/t3");
+        yield* fs.makeDirectory(home);
+        if (symlinked) yield* fs.symlink(home, alias);
+        for (const file of [oldExe, newExe]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, "");
+        }
+        yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+        yield* fs.symlink(oldExe, launcher);
+        const script = path.join(root, "bin/t3-script");
+        yield* fs.writeFileString(script, posixLauncherScript(oldExe), { mode: 0o755 });
+        yield* fs.writeFileString(path.join(home, "runtime/launchers"), `${script}\n`);
 
-      const repointed = yield* repointLauncher({
-        launchedAs: launcher,
-        baseDir,
-        targetEntryPath: newExe,
-      });
+        const repointed = yield* repointLauncher({
+          launchedAs: launcher,
+          baseDir,
+          targetEntryPath: newExe,
+        });
 
-      assert.deepStrictEqual(Option.getOrUndefined(repointed), launcher);
-      for (const file of [launcher, script]) {
-        assert.equal(yield* fs.readFileString(file), posixLauncherScript(newExe));
-      }
-      // Replaced, not written through.
-      assert.equal(yield* fs.readFileString(oldExe), "");
-    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
+        assert.deepStrictEqual(Option.getOrUndefined(repointed), launcher);
+        for (const file of [launcher, script]) {
+          assert.equal(yield* fs.readFileString(file), posixLauncherScript(newExe));
+        }
+        // Replaced, not written through.
+        assert.equal(yield* fs.readFileString(oldExe), "");
+      }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("repoints a recorded Windows launcher outside PATH", () =>
@@ -765,11 +794,10 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
               assumeYes: true,
             }).pipe(
               Effect.match({ onSuccess: () => undefined, onFailure: (cause) => cause.message }),
-              Effect.flatMap((error) =>
-                TestConsole.logLines.pipe(
-                  Effect.map((lines) => ({ error, output: lines.join("\n") })),
-                ),
-              ),
+              Effect.zipWith(TestConsole.logLines, (error, lines) => ({
+                error,
+                output: lines.join("\n"),
+              })),
               Effect.provide(
                 Layer.mergeAll(
                   initial,

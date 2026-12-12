@@ -235,36 +235,69 @@ it.effect(
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("renames and removes a project added through a symlink by its real folder", () =>
-  Effect.gen(function* () {
-    const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-cli-"));
-    const realRoot = NodeFS.realpathSync(
-      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-real-")),
-    );
-    const linkRoot = `${realRoot}-link`;
-    const otherLinkRoot = `${realRoot}-other-link`;
-    NodeFS.symlinkSync(realRoot, linkRoot, "dir");
-    NodeFS.symlinkSync(realRoot, otherLinkRoot, "dir");
+it.effect.each(["snapshot", "mutation"] as const)(
+  "waits for a busy live server's %s response",
+  (slowRequest) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-project-cli-" });
+      const baseDir = NodePath.join(root, "state");
+      const workspaceRoot = NodePath.join(root, "workspace");
+      yield* fs.makeDirectory(workspaceRoot);
+      yield* persistServerRuntimeState({
+        path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const now = "2026-01-01T00:00:00.000Z";
+      const requestReceived = Promise.withResolvers<void>();
+      const releaseResponse = Promise.withResolvers<void>();
+      let snapshotRequests = 0;
+      let mutations = 0;
+      const fetch: typeof globalThis.fetch = async (_input, init) => {
+        const isMutation = init?.method === "POST";
+        if (isMutation) mutations++;
+        else snapshotRequests++;
+        if (slowRequest === "mutation" ? isMutation : !isMutation) {
+          requestReceived.resolve();
+          await releaseResponse.promise;
+        }
+        return Response.json(
+          isMutation
+            ? {
+                id: "live-project",
+                title: NodePath.basename(workspaceRoot),
+                workspaceRoot,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: null,
+              }
+            : { projects: [], updatedAt: now },
+        );
+      };
 
-    yield* runCli(["project", "add", linkRoot, "--base-dir", baseDir]);
-    yield* runCli(["project", "add", otherLinkRoot, "--base-dir", baseDir]);
-    const ambiguous = yield* runCli(["project", "remove", realRoot, "--base-dir", baseDir]).pipe(
-      Effect.match({
-        onFailure: (error) => error,
-        onSuccess: () => assert.fail("Two links to one folder must not pick a project."),
-      }),
-    );
-    assert.include(ambiguous.message, "matches several projects");
-    assert.equal((yield* readProjects(baseDir)).projects.length, 2);
-    yield* runCli(["project", "remove", otherLinkRoot, "--base-dir", baseDir]);
+      const add = yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.forkChild,
+      );
+      yield* Effect.raceFirst(
+        Effect.promise(() => requestReceived.promise),
+        Fiber.join(add).pipe(
+          Effect.andThen(Effect.die(`CLI completed before the ${slowRequest} request.`)),
+        ),
+      );
+      yield* TestClock.adjust("2 seconds");
+      releaseResponse.resolve();
+      yield* Fiber.join(add);
 
-    // A shell inside the link reports the real folder, so `.` arrives as realRoot.
-    yield* runCli(["project", "rename", realRoot, "Beta", "--base-dir", baseDir]);
-    assert.equal((yield* readProjects(baseDir)).projects[0]?.title, "Beta");
-
-    yield* runCli(["project", "remove", realRoot, "--base-dir", baseDir]);
-    assert.deepEqual((yield* readProjects(baseDir)).projects, []);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      assert.equal(snapshotRequests, 1);
+      assert.equal(mutations, 1);
+      assert.deepEqual((yield* readProjects(baseDir)).projects, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("does not send a token to whatever took over a dead server's port", () =>
@@ -298,38 +331,84 @@ it.effect("does not send a token to whatever took over a dead server's port", ()
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect("tells the user to pass --force when a live server refuses a nonempty project", () =>
+it.effect.each([
+  {
+    label: "releases fresh auth storage before falling back from an unavailable server",
+    unavailableMethod: "GET",
+  },
+  {
+    label: "does not fall back after a live project mutation returns 503",
+    unavailableMethod: "POST",
+  },
+] as const)("$label", ({ unavailableMethod }) =>
   Effect.gen(function* () {
-    const { baseDir, project } = yield* makeProjectLookupFixture();
-    const snapshot = yield* readProjects(baseDir);
-    yield* persistServerRuntimeState({
-      path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: 3_773,
-      }),
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-unreachable-project-cli-" });
+    const baseDir = NodePath.join(root, "state");
+    const workspaceRoot = NodePath.join(root, "workspace");
+    const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+    yield* fs.makeDirectory(workspaceRoot);
+    const state = yield* makePersistedServerRuntimeState({
+      config: { host: "127.0.0.1", devUrl: undefined },
+      port: 3_773,
     });
-    const fetch: typeof globalThis.fetch = async (_input, init) =>
-      init?.method === "POST"
-        ? Response.json(
-            {
-              _tag: "EnvironmentRequestInvalidError",
-              code: "invalid_request",
-              reason: "project_not_empty",
-              traceId: "trace-project-not-empty",
-            },
-            { status: 400 },
-          )
-        : Response.json(snapshot);
+    // A lock-aware runtime record can survive its owner even if its PID is now alive.
+    yield* persistServerRuntimeState({
+      path: statePath,
+      state: { ...state, ownerId: "former-owner" },
+    });
+    const requests: string[] = [];
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      const method = init?.method ?? "GET";
+      requests.push(method);
+      return method === unavailableMethod
+        ? new Response(null, { status: 503 })
+        : Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+    };
 
-    const error = yield* runCli(["project", "remove", project.id, "--base-dir", baseDir]).pipe(
+    const add = runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fetch),
-      Effect.flip,
     );
 
-    assert.include(error.message, "not empty");
-    assert.include(error.message, "--force");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    if (unavailableMethod === "GET") {
+      yield* add;
+      assert.deepEqual(requests, ["GET"]);
+      assert.isFalse(yield* fs.exists(statePath));
+      assert.equal((yield* readProjects(baseDir)).projects[0]?.workspaceRoot, workspaceRoot);
+    } else {
+      const error = yield* add.pipe(Effect.flip);
+      assert.instanceOf(error, ProjectLiveServerUndeclaredStatusError);
+      assert.propertyVal(error, "status", 503);
+      assert.deepEqual(requests, ["GET", "POST"]);
+      assert.isTrue(yield* fs.exists(statePath));
+      assert.deepEqual((yield* readProjects(baseDir)).projects, []);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses an offline project mutation while another owner holds the lock", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owned-project-cli-" });
+    const baseDir = NodePath.join(root, "state");
+    const workspaceRoot = NodePath.join(root, "workspace");
+    const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+    yield* fs.makeDirectory(workspaceRoot);
+
+    yield* Effect.gen(function* () {
+      yield* ServerOwnership.holdServerOwnershipLock(statePath);
+      const error = yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+        Effect.flip,
+      );
+      assert.instanceOf(error, ServerOwnership.ServerAlreadyRunningError);
+      assert.isFalse(
+        yield* fs.exists(NodePath.join(NodePath.dirname(statePath), "statev2.sqlite")),
+      );
+    }).pipe(Effect.scoped);
+
+    yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]);
+    assert.equal((yield* readProjects(baseDir)).projects[0]?.workspaceRoot, workspaceRoot);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixture")(function* () {

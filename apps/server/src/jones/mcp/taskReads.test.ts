@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -100,7 +101,7 @@ const serviceLayer = (
       Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          readRemoteTaskObservation: () => Effect.sync(() => undefined),
+          readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // This native boundary shares immutable runtime receipts with the detached launcher.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -144,6 +144,7 @@ export interface AdoptionPlan {
   };
   readonly recovery?: ReadonlyArray<string>;
 }
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class HostAdoptionError extends Error {
   readonly reason: string;
   constructor(reason: string) {

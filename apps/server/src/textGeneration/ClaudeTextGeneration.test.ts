@@ -811,6 +811,7 @@ it.layer(layerClaudeTextGenerationTest)("Claude remote evaluator schema", (it) =
             "--setting-sources user,local",
           ].join(" "),
         }),
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
         { PATH: process.env.PATH },
         Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
         (catalog, cwd) =>

@@ -23,8 +23,9 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-11 from `main` at `c022065cf3` by the write mode of
-`ToolCatalog.golden.test.ts`.
+Generated on 2026-12-12 from `sync/t3-53b686f2-restore-server-providers`
+(upstream T3 Code through `53b686f2133e` with the restored Jones server) by the
+write mode of `ToolCatalog.golden.test.ts`.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

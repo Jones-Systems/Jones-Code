@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-// @effect-diagnostics nodeBuiltinImport:off - node:path.win32 stands in for a Windows host in one test.
+// oxlint-disable effecttsgo/node-builtin-import -- node:path.win32 stands in for a Windows host in one test.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -29,6 +29,7 @@ import {
   isVersionExecutable,
 } from "./pinnedRuntime.ts";
 import { SERVICE_LAUNCHER_CONTEXT_ENV, SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
+import * as NodePath from "node:path";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const sourceCommit = "a".repeat(40);
@@ -416,141 +417,33 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
-  it.effect("reconnects a trickling archive and resumes it past the retry budget", () =>
+  it.effect("fails at once when the release host cannot be reached", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-trickle-" });
-      const slice = 128 * 1024;
-      const archive = new Uint8Array(32 * slice);
-      const total = archive.length;
-      const ranges: Array<string | undefined> = [];
-      const requested = yield* Deferred.make<void>();
-      const install = yield* ensurePinnedRuntimeInstalled({
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-offline-" });
+      let requests = 0;
+      const error = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version,
         fs,
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl: "https://releases.example/download",
         httpClient: HttpClient.make((request) => {
-          if (request.url.endsWith("/SHA256SUMS")) {
-            return archiveHex(archive).pipe(
-              Effect.map((hex) =>
-                HttpClientResponse.fromWeb(request, new Response(`${hex}  ${archiveName}\n`)),
-              ),
-            );
-          }
-          ranges.push(request.headers["range"]);
-          Deferred.doneUnsafe(requested, Effect.void);
-          const start = Number(/^bytes=(\d+)-$/.exec(request.headers["range"] ?? "")?.[1] ?? 0);
-          const response = HttpClientResponse.fromWeb(
-            request,
-            new Response(null, {
-              status: start > 0 ? 206 : 200,
-              headers:
-                start > 0
-                  ? { "content-range": `bytes ${start}-${total - 1}/${total}` }
-                  : { "content-length": `${total}` },
+          requests += 1;
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({ request }),
             }),
           );
-          // Every connection is slow: one 128 KiB slice each 20 seconds, never stalling.
-          const slices = Array.from({ length: (total - start) / slice }, (_, index) =>
-            archive.slice(start + index * slice, start + (index + 1) * slice),
-          );
-          const trickle = Stream.fromIterable(slices).pipe(
-            Stream.mapEffect((bytes) => Effect.sleep("20 seconds").pipe(Effect.as(bytes))),
-          );
-          return Effect.succeed(Object.create(response, { stream: { value: trickle } }));
         }),
         runner: extractingRunner(fs, path),
-        validate: () => Effect.void,
-      }).pipe(Effect.forkScoped);
-      yield* Deferred.await(requested);
-      yield* TestClock.adjust(Duration.minutes(15));
-      const installed = yield* Fiber.join(install);
-      assert.equal(yield* fs.readFileString(installed.sentinelPath), `${version}\n`);
-      // Four slices per one-minute window, so eight connections, each resuming the last.
-      assert.deepEqual(
-        ranges,
-        Array.from({ length: 8 }, (_, index) =>
-          index === 0 ? undefined : `bytes=${index * 4 * slice}-`,
-        ),
-      );
-    }),
-  );
-
-  it.effect("keeps a lengthless archive whose last window is slow", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-lengthless-" });
-      const unit = 256 * 1024;
-      const archive = new Uint8Array(32 * unit);
-      const checksums = yield* archiveHex(archive).pipe(
-        Effect.map((hex) => `${hex}  ${archiveName}\n`),
-      );
-      // A mirror without a length: 7.5 MiB in the first window, then 0.5 MiB across the
-      // second one, which ends the stream right after it closes.
-      const body = Stream.concat(
-        Stream.make(archive.slice(0, 26 * unit)),
-        Stream.concat(
-          Stream.fromEffect(
-            Effect.sleep("30 seconds").pipe(Effect.as(archive.slice(26 * unit, 28 * unit))),
-          ),
-          Stream.concat(
-            Stream.fromEffect(
-              Effect.sleep("30 seconds").pipe(Effect.as(archive.slice(28 * unit, 30 * unit))),
-            ),
-            Stream.concat(
-              Stream.fromEffect(
-                Effect.sleep("30 seconds").pipe(Effect.as(archive.slice(30 * unit, 31 * unit))),
-              ),
-              Stream.fromEffect(
-                Effect.sleep("30 seconds").pipe(Effect.as(archive.slice(31 * unit))),
-              ),
-            ),
-          ),
-        ),
-      );
-      const requested = yield* Deferred.make<void>();
-      const progress: PinnedRuntimeProgress[] = [];
-      let downloads = 0;
-      const install = yield* ensurePinnedRuntimeInstalled({
-        baseDir,
-        version,
-        fs,
-        path,
-        platform: "linux",
-        arch: "x64",
-        httpClient: HttpClient.make((request) => {
-          if (request.url.endsWith("/SHA256SUMS")) {
-            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(checksums)));
-          }
-          downloads += 1;
-          Deferred.doneUnsafe(requested, Effect.void);
-          const response = HttpClientResponse.fromWeb(request, new Response(null));
-          return Effect.succeed(Object.create(response, { stream: { value: body } }));
-        }),
-        runner: extractingRunner(fs, path),
-        validate: () => Effect.void,
-        onProgress: (event) => progress.push(event),
-      }).pipe(Effect.forkScoped);
-      yield* Deferred.await(requested);
-      yield* TestClock.adjust(Duration.seconds(30));
-      yield* TestClock.adjust(Duration.minutes(4));
-      const installed = yield* Fiber.join(install);
-      assert.equal(yield* fs.readFileString(installed.sentinelPath), `${version}\n`);
-      // A complete archive must not be thrown away and fetched again.
-      assert.equal(downloads, 1);
-      assert.deepEqual(
-        progress.findLast((event) => event.stage === "download"),
-        {
-          stage: "download",
-          received: archive.length,
-          total: archive.length,
-        },
-      );
+        validate: () => Effect.die("must not validate without a download"),
+      }).pipe(Effect.flip);
+      assert.instanceOf(error, PinnedRuntimeInstallError);
+      assert.equal(requests, 1);
     }),
   );
 

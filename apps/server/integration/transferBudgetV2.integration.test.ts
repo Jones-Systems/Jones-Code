@@ -115,6 +115,7 @@ const CLIENT_HISTORY_OPT_INS = {
   compactItemBodies: "1",
   deferWork: "1",
   deferTurns: "1",
+  threadMoveEvents: "1",
 } satisfies Required<
   Omit<
     typeof EnvironmentOrchestrationThreadHistoryQuery.Type,
@@ -138,6 +139,7 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptTextDeltas: true,
   acceptCompactItemBodies: true,
   acceptPrunedOffWindowMessages: true,
+  acceptCompactThreadVisits: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
 type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";
 const CLIENT_SHELL_SUBSCRIPTION = {
@@ -147,6 +149,8 @@ const CLIENT_SHELL_SUBSCRIPTION = {
   compactShell: true,
   compactIds: true,
   acceptShellDeltas: true,
+  // Jones: sent because this server advertises shellThreadRefresh, as shellRefresh.ts does.
+  acceptThreadRefresh: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeShellInput, ShellResumeField>>;
 const query = (optIns: Readonly<Record<string, string>>) => new URLSearchParams(optIns).toString();
 const CLIENT_BOUNDED_QUERY = query(CLIENT_BOUNDED_OPT_INS);

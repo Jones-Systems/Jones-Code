@@ -34,6 +34,8 @@ export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const sql = yield* SqlClient.SqlClient;
+  const dependencies = makeDependencyStore(sql, makeJonesTablePresence(sql));
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
@@ -135,7 +137,11 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const window = idleCompactionWindow(records, nowMs);
+        const window = idleCompactionWindow(
+          records,
+          nowMs,
+          roster(yield* dependencies.dependencies(threadId)),
+        );
         if (window?.runId !== run.id) return;
         // The next scheduled run would miss the cache, so compact while it is warm.
         const compactNow = nextRunMs !== null && nextRunMs > window.endMs;

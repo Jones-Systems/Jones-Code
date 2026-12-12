@@ -394,6 +394,7 @@ const makeOwnedHarness = Effect.fn(function* (
     }).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new TerminalManager.LegacyTerminalControlError({
             operation: "open",
             detail: "synthetic open guard failed",
@@ -420,6 +421,7 @@ const makeOwnedHarness = Effect.fn(function* (
     }).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new TerminalManager.LegacyTerminalControlError({
             operation: "write",
             detail: "synthetic write guard or readback failed",
@@ -451,6 +453,7 @@ const makeOwnedHarness = Effect.fn(function* (
       }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeSetup.NativeSetupControlError({
               operation: "open",
               message: "synthetic native open guard failed",
@@ -463,6 +466,7 @@ const makeOwnedHarness = Effect.fn(function* (
         Effect.andThen(acknowledge),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeSetup.NativeSetupControlError({
               operation: "write",
               message: "synthetic native write failed",

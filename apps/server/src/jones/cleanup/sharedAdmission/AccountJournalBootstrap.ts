@@ -1,8 +1,8 @@
 // The synchronous Effect UUID constructor keeps the existing factory context and cryptographic UUIDv4 contract.
 import * as SecureRandom from "effect/crypto/SecureRandom";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Bootstrap retains bigint nanosecond identities and synchronous exclusive-create/link/descriptor/parent-fsync ordering; FileSystem.Info exposes Date birthtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Bootstrap retains bigint nanosecond identities and synchronous exclusive-create/link/descriptor/parent-fsync ordering; FileSystem.Info exposes Date birthtime.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The native bootstrap uses synchronous host-coordinate helpers alongside its physical adapter without widening the existing factory context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The native bootstrap uses synchronous host-coordinate helpers alongside its physical adapter without widening the existing factory context.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

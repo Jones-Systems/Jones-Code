@@ -86,11 +86,10 @@ import {
   makeAcpAdapterV2,
   type AcpAdapterV2ExtensionContext,
   type AcpAdapterV2Flavor,
-  type AcpPromptBackgroundActivity,
   type AcpAdapterV2RuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 import { appendUserInputAttachmentPaths } from "../../provider/userInputAttachments.ts";
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeFS from "node:fs";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 
@@ -2643,9 +2642,9 @@ describe("AcpAdapterV2", () => {
         assert.notInclude(whitespaceCommand.prompt, "<t3_code_instructions>");
         const firstDefault = yield* runTurn(2, defaultPolicy, "First default request.");
         assert.equal(firstDefault.textBlockCount, 2);
-        assert.include(firstDefault.prompt, "T3 Code interaction mode: Default");
-        assert.notInclude(firstDefault.prompt, "## T3 Code browser");
-        assert.include(firstDefault.prompt, "T3 Code orchestration");
+        assert.include(firstDefault.prompt, "Jones Code interaction mode: Default");
+        assert.include(firstDefault.prompt, "## Jones Code collaborative browser");
+        assert.include(firstDefault.prompt, "Jones Code orchestration");
         assert.include(firstDefault.prompt, "<runtime_info>");
         assert.notInclude(
           firstDefault.methods,
@@ -5682,184 +5681,113 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect(
-    "extends the prompt inactivity deadline while background activity progresses or holds the deadline, and retires once it stops or defects",
-    () =>
-      Effect.gen(function* () {
-        let activity: AcpPromptBackgroundActivity | undefined = {
-          holdsDeadline: false,
-          progressTokens: ["worker-1:10:0", "worker-2:5:0"],
-        };
-        const harness = yield* makePromptInactivityHarness({
-          environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
-          readPromptBackgroundActivity: () => Effect.sync(() => activity),
-        });
-        yield* harness.startTurn(1);
-
-        // An advancing worker extends the deadline past 15 minutes.
-        activity = { holdsDeadline: false, progressTokens: ["worker-1:40:1", "worker-2:5:0"] };
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(harness.inactivityChecks), "rearm");
-        assert.isTrue(yield* harness.nextTurnRejected(2));
-
-        // holdsDeadline: true keeps the turn alive even with unchanged progress.
-        activity = { holdsDeadline: true, progressTokens: ["worker-1:40:1", "worker-2:5:0"] };
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(harness.inactivityChecks), "rearm");
-        assert.isTrue(yield* harness.nextTurnRejected(2));
-
-        // A worker that parks is not progress: the stalled one left retires after 15 minutes.
-        activity = { holdsDeadline: false, progressTokens: ["worker-2:5:0"] };
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(harness.inactivityChecks), "retired");
-        const [silent] = yield* harness.terminals(1);
-        assert.equal(silent?.status, "failed");
-        assert.include(silent?.failure?.message, "15 minutes");
-
-        // A defect in readPromptBackgroundActivity fails closed and still retires at 15 minutes.
-        const defectHarness = yield* makePromptInactivityHarness({
-          environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
-          readPromptBackgroundActivity: () => Effect.die("background probe crashed"),
-        });
-        yield* defectHarness.startTurn(1);
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(defectHarness.inactivityChecks), "retired");
-        const [defected] = yield* defectHarness.terminals(1);
-        assert.equal(defected?.status, "failed");
-        assert.include(defected?.failure?.message, "15 minutes");
-
-        // A finished reply does not make the turn completed when retirement stops stalled work.
-        const stalledHarness = yield* makePromptInactivityHarness({
-          environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
-          watchPromptOutcome: () => Effect.succeed(() => Effect.succeed("completed" as const)),
-          readPromptBackgroundActivity: () =>
-            Effect.succeed({ holdsDeadline: false, progressTokens: ["worker-1:40:1"] }),
-        });
-        yield* stalledHarness.startTurn(1);
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(stalledHarness.inactivityChecks), "retired");
-        const [stalled] = yield* stalledHarness.terminals(1);
-        assert.equal(stalled?.status, "failed");
-        assert.include(stalled?.failure?.message, "15 minutes");
-      }).pipe(Effect.provide(layerTest), Effect.scoped),
-  );
-
-  // regression: a finished coordinator reply recycled the agent 10 seconds after usage_update,
-  // killing native swarm work that the inactivity watchdog still protected.
-  it.effect.each([
-    { label: "keeps a parked worker's running render alive", work: "render" },
-    { label: "keeps a working worker with no open tool alive", work: "worker" },
-    { label: "recycles a finished prompt with no native swarm work", work: "none" },
-  ] as const)("verifying a finished silent reply $label", ({ work }) =>
+  it.effect("applies the shared inactivity default to a flavor with no timeout of its own", () =>
     Effect.gen(function* () {
-      let activity: AcpPromptBackgroundActivity | undefined =
-        work === "render"
-          ? { holdsDeadline: true, progressTokens: [] }
-          : work === "worker"
-            ? { holdsDeadline: false, progressTokens: ["worker:10:0"] }
-            : undefined;
       const harness = yield* makePromptInactivityHarness({
-        environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
-        unsettledReplyVerifyGrace: "10 seconds",
-        watchPromptOutcome: () => Effect.succeed(() => Effect.succeed("completed" as const)),
-        readPromptBackgroundActivity: () => Effect.sync(() => activity),
+        promptInactivityTimeout: null,
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
       });
       yield* harness.startTurn(1);
-      yield* harness.emitUpdate({
-        sessionId: "mock-session-1",
-        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } },
-      });
-      yield* harness.emitUpdate({
-        sessionId: "mock-session-1",
-        update: { sessionUpdate: "usage_update", used: 9000, size: 1048576 },
-      });
-      // The worker's progress before the early check must still count at the 15 minute check.
-      if (work === "worker") activity = { holdsDeadline: false, progressTokens: ["worker:40:1"] };
-      yield* TestClock.adjust("10 seconds");
-      if (work === "none") {
-        const [verified] = yield* harness.terminals(1);
-        assert.equal(verified?.status, "completed");
-        return;
-      }
-      assert.isTrue(yield* harness.nextTurnRejected(2), "the agent must stay alive");
-      yield* TestClock.adjust("15 minutes");
-      assert.equal(yield* Queue.take(harness.inactivityChecks), "rearm");
-      if (work === "render") {
-        // Once the render ends, the watchdog retires the finished turn.
-        activity = undefined;
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(harness.inactivityChecks), "retired");
-        const [finished] = yield* harness.terminals(1);
-        assert.equal(finished?.status, "completed");
-      } else {
-        // A worker that stalls is retired as silent, never recycled early.
-        yield* TestClock.adjust("15 minutes");
-        assert.equal(yield* Queue.take(harness.inactivityChecks), "retired");
-        const [stalled] = yield* harness.terminals(1);
-        assert.equal(stalled?.status, "failed");
-      }
-      assert.lengthOf(harness.natives, 1);
-    }).pipe(Effect.provide(layerTest), Effect.scoped),
+      yield* TestClock.adjust(Duration.millis(30 * 60_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "30 minutes");
+      assert.equal(next?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("bounds a hung background activity read and never holds Stop behind it", () =>
+  it.effect("keeps a flavor's stricter timeout over the shared default", () =>
     Effect.gen(function* () {
-      const reads = yield* Queue.unbounded<void>();
-      const hungRead = () =>
-        Queue.offer(reads, undefined).pipe(
-          Effect.andThen(Effect.promise(() => new Promise<never>(() => {}))),
-        );
-      // A hung baseline delays the send by the read bound, and a hung check still retires.
-      const hung = yield* makePromptInactivityHarness({
-        environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
-        readPromptBackgroundActivity: hungRead,
+      const harness = yield* makePromptInactivityHarness({
+        promptInactivityTimeout: "5 minutes",
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
       });
-      const sending = yield* hung.startTurn(1).pipe(Effect.forkScoped);
-      yield* Queue.take(reads);
-      yield* TestClock.adjust("5 seconds");
-      yield* Fiber.join(sending);
-      yield* TestClock.adjust("15 minutes");
-      yield* Queue.take(reads);
-      yield* TestClock.adjust("5 seconds");
-      assert.equal(yield* Queue.take(hung.inactivityChecks), "retired");
-      const [retired] = yield* hung.terminals(1);
-      assert.equal(retired?.status, "failed");
-      assert.include(retired?.failure?.message, "15 minutes");
+      yield* harness.startTurn(1);
+      yield* TestClock.adjust(Duration.millis(5 * 60_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
 
-      // Stop completes while the deadline check's read is still pending.
-      let hangChecks = false;
-      const cancelled = yield* Deferred.make<void>();
-      const stoppable = yield* makePromptInactivityHarness({
-        environment: () => ({}),
-        cancelled,
-        wrapPrompt: () => (_payload, options) =>
-          (options?.dispatched === undefined
-            ? Effect.void
-            : Deferred.succeed(options.dispatched, undefined)
-          ).pipe(
-            Effect.andThen(Deferred.await(cancelled)),
-            Effect.as({ stopReason: "cancelled" as const }),
-          ),
-        readPromptBackgroundActivity: () => (hangChecks ? hungRead() : Effect.undefined),
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "5 minutes");
+      assert.equal(next?.status, "completed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("caps the hold a silent running tool puts on the inactivity timeout", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
       });
-      yield* stoppable.startTurn(1);
-      const running = yield* stoppable.runtime.events.pipe(
-        Stream.filter((event) => event.type === "provider_turn.updated"),
+      yield* harness.startTurn(1);
+      yield* harness.runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+        ),
         Stream.runHead,
       );
-      if (Option.isNone(running) || running.value.type !== "provider_turn.updated") {
-        throw new Error("Missing active turn");
-      }
-      hangChecks = true;
-      yield* TestClock.adjust("15 minutes");
-      yield* Queue.take(reads);
-      yield* stoppable.runtime.interruptTurn({
-        providerThread: stoppable.providerThread,
-        providerTurnId: running.value.providerTurn.id,
+      // The running tool holds the 15 minute window open, but not past the 4 hour cap.
+      yield* TestClock.adjust(Duration.millis(4 * 3_600_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "running tool or subagent");
+      assert.include(silent?.failure?.message, "4 hours");
+      assert.equal(next?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("restarts the silent-work cap when a running tool reports progress", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
       });
-      const [stopped] = yield* stoppable.terminals(1);
-      assert.equal(stopped?.status, "interrupted");
-    }).pipe(Effect.provide(layerTest), Effect.scoped),
+      yield* harness.startTurn(1);
+      yield* harness.runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+        ),
+        Stream.runHead,
+      );
+      yield* TestClock.adjust(Duration.millis(3 * 3_600_000 + 7));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+      yield* harness.emitUpdate({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tracked-tool-call",
+          status: "in_progress",
+        },
+      });
+      // The first stretch would have ended at 4 hours; the progress began a second one.
+      yield* TestClock.adjust(Duration.millis(4 * 3_600_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "running tool or subagent");
+      assert.equal(next?.status, "completed");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   // regression: #34160 a turn failed as silent right after the computer woke from sleep
@@ -7708,29 +7636,59 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("keeps the running agent process on a conversation rollback in the same thread", () =>
+  it.effect("resends T3 notes after rollback when the replaced runtime's prompt settles late", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const path = yield* Path.Path;
       const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* bundledMockAgentPath;
-      const instanceId = ProviderInstanceId.make("acp-test-rollback-keeps-process");
-      const makeRuntime = makeMockRuntime({ childProcessSpawner, mockAgentPath });
-      let closedRuntimes = 0;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let firstSessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      const firstPromptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+      const firstPromptCallbackDone = yield* Deferred.make<void>();
+      const replacementPromptText = yield* Deferred.make<string>();
+      const instanceId = ProviderInstanceId.make("acp-test-late-prompt-rollback");
       const adapter = yield* makeAcpAdapterV2({
         instanceId,
+        testHooks: {
+          afterPromptCallback: () =>
+            Deferred.succeed(firstPromptCallbackDone, undefined).pipe(Effect.asVoid),
+        },
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          makeRuntime: (runtimeInput) =>
-            Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                closedRuntimes += 1;
-              }),
-            ).pipe(Effect.andThen(makeRuntime(runtimeInput))),
+          followAgentWorkState: true,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath,
+            wrapRuntime: (runtime, runtimeOrdinal) =>
+              runtimeOrdinal === 1
+                ? {
+                    ...runtime,
+                    handleSessionUpdate: (handler) =>
+                      Effect.sync(() => {
+                        firstSessionUpdate = handler;
+                      }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+                    prompt: () => Deferred.await(firstPromptGate),
+                  }
+                : {
+                    ...runtime,
+                    prompt: (payload, options) =>
+                      Deferred.succeed(
+                        replacementPromptText,
+                        payload.prompt
+                          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                          .join("\n"),
+                      ).pipe(Effect.andThen(runtime.prompt(payload, options))),
+                  },
+          }),
         },
         selfInvocation,
+        continuationRequests: { offer: () => Effect.void },
       });
-      const threadId = ThreadId.make("thread-acp-rollback-keeps-process");
+      const threadId = ThreadId.make("thread-acp-late-prompt-rollback");
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
@@ -7739,36 +7697,70 @@ describe("AcpAdapterV2", () => {
       const modelSelection = { instanceId, model: "default" } as const;
       const runtime = yield* adapter.openSession({
         threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-rollback-keeps-process"),
+        providerSessionId: ProviderSessionId.make("provider-session-acp-late-prompt-rollback"),
         modelSelection,
         runtimePolicy,
       });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
       const providerThread = yield* runtime.ensureThread({
         threadId,
         modelSelection,
         runtimePolicy,
       });
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      if (firstSessionUpdate === undefined) {
+        return yield* Effect.die("the first runtime's session handler must be wired");
+      }
+      // The agent goes idle while its prompt RPC is still open, which ends the turn.
+      yield* firstSessionUpdate({
+        sessionId: "mock-session-1",
+        update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "echo" } },
+      });
+      yield* firstSessionUpdate({
+        sessionId: "mock-session-1",
+        update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+      });
+      while ((yield* Queue.take(events)).type !== "turn.terminal") {}
 
       const rolledBack = yield* runtime.rollbackThread({
         providerThread,
         providerThreadTurns: [],
         target: {
           type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-acp-rollback-keeps-process"),
+          checkpointId: CheckpointId.make("checkpoint-acp-late-prompt-rollback"),
           appRunOrdinal: 0,
         },
       });
-      // The next turn recovers the kept conversation in a fresh session.
-      yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-        existingProviderThread: { ...rolledBack.providerThread, nativeThreadRef: null },
-        forceNewNativeThread: true,
-      });
-
-      // Closing the agent's process closes the PTYs of the dev servers it started.
-      assert.equal(closedRuntimes, 0);
+      // The replaced runtime's prompt settles late. A successful result would record delivery
+      // without the generation check; a cancelled one never records it, so it proves nothing.
+      // Its completion callback must finish before the next turn reads delivery state.
+      yield* Deferred.succeed(firstPromptGate, { stopReason: "end_turn" });
+      yield* Deferred.await(firstPromptCallbackDone);
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread: rolledBack.providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 2,
+        }),
+      );
+      const replacementPrompt = yield* Deferred.await(replacementPromptText);
+      assert.include(replacementPrompt, "Jones Code interaction mode: Default");
+      assert.include(replacementPrompt, "<runtime_info>");
     }).pipe(Effect.provide(layerTest)),
   );
 

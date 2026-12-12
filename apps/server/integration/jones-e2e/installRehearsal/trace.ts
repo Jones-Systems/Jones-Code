@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Wall-clock phase timing is the trace's measurement.
+// oxlint-disable effecttsgo/global-date -- Wall-clock phase timing is the trace's measurement.
 /**
  * Structured Rehearsal Trace: one normalized record per scenario. Phase names and statuses are
  * stable across runs, so a saved trace is a baseline; elapsed times are reported, never compared.
@@ -120,6 +120,7 @@ export class TraceRecorder {
 }
 
 /** An operation-scoped failure, so the trace names the exact sticking operation. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class RehearsalStepError extends Error {
   readonly operationId: string | undefined;
 

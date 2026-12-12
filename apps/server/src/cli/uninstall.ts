@@ -275,6 +275,7 @@ export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   const management = yield* classifyJonesManagedRuntime(input.baseDir, input.version).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         new CliUninstallError({
           reason: `Could not check whether ${input.baseDir} is a Jones Code runtime, so nothing was removed.`,
         }),

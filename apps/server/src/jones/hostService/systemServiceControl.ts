@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Client and pure renderers for the root-owned system service control worker
 // in systemServiceControl.pl. The worker is reached only through `sudo -n`
 // after the owner authenticated sudo for a bootstrap, launcher replacement or
@@ -28,6 +28,7 @@ const USER = /^[a-z_][a-z0-9_-]{0,31}$/;
 const ID = /^[1-9]\d{0,9}$/;
 const PATH = /^(?:\/[A-Za-z0-9._@+-]{1,255}){1,64}$/;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class SystemServiceControlError extends Error {
   constructor(message: string) {
     super(message);

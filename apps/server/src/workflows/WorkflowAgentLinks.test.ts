@@ -72,7 +72,15 @@ interface Call {
 }
 
 /** The other environment, played by the test: each tool answers from a list, in order. */
-const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabled?: string) => {
+const peer = (
+  answers: Record<string, ReadonlyArray<unknown>>,
+  options: {
+    readonly disabled?: string;
+    readonly prepared?: boolean;
+    readonly structuredOutput?: boolean;
+    readonly beforeAnswer?: (tool: string) => Effect.Effect<void>;
+  } = {},
+) => {
   const calls: Array<Call> = [];
   const negotiations: Array<string | undefined> = [];
   const left = new Map(Object.entries(answers).map(([tool, list]) => [tool, [...list]]));
@@ -112,7 +120,13 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabled?: string
           }),
       }),
     ),
-    Layer.mock(PeerLinks.PeerLinks)({ disabled }),
+    Layer.mock(PeerLinks.PeerLinks)({
+      // Linked environments are always on unless a managed policy turns them off.
+      disabled: options.disabled,
+      enabled: Effect.succeed(options.disabled === undefined),
+      currentGeneration: () => Effect.sync(() => Option.some(generation)),
+    }),
+    Digest.layerWebCrypto,
   );
   return {
     calls,
@@ -308,14 +322,348 @@ it.effect("registers a folder that is not a project there yet", () =>
 
 it.effect("does not start anything while a policy turns links off", () =>
   Effect.gen(function* () {
-    const there = peer({}, "Example Corp turned linked environments off.");
+    const there = peer({}, { disabled: "A managed policy turns off Linked environments." });
     const error = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.start(input, "env-b", "workflow:k", EnvironmentId.make("env-a")),
       ),
       there.layer,
     ).pipe(Effect.flip);
-    assert.match(error.reason, /Example Corp/);
+    assert.match(error.message, /managed policy turns off Linked environments/);
+    assert.deepStrictEqual(there.calls, []);
+  }),
+);
+
+it.effect("sends a queued structured request with its captured link and authenticated origin", () =>
+  Effect.gen(function* () {
+    const there = peer({ t3_thread_send: [sent] });
+    assert.deepStrictEqual(yield* continueThread.pipe(Effect.provide(there.layer)), sentTurn);
+    assert.deepStrictEqual(there.calls, [
+      {
+        environmentId: "env-b",
+        tool: "t3_thread_send",
+        expectedGeneration: "generation-1",
+        origin: { schemaVersion: "t3.linked-message-origin/v1", environmentId: "env-a" },
+        runtimeMode: "full-access",
+        arguments: {
+          threadId: "thread-1",
+          message: "Write the fix.",
+          mode: "queue",
+          outputSchema: { type: "object" },
+          clientRequestId: "workflow:send",
+        },
+      },
+    ]);
+  }),
+);
+
+it.effect("does not claim a structured send until the same peer supports it", () =>
+  Effect.gen(function* () {
+    const there = peer({ t3_thread_send: [sent] }, { structuredOutput: false });
+    yield* Effect.gen(function* () {
+      const refusal = yield* continueThread.pipe(Effect.flip);
+      assert.equal(refusal._tag, "WorkflowAgentError");
+      assert.include(refusal.message, "structured workflow output");
+      assert.deepStrictEqual(there.calls, []);
+      there.upgrade();
+      assert.deepStrictEqual(yield* continueThread, sentTurn);
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(yield* sql`SELECT name FROM workflow_marks`, []);
+    }).pipe(Effect.provide(there.layer));
+    assert.deepStrictEqual(there.negotiations, ["generation-1", "generation-1"]);
+    assert.deepStrictEqual(
+      there.calls.map(({ tool }) => tool),
+      ["t3_thread_send"],
+    );
+  }),
+);
+
+it.effect("recovers the exact SEND receipt after reopening the journal without sending again", () =>
+  journalFile((filename) =>
+    Effect.gen(function* () {
+      const requestDigest = "0e70f82f53200a18ea303e414ce4c8adcaf1a095312a612c0455869d77fcf24a";
+      const receipt = {
+        version: "jones.remote-followup-receipt/v1",
+        environmentId: "env-b",
+        threadId: "thread-1",
+        clientRequestId: "workflow:send",
+        requestDigest,
+      };
+      const there = peer({
+        t3_thread_send: [timeout],
+        t3_thread_send_receipt_lookup: [
+          { ...receipt, outcome: "unknown", sent: null },
+          { ...receipt, outcome: "accepted", sent },
+        ],
+        t3_thread_wait: [{ ...waited, timedOut: false }],
+        t3_thread_read: [run("completed"), page([assistant(1, "turn-1", "Done.")])],
+      });
+      const lost = yield* continueThread.pipe(
+        Effect.provide(there.restart(filename, "generation-1", true)),
+        Effect.flip,
+      );
+      assert.equal(lost._tag, "WorkflowAgentMutationUncertain");
+      assert.include(lost.message, "Inspect the original operation");
+      // A new generation cannot read the old namespace, even if the key is unchanged.
+      const replaced = yield* continueThread.pipe(
+        Effect.provide(there.restart(filename, "generation-2")),
+        Effect.flip,
+      );
+      assert.equal(replaced._tag, "WorkflowAgentMutationUncertain");
+      const replacedAgain = yield* continueThread.pipe(
+        Effect.provide(there.restart(filename, "generation-2")),
+        Effect.flip,
+      );
+      assert.equal(replacedAgain._tag, "WorkflowAgentMutationUncertain");
+      assert.lengthOf(there.calls, 2);
+      assert.deepStrictEqual(
+        yield* continueThread.pipe(Effect.provide(there.restart(filename, "generation-1"))),
+        sentTurn,
+      );
+      assert.deepStrictEqual(
+        there.calls.map(({ tool, expectedGeneration }) => [tool, expectedGeneration]),
+        [
+          ["t3_thread_send", "generation-1"],
+          ["t3_thread_send_receipt_lookup", "generation-1"],
+          ["t3_thread_send_receipt_lookup", "generation-1"],
+        ],
+      );
+      assert.deepStrictEqual(there.calls.at(-1)?.arguments, {
+        threadId: "thread-1",
+        clientRequestId: "workflow:send",
+        requestDigest,
+      });
+      const result = yield* readTurn().pipe(
+        Effect.provide(there.restart(filename, "generation-1")),
+      );
+      assert.equal(result.reply, "Done.");
+      assert.isTrue(there.calls.every((call) => call.expectedGeneration === "generation-1"));
+    }),
+  ),
+);
+
+it.effect("holds a lost launch across re-pairing and a reopened journal", () =>
+  journalFile((filename) =>
+    Effect.gen(function* () {
+      const there = peer({ t3_thread_launch: [timeout] });
+      const lost = yield* launchInProject.pipe(
+        Effect.provide(there.restart(filename, "generation-1", true)),
+        Effect.flip,
+      );
+      assert.equal(lost._tag, "WorkflowAgentMutationUncertain");
+      assert.include(lost.message, "workflow:launch");
+      const replay = yield* launchInProject.pipe(
+        Effect.provide(there.restart(filename, "generation-2")),
+        Effect.flip,
+      );
+      assert.equal(replay._tag, "WorkflowAgentMutationUncertain");
+      assert.deepStrictEqual(
+        there.calls.map(({ tool, expectedGeneration }) => [tool, expectedGeneration]),
+        [["t3_thread_launch", "generation-1"]],
+      );
+    }),
+  ),
+);
+
+it.effect("holds an unconfirmed project registration even when the folder later appears", () =>
+  journalFile((filename) =>
+    Effect.gen(function* () {
+      const there = peer({
+        t3_project_list: [
+          { projects: [], nextCursor: null },
+          { projects: [{ id: "p-new", workspaceRoot: "/work/app" }], nextCursor: null },
+        ],
+        t3_project_create: [timeout],
+      });
+      const start = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+        links.start(input, "env-b", "workflow:register", here),
+      );
+      const lost = yield* start.pipe(
+        Effect.provide(there.restart(filename, "generation-1", true)),
+        Effect.flip,
+      );
+      assert.include(lost.message, "project registration at /work/app");
+      const replay = yield* start.pipe(
+        Effect.provide(there.restart(filename, "generation-2")),
+        Effect.flip,
+      );
+      assert.equal(replay._tag, "WorkflowAgentMutationUncertain");
+      assert.deepStrictEqual(
+        there.calls.map(({ tool, expectedGeneration }) => [tool, expectedGeneration]),
+        [
+          ["t3_project_list", "generation-1"],
+          ["t3_project_create", "generation-1"],
+          ["t3_project_list", "generation-2"],
+        ],
+      );
+    }),
+  ),
+);
+
+it.effect("holds a lost turn interruption across re-pairing and a reopened journal", () =>
+  journalFile((filename) =>
+    Effect.gen(function* () {
+      const there = peer({ t3_thread_launch: [launched], t3_thread_interrupt: [timeout] });
+      const lost = yield* launchInProject.pipe(
+        Effect.andThen(stopTurn),
+        Effect.provide(there.restart(filename, "generation-1", true)),
+        Effect.flip,
+      );
+      assert.equal(lost._tag, "WorkflowAgentMutationUncertain");
+      assert.include(lost.message, "turn turn-1");
+      const replay = yield* stopTurn.pipe(
+        Effect.provide(there.restart(filename, "generation-2")),
+        Effect.flip,
+      );
+      assert.equal(replay._tag, "WorkflowAgentMutationUncertain");
+      assert.lengthOf(there.calls, 2);
+      assert.deepInclude(there.calls[1], {
+        tool: "t3_thread_interrupt",
+        expectedGeneration: "generation-1",
+      });
+      assert.deepInclude(there.calls[1]?.arguments, { threadId: "thread-1", runId: "turn-1" });
+    }),
+  ),
+);
+
+it.effect(
+  "keeps an accepted launch on its original pairing even if the reply arrives after re-pairing",
+  () =>
+    journalFile((filename) =>
+      Effect.gen(function* () {
+        const dispatched = yield* Deferred.make<void>();
+        const reply = yield* Deferred.make<void>();
+        const there = peer(
+          { t3_thread_launch: [launched] },
+          {
+            beforeAnswer: () =>
+              Effect.andThen(Deferred.succeed(dispatched, undefined), Deferred.await(reply)),
+          },
+        );
+        const starting = yield* Effect.forkChild(
+          launchInProject.pipe(Effect.provide(there.restart(filename, "generation-1", true))),
+        );
+        yield* Deferred.await(dispatched);
+        there.rePair("generation-2");
+        yield* Deferred.succeed(reply, undefined);
+        assert.deepStrictEqual(yield* Fiber.join(starting), sentTurn);
+
+        const [lost, unconfirmed] = yield* Effect.all([
+          readTurn().pipe(Effect.flip),
+          stopTurn.pipe(Effect.flip),
+        ]).pipe(Effect.provide(there.restart(filename, "generation-2")));
+        assert.match(lost.reason, /changed after the workflow turn was accepted/);
+        assert.equal(unconfirmed._tag, "WorkflowAgentMutationUncertain");
+        assert.deepStrictEqual(
+          there.calls.map(({ tool, expectedGeneration }) => [tool, expectedGeneration]),
+          [["t3_thread_launch", "generation-1"]],
+        );
+      }),
+    ),
+);
+
+it.effect.each(["generation-1", "generation-2"] as const)(
+  "times out an accepted turn with %s present",
+  (generation) =>
+    Effect.gen(function* () {
+      const waiting = yield* Deferred.make<void>();
+      const there = peer(
+        {
+          t3_thread_launch: [launched],
+          t3_thread_wait: [waited],
+          t3_thread_interrupt: [
+            { threadId: "thread-1", runId: "turn-1", status: "interrupt_requested" },
+          ],
+        },
+        {
+          beforeAnswer: (tool) =>
+            tool === "t3_thread_wait"
+              ? Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never)
+              : Effect.void,
+        },
+      );
+      yield* Effect.gen(function* () {
+        const links = yield* WorkflowAgentLinks.make;
+        const turn = yield* launchInProject;
+        const watching = yield* Effect.forkChild(
+          settleTurn({
+            agent: {
+              turn,
+              step: input.origin.step,
+              workflowRunId: input.origin.runId,
+              startedAt: yield* Clock.currentTimeMillis,
+              timeoutMs: 1_000,
+              owesOutput: false,
+              onFailure: "return",
+            },
+          }).pipe(
+            Effect.provideService(WorkflowAgents, {
+              start: () => Effect.die("Unexpected workflow start"),
+              result: (turn, options) => links.result(turn, "env-b", options),
+              interrupt: (turn) => links.interrupt(turn, "env-b"),
+            }),
+          ),
+        );
+        yield* Deferred.await(waiting);
+        there.rePair(generation);
+        yield* TestClock.adjust("1 second");
+        const end = yield* Fiber.join(watching);
+        const stops = there.calls.filter(({ tool }) => tool === "t3_thread_interrupt");
+        if (generation === "generation-1") {
+          assert.propertyVal("result" in end ? end.result : {}, "ending", "stopped");
+          assert.lengthOf(stops, 1);
+          assert.equal(stops[0]?.expectedGeneration, generation);
+          assert.deepInclude(stops[0]?.arguments, { threadId: "thread-1", runId: "turn-1" });
+        } else {
+          assert.propertyVal(end, "held", true);
+          assert.deepStrictEqual(stops, []);
+        }
+      }).pipe(Effect.provide(there.layer));
+    }),
+);
+
+it.effect(
+  "requires generation evidence from the owning run, even when a legacy turn has a marker",
+  () =>
+    Effect.gen(function* () {
+      const there = peer({ t3_thread_launch: [launched] });
+      yield* Effect.gen(function* () {
+        const store = yield* WorkflowStore.make;
+        const legacyRunId = "legacy-run";
+        // The old accepted marker stored only SHA-256 of the environment, thread and turn tuple.
+        yield* store.mark(
+          legacyRunId,
+          "workflow-agent/turn/v1/eac56a4ea740d8a84dff170c47b412e88eae658955ee8f38234a988c9de79bc6",
+        );
+        yield* launchInProject;
+        const links = yield* WorkflowAgentLinks.make;
+        for (const workflowRunId of [legacyRunId, undefined]) {
+          const lost = yield* links.result(sentTurn, "env-b", { workflowRunId }).pipe(Effect.flip);
+          assert.match(lost.reason, /Cannot prove the original pairing/);
+          const stop = yield* links
+            .interrupt({ ...sentTurn, workflowRunId }, "env-b")
+            .pipe(Effect.flip);
+          assert.equal(stop._tag, "WorkflowAgentMutationUncertain");
+        }
+      }).pipe(Effect.provide(there.layer));
+      assert.deepStrictEqual(
+        there.calls.map(({ tool }) => tool),
+        ["t3_thread_launch"],
+      );
+    }),
+);
+
+it.effect("holds a legacy step or turn when the original write evidence was never journaled", () =>
+  Effect.gen(function* () {
+    const there = peer({}, { prepared: false });
+    const errors = yield* Effect.all([
+      launchInProject.pipe(Effect.flip),
+      stopTurn.pipe(Effect.flip),
+    ]).pipe(Effect.provide(there.layer));
+    assert.deepStrictEqual(
+      errors.map(({ _tag }) => _tag),
+      ["WorkflowAgentMutationUncertain", "WorkflowAgentMutationUncertain"],
+    );
     assert.deepStrictEqual(there.calls, []);
   }),
 );
@@ -387,7 +735,13 @@ it.effect("returns the whole last reply from an older page of a linked thread", 
       messageRead,
       { ...messageRead, beforePosition: 9 },
       { ...messageRead, beforePosition: 6 },
-      { threadId: "thread-1", itemId: "item-4", textOffset: 7, maxCharsPerItem: 50_000 },
+      {
+        threadId: "thread-1",
+        itemId: "item-4",
+        textOffset: 7,
+        maxCharsPerItem: 50_000,
+        runLimit: 1,
+      },
     ]);
   }),
 );
@@ -440,37 +794,30 @@ it.effect(
 
 it.effect("a restarted turn there gives the result of the turn that continued it", () =>
   Effect.gen(function* () {
-    for (const newer of [0, 50]) {
-      const history = [
-        ...Array.from({ length: newer }, (_, index) => ({
-          runId: `newer-${index}`,
-          status: "completed",
-        })),
-        { runId: "turn-2", status: "completed" },
-        { runId: "turn-1", status: "interrupted" },
-      ];
-      const there = peer({
-        t3_thread_wait: [
-          { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
-        ],
-        t3_thread_read: [
-          { recentRuns: history.slice(0, 50), items: [] },
-          page([assistant(3, "turn-2", "Done, pushed.")]),
-        ],
-      });
-      const result = yield* Effect.provide(
-        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
-        ),
-        there.layer,
-      );
-      assert.deepStrictEqual(result, {
-        ending: "completed",
-        detail: "",
-        reply: "Done, pushed.",
-        output: { pr: 7 },
-      });
-    }
+    const there = peer({
+      t3_thread_launch: [launched],
+      t3_thread_wait: [
+        { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
+      ],
+      t3_thread_read: [
+        {
+          recentRuns: [
+            { runId: "turn-2", status: "completed" },
+            { runId: "turn-1", status: "interrupted" },
+          ],
+          items: [],
+        },
+        page([assistant(3, "turn-2", "Done, pushed.")]),
+      ],
+    });
+    // The step's own journal proves the pairing, so the turn is read through the launch that made it.
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
+    assert.deepStrictEqual(result, {
+      ending: "completed",
+      detail: "",
+      reply: "Done, pushed.",
+      output: { pr: 7 },
+    });
   }),
 );
 

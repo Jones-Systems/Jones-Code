@@ -46,6 +46,7 @@ import {
   decodeServiceLauncherContext,
   decodeServiceLauncherParentMessage,
   SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_LAUNCHER_PROTOCOL,
   SERVICE_UNIT_ENV,
   serviceUnitLogPathOf,
   type ServiceLauncherChildMessage,
@@ -499,23 +500,9 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   const path = yield* Path.Path;
   const environment = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const qualifiedOperations = yield* QualifiedTrialOperations;
+  const updateAdmission = yield* UpdateAdmission.UpdateAdmissionFence;
   if (context?.protocol === 3) yield* Effect.forkScoped(capLegacyLauncherLog());
-  // The launcher that commits a remote update is the old one; its reload after commit
-  // keeps oomd's watch only if the policy is mirrored before it.
-  const keepOomdWatch =
-    platform === "linux"
-      ? spawner
-          .exitCode(
-            ChildProcess.make("/bin/sh", ["-c", RESTORE_OOMD_WATCH_SCRIPT], {
-              env: environment,
-              stdin: "ignore",
-              stdout: "ignore",
-              stderr: "ignore",
-            }),
-          )
-          .pipe(Effect.timeout("30 seconds"), Effect.ignore)
-      : Effect.void;
 
   const exchange = (
     message: ServiceLauncherChildMessage,

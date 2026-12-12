@@ -1194,31 +1194,36 @@ export const make = Effect.gen(function* () {
         cancelledEffectIds = retiredEffectIds;
         retiredEffects = retiredEffectIds.length;
       } else {
-        const result = yield* eventSink
-          .commitCommand({
-            commandId,
-            threadId: projection.thread.id,
-            commandType: "provider-runtime.reconcile",
-            acceptedAt: now,
-            events: events.map((event, index) =>
-              index < cutRunEventCount ? event : { ...event, cleanup: true as const },
-            ),
-            effects,
-            cancelUnsettledEffects: {
-              effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
-              reason: detail,
-            },
-          })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeRecoveryError({
-                  operation: "reconcile",
-                  threadId: projection.thread.id,
-                  cause,
-                }),
-            ),
-          );
+        const input = {
+          commandId,
+          threadId: projection.thread.id,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: events.map((event, index) =>
+            index < cutRunEventCount ? event : { ...event, cleanup: true as const },
+          ),
+          effects,
+          cancelUnsettledEffects: {
+            effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+            keepEffectIds,
+            preserveSteerBatchRestorations: true as const,
+            reason: detail,
+          },
+        };
+        const result = yield* (
+          resends.length === 0
+            ? eventSink.commitCommand(input)
+            : commitRecoveryResends(eventSink, outbox, input, resends)
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
         retiredEffects = result.cancelledEffectCount;
       }
       return {

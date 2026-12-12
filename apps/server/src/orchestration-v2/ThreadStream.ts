@@ -1,9 +1,9 @@
+import { type RecordedThreadProjection as OrchestrationV2ThreadProjection } from "./RecordedTypes.ts";
 import {
   OrchestrationV2ConversationMessage,
   OrchestrationV2PlanArtifact,
   OrchestrationV2TurnItem,
   type MessageId,
-  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ThreadTextDelta,
   type PlanId,

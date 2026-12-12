@@ -33,6 +33,8 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
+import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
+import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
 import { cutGraphemes } from "./WorktreeSetupTracker.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
@@ -885,62 +887,23 @@ export const make = Effect.gen(function* () {
       terminalId,
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
-    const { completionShell, commandLine, shellPid } = yield* Effect.gen(function* () {
-      const opened = yield* terminalManager
-        .open(
-          {
-            threadId: input.threadId,
-            terminalId,
-            stopOnSettle: script.stopOnSettle ?? false,
-            cwd,
-            worktreePath: input.worktreePath,
-            env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0" },
-          },
-          { closeOnInterrupt: true },
-        )
-        .pipe(
-          Effect.zipWith(
-            terminalManager
-              .getShell({ threadId: input.threadId, terminalId })
-              .pipe(Effect.catchTags({ TerminalNotRunningError: () => Effect.succeed(null) })),
-            (snapshot, shell) => ({ shell, pid: snapshot.pid }),
-          ),
-          Effect.mapError(
-            (cause) =>
-              new ProjectSetupScriptOperationError({
-                ...errorContext,
-                operation: "openTerminal",
-                cause,
-              }),
-          ),
-        );
-      const { shell } = opened;
-      if (shell === null) {
-        yield* observed?.abandon() ?? Effect.void;
-        return { completionShell: null, commandLine: null, shellPid: null };
-      }
-      const completionShell = resolveCompletionShell(shell);
-      let commandLine = script.command;
-      if (observe && completionToken) {
-        if (completionShell === null) {
-          yield* terminalManager.closeIdle({ threadId: input.threadId, terminalId });
-          return yield* new ProjectSetupScriptUnsupportedShellError({ shell });
-        }
-        commandLine = wrapCommandForCompletion(
-          script.command,
-          completionShell,
-          completionSentinel(completionToken),
-        );
-      }
-      echoedWrapperLines.push(...commandLine.split("\r").filter((line) => line.length > 0));
-      return { completionShell, commandLine, shellPid: opened.pid };
-    }).pipe(
+
+    yield* open.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectSetupScriptOperationError({
+            ...errorContext,
+            operation: "openTerminal",
+            cause,
+          }),
+      ),
       Effect.onError(() =>
         Effect.sync(() => {
           observed?.unsubscribe();
           readiness?.unsubscribe();
         }),
       ),
+      // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
           ? releaseWorkspaceDuty.pipe(

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The detached launcher and preparation worker share this store.
+// oxlint-disable effecttsgo/node-builtin-import -- The detached launcher and preparation worker share this store.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

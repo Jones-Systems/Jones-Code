@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalDate:off -- Independent monotonic auxiliary leases; no process signaling here.
+// oxlint-disable effecttsgo/global-timers -- Independent monotonic auxiliary leases; no process signaling here.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";

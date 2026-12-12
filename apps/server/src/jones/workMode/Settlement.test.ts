@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { describe, expect, it } from "@effect/vitest";

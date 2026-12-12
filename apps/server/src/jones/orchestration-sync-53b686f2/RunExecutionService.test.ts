@@ -48,6 +48,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as CheckpointService from "../../orchestration-v2/CheckpointService.ts";
 import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -61,6 +62,9 @@ import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExec
 import * as TurnItemPositionStore from "../../orchestration-v2/TurnItemPositionStore.ts";
 import { registerAcceptedTerminalRecoveryTests } from "../orchestration/AcceptedTerminalRecovery.testkit.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 // Consumer tests replace ingestion as an external port; retained publication uses
 // that same fixture implementation, while real retry behavior has paired ingestor tests.
@@ -178,7 +182,7 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
             }),
             layerTurnItemPositionsTest,
             mockEventSink({}),
-            IdAllocator.layer,
+            layerIdAllocator,
             ThreadCommandExecutor.layer,
             mockIngestor({
               ingestNormalized: () => Effect.succeed([]),
@@ -213,7 +217,7 @@ it.effect("fails the run when its ownership check cannot be read before calling 
                 Effect.as({ committed: true, storedEvents: [] }),
               ),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: () => Effect.succeed([]),
@@ -358,7 +362,7 @@ it.effect("starts the provider when checkpoint baseline capture fails", () =>
                 { events: input.events, effects: input.effects },
               ]).pipe(Effect.as([])),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: () => Effect.succeed([]),
@@ -479,7 +483,7 @@ it.effect("prompts the provider only after a forked baseline capture finishes", 
           }),
           layerTurnItemPositionsTest,
           mockEventSink({}),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: () => Effect.succeed([]),
@@ -592,7 +596,7 @@ it.effect.each(["failure", "interruption", "stale-attempt", "start-guard"] as co
                   return { committed: true, storedEvents: [] };
                 }),
             }),
-            IdAllocator.layer,
+            layerIdAllocator,
             ThreadCommandExecutor.layer,
             mockIngestor({
               ingestNormalized: () => Effect.succeed([]),
@@ -774,7 +778,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
               }),
             writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: (input) =>
@@ -1030,7 +1034,7 @@ it.effect("ends a nested native subagent and its thread when the root run is int
                 [],
               ),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: () => Effect.succeed([]),
@@ -1164,7 +1168,7 @@ it.effect(
                 }),
               writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
             }),
-            IdAllocator.layer,
+            layerIdAllocator,
             ThreadCommandExecutor.layer,
             mockIngestor({
               ingestNormalized: (input) =>
@@ -1601,7 +1605,7 @@ it.effect("settles native subagents when a workspace handoff completes the root 
                 Effect.as({ committed: true, storedEvents: [] }),
               ),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: () => Effect.succeed([]),
@@ -2091,7 +2095,7 @@ export function captureRootRunTermination(input: {
                   )
                 : Effect.succeed({ committed: false, storedEvents: [] }),
           }),
-          IdAllocator.layer,
+          layerIdAllocator,
           ThreadCommandExecutor.layer,
           mockIngestor({
             ingestNormalized: (request) =>

@@ -32,8 +32,11 @@ import { ProviderControlDeadline } from "@t3tools/provider-core/server/jones/pro
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-
-const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
+import { capturedTurnEnded } from "../jones/remoteDelegation/StopScope.ts";
+import { awaitRestartTerminal } from "../jones/orchestration/RestartPreparation.ts";
+import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
+import { STOP_CHILD_BUDGET_MS, STOP_RECOVERY_BUDGET_MS } from "../jones/provider/stopBudgets.ts";
+import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",
@@ -264,16 +267,16 @@ export const layer: Layer.Layer<
           ),
         );
       const afterSequence = yield* eventSink.latestSequence({ threadId });
-      if (yield* isSettled) return;
-      yield* quiescence.waiting(
+      if (yield* isSettled) return true;
+      const settled = yield* quiescence.waiting(
         eventSink.stream({ threadId, afterSequence }).pipe(
           Stream.filter(
             ({ event }) =>
               event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
           ),
           Stream.mapEffect(() => isSettled),
-          Stream.takeUntil((settled) => settled),
-          Stream.runDrain,
+          Stream.filter((settled) => settled),
+          Stream.runHead,
         ),
       );
       return Option.isSome(settled);
@@ -484,14 +487,29 @@ export const layer: Layer.Layer<
                   ),
               }),
             );
-          if (loaded.providerTurn.status === "running") {
-            // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
-            const { runAttemptId } = loaded.providerTurn;
-            yield* awaitSettled(input.threadId, {
-              providerThreadId: input.providerThreadId,
-              providerTurnId: input.providerTurnId,
-              ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
-            }).pipe(Effect.timeoutOption(INTERRUPT_CONFIRMATION_TIMEOUT));
+          if (loaded.providerTurn.status === "running" || owned !== undefined) {
+            // Scoped Stop requires terminal evidence for the captured turn.
+            // Public Stop leaves at most two seconds for native terminal ingestion.
+            const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
+            const terminal = yield* awaitSettled(
+              input.threadId,
+              {
+                providerThreadId: input.providerThreadId,
+                providerTurnId: input.providerTurnId,
+                ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
+              },
+              owned !== undefined,
+            ).pipe(
+              Effect.timeoutOption(owned === undefined ? Math.min(remaining, 2_000) : remaining),
+            );
+            if (owned !== undefined && !Option.getOrElse(terminal, () => false))
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                unresponsive: true,
+                cause: "The provider did not confirm that the captured turn ended.",
+              });
           }
         },
         (effect, input) =>
@@ -536,17 +554,11 @@ export const layer: Layer.Layer<
             })
             .pipe(Effect.timeout(STOP_RECOVERY_BUDGET_MS));
 
-          const settled = yield* awaitSettled(input.threadId, {
-            providerThreadId: input.providerThreadId,
-            providerTurnId: input.providerTurnId,
-            attemptId: input.interruptedAttemptId,
-          }).pipe(Effect.timeoutOption(INTERRUPT_CONFIRMATION_TIMEOUT));
-          if (Option.isSome(settled)) return;
-          return yield* new ProviderTurnControlError({
-            threadId: input.threadId,
-            operation: "restart",
-            providerTurnId: input.providerTurnId,
-            cause: `Provider turn ${input.providerTurnId} did not terminalize before restart.`,
+          // Only persisted terminal evidence for the captured turn and attempt releases the restart.
+          yield* awaitRestartTerminal({
+            target: input,
+            projections,
+            sink: eventSink,
           });
         },
         (effect, input) =>

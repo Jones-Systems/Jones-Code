@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { assert, it } from "@effect/vitest";
 import {
@@ -123,7 +124,7 @@ function harness(
     database,
     NodeCrypto.layer,
     NodeServices.layer,
-    Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.sync(() => undefined) }),
+    Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
     ServerSettings.layerTest(),
     ServerConfig.layerTest(process.cwd(), { prefix: "jones-client-launch-" }).pipe(
       Layer.provide(NodeServices.layer),

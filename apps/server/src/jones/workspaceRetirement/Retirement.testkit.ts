@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact disposable fixtures execute production storage, qualification, reservation and unlink/removal paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact disposable fixtures execute production storage, qualification, reservation and unlink/removal paths.
 import { policyProbe } from "./LinuxInfrastructureEvidence.testkit.ts";
 import { consumerDecision, CONSUMER_LIMITS } from "./ConsumerProbe.ts";
 import { canonical } from "./Filesystem.ts";

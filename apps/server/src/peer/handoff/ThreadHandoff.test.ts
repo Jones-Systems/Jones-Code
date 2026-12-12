@@ -1611,6 +1611,9 @@ it.live("a turn ending during the startup scan still reaches the move worker", (
         undefined,
         undefined,
         undefined,
+        undefined,
+        undefined,
+        undefined,
         Deferred.succeed(scanStarted, undefined).pipe(Effect.andThen(Deferred.await(resumeScan))),
       );
       const settled = yield* Deferred.make<void>();

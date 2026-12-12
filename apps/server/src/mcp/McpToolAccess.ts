@@ -150,6 +150,7 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
     yield* policy.value.assertAttached(caller.scope.thread.threadId).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new OrchestratorMcpFailure({
             code: "attach_required",
             message: "attach_required: call t3_worktree_handoff before T3 MCP writes.",
@@ -666,6 +667,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             ? yield* PersonalForward.enrichAssignment(params).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new OrchestratorMcpFailure({
                       code: "orchestration_error",
                       message: "Personal Workstreams storage is unavailable.",

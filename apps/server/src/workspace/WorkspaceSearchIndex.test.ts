@@ -13,7 +13,7 @@ import { VcsProcessStdinWriteError } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Distinguishes the explicit synthetic finder fixture from task-owned temporary real workspaces.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Distinguishes the explicit synthetic finder fixture from task-owned temporary real workspaces.
 import * as NodeFS from "node:fs";
 import * as NativeRuntime from "../jones/workspace/nativeSearchRuntime.ts";
 import { nativeSearchProbeTestLayer } from "../jones/serverParallelism/nativeWorkspace.testkit.ts";

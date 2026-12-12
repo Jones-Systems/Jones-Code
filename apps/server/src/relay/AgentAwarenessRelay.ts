@@ -464,6 +464,8 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
+  // Jones: the dispatcher degradation publish runs outside the publishing worker.
+  const relayHttpClient = yield* HttpClient.HttpClient;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -1009,9 +1011,11 @@ export const make = Effect.gen(function* () {
     }
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     const projectSnapshot = yield* projects.snapshot;
-    const activitySnapshot = yield* threads.getAgentAwarenessSnapshot(undefined, {
-      completedAfter: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
-    });
+    const activitySnapshot = yield* threads
+      .getAgentAwarenessSnapshot(undefined, {
+        completedAfter: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
+      })
+      .pipe(NodeSqliteClient.readOnly);
     const activeThreadIds = resolveAgentAwarenessRelayActiveThreadIds({
       environmentId,
       startedAt,
@@ -1155,7 +1159,9 @@ export const make = Effect.gen(function* () {
         if (!config) return false;
         const environmentId = yield* serverEnvironment.getEnvironmentId;
         const threadId = DISPATCHER_AWARENESS_THREAD_KEY;
-        const client = yield* makeRelayClient(config);
+        const client = yield* makeRelayClient(config).pipe(
+          Effect.provideService(HttpClient.HttpClient, relayHttpClient),
+        );
         const proof = yield* makePublishProof({
           relayIssuer: config.issuer,
           environmentId,

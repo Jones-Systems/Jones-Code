@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owns only captured synthetic collector processes and readiness observations.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns only captured synthetic collector processes and readiness observations.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

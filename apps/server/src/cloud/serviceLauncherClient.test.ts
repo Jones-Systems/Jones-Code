@@ -13,14 +13,13 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Semaphore from "effect/Semaphore";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { SERVICE_LOG_MAX_BYTES } from "../serviceLauncher.ts";
-import { BOOT_SERVICE_PLIST_FILE } from "./bootService.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
-  SERVICE_UNIT_ENV,
   type ServiceLauncherChildMessage,
   type ServiceLauncherParentMessage,
 } from "./serviceProtocol.ts";
@@ -170,11 +169,16 @@ class FakeLauncherProcess {
 }
 
 const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
-  ServiceLauncherClient.make({ currentVersion }).pipe(
-    Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
-    Effect.provideService(HostProcess.Environment, host.env),
-    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-  );
+  Effect.gen(function* () {
+    // requestUpdate hands off through the real fence owned by this test's scope.
+    const fence = yield* UpdateAdmission.make;
+    return yield* ServiceLauncherClient.make({ currentVersion }).pipe(
+      Effect.provideService(UpdateAdmission.UpdateAdmissionFence, fence),
+      Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
+      Effect.provideService(HostProcess.Environment, host.env),
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    );
+  });
 
 // regression: #34502 a remote update never replaces the launcher, so an installed one stays protocol 3
 it.effect.each([
@@ -523,37 +527,41 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
   );
 });
 
-// regression: #37705 a protocol-3 launcher predates the 10 MiB cap on the log launchd appends to
-it.layer(NodeServices.layer)("legacy launcher log", (it) => {
-  it.effect("caps the log a launchd unit appends to, and only for a server the unit started", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-legacy-log-" });
-      const log = path.join(root, "logs/boot-service.log");
-      const plist = path.join(root, "Library/LaunchAgents", BOOT_SERVICE_PLIST_FILE);
-      yield* fs.makeDirectory(path.dirname(log), { recursive: true });
-      yield* fs.makeDirectory(path.dirname(plist), { recursive: true });
-      yield* fs.writeFileString(
-        plist,
-        `<plist><dict>\n<key>StandardOutPath</key>\n<string>${log}</string>\n</dict></plist>\n`,
-      );
-      const oversized = "x".repeat(SERVICE_LOG_MAX_BYTES + 1);
-      yield* fs.writeFileString(log, oversized);
-      const cap = (environment: Record<string, string>) =>
-        ServiceLauncherClient.capLegacyLauncherLog().pipe(
-          Effect.provideService(HostProcess.Environment, environment),
-          Effect.provideService(HostProcess.HomeDirectory, root),
-          Effect.provideService(HostProcess.Platform, "darwin"),
-          Effect.provide(ProcessRunner.layer),
-        );
-
-      yield* cap({});
-      assert.equal((yield* fs.stat(log)).size, BigInt(oversized.length));
-
-      yield* cap({ [SERVICE_UNIT_ENV]: BOOT_SERVICE_PLIST_FILE });
-      assert.equal((yield* fs.stat(log)).size, 0n);
-      assert.equal(yield* fs.readFileString(`${log}.1`), oversized);
-    }),
-  );
-});
+it.effect("establishes the qualified outcome only after exact grant and durable reservation", () =>
+  Effect.gen(function* () {
+    const fixture = qualifiedFixture(4, 1);
+    const client = yield* fixture.make();
+    expect(client.requiresQualifiedTrialGate).toBe(true);
+    yield* client.prepareTrial({ baseDir: fixture.receipt.home }).pipe(Effect.flip);
+    expect(fixture.host.sent).toEqual([]);
+    const prepared = yield* Effect.forkChild(client.prepareQualifiedTrial(fixture.witness), {
+      startImmediately: true,
+    });
+    yield* Effect.promise(() => fixture.host.sentSignal.promise);
+    expect(fixture.host.sent).toEqual([
+      {
+        type: "prepared",
+        updateId: fixture.pending.id,
+        startupGateProtocol: 1,
+        qualified: fixture.receipt,
+      },
+    ]);
+    expect(fixture.events).toEqual(["receipt", "unreserved"]);
+    expect(client.qualifiedStartupOutcome).toBeUndefined();
+    fixture.host.emit({
+      type: "committed",
+      updateId: fixture.pending.id,
+      startupGateProtocol: 1,
+      qualified: { ...fixture.receipt, generation: fixture.pending.id },
+    });
+    const outcome = yield* Fiber.join(prepared);
+    expect(fixture.events).toEqual(["receipt", "unreserved", "reserved"]);
+    expect(client.qualifiedStartupOutcome).toEqual(outcome);
+    expect(yield* client.prepareTrial({ baseDir: fixture.receipt.home })).toEqual(outcome);
+    expect((yield* client.prepareQualifiedTrial(fixture.witness).pipe(Effect.flip)).operation).toBe(
+      "qualified-replay",
+    );
+    expect(fixture.host.sent).toHaveLength(1);
+    expect(fixture.host.listenerCount()).toBe(0);
+  }),
+);

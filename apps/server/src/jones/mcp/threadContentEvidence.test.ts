@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Independently verify raw fragment bytes in the synchronous synthetic consumer fixture.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Independently verify raw fragment bytes in the synchronous synthetic consumer fixture.
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it, expect } from "@effect/vitest";

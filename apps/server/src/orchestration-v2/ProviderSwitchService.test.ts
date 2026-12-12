@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -83,13 +84,29 @@ function layerTest(
     planSelectionTransition,
     openSession: () => Effect.die("ProviderSwitchService tests do not open sessions."),
   });
-  const adapters = Object.keys(metadata).map((id) => adapter(ProviderInstanceId.make(id)));
-  const continuationKeys = Object.fromEntries(
-    Object.entries(metadata).map(([id, value]) => [id, value.continuationKey]),
-  );
-  return ProviderSwitch.layer.pipe(
-    Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters, { continuationKeys })),
-  );
+  const layerRegistry = Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+    get: (instanceId) =>
+      metadata[instanceId] === undefined
+        ? Effect.fail(
+            new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+          )
+        : Effect.succeed(adapter(instanceId)),
+    list: () => Effect.succeed(Object.keys(metadata).map((id) => ProviderInstanceId.make(id))),
+    getMetadata: (instanceId) => {
+      const value = metadata[instanceId];
+      return value === undefined
+        ? Effect.fail(
+            new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+          )
+        : Effect.succeed({
+            driver: value.driver ?? driver,
+            continuationKey: value.continuationKey,
+            enabled: true,
+            capabilities: capabilitiesWithoutModelSwitch,
+          });
+    },
+  });
+  return ProviderSwitch.layer.pipe(Layer.provide(layerRegistry));
 }
 
 it.effect("releases the newest live session, not the newest record overall", () =>
@@ -159,6 +176,84 @@ function deadNativeThreadProjection(
   } as OrchestrationV2ThreadProjection;
 }
 
+it.effect("falls back to the native provider thread when every recorded session is dead", () =>
+  Effect.gen(function* () {
+    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+    const result = yield* service.plan({
+      projection: deadNativeThreadProjection("stopped"),
+      targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
+    });
+    assert.equal(result.transition.type, "restart_and_resume");
+    assert.deepEqual(result.releaseProviderSessionIds, []);
+  }).pipe(
+    Effect.provide(
+      layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }),
+    ),
+  ),
+);
+
+it.effect("rejects incompatible Codex account continuation after its session detaches", () =>
+  Effect.gen(function* () {
+    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+    const result = yield* service
+      .plan({
+        projection: { ...deadNativeThreadProjection("stopped"), providerSessions: [] },
+        targetModelSelection: {
+          instanceId: ProviderInstanceId.make("codex_other"),
+          model: "gpt-5.2-codex",
+        },
+      })
+      .pipe(Effect.flip);
+    assert.instanceOf(result, ProviderSwitch.ProviderSwitchPlanError);
+    assert.nestedPropertyVal(result, "cause.cause", incompatibleConversationMessage);
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        [currentInstanceId]: { continuationKey: "codex:account:primary" },
+        codex_other: { continuationKey: "codex:account:other" },
+      }),
+    ),
+  ),
+);
+
+it.effect.each(["stopped", "error"] as const)(
+  "applies a model change on next turn when a %s session negotiated model switching",
+  (deadStatus) =>
+    Effect.gen(function* () {
+      const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+      const result = yield* service.plan({
+        projection: deadNativeThreadProjection(deadStatus, CodexProviderCapabilitiesV2),
+        targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
+      });
+      assert.equal(result.transition.type, "switch_model_in_session");
+      assert.deepEqual(result.releaseProviderSessionIds, []);
+    }).pipe(
+      Effect.provide(
+        layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }, (input) =>
+          Effect.succeed(acpSelectionTransition(input)),
+        ),
+      ),
+    ),
+);
+
+it.effect("applies a model change on next turn after a settled thread's session detached", () =>
+  Effect.gen(function* () {
+    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+    const result = yield* service.plan({
+      projection: { ...deadNativeThreadProjection("stopped"), providerSessions: [] },
+      targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
+    });
+    assert.equal(result.transition.type, "switch_model_in_session");
+    assert.deepEqual(result.releaseProviderSessionIds, []);
+  }).pipe(
+    Effect.provide(
+      layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }, (input) =>
+        Effect.succeed(acpSelectionTransition(input)),
+      ),
+    ),
+  ),
+);
+
 it.effect("rejects a model change the dead record never negotiated support for", () =>
   Effect.gen(function* () {
     const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
@@ -174,6 +269,34 @@ it.effect("rejects a model change the dead record never negotiated support for",
       layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }, (input) =>
         Effect.succeed(acpSelectionTransition(input)),
       ),
+    ),
+  ),
+);
+
+it.effect("distinguishes compatible and incompatible instances of the same driver", () =>
+  Effect.gen(function* () {
+    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+    const compatibleId = ProviderInstanceId.make("codex_compatible");
+    const incompatibleId = ProviderInstanceId.make("codex_incompatible");
+    const compatible = yield* service.plan({
+      projection: deadNativeThreadProjection("stopped"),
+      targetModelSelection: { instanceId: compatibleId, model: "gpt-5.1-codex" },
+    });
+    const incompatible = yield* service
+      .plan({
+        projection: deadNativeThreadProjection("stopped"),
+        targetModelSelection: { instanceId: incompatibleId, model: "gpt-5.1-codex" },
+      })
+      .pipe(Effect.flip);
+    assert.equal(compatible.transition.type, "restart_and_resume");
+    assert.instanceOf(incompatible, ProviderSwitch.ProviderSwitchPlanError);
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        [currentInstanceId]: { continuationKey: "codex:account:primary" },
+        codex_compatible: { continuationKey: "codex:account:primary" },
+        codex_incompatible: { continuationKey: "codex:account:other" },
+      }),
     ),
   ),
 );

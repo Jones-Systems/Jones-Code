@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - readdir with file types avoids an lstat per child
+// oxlint-disable effecttsgo/node-builtin-import -- readdir with file types avoids an lstat per child
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeFS from "node:fs";
@@ -2073,8 +2073,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         return rawLineMatches.length > 0
           ? readRawLinesForMatches(cwd, path, rawLineMatches)
           : // `mapMatch` reads the page as a Map or undefined; `Effect.void` would widen it to void.
-            // @effect-diagnostics-next-line effectSucceedWithVoid:off
-            Effect.succeed(undefined);
+            Effect.undefined;
       },
       mapMatch: (match, rawLines) => {
         if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) return undefined;

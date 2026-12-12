@@ -24,6 +24,14 @@ import { FetchHttpClient, HttpClient, HttpClientResponse, HttpServer } from "eff
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  connectHttpEvidence,
+  probeConnectLoopback,
+  unexpectedConnectResponse,
+  type ConnectHttpEvidence,
+  type ConnectLocalEvidence,
+} from "../jones/cloud/connectProbeEvidence.ts";
 import { saveUptime } from "./alwaysOn.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";

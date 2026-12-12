@@ -225,9 +225,7 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-// Upstream sends the link label header from PeerMcpClient; Jones moved that transport to
-// jones/peerTransport/PeerMcpTransport.ts, which does not send it yet. Unskip once it does.
-it.effect.skip("the peer names a linked environment by its current name after it is renamed", () =>
+it.effect("the peer names a linked environment by its current name after it is renamed", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveB(box);
@@ -431,15 +429,15 @@ const LOOPBACK = [{ address: "127.0.0.1", family: 4 }];
 /** The served peer's address under another host name, which the test's resolver decides. */
 const underName = (peer: ServedPeer, host: string) => peer.url.replace("127.0.0.1", host);
 
-/** One more link, listed under `label`, to an environment whose only address is `url`. */
+/** One more link, listed under `label`, to an environment whose only address is `url`. Jones keeps links in its own table. */
 const linkAlso = (a: Effect.Success<ReturnType<typeof makeA>>, url: string, label: string) => a.sql`
-  INSERT INTO peer_environment_links (
+  INSERT INTO jones_peer_environment_links (
     environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
     last_reached_at, last_error, fenced
   )
   SELECT ${`environment-${label}`}, secret_name, ${label}, ${JSON.stringify([url])}, access,
     linked_at, expires_at, last_reached_at, last_error, fenced
-  FROM peer_environment_links WHERE environment_id = ${box.environmentId}
+  FROM jones_peer_environment_links WHERE environment_id = ${box.environmentId}
 `;
 
 it.effect("reaches a peer saved under a host name while other peers' names do not resolve", () =>
@@ -464,7 +462,7 @@ it.effect("reaches a peer saved under a host name while other peers' names do no
       const pairing = yield* b.auth.issuePairingCredential();
       yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
       yield* a.sql`
-        UPDATE peer_environment_links SET urls_json = ${JSON.stringify([byHostName(b)])}
+        UPDATE jones_peer_environment_links SET urls_json = ${JSON.stringify([byHostName(b)])}
       `;
       // Eight more links, listed before Box, whose names the resolver does not answer.
       for (const [index, host] of slow.entries()) {
@@ -512,7 +510,7 @@ it.effect("reaches a peer by host name while unseen slow names are held and more
       yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
       // More names than may be looked up at once, all of them Box's. Its session uses the first.
       yield* a.sql`
-        UPDATE peer_environment_links
+        UPDATE jones_peer_environment_links
         SET urls_json = ${JSON.stringify([byHostName(b), ...aliases.map((host) => underName(b, host))])}
       `;
       for (const [index, host] of sleepers.entries()) {

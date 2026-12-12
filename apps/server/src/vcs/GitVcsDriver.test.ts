@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -3495,16 +3496,25 @@ it.effect("restores files renamed afterwards to a lowercase spelling", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const driver = yield* GitVcsDriver.makeVcsDriverShape();
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-case-rename-restore-" });
-    yield* runGit(cwd, ["init"]);
-    yield* runGit(cwd, ["config", "user.email", "test@test.com"]);
-    yield* runGit(cwd, ["config", "user.name", "Test"]);
-    yield* fileSystem.makeDirectory(path.join(cwd, "Components"));
-    yield* fileSystem.writeFileString(path.join(cwd, "Components", "Button.tsx"), "button\n");
-    yield* fileSystem.writeFileString(path.join(cwd, "Components", "Card.tsx"), "card\n");
-    yield* fileSystem.writeFileString(path.join(cwd, "Utils.ts"), "utils\n");
-    yield* runGit(cwd, ["add", "-A"]);
-    yield* runGit(cwd, ["commit", "-m", "initial"]);
+    const repository = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-case-rename-repository-",
+    });
+    yield* runGit(repository, ["init"]);
+    yield* runGit(repository, ["config", "user.email", "test@test.com"]);
+    yield* runGit(repository, ["config", "user.name", "Test"]);
+    yield* fileSystem.makeDirectory(path.join(repository, "Components"));
+    yield* fileSystem.writeFileString(
+      path.join(repository, "Components", "Button.tsx"),
+      "button\n",
+    );
+    yield* fileSystem.writeFileString(path.join(repository, "Components", "Card.tsx"), "card\n");
+    yield* fileSystem.writeFileString(path.join(repository, "Utils.ts"), "utils\n");
+    yield* runGit(repository, ["add", "-A"]);
+    yield* runGit(repository, ["commit", "-m", "initial"]);
+    // Jones checkpoints refuse Git's primary checkout, so the task runs in a linked worktree.
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-case-rename-restore-" });
+    const cwd = path.join(root, "checkout");
+    yield* runGit(repository, ["worktree", "add", "-b", "checkpoint-test", cwd]);
     yield* fileSystem.writeFileString(path.join(cwd, "Components", "Button.tsx"), "edited\n");
     const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/case-rename");
     yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });

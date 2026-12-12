@@ -607,7 +607,10 @@ export function layer(
     Layer.provide(
       Layer.mergeAll(
         layerCursorAgentSdkReplay(transcript, options),
-        TestProviderHost.layer(),
+        Layer.effect(
+          ProviderHost.ProviderHost,
+          Effect.map(ProviderHost.ProviderHost, (host) => ({ ...host, appIdentity: APP_IDENTITY })),
+        ).pipe(Layer.provide(TestProviderHost.layer()), Layer.provide(NodeServices.layer)),
         layerHostEnvironment,
         IdAllocator.layer,
       ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

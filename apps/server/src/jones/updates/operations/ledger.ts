@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- server code uses Node built-ins directly; reads the host wall clock deliberately
 // Receipts are outside rollback state. No receipt is removed: external plan references are unknown.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

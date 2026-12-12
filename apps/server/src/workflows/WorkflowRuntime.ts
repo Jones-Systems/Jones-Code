@@ -293,6 +293,7 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
               }),
             )
             .pipe(
+              // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
               Effect.onExit((exit) =>
                 Exit.isFailure(exit) ? Deferred.done(reported, exit) : Effect.void,
               ),

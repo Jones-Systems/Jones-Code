@@ -11,6 +11,9 @@ export class PullRequestProviderRegistry extends Context.Service<
   PullRequestProviderRegistry,
   {
     readonly get: (kind: SourceControlProviderKind) => Effect.Effect<PullRequestProviderApi | null>;
+    readonly getCi?: (
+      kind: SourceControlProviderKind,
+    ) => Effect.Effect<SourceControlCiReader | null>;
     readonly loaded: () => ReadonlyArray<PullRequestProviderApi>;
   }
 >()("t3/pullRequest/PullRequestProviderRegistry") {}
@@ -22,6 +25,7 @@ export function fromProviders(
   const byKind = new Map(providers.map((provider) => [provider.kind, provider]));
   return {
     get: (kind) => Effect.succeed(byKind.get(kind) ?? null),
+    getCi: (kind) => Effect.succeed(ciReaders.get(kind) ?? null),
     loaded: () => providers,
   };
 }
@@ -32,6 +36,9 @@ export const make = Effect.gen(function* () {
   return PullRequestProviderRegistry.of({
     get: Effect.fn("PullRequestProviderRegistry.get")((kind) =>
       drivers.get(kind).pipe(Effect.map((instance) => instance?.pullRequests ?? null)),
+    ),
+    getCi: Effect.fn("PullRequestProviderRegistry.getCi")((kind) =>
+      drivers.get(kind).pipe(Effect.map((instance) => instance?.ci ?? null)),
     ),
     loaded: () => drivers.loaded().flatMap((instance) => instance.pullRequests ?? []),
   });

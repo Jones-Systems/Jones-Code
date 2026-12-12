@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeSqlite from "node:sqlite";
 
 import { assert, it } from "@effect/vitest";

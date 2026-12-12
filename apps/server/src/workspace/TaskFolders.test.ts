@@ -391,7 +391,8 @@ it.live("leaves a hook's link to an empty folder alone", () =>
       state.workspaceRoot = project;
       state.trackedFolders = tracked(lib);
 
-      const held = yield* create("feature").pipe(Effect.flip);
+      // A named repository must get its worktree; a found one would be left out instead.
+      const held = yield* create("feature", [{ path: lib }]).pipe(Effect.flip);
       assert.include(held.detail, "Could not verify the task folder destination");
       assert.deepStrictEqual(yield* fileSystem.readDirectory(target), []);
     }),
@@ -1035,7 +1036,9 @@ it.live("leaves out a repository found in the project when its worktree fails", 
         )
         .pipe(Effect.flip);
       assert.include(error.detail, "copy worktree");
-      assert.lengthOf(yield* (yield* TaskFolderStore.TaskFolderStore).list, 1);
+      // Jones keeps the rolled-back folder for reconciliation: the failed checkout leaves an
+      // ignored parent folder in the project worktree, which Git reports as local files.
+      assert.lengthOf(yield* (yield* TaskFolderStore.TaskFolderStore).list, 2);
     }),
   ),
 );

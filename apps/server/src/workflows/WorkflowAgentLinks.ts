@@ -137,20 +137,16 @@ export const make = Effect.gen(function* () {
     });
 
   const capture = Effect.fn("WorkflowAgentLinks.capture")(function* (environment: string) {
-    if (!(yield* links.enabled)) {
-      return yield* new WorkflowAgentError({
-        reason:
-          "Linked environments is off on this machine, so an agent step cannot run in another one. Turn it on in Settings → Labs.",
-      });
+    if (links.disabled !== undefined) {
+      return yield* new WorkflowAgentError({ reason: links.disabled });
     }
     const environmentId = EnvironmentId.make(environment);
-    const current = yield* links
-      .currentGeneration(environmentId)
-      .pipe(
-        Effect.mapError(
-          () => new WorkflowAgentError({ reason: `Could not read the link to ${environment}.` }),
-        ),
-      );
+    const current = yield* links.currentGeneration(environmentId).pipe(
+      Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+        () => new WorkflowAgentError({ reason: `Could not read the link to ${environment}.` }),
+      ),
+    );
     if (Option.isNone(current)) {
       return yield* new WorkflowAgentError({
         reason: `This environment is not linked to ${environment}.`,
@@ -251,8 +247,8 @@ export const make = Effect.gen(function* () {
     const target = normalizeProjectPathForComparison(path);
     let cursor: number | null = 0;
     while (cursor !== null) {
-      const page: typeof ProjectToolkit.tools.t3_project_list.successSchema.Type = yield* call(
-        environment,
+      const page: typeof ProjectToolkit.tools.t3_project_list.successSchema.Type = yield* read(
+        route,
         "t3_project_list",
         ProjectToolkit.tools.t3_project_list.successSchema,
         { cursor, limit: 100 },
@@ -349,9 +345,7 @@ export const make = Effect.gen(function* () {
     requestId: string,
     here: EnvironmentId,
   ) {
-    if (links.disabled !== undefined) {
-      return yield* new WorkflowAgentError({ reason: links.disabled });
-    }
+    const route = capture(environment);
     const outputSchema =
       input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
     const { runId, step } = input.origin;
@@ -379,6 +373,7 @@ export const make = Effect.gen(function* () {
         const args = yield* decodeSend(request).pipe(
           Effect.flatMap(encodeSend),
           Effect.mapError(
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             () => new WorkflowAgentError({ reason: "The linked send request is invalid." }),
           ),
         );
@@ -568,7 +563,7 @@ export const make = Effect.gen(function* () {
         runLimit: 50,
       });
       // The read lists only the newest runs; an older turn's status is the one the wait gave.
-      const status = read.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;
+      const status = page.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;
       if (status === "completed") {
         const output =
           waited.output !== undefined || options?.quiet === undefined

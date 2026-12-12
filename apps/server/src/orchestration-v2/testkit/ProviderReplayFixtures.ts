@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { OrchestrationV2DomainEvent, ProviderReplayTranscript } from "@t3tools/contracts";
@@ -23,6 +25,11 @@ import {
   type OrchestratorV2ProviderReplayHarness,
 } from "./ProviderReplayHarness.ts";
 import { materializeReplayTranscriptRuntimeInstructions } from "./ReplayRuntimeInstructions.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 // Each driver's fixtures run from its own <Provider>ReplayFixtures.integration.test.ts,
 // so a focused run loads one adapter. A fixture for a driver missing here would
@@ -135,7 +142,7 @@ const runFixtureProvider = Effect.fn("runOrchestratorReplayFixture")(function* <
     fixtureInput,
     driver: input.driver.driver,
     modelSelection: input.driver.modelSelection,
-  }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
+  }).pipe(Effect.provide(layerIdAllocatorWithRandom), provideDeterministicTestRuntime);
   const scenario = {
     name: `${input.fixtureName}/${input.driver.driver}`,
     transcript,
@@ -205,7 +212,11 @@ export function runReplayFixture<
   Error,
   WorkspaceError = never,
 >(input: ReplayFixtureRun<Transcript, Error, WorkspaceError>) {
-  return runFixtureProvider(input).pipe(Effect.mapError(normalizeTestError), Effect.scoped);
+  return runFixtureProvider(input).pipe(
+    Effect.mapError(normalizeTestError),
+    Effect.scoped,
+    Effect.provide(NodeCrypto.layerSecureRandom),
+  );
 }
 
 export function findReplayFixture(name: string) {

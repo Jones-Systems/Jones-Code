@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -71,6 +72,11 @@ import {
 } from "./RecoveryStartParentStop.ts";
 import { StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
@@ -205,7 +211,7 @@ const runtime = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(
       replay,
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       Layer.mergeAll(Receipts.layer, Refusals.layer, Control.layer).pipe(Layer.provide(database)),
       Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
       Layer.mock(Goals.GoalContinuity)({
