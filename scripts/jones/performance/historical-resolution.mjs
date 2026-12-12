@@ -34,11 +34,20 @@ export function installHistoricalResolutionGuard({
     NodeAssert.ok(info.isFile() && info.size <= maxFileBytes);
     NodeAssert.equal(sha(path), input.lockSha256, "frozen lock identity differs");
     const text = NodeFS.readFileSync(path, "utf8");
-    // Only read package keys, not YAML values or arbitrary executable configuration.
-    const section = text.split(/^packages:\s*$/m)[1]?.split(/^\S/m)[0];
+    // pnpm can prefix the project lock with a separate package-manager inventory.
+    // Only project package keys may authorize imports, even when both versions exist.
+    const documents = text.split(/^---[ \t]*\r?$/m).filter((part) => part.trim() !== "");
+    const environment = /^    packageManagerDependencies:/m;
+    NodeAssert.ok(
+      documents.length === 1 || (documents.length === 2 && environment.test(documents[0])),
+      "unexpected frozen lock documents",
+    );
+    const project = documents.at(-1);
+    NodeAssert.ok(!environment.test(project), "frozen project lock missing");
+    const section = project.split(/^packages:\s*$/m)[1]?.split(/^\S/m)[0];
     NodeAssert.ok(section, "frozen lock package inventory unavailable");
     const keys = new Set(
-      [...section.matchAll(/^  (.+):\s*$/gm)].map(([, key]) => {
+      [...section.matchAll(/^  (\S.*):[ \t]*\r?$/gm)].map(([, key]) => {
         if (key.startsWith("'")) return key.slice(1, -1).replaceAll("''", "'");
         if (key.startsWith('"')) return JSON.parse(key);
         return key;

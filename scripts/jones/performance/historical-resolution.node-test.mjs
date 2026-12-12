@@ -51,18 +51,31 @@ function exercise(t, mode, worker = "migration-restore-worker.mjs") {
       NodePath.join(root, "node_modules/owned"),
     );
   }
-  for (const root of [receiving, history])
-    NodeFS.writeFileSync(
-      NodePath.join(root, "pnpm-lock.yaml"),
-      "lockfileVersion: '9.0'\npackages:\n  owned@1.0.0:\n    resolution: {}\nsnapshots: {}\n",
-    );
+  const environment = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    packageManagerDependencies:
+      pnpm: {specifier: 12.14.0, version: 12.14.0}
+packages:
+  owned@9.0.0:
+    resolution: {}
+snapshots: {}
+`;
+  const project =
+    "lockfileVersion: '9.0'\npackages:\n  owned@1.0.0:\n    resolution: {}\nsnapshots: {}\n";
+  let historicalLock = project;
+  if (mode.startsWith("split-")) historicalLock = environment + "---\n" + project;
+  if (mode === "manager-only") historicalLock = environment;
+  NodeFS.writeFileSync(NodePath.join(receiving, "pnpm-lock.yaml"), project);
+  NodeFS.writeFileSync(NodePath.join(history, "pnpm-lock.yaml"), historicalLock);
   const sourceInputs = [receiving, history].map((root) => ({
     root,
     lockSha256: NodeCrypto.createHash("sha256")
       .update(NodeFS.readFileSync(NodePath.join(root, "pnpm-lock.yaml")))
       .digest("hex"),
   }));
-  if (mode === "mismatch")
+  if (mode === "mismatch" || mode === "split-manager-only")
     NodeFS.writeFileSync(
       NodePath.join(history, "node_modules/owned/package.json"),
       '{"name":"owned","version":"9.0.0","main":"index.cjs"}',
@@ -167,6 +180,20 @@ NodeTest.test("resolved package version must match the immutable lock inventory"
   NodeAssert.notEqual(child.status, 0);
   NodeAssert.match(child.stderr, /package version differs from frozen lock/);
 });
+
+NodeTest.test(
+  "only the project document can authorize an imported package in a split lock",
+  (t) => {
+    const project = exercise(t, "split-project");
+    NodeAssert.equal(project.status, 0, project.stderr);
+    const manager = exercise(t, "split-manager-only");
+    NodeAssert.notEqual(manager.status, 0);
+    NodeAssert.match(manager.stderr, /package version differs from frozen lock/);
+    const missing = exercise(t, "manager-only");
+    NodeAssert.notEqual(missing.status, 0);
+    NodeAssert.match(missing.stderr, /frozen project lock missing/);
+  },
+);
 
 NodeTest.test("both receiving workers import source-local require.resolve dependency URLs", (t) => {
   for (const worker of ["fixtures-historical-worker.mjs", "migration-restore-worker.mjs"]) {
