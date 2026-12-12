@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "72d473b6e10d29d7fa96e45a23af687f78b4867d"
+    "commit": "53b686f2133e7618f084e61ab9fcaed8216e51a5"
   },
-  "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
+  "baseline": "53b686f2133e7618f084e61ab9fcaed8216e51a5",
   "paths": {
     "apps/server/src/provider/AntigravityProvider.test.ts": "jones-tests-in-upstream",
     "apps/server/src/provider/antigravityUsageLimits.test.ts": "jones-tests-in-upstream",
@@ -205,6 +205,7 @@
     "apps/desktop/src/backend/DesktopBackendPool.ts": "accepted-shared",
     "apps/desktop/src/backend/DesktopHomeOwner.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/ChatView.bootstrapThreadModel.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.queuedEdit.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx": "jones-tests-in-upstream",
@@ -227,8 +228,10 @@
     "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryAdmission.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/runtimeLayer.composition.test.ts": "jones-tests-in-upstream",
     "apps/server/src/persistence/Migrations.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/preview/PortScanner.ts": "accepted-shared",
     "apps/server/src/preview/ServerBrowserPage.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/Sidebar.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/Sidebar.search.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/useComposerContextImport.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/useComposerSelection.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/useComposerStash.browser.test.tsx": "jones-tests-in-upstream",
@@ -605,6 +608,7 @@
     "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx": "accepted-shared",
     "apps/server/integration/TransferBudgetReport.integration.ts": "accepted-shared",
     "apps/server/integration/TransferBudgetV2Fixture.integration.ts": "accepted-shared",
+    "apps/server/integration/WireTransferBenchmarkReport.integration.ts": "accepted-shared",
     "apps/server/integration/jones-e2e/cross-server-message.integration.test.ts": "jones-owned",
     "apps/server/integration/jones-e2e/multi-workspace.integration.test.ts": "jones-owned",
     "apps/server/integration/jones-e2e/physicalHost.md": "jones-owned",
@@ -1344,7 +1348,6 @@
     "apps/server/src/mcp/toolkits/attachment/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/core.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/toolkits/environment/handlers.test.ts": "jones-tests-in-upstream",
-    "apps/server/src/mcp/toolkits/environment/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/environment/tools.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/orchestrator/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/orchestrator/tools.ts": "accepted-shared",
@@ -4300,7 +4303,54 @@
     "apps/mobile/src/state/projectClones.ts": "accepted-shared",
     "apps/mobile/src/state/projectClones.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/state/use-terminal-session.ts": "accepted-shared",
-    "apps/mobile/src/state/use-terminal-session.test.tsx": "jones-tests-in-upstream"
+    "apps/mobile/src/state/use-terminal-session.test.tsx": "jones-tests-in-upstream",
+    ".github/actions/ci-changes/action.yml": "accepted-shared",
+    ".github/scripts/ci-changes.d.cts": "accepted-shared",
+    "apps/desktop/src/window/backgroundThrottling.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/settings/LabsScreen.tsx": "accepted-shared",
+    "apps/server/integration/wireTransferBenchmark.integration.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/testkit/ProviderReplayFixtures.ts": "accepted-shared",
+    "apps/web/src/components/chat/ThreadSubagentsPanel.tsx": "accepted-shared",
+    "apps/web/src/components/customSnoozeDialogStore.ts": "accepted-shared",
+    "apps/web/src/components/settings/LabsSettingsPanel.tsx": "accepted-shared",
+    "apps/web/src/components/sidebar/mainAppLocation.browser.test.tsx": "jones-tests-in-upstream",
+    "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json": "accepted-shared",
+    "packages/client-runtime/src/connection/routes.ts": "accepted-shared",
+    "packages/client-runtime/src/state/steadyShells.ts": "accepted-shared",
+    "packages/contracts/src/orchestrationV2ShellWire.ts": "accepted-shared",
+    "tsconfig.jones-effect-reference.json": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/CheckpointRollbackService.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ProviderEventIngestor.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnControlService.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.execution.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.integration.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts": "jones-owned",
+    "apps/server/src/orchestration-v2/story/ProviderEvents.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/ProviderOps.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/Runner.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/StubAdapter.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/testkit/fixtures/index.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/testkit/fixtures/shared.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/SecretRequestRecord.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/provider-switch-and-fork.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/provider-turn-start.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/run-execution.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/steering-and-stop.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/provider-switch.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/queue-and-holds.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/restart-continuation.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/selection-restart.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/steering-completion.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/thread-stop.story.ts": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5368,10 +5418,6 @@
       "to": "apps/server/src/jones/cleanup/sharedAdmission/DatabaseIncarnation.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
-      "to": "apps/server/src/orchestration-v2/RecordedTypes.ts"
-    },
-    {
       "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
       "to": "packages/client-runtime/src/jones/deliveryEvidence.ts"
     },
@@ -5390,6 +5436,18 @@
     {
       "from": "packages/client-runtime/src/state/threadTriageOutbox.ts",
       "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/orchestration-v2/QueueCompatibility.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/tokenAccounting/TokenAccountingService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/story/StubAdapter.ts",
+      "to": "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.ts"
     }
   ]
 }

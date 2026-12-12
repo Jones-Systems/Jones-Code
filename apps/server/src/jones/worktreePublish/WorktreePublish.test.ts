@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Test fixture manages temporary Git repositories and worktrees.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Test fixture manages temporary Git repositories and worktrees.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

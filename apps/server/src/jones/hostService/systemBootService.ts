@@ -124,7 +124,7 @@ export const readBinding = Effect.fn("jones.system_boot_service.read_binding")(f
   const owned = record(plan.ownedDropin);
   const retained = record(plan.retained);
   const launcher = record(plan.launcher);
-  // @effect-diagnostics-next-line preferSchemaOverJson:off -- Native adoption hashes the exact JSON.stringify serialization, including property order.
+  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- legacy Jones code serializes plain JSON values
   const planSha256 = sha256(JSON.stringify(plan));
   const systemUnit = plan.systemUnit;
   if (

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { resolveServerParallelismProfile } from "../jones/serverParallelism/config.ts";
 import * as Schema from "effect/Schema";
 import * as PlatformError from "effect/PlatformError";
@@ -34,6 +35,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
 const encodeDescriptor = Schema.encodeEffect(ExecutionEnvironmentDescriptor);
@@ -119,6 +121,8 @@ const layerDescriptorHost = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
   Layer.succeed(HostProcess.Environment, {}),
+  // Upstream's environment reads server settings; tests that need specific ones provide their own.
+  ServerSettings.layerTest(),
 );
 
 it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
@@ -272,6 +276,7 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
           Effect.provide(
             ServerEnvironment.layer.pipe(
               Layer.provide(layerEmptySecretStore),
+              Layer.provide(ServerSettings.layerTest()),
               Layer.provide(ServerConfig.layer({ ...config, mode })),
             ),
           ),
@@ -315,6 +320,7 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
           Effect.provide(
             ServerEnvironment.layer.pipe(
               Layer.provide(layerEmptySecretStore),
+              Layer.provide(ServerSettings.layerTest()),
               Layer.provide(
                 ServerConfig.layer({
                   ...config,
@@ -467,7 +473,36 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
       expect(second.capabilities.threadPullRequestLinking).toBe(true);
       expect(second.capabilities.serverResolvedCommandContext).toBe(true);
       expect(second.capabilities.projectProviderInstanceOverrides).toBe(true);
+      expect(second.capabilities.wsAckWindow).toBe(4);
       expect(second.capabilities.agentActivityPublishing).toBe(false);
+    }),
+  );
+
+  it.effect("names itself from settings and falls back to the machine name", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-name-test-",
+      });
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+        const machineName = (yield* serverEnvironment.getDescriptor).label;
+
+        yield* settings.updateSettings({ environmentName: "Big Box" });
+        expect((yield* serverEnvironment.getDescriptor).label).toBe("Big Box");
+
+        yield* settings.updateSettings({ environmentName: "" });
+        expect((yield* serverEnvironment.getDescriptor).label).toBe(machineName);
+      }).pipe(
+        Effect.provide(
+          ServerEnvironment.layer.pipe(
+            Layer.provideMerge(ServerSettings.layerTest()),
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+          ),
+        ),
+      );
     }),
   );
 
@@ -478,7 +513,10 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
         prefix: "t3-server-environment-publish-test-",
       });
       const layerTest = Layer.mergeAll(
-        ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+        ServerEnvironment.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ServerSettings.layerTest()),
+        ),
         ServerSecretStore.layer,
       ).pipe(Layer.provide(layerIsolatedServerConfig(baseDir)));
 

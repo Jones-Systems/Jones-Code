@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import { assert, it } from "@effect/vitest";
 import { expect, vi } from "vite-plus/test";
 import * as NodeAssert from "node:assert/strict";
@@ -113,7 +113,7 @@ async function runWithAdvancedHandoff(
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, delay, ...args) => {
         // In these serial fixtures each affirmative handoff is a 2-second timeout.
-        // @effect-diagnostics-next-line globalTimers:off -- Forward every other timeout to Node.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Forward every other timeout to Node.
         if (delay !== 2_000 || pending.length === 0) return schedule(callback, delay, ...args);
         const trigger = pending.shift()!;
         if (pending.length === 0) scheduleSpy.mockRestore();
@@ -121,7 +121,7 @@ async function runWithAdvancedHandoff(
           handoff = undefined;
           callback(...args);
         };
-        // @effect-diagnostics-next-line globalTimers:off -- Return a native handle the launcher can cancel.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Return a native handle the launcher can cancel.
         const timer = schedule(fire, delay);
         handoff = { timer, fire, trigger };
         // The child may have published the receipt before this handle was assigned.
@@ -1478,11 +1478,11 @@ it("waits for a briefly held runtime lock before promoting an accepted private s
           lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
           const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
           // Release one second after the advanced handoff starts promotion.
-          // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+          // oxlint-disable-next-line effecttsgo/global-timers -- The fixture acts on the detached launcher's real clock.
           releaser = setInterval(() => {
             if (!NodeFS.existsSync(receipt)) return;
             clearInterval(releaser);
-            // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+            // oxlint-disable-next-line effecttsgo/global-timers -- The fixture acts on the detached launcher's real clock.
             releaser = setTimeout(() => {
               lock?.close();
               lock = undefined;
@@ -1524,7 +1524,7 @@ it("promotes a private stage when the active child exits during the handoff dela
         beforeLaunch: async (base) => {
           const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
           // The active child records acceptance; kill it well inside the 2-second delay.
-          // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+          // oxlint-disable-next-line effecttsgo/global-timers -- The fixture acts on the detached launcher's real clock.
           killer = setInterval(() => {
             let pid: number;
             try {

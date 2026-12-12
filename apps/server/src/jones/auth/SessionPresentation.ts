@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synchronous SHA-256 labels untrusted presentation metadata; no credential material is hashed or persisted.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous SHA-256 labels untrusted presentation metadata; no credential material is hashed or persisted.
 import * as NodeCrypto from "node:crypto";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import type { AuthClientSession } from "@t3tools/contracts";

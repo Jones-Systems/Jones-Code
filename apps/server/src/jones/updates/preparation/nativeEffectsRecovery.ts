@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-global-process-runtime -- Standalone maintenance uses captured native host and process identity. */
-// @effect-diagnostics nodeBuiltinImport:off - Standalone native maintenance boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone native maintenance boundary.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";

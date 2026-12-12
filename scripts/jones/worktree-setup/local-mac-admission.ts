@@ -1,10 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - preinstall admission must run before Effect dependencies exist; its bounded timers use Node built-ins.
+// oxlint-disable effecttsgo/node-builtin-import -- preinstall admission must run before Effect dependencies exist; its bounded timers use Node built-ins.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeTimers from "node:timers";
 import * as NodeTimersPromises from "node:timers/promises";
 
 export const admissionContract = "jones.local-mac-setup-admission/v1";
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Preinstall admission runs before Effect dependencies exist.
 export class UnknownSamplerClosure extends Error {}
 const now = () => performance.now();
 type Cpu = { times: { user: number; nice: number; sys: number; irq: number; idle: number } };

@@ -17,11 +17,11 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/gnomeCaptureBundle.ts":
       "dd4957590444b6d96dd436abca1236316a4524cfd30d300cfe180b39a1a43531",
     "apps/desktop/src/snapShot/GnomeCaptureSetup.ts":
-      "6326cc5a064f263e1d11c30404bb510779307bc15421ea6b8795309a12f3fb1e",
+      "0caeccef28de406fd45d2088497d9ca38a6fa7690227dd48c9273781b72e92cf",
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
-      "f255cc9ff0b848e98a8940cca8a1fa36543313e1283c72bae93bd0c40bba357b",
+      "5ca3ae0ad5560bfcc27713f35dc928d04f143d51ee63d8a10e02761606afa5cf",
     "scripts/build-desktop-artifact.ts":
-      "54288d0b690b473a63b76f98bf258bee6a671faa671be6860ad9b3e8e8cbe253",
+      "328fb4228e5fb4f9705a6dc70644eacb417228a326c6e363f43e3e93610b4344",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
@@ -29,26 +29,9 @@ export const sourcePins = {
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
-      "a71d8eb79376be178e41b6fd36c19caf88764e6b51a8c3a84ffd81c2ea03e49d",
+      "09fc98cbde1bac83f440cab3b01b9abb02783fdaba9f57589261dfde02ce87bc",
     "apps/desktop/src/app/DesktopEarlyElectronStartup.ts":
-      "b89a17714fd4dd24061f07dd395e8900a27366e0a6111a4c8c20700076343b9a",
-  },
-  compiler: {
-    "tsconfig.base.json": "68c74b9c2b2295b28221b027a457f3837da638b59d89ee8a88a745cd1c981fe3",
-    "apps/web/tsconfig.json": "d3fcd43350392d2bf9a1227ccc6249c8f537b0738fef911207df0860be7655c5",
-    "apps/web/vite.config.ts": "2c785ec1c1ef5c5daf1c6ae44001106a62692e8ab3623d2ee65439d1181df796",
-    "scripts/jones/tsrs/typecheck.ts":
-      "b9035485249e0e8c48a28554ea9f250de1efadf6e9b74a9c1e99a667d91bfd77",
-    "scripts/jones/tsrs/local-mac-capacity.ts":
-      "0380c7c1472686bdf0937129c90a3c2542b5a4d35922afadbfa9fb250cbd97cd",
-    "scripts/jones/tsrs/capacity-lock.ts":
-      "758696fc556d6ebc7db5374c40fdfc864a0143572c0580a04fdef2b91573e466",
-    "scripts/jones/worktree-setup/local-mac-admission.ts":
-      "b7dda78d068d2c460e21eb1eff45d4481e0470fd12ad12301e0b3132fc4e3596",
-    "scripts/jones/tsrs/identity.ts":
-      "88331f048d91498f9710332b1f1e9a839cdcdf86fdbbb4ec930346a67c3f94b9",
-    "scripts/jones/tsrs/task-cache.ts":
-      "f0924c7f2a11bd5da89cf645231e10d36d597618e8916bf6054723b9eb446625",
+      "3985233587a9852aac552461b33a80a66bf1b05b1680418b7b2f39534e4d8015",
   },
 } as const;
 

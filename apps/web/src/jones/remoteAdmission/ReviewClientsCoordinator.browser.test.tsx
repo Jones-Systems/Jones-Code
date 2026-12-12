@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
 import type {
   ChangeBatch,

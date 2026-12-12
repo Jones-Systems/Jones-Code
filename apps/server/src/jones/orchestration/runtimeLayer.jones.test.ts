@@ -1,4 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { FetchHttpClient } from "effect/http";
 import * as SourceControlProviderRegistry from "../../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -97,7 +99,8 @@ import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const PlatformTestLayer = Layer.merge(
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  // Runtime text generators now take HttpClient from the entry point.
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
@@ -635,7 +638,13 @@ it.effect("delivers sibling results once while an owner correction waits for the
     assert.sameMembers(steers, [wake.id, successor.id, owner.id]);
   }).pipe(
     Effect.scoped,
-    Effect.provide(Layer.mergeAll(TestLayer, Continuations.layer, IdAllocator.layer)),
+    Effect.provide(
+      Layer.mergeAll(
+        TestLayer,
+        Continuations.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+      ),
+    ),
   ),
 );
 

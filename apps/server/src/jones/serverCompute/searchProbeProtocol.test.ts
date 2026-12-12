@@ -5,7 +5,7 @@ import {
   PROBE_LIMITS,
   ProbeWriter,
 } from "./searchProbeProtocol.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The private FD4 writer fixture observes Node writable drain/backpressure events on its exact bounded fixture stream.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The private FD4 writer fixture observes Node writable drain/backpressure events on its exact bounded fixture stream.
 import * as NodeStream from "node:stream";
 
 const boot = {

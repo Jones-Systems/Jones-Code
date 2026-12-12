@@ -67,6 +67,7 @@ export function qualifiedRollbackRefusal(
   );
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class QualifiedCommitFailure extends Error {
   constructor(attempt: QualifiedCommitAttempt, cause: unknown) {
     super(

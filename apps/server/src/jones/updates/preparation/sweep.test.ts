@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Completion ordering uses explicit synthetic file mtimes.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Completion ordering uses explicit synthetic file mtimes.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { userEvent } from "vite-plus/test/browser";
 import { act, render as renderTest, type Screen, fakeTimers } from "../../../test/render";
 import { readPreparedConnection } from "../../state/session";

@@ -412,7 +412,8 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
           return false;
       } else {
         const birth = prepared
-          ? yield* Effect.gen(function* () {
+          ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+            yield* Effect.gen(function* () {
               const candidates = yield* preparedStartBirth(sql, {
                 threadId: sql`${run.threadId}`,
                 runId: sql`${run.id}`,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Named private Promise/Effect boundary; no process creation.
+// oxlint-disable effecttsgo/node-builtin-import -- Named private Promise/Effect boundary; no process creation.
 import type * as NodeStream from "node:stream";
 import * as Effect from "effect/Effect";
 import type { SearchGitProbeService, ForegroundProbeOwner } from "../workspace/SearchGitProbe.ts";

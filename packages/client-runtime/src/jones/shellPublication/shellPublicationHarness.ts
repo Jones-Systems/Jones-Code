@@ -154,6 +154,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
         new Map(),
       ),
       networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
+      relayGeneration: Effect.succeed(0),
       start: Effect.void,
       register: Effect.fn("Fixture.register")(() => Effect.die("Unexpected registration")),
       assertKnownAddress: Effect.fn("Fixture.assertKnownAddress")(() =>
@@ -173,7 +174,10 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       ),
       retryNow: Effect.fn("Fixture.retryNow")(() => Effect.void),
       setEnabled: Effect.fn("Fixture.setEnabled")(() => Effect.die("Unexpected toggle")),
-      setLabel: Effect.fn("Fixture.setLabel")(() => Effect.die("Unexpected label update")),
+      setPinned: Effect.fn("Fixture.setPinned")(() => Effect.die("Unexpected environment pin")),
+      followServerLabel: Effect.fn("Fixture.followServerLabel")(() =>
+        Effect.die("Unexpected label update"),
+      ),
       setCompatibility: Effect.fn("Fixture.setCompatibility")(() =>
         Effect.die("Unexpected compatibility"),
       ),
@@ -233,6 +237,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
     });
     const threads = createEnvironmentThreadShellAtoms({
       hiddenThreadTagsAtom: () => Atom.make(null),
+      threadGroupsEnabledAtom: () => Atom.make(false),
       catalogValueAtom: catalog,
       connectionPhaseAtom: Atom.family((_id: EnvironmentId) => Atom.make(undefined)),
       snapshotAtom: lifecycle.snapshotAtom,

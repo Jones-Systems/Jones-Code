@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded synthetic private-pipe fixture; no child/process evidence.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded synthetic private-pipe fixture; no child/process evidence.
 import { expect, it } from "@effect/vitest";
 import * as NodeStream from "node:stream";
 import * as Effect from "effect/Effect";

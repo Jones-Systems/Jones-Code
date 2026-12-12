@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Pure model parses recorded timestamps; scheduling time is supplied by the caller.
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,

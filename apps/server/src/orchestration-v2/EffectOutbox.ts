@@ -145,6 +145,9 @@ export interface EffectOutboxV2Shape {
   readonly hasUnsettledCheckpointCapture: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly listUnsettledSteerEffectIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
@@ -159,6 +162,7 @@ export interface EffectOutboxV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
+    readonly threadIds?: ReadonlyArray<ThreadId>;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
     readonly keepEffectIds?: ReadonlyArray<string>;
@@ -599,6 +603,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "await-completion", cause }),
           ),
         ),
+      listUnsettledSteerEffectIds: Effect.fn("EffectOutbox.listUnsettledSteerEffectIds")(
+        (threadId) =>
+          sql<{ readonly effect_id: string }>`
+            SELECT effect_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-turn.steer'
+            ORDER BY created_at ASC, effect_id ASC
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map((rows) => rows.map(({ effect_id }) => effect_id)),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "list-unsettled-steers", cause }),
+            ),
+          ),
+      ),
       awaitAvailable: Queue.take(available),
       notifyAvailable,
       listByCommandId: (commandId) =>
@@ -671,6 +694,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
         function* ({
           threadId,
+          threadIds,
           effectTypes,
           reason,
           keepEffectIds,
@@ -678,7 +702,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           restartAttemptIds,
           preserveSteerBatchRestorations,
         }) {
-          if (effectTypes.length === 0 || (runIds?.length === 0 && !restartAttemptIds?.length))
+          const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
+          if (
+            effectTypes.length === 0 ||
+            targetThreadIds.length === 0 ||
+            (runIds?.length === 0 && !restartAttemptIds?.length)
+          )
             return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
@@ -691,7 +720,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${reason}
-            WHERE thread_id = ${threadId}
+            WHERE thread_id IN ${sql.in(targetThreadIds)}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
               AND (

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";

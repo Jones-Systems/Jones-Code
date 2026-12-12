@@ -133,6 +133,7 @@ export const revalidateProviderEventOrigin = Effect.fn(
   yield* producer.revalidateCurrent;
 });
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof contract that its tests assert; migrating it is outside this upstream sync.
 export class ProviderEventOriginConflictError extends Error {
   override readonly name = "ProviderEventOriginConflictError";
 

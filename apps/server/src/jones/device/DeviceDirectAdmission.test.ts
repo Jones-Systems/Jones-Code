@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - native protocol adapter tests a cleanup-owned scoped loopback listener.
+// oxlint-disable effecttsgo/node-builtin-import -- native protocol adapter tests a cleanup-owned scoped loopback listener.
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import { expect, it } from "@effect/vitest";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Native helper protocol owns durable files shared with the detached Python process.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -19,6 +19,7 @@ const Manifest = Schema.Struct({
 const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(Manifest));
 
 /** A refusal before dispatch; its fixed message is safe to show and record. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class NativePreparationRefusal extends Error {}
 
 const matching = (value: unknown, pattern: RegExp) =>

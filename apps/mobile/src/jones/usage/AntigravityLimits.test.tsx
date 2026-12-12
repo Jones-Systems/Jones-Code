@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import {
   antigravityLimitPresentations,
   limitPresentationNow,
@@ -40,6 +41,12 @@ vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: vi.fn() }));
 vi.mock("../../state/presentation", () => ({
   environmentPresentations: { presentationsWithProvidersAtom: {} },
 }));
+// The real preferences load Expo's native storage, which this test environment does not run.
+// Bars show what is left, the default.
+vi.mock("../../state/preferences", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { usageLimitsShowUsedAtom: Atom.make(false) };
+});
 vi.mock("../../features/home/home-route-visibility", () => ({
   useAtomValueWhileVisible: () => antigravityLimitPresentations(),
 }));

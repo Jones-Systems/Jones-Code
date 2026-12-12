@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, type VoiceReviewDraft } from "@t3tools/contracts";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import type { PersonalEnvironmentState } from "@t3tools/client-runtime/jones/workstreams/personal";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable repositories shaped like a Jones project whose root is a linked worktree.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable repositories shaped like a Jones project whose root is a linked worktree.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

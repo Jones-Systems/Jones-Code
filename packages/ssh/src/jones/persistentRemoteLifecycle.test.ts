@@ -1,9 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - synchronous shell fixtures run outside Effect.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous shell fixtures run outside Effect.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - try/finally owns these synchronous fixture files.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- try/finally owns these synchronous fixture files.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - paths for the synchronous shell fixtures.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- paths for the synchronous shell fixtures.
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";

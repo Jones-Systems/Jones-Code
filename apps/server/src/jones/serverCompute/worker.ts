@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off preferSchemaOverJson:off -- Hidden entry is the native callback/runtime boundary with a closed bootstrap decoder.
+// oxlint-disable effecttsgo/node-builtin-import -- Hidden entry is the native callback/runtime boundary with a closed bootstrap decoder.
 import type * as EffectTypes from "effect/Effect";
 import type * as ScopeTypes from "effect/Scope";
 import * as NodeNet from "node:net";
@@ -311,11 +311,13 @@ export async function runServerComputeWorkerCommand(args: ReadonlyArray<string>)
   // Compute children always end by SIGKILL and never reach Node's exit-time cache write. Persist
   // the loaded graph before readiness so retirement cannot interrupt it; a no-op when disabled.
   NodeModule.flushCompileCache();
+  // oxlint-disable unicorn/require-post-message-target-origin -- a Node worker port, not a window: it takes no target origin.
   guardian.postMessage({
     type: "nativeReady",
     heapLimit,
     availableParallelism: NodeOS.availableParallelism(),
   });
+  // oxlint-enable unicorn/require-post-message-target-origin
   // Preserve typed native errors across the Promise boundary (runPromise rejection can wrap a Cause).
   const execute = async <A, E>(
     effect: EffectTypes.Effect<A, E>,

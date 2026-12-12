@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import {
   EnvironmentId,
   INSTALL_STATUS_TOOL,
@@ -26,6 +27,7 @@ import {
   UNCONTROLLED_HEADER_ALLOWANCE,
   requestHeaderBytes,
 } from "./LinkedRequestContext.ts";
+import { layerCallingEnvironment } from "./CallingEnvironment.testkit.ts";
 
 const input = {
   environmentId: EnvironmentId.make("peer-test"),
@@ -107,6 +109,7 @@ const fixture = (
             })),
     ),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+    Layer.provide(layerCallingEnvironment),
   );
 };
 
@@ -266,7 +269,11 @@ it.effect("adds context only to tools/call and never replays after a fetch failu
     expect(seen[2]!.context!.length).toBeLessThanOrEqual(REQUEST_CONTEXT_MAX_SENT_CHARS);
   }).pipe(
     Effect.provide(
-      PeerMcpClient.layer.pipe(Layer.provide(links), Layer.provide(FetchHttpClient.layer)),
+      PeerMcpClient.layer.pipe(
+        Layer.provide(links),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(layerCallingEnvironment),
+      ),
     ),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
   );
@@ -786,7 +793,11 @@ it.effect("disables fetch redirects before sending the bearer", () => {
     expect(requestOptions).toHaveLength(1);
   }).pipe(
     Effect.provide(
-      PeerMcpClient.layer.pipe(Layer.provide(links), Layer.provide(FetchHttpClient.layer)),
+      PeerMcpClient.layer.pipe(
+        Layer.provide(links),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(layerCallingEnvironment),
+      ),
     ),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
   );

@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real isolated stage files with injected native mount/copy boundaries; never mounts a DMG or launches an app.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import -- Real isolated stage files with injected native mount/copy boundaries; never mounts a DMG or launches an app.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off cryptoRandomUUID:off preferSchemaOverJson:off -- Imperative bounded supervisor owns Node callbacks and immutable input snapshots; Effect owns its scope.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Imperative bounded supervisor owns Node callbacks and immutable input snapshots; Effect owns its scope.
 import * as NodeCrypto from "node:crypto";
 import type {
   LogicalFinderHandle,

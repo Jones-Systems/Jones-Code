@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The synchronous compiler-host and Git inspection CLI uses Node filesystem and subprocess APIs.
+// oxlint-disable effecttsgo/node-builtin-import -- The synchronous compiler-host and Git inspection CLI uses Node filesystem and subprocess APIs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

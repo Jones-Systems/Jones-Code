@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Admission runs before compiler dependencies.
+// oxlint-disable effecttsgo/node-builtin-import -- Admission runs before compiler dependencies.
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "node:crypto";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -868,8 +869,9 @@ describe("persistent settlement notification", () => {
         await act(async () => threadLink.click());
         expect(chevron.getAttribute("aria-expanded")).toBe("true");
 
+        // A descriptive label renders as the file link itself rather than a chip.
         const file = row.querySelector<HTMLAnchorElement>(
-          'a.chat-markdown-file-link[href*="view.md"]',
+          'a[data-markdown-copy][href*="view.md"]:not([target])',
         )!;
         expect(file).not.toBeNull();
         await act(async () => file.click());

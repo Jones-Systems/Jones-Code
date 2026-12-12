@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native filesystem checks accompany descriptor-anchored reads.
+// oxlint-disable effecttsgo/node-builtin-import -- Native filesystem checks accompany descriptor-anchored reads.
 import * as NodeOS from "node:os";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

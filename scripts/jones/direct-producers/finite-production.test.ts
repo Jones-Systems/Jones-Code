@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Configured fixtures run actual CLI handlers with private files and a fake native child.
-// @effect-diagnostics unsafeEffectTypeAssertion:off -- Command.make interception captures only the two explicitly typed build handlers.
+// oxlint-disable effecttsgo/node-builtin-import -- Configured fixtures run actual CLI handlers with private files and a fake native child.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";

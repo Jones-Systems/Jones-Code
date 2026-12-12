@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
+// oxlint-disable effecttsgo/global-timers -- deliberate host timer outside the Effect clock
 // Native detached-helper boundary needs exact process and durable file identity.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -169,6 +169,7 @@ async function writeDurableExclusive(
       try {
         await NodeFSP.unlink(temp);
       } catch (cause) {
+        // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
         throw new PublicationFailure(published, cause);
       }
     }
