@@ -6,6 +6,7 @@ import { vi } from "vite-plus/test";
 import {
   AuthSessionId,
   EnvironmentAuthenticatedPrincipal,
+  EnvironmentId,
   ProviderThreadId,
   CommandId,
   EventId,
@@ -62,6 +63,9 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderContinuationService from "../../orchestration-v2/ProviderContinuationService.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
@@ -513,6 +517,127 @@ const queuedToolFixture = Effect.fnUntraced(function* (prefix: string) {
     });
   return { ...fixture, turnId, now, queue, tool, writeTool, react, sessionSpy };
 });
+
+it.effect("delivers sibling results once while an owner correction waits for the last tool", () =>
+  Effect.gen(function* () {
+    const f = yield* queuedToolFixture("busy-parent");
+    const { threadId, orchestrator } = f;
+    const requests = yield* Continuations.ProviderContinuationRequests;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const projection = orchestrator.getThreadProjection(threadId);
+    const delegate = Effect.fn(function* (name: string) {
+      const recorded = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`delegate:${name}`),
+        parentThreadId: threadId,
+        parentRunId: f.run.id,
+        parentNodeId: f.run.rootNodeId!,
+        task: name,
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild: {
+          environmentId: EnvironmentId.make("synthetic"),
+          threadId: ThreadId.make(`child:${name}`),
+          label: name,
+        },
+        completionWake: "always",
+      });
+      const task = recorded.storedEvents.find(
+        ({ event }) => event.type === "subagent.updated",
+      )?.event;
+      if (task?.type !== "subagent.updated") throw new Error(`Missing child ${name}`);
+      return task.payload.id;
+    });
+    const complete = (taskId: NodeId, result: string) =>
+      orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make(`finish:${taskId}`),
+        parentThreadId: threadId,
+        taskId,
+        status: "completed",
+        result,
+        stoppedThere: "ran-out",
+      });
+    // A later request for this thread runs after all preceding continuation dispatches.
+    const drain = Effect.gen(function* () {
+      const done = yield* Deferred.make<void>();
+      yield* requests.offer({
+        threadId,
+        providerThreadId: f.provider.id,
+        driver,
+        detail: null,
+        dispatchIfCurrent: () => Deferred.succeed(done, undefined).pipe(Effect.as(Option.none())),
+      });
+      yield* Deferred.await(done);
+    });
+    const first = yield* delegate("first");
+    const second = yield* delegate("second");
+    const late = yield* delegate("late");
+    const unrelated = yield* delegate("unrelated");
+    yield* f.writeTool(f.tool("last", "running"));
+    const correction = "Use the corrected target";
+    yield* Effect.all([complete(first, "Alpha"), complete(second, "Beta"), f.queue(correction)], {
+      concurrency: "unbounded",
+    });
+
+    // Both completions committed at the same test-clock instant. Redeliver the first offer
+    // before starting the worker so the duplicate must resolve the same live cohort.
+    const offer = yield* requests.take;
+    yield* requests.offer(offer);
+    yield* requests.offer(offer);
+    yield* Layer.build(ProviderContinuationService.layer);
+    yield* drain;
+    yield* f.react(f.tool("other"));
+    const busy = yield* projection;
+    const owner = busy.messages.find((message) => message.text === correction)!;
+    assert.equal(busy.runs.find((run) => run.id === owner.runId)?.status, "queued");
+    const wake = busy.messages.find((message) => message.delegatedCompletion)!;
+    assert.sameMembers([...wake.delegatedCompletion!.taskIds], [first, second]);
+    assert.include(wake.text, "Alpha");
+    assert.include(wake.text, "Beta");
+    yield* complete(late, "Gamma");
+    assert.equal(
+      (yield* projection).subagents.find((task) => task.id === late)?.completionDelivery?.state,
+      "pending",
+    );
+    const accept = (key: string) =>
+      orchestrator.dispatch({
+        type: "notification.delivery.accept",
+        commandId: CommandId.make(key),
+        threadId,
+        messageId: wake.id,
+      });
+    yield* accept("first-accept");
+    yield* drain;
+    const after = yield* projection;
+    const successor = after.messages.find(
+      (message) => message.delegatedCompletion?.generation === 2,
+    )!;
+    assert.deepEqual(successor.delegatedCompletion?.taskIds, [late]);
+    assert.include(successor.text, "Gamma");
+    assert.equal(after.runs.find((run) => run.id === owner.runId)?.status, "queued");
+    assert.equal(after.subagents.find((task) => task.id === unrelated)?.status, "running");
+    yield* accept("duplicate-accept");
+    yield* drain;
+    yield* f.react(f.tool("last"));
+    const final = yield* projection;
+    assert.equal(final.messages.find((message) => message.id === owner.id)?.runId, f.run.id);
+    const parent = final.runs.find((run) => run.id === f.run.id)!;
+    assert.equal(parent.status, "running");
+    assert.equal(parent.delegatedCompletion?.delivery?.messageId, successor.id);
+    const steers = (yield* outbox.listByThreadId(threadId)).flatMap(({ request }) =>
+      request.type === "provider-turn.steer-batch"
+        ? request.messageIds
+        : request.type === "provider-turn.steer"
+          ? [request.messageId]
+          : [],
+    );
+    assert.sameMembers(steers, [wake.id, successor.id, owner.id]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(TestLayer, Continuations.layer, IdAllocator.layer)),
+  ),
+);
 
 const watchedPullRequestDetail = (input: {
   readonly projectId: ProjectId;
