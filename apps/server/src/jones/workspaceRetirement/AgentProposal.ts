@@ -78,6 +78,7 @@ export function proposal(
     !head ||
     !branch ||
     !fingerprint ||
+    !qualified.adminDigest ||
     !ignored ||
     !preservationTips ||
     binding.path !== input.worktreePath

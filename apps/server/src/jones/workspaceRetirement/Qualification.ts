@@ -1,8 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Read-only Git/filesystem qualification adapter; exclusion and removal belong to J3.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { administrativeDigest } from "./AdministrativeInventory.ts";
 import {
   canonical,
+  dependsOnCheckout,
   exists,
   fdPath,
   git,
@@ -139,6 +141,7 @@ async function candidateReflog(
   current: Binding,
   g: (args: string[]) => Promise<Buffer>,
   remaining: () => number,
+  exact: boolean,
 ): Promise<string[]> {
   let bytesRead = 0;
   const read = async (path: string) => {
@@ -206,6 +209,8 @@ async function candidateReflog(
   }
   for (const tip of roots) add(tip);
   if (backend === "files") {
+    const original = NodePath.join(current.git_dir, "ORIG_HEAD");
+    if (exact && (await exists(original))) add((await read(original)).toString().trim());
     const logs = NodePath.join(current.git_dir, "logs");
     if (!(await exists(logs))) return [...tips].sort();
     let entries = 0;
@@ -287,6 +292,7 @@ export interface QualificationResult {
   consumers?: ReturnType<typeof consumerDecision>;
   capturedConfig?: Record<string, string>;
   sparsePatterns?: string;
+  adminDigest?: string;
   fingerprint?: string;
   observationMs: number;
   observationFailure?: { stage: ObservationStage; errorClass: ObservationErrorClass };
@@ -507,6 +513,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         ignored: result.ignored,
         capturedConfig: result.capturedConfig,
         sparsePatterns: result.sparsePatterns,
+        adminDigest: result.adminDigest,
         reasons: result.reasons,
         level: result.level,
         processBasis: result.consumers?.coverage.process?.processPolicy?.basisDigest,
@@ -539,7 +546,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     if (own?.locked) reasons.add("locked");
     // A registered project root is never retired, including through a symlinked spelling.
     for (const root of input.projectRoots) {
-      if (inside(root, current.path) || inside(await physicalPath(root), current.path)) {
+      if (await dependsOnCheckout(root, [current.path])) {
         reasons.add("project_root");
         break;
       }
@@ -667,7 +674,12 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     }
     result.level = other.length ? "contained" : "branch-retained";
     stage = "candidate_reflog";
-    const tips = await candidateReflog(current, g, () => 60000 - (performance.now() - started));
+    const tips = await candidateReflog(
+      current,
+      g,
+      () => 60000 - (performance.now() - started),
+      input.exactBranch !== undefined,
+    );
     stage = "reflog_containment";
     const orphan: string[] = [];
     for (const tip of tips)
@@ -809,10 +821,16 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       );
     result.consumers.unknown.forEach((reason) => unknown.add(reason));
     stage = "identity_recheck";
+    if (input.exactBranch !== undefined && !reasons.size && !unknown.size)
+      result.adminDigest = await administrativeDigest(current, result, input.attestations);
     if (canonical(await binding(current.path)) !== canonical(current))
       reasons.add("identity_mismatch");
     return finish();
   } catch (cause) {
+    if (cause instanceof Error && cause.message === "unaccounted_admin_entry") {
+      reasons.add("unaccounted_admin_entry");
+      return finish();
+    }
     result.observationFailure = { stage, errorClass: errorClass(cause) };
     unknown.add("observation_failed");
     unknown.add(
@@ -843,6 +861,7 @@ export async function finalCheck(
       ignored: r.ignored,
       capturedConfig: r.capturedConfig,
       sparsePatterns: r.sparsePatterns,
+      adminDigest: r.adminDigest,
       processBasis: r.consumers?.coverage.process?.processPolicy?.basisDigest,
     });
   const admissible =

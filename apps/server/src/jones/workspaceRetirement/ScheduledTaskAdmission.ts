@@ -12,12 +12,40 @@ import * as Receipts from "./Receipts.ts";
 /** The scheduler owns the surrounding SQL write transaction. This check is
  * about a real explicit binding, never optional provenance or workspace health. */
 export const assertScheduledTarget = Effect.fn("WorkspaceRetirement.assertScheduledTarget")(
-  function* (sql: SqlClient.SqlClient, task: Pick<ScheduledTask, "id" | "workspaceStrategy">) {
-    if (task.workspaceStrategy.type !== "existing_worktree") return;
+  function* (
+    sql: SqlClient.SqlClient,
+    task: Pick<ScheduledTask, "id" | "workspaceStrategy" | "threadId">,
+  ) {
+    const paths =
+      task.workspaceStrategy.type === "existing_worktree"
+        ? [task.workspaceStrategy.worktreePath]
+        : [];
+    if (!paths.length && task.threadId === null) return;
     // Known absent capability is not a workspace health failure. Any presence
     // query error still fails this owning write transaction conservatively.
     if (!(yield* makeJonesTablePresence(sql)("jones_workspace_retirement_state"))) return;
-    yield* Receipts.assertWritable(sql, task.workspaceStrategy.worktreePath).pipe(
+    if (task.threadId !== null) {
+      // A bound MCP task stores "root" even when its thread runs in a checkout.
+      // Use the current projection in the writer transaction, never a cached shell.
+      const retiring =
+        yield* sql`SELECT 1 FROM jones_workspace_retirement_state WHERE state='retiring' LIMIT 1`;
+      if (!retiring.length) return;
+      const [thread] = yield* sql<{ path: string | null }>`
+        SELECT CASE json_type(t.payload_json,'$.worktreePath')
+          WHEN 'text' THEN json_extract(t.payload_json,'$.worktreePath')
+          WHEN 'null' THEN p.workspace_root END AS path
+        FROM orchestration_v2_projection_threads t
+        LEFT JOIN projection_projects p ON p.project_id=t.project_id AND p.deleted_at IS NULL
+        WHERE t.thread_id=${task.threadId} AND t.deleted_at IS NULL`;
+      if (!thread?.path)
+        return yield* new ScheduledTaskError({
+          taskId: task.id,
+          message: "Could not verify the scheduled task's checkout.",
+          cause: new Receipts.RetirementError({ reason: "binding_changed", target: task.threadId }),
+        });
+      paths.push(thread.path);
+    }
+    yield* Receipts.assertWritable(sql, paths).pipe(
       Effect.mapError(
         (cause) =>
           new ScheduledTaskError({

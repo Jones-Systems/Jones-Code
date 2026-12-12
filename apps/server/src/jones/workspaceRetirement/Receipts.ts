@@ -14,7 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { Binding } from "./OutputAttestation.ts";
 import type { QualificationResult } from "./Qualification.ts";
 import type { SettlementScriptState } from "./SettlementAdmission.ts";
-import { inside, physicalPath } from "./Filesystem.ts";
+import { dependsOnCheckout, inside } from "./Filesystem.ts";
 import { dutyIdentity, type DutyIdentity } from "./DutyIdentity.ts";
 import { inProcessOwner, unresolvedOwner, type NativeDutyOwner } from "./NativeDutyOwner.ts";
 
@@ -223,9 +223,9 @@ const decodeSettlementHolder = Schema.decodeEffect(SettlementHolderJson);
 const decodeDutyIdentity = Schema.decodeEffect(DutyIdentityJson);
 const encodeNativeDutyOwner = Schema.encodeEffect(NativeDutyOwnerJson);
 
-const resolvePath = (target: string) =>
+const dependsOn = (target: string, roots: readonly string[]) =>
   Effect.tryPromise({
-    try: () => physicalPath(target),
+    try: () => dependsOnCheckout(target, roots),
     catch: (cause) => new RetirementError({ reason: "binding_changed", target, cause }),
   });
 
@@ -239,9 +239,9 @@ export const assertWritable = Effect.fn("WorkspaceRetirement.writable")(function
     worktree: string;
   }>`SELECT worktree FROM jones_workspace_retirement_state WHERE state='retiring'`;
   if (!rows.length) return;
-  const reserved = (path: string) => rows.some((row) => inside(path, row.worktree));
+  const reserved = rows.map((row) => row.worktree);
   for (const target of typeof paths === "string" ? [paths] : paths) {
-    if (reserved(target) || reserved(yield* resolvePath(target)))
+    if (yield* dependsOn(target, reserved))
       return yield* new RetirementError({ reason: "retiring", target });
   }
 }, mapError("workspace"));
@@ -261,10 +261,9 @@ export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties"
     // pointed. Only its owner can release it, even if the spelling resolves now.
     if (
       identity?.status !== "bound" ||
-      inside(claim.worktree, bound.path) ||
       inside(identity.binding.path, bound.path) ||
       (identity.binding.dev === String(bound.dev) && identity.binding.ino === String(bound.ino)) ||
-      inside(yield* resolvePath(claim.worktree), bound.path)
+      (yield* dependsOn(claim.worktree, [bound.path]))
     )
       return yield* new RetirementError({ reason: "live_duty", target: bound.path });
   }
@@ -499,11 +498,24 @@ const make = Effect.gen(function* () {
           yield* writable(receipt.binding.path);
           if (receipt.id.startsWith(agentReceiptPrefix))
             yield* checkExactDuties(sql, receipt.binding);
-          else if ((yield* claims(receipt.binding.path)).length)
-            return yield* new RetirementError({
-              reason: "live_duty",
-              target: receipt.binding.path,
-            });
+          else {
+            if ((yield* claims(receipt.binding.path)).length)
+              return yield* new RetirementError({
+                reason: "live_duty",
+                target: receipt.binding.path,
+              });
+            // A combined settings/folder edit can register an alias or a
+            // descendant. Protect it from every writer of the retiring row.
+            const pending = yield* sql<{ worktree: string }>`
+              SELECT DISTINCT worktree FROM jones_workspace_duty_claims
+              WHERE kind='project-registration' AND released_at IS NULL`;
+            for (const row of pending)
+              if (yield* dependsOn(row.worktree, [receipt.binding.path]))
+                return yield* new RetirementError({
+                  reason: "live_duty",
+                  target: receipt.binding.path,
+                });
+          }
           const previous = yield* sql<{
             incarnation_id: string;
             state: string;

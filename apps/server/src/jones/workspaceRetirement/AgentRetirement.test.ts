@@ -33,7 +33,7 @@ import type { UserInputRequestRecordCommand } from "../orchestration/userInputRe
 import * as Agent from "./AgentProposal.ts";
 import { make } from "./AgentRetirement.ts";
 import { command, completeConsumers, ownedFixture } from "./Conformance.testkit.ts";
-import { events } from "./EventIntegration.ts";
+import { events, withProjectRegistration } from "./EventIntegration.ts";
 import * as Filesystem from "./Filesystem.ts";
 import { NativeObservations } from "./NativeObservations.ts";
 import { attest } from "./OutputAttestation.ts";
@@ -528,6 +528,87 @@ it.effect.each([
   }),
 );
 
+it.effect.each([
+  "unknown file",
+  "symlink",
+  "extra directory",
+  "unpaired manifest",
+  "oversize",
+] as const)("withholds the confirmation card for unsafe Git administrative state (%s)", (kind) =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const at = (relative: string) => NodePath.join(f.bound.git_dir, relative);
+    yield* Effect.promise(async () => {
+      if (kind === "unknown file") await NodeFSP.writeFile(at("local-backup.patch"), "keep");
+      if (kind === "symlink") {
+        await NodeFSP.rename(at("index"), NodePath.join(f.base, "original-index"));
+        await NodeFSP.symlink(NodePath.join(f.base, "original-index"), at("index"));
+      }
+      if (kind === "extra directory") await NodeFSP.mkdir(at("refs/notes"));
+      if (kind === "unpaired manifest") {
+        await NodeFSP.mkdir(at("workspace-outputs"));
+        await NodeFSP.writeFile(
+          at("workspace-outputs/fixture-" + "a".repeat(32) + ".manifest.jsonl"),
+          "keep",
+        );
+      }
+      if (kind === "oversize") {
+        await NodeFSP.writeFile(at("COMMIT_EDITMSG"), "keep");
+        await NodeFSP.truncate(at("COMMIT_EDITMSG"), 65537);
+      }
+    });
+    expect((yield* f.propose()).state).toBe("refused");
+    expect(f.requests.size).toBe(0);
+    expect(f.calls).toEqual([]);
+  }),
+);
+
+it.effect.each(["backup", "nested", "link", "changed log", "last check"] as const)(
+  "keeps unapproved linked Git state after consent (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const p = yield* f.propose();
+      yield* f.answer(p, "Approve");
+      const admin = f.bound.git_dir;
+      const sentinel = NodePath.join(admin, kind === "nested" ? "refs" : "", "local-backup.patch");
+      const original = Filesystem.git;
+      let inserted = false;
+      const spy = vi.spyOn(Filesystem, "git").mockImplementation(async (cwd, args, timeout) => {
+        const result = await original(cwd, args, timeout);
+        if (
+          kind === "last check" &&
+          cwd === f.repo &&
+          args[0] === "worktree" &&
+          args[1] === "list" &&
+          !inserted
+        ) {
+          await NodeFSP.writeFile(sentinel, "keep");
+          inserted = true;
+        }
+        return result;
+      });
+      try {
+        yield* Effect.promise(async () => {
+          if (kind === "changed log") {
+            const log = NodePath.join(admin, "logs/HEAD");
+            const bytes = await NodeFSP.readFile(log, "utf8");
+            await NodeFSP.writeFile(log, bytes + bytes);
+          } else if (kind === "link") await NodeFSP.symlink(f.repo, sentinel);
+          else if (kind !== "last check") await NodeFSP.writeFile(sentinel, "keep");
+        });
+        const result = yield* f.retire(p);
+        if (kind === "last check") expect(inserted).toBe(true);
+        expect(f.calls).toEqual([]);
+        expect(result.state).toBe("refused");
+        if (kind === "backup" || kind === "last check" || kind === "nested")
+          expect(yield* Effect.promise(() => NodeFSP.readFile(sentinel, "utf8"))).toBe("keep");
+      } finally {
+        spy.mockRestore();
+      }
+    }),
+);
+
 it.effect("keeps an uncertain effect excluded for the original and a different request key", () =>
   Effect.gen(function* () {
     const f = yield* setup;
@@ -774,6 +855,38 @@ it.effect.each(["thread", "claim", "unresolved thread", "unresolved claim"] as c
     }),
 );
 
+const bridgePath = (f: { base: string; worktree: string; repo: string }) =>
+  Effect.promise(async () => {
+    const alias = NodePath.join(f.base, "alias");
+    await NodeFSP.symlink(f.worktree, alias);
+    await NodeFSP.symlink(f.repo, NodePath.join(f.worktree, "bridge"));
+    await command(f.worktree, ["add", "bridge"]);
+    await command(f.worktree, ["commit", "-m", "Tracked link"]);
+    return NodePath.join(alias, "bridge");
+  });
+
+it.effect.each(["primary", "tracked"] as const)(
+  "keeps the intermediate checkout of a registered %s folder",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const path = yield* bridgePath(f);
+      const proposal = yield* f.propose();
+      expect(proposal.state).toBe("proposed");
+      yield* f.answer(proposal, "Approve");
+      f.db.db
+        .prepare(
+          "INSERT INTO projection_projects(workspace_root,tracked_folders_json) VALUES (?,?)",
+        )
+        .run(
+          kind === "primary" ? path : f.repo,
+          JSON.stringify(kind === "primary" ? [] : [{ path, name: "Tracked" }]),
+        );
+      expect((yield* f.retire(proposal)).state).toBe("refused");
+      expect(f.calls).toEqual([]);
+    }),
+);
+
 it.effect.each(["primary", "tracked"] as const)(
   "keeps an approved checkout when a %s project folder is registered under its alias",
   (kind) =>
@@ -797,6 +910,40 @@ it.effect.each(["primary", "tracked"] as const)(
     }),
 );
 
+it.effect("holds project registration across the settings effect until commit or rollback", () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const proposal = yield* f.propose();
+    yield* f.answer(proposal, "Approve");
+    const at = "2026-03-24T00:00:00.000Z";
+    const registration = withProjectRegistration(
+      f.db.sql,
+      {
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: at,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        eventId: EventId.make("move"),
+        type: "project.meta-updated",
+        payload: { projectId, workspaceRoot: f.worktree, updatedAt: at },
+      },
+      Effect.gen(function* () {
+        expect((yield* f.retire(proposal)).state).toBe("refused");
+        expect(f.calls).toEqual([]);
+        return yield* Effect.fail("settings write failed");
+      }),
+    );
+    expect(yield* registration.pipe(Effect.flip)).toBe("settings write failed");
+    f.target.clientRequestId = "after-rollback";
+    const fresh = yield* f.propose();
+    yield* f.answer(fresh, "Approve");
+    expect((yield* f.retire(fresh)).state).toBe("retired");
+  }),
+);
+
 it.effect("the project writer excludes primary and tracked aliases during exact retirement", () =>
   Effect.gen(function* () {
     const f = yield* Effect.acquireRelease(Effect.promise(ownedFixture), (fixture) =>
@@ -805,6 +952,13 @@ it.effect("the project writer excludes primary and tracked aliases during exact 
     const alias = NodePath.join(f.base, "registered");
     yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
     const sql = yield* SqlClient.SqlClient;
+    const bridge = yield* bridgePath(f);
+    const unrelated = NodePath.join(f.base, "unrelated");
+    const loop = NodePath.join(f.base, "loop");
+    yield* Effect.promise(async () => {
+      await NodeFSP.symlink(NodePath.relative(f.base, f.repo), unrelated);
+      await NodeFSP.symlink(loop, loop);
+    });
     const projects = yield* Projects.make;
     const at = "2026-03-24T00:00:00.000Z";
     const event = {
@@ -842,11 +996,16 @@ it.effect("the project writer excludes primary and tracked aliases during exact 
       });
     yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${f.worktree},'fixture','retiring','retirement:held')`;
     expect((yield* create(alias + "/").pipe(Effect.result))._tag).toBe("Failure");
+    expect((yield* create(bridge).pipe(Effect.result))._tag).toBe("Failure");
+    expect((yield* create(loop).pipe(Effect.result))._tag).toBe("Failure");
     expect(yield* projects.list()).toHaveLength(0);
     yield* create(f.repo);
+    expect((yield* track(bridge).pipe(Effect.result))._tag).toBe("Failure");
+    expect((yield* track(loop).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* track(NodePath.join(alias, "nested")).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* projects.list())[0]?.trackedFolders).toEqual([]);
-    yield* track(f.repo);
+    yield* track(unrelated);
+    expect((yield* projects.list())[0]?.trackedFolders[0]?.path).toBe(unrelated);
     yield* sql`DELETE FROM jones_workspace_retirement_state WHERE receipt_id='retirement:held'`;
     yield* track(alias);
     expect((yield* projects.list())[0]?.trackedFolders[0]?.path).toBe(alias);

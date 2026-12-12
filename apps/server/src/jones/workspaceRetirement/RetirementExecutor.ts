@@ -7,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodePath from "node:path";
 import { canonical, exists, openAbsolute, git } from "./Filesystem.ts";
+import { administrativeDigest } from "./AdministrativeInventory.ts";
 import { binding, incarnation, type Binding } from "./OutputAttestation.ts";
 import {
   finalCheck,
@@ -58,7 +59,11 @@ export interface RetirementRequest {
   cause: RetirementReceipt["cause"];
   projectRoot: string;
   worktree: string;
-  exact?: { readonly receiptId: string; readonly fingerprint: string };
+  exact?: {
+    readonly receiptId: string;
+    readonly fingerprint: string;
+    readonly approvalCurrent: Effect.Effect<boolean>;
+  };
   maxLevel: "contained" | "branch-retained";
   // Existing native admission and automatic assessment run BEFORE acquiring either reservation.
   admit: Effect.Effect<void, RetirementError>;
@@ -169,6 +174,7 @@ const factsChanged = (
   canonical(remaining.ignored) !== canonical(final.ignored) ||
   canonical(remaining.capturedConfig) !== canonical(final.capturedConfig) ||
   remaining.sparsePatterns !== final.sparsePatterns ||
+  remaining.adminDigest !== final.adminDigest ||
   remaining.consumers?.coverage.process?.processPolicy?.basisDigest !==
     final.consumers?.coverage.process?.processPolicy?.basisDigest;
 // After removal the branch must still name the preserve commit wherever the receipt says it lives.
@@ -330,8 +336,21 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
               reason: "binding_changed",
               target: request.worktree,
             });
-          // Read the approval clock last, after the journal and all blocking observations.
           yield* revalidate;
+          // Registration and caller checks can block. Inventory Git's other
+          // deletion target again and read the approval clock last.
+          if (
+            !previous.adminDigest ||
+            previous.adminDigest !==
+              (yield* io(request.worktree, () =>
+                administrativeDigest(bound, previous, input.attestations),
+              )) ||
+            !(yield* request.exact!.approvalCurrent)
+          )
+            return yield* new RetirementError({
+              reason: "binding_changed",
+              target: request.worktree,
+            });
         });
         const execution = Effect.gen(function* () {
           yield* store.begin(receipt);

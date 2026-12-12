@@ -74,7 +74,11 @@ export interface RuntimeRequest {
   cause: RetirementReceipt["cause"];
   execute: boolean;
   ownerCoverage?: { fingerprint: string; paths: readonly string[] };
-  exact?: { readonly receiptId: string; readonly branch: string };
+  exact?: {
+    readonly receiptId: string;
+    readonly branch: string;
+    readonly approvalCurrent: Effect.Effect<boolean>;
+  };
   admit: Effect.Effect<void, RetirementError>;
   revalidate: Effect.Effect<void, RetirementError>;
 }
@@ -596,6 +600,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
             exact: {
               receiptId: request.exact.receiptId,
               fingerprint: request.ownerCoverage.fingerprint,
+              approvalCurrent: request.exact.approvalCurrent,
             },
           }
         : {}),

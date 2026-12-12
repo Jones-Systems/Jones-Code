@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { inside, nativePlatform, physicalPath, subprocessTimeout } from "./Filesystem.ts";
+import { dependsOnCheckout, inside, nativePlatform, subprocessTimeout } from "./Filesystem.ts";
 import type { Probe } from "./ConsumerProbe.ts";
 
 export interface ServiceIO {
@@ -320,14 +320,17 @@ export const nativeWorkloads = Effect.fn("WorkspaceRetirement.nativeWorkloads")(
     WHERE s.enabled=1 OR s.last_run_status='running'
       OR EXISTS (SELECT 1 FROM jones_scheduled_webhook_pending_runs p WHERE p.task_id=s.task_id)
     LIMIT 201`;
-  const pending = yield* sql<{ path: string }>`
-    SELECT DISTINCT json_extract(task_json,'$.workspaceStrategy.worktreePath') AS path
-    FROM scheduled_task_webhook_pending WHERE state IN ('pending','dispatching','running')
-      AND json_extract(task_json,'$.workspaceStrategy.type')='existing_worktree' LIMIT 201`;
+  // A queued delivery retains its own binding after the schedule changes.
+  const pending = yield* sql<{ path: string | null; thread_path: string | null }>`
+    SELECT DISTINCT json_extract(p.task_json,'$.workspaceStrategy.worktreePath') AS path,
+      json_extract(t.payload_json,'$.worktreePath') AS thread_path
+    FROM scheduled_task_webhook_pending p LEFT JOIN orchestration_v2_projection_threads t
+      ON t.thread_id=json_extract(p.task_json,'$.threadId')
+    WHERE p.state IN ('pending','dispatching','running') LIMIT 201`;
   const paths = new Set([
     ...runs.map((row) => row.path),
     ...tasks.flatMap((task) => [task.path, task.thread_path]),
-    ...pending.map((row) => row.path),
+    ...pending.flatMap((task) => [task.path, task.thread_path]),
   ]);
   let used = false;
   let partial = runs.length > 200 || tasks.length > 200 || pending.length > 200;
@@ -337,9 +340,11 @@ export const nativeWorkloads = Effect.fn("WorkspaceRetirement.nativeWorkloads")(
       partial = true;
       continue;
     }
-    const resolved = yield* Effect.promise(() => physicalPath(path).catch(() => null));
-    if (resolved === null) partial = true;
-    if (inside(path, worktree) || (resolved !== null && inside(resolved, worktree))) {
+    const depends = yield* Effect.promise(() =>
+      dependsOnCheckout(path, [worktree]).catch(() => null),
+    );
+    if (depends === null) partial = true;
+    if (depends) {
       used = true;
       break;
     }

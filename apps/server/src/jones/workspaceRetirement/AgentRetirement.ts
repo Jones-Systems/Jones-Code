@@ -20,7 +20,7 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import * as Agent from "./AgentProposal.ts";
-import { canonical, inside, physicalPath, sha256 } from "./Filesystem.ts";
+import { canonical, dependsOnCheckout, inside, sha256 } from "./Filesystem.ts";
 import * as OwnerAction from "./OwnerAction.ts";
 import type { QualificationResult } from "./Qualification.ts";
 import * as Receipts from "./Receipts.ts";
@@ -196,12 +196,11 @@ export const make = Effect.gen(function* () {
     const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
     for (const other of bindings) {
       if (other.threadId === thread.id) continue;
-      const physical = yield* Effect.tryPromise({
-        try: () => physicalPath(other.worktreePath),
+      const shared = yield* Effect.tryPromise({
+        try: () => dependsOnCheckout(other.worktreePath, [targetPath]),
         catch: () => hold("binding_changed"),
       });
-      if (inside(other.worktreePath, targetPath) || inside(physical, targetPath))
-        return yield* hold("shared_checkout");
+      if (shared) return yield* hold("shared_checkout");
     }
     return {
       origin,
@@ -334,6 +333,9 @@ export const make = Effect.gen(function* () {
           exact: {
             receiptId,
             branch: observed.branch,
+            approvalCurrent: Clock.currentTimeMillis.pipe(
+              Effect.map((now) => !!approved && Agent.current(approved, now)),
+            ),
             revalidate,
             proposed: (q) => observations.push(q),
           },

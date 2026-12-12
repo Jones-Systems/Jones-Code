@@ -34,6 +34,7 @@ export interface OwnerActionOptions {
   readonly exact?: {
     readonly receiptId: string;
     readonly branch: string;
+    readonly approvalCurrent: Effect.Effect<boolean>;
     readonly revalidate: Effect.Effect<void, RetirementError>;
     readonly proposed: (qualification: QualificationResult) => void;
   };

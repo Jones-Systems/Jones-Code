@@ -177,6 +177,65 @@ const find = (service: TaskService, id: ScheduledTask["id"]) =>
 const every60s = { type: "interval", everyMs: 60_000 } as const;
 
 describe("scheduled dispatch reliability", () => {
+  it.effect("excludes a root-strategy schedule by its bound thread in both admission orders", () =>
+    Effect.gen(function* () {
+      const f = yield* Effect.acquireRelease(Effect.promise(ownedFixture), (fixture) =>
+        Effect.promise(fixture.release),
+      );
+      const alias = f.base + "/scheduled";
+      yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
+      const sql = yield* SqlClient.SqlClient;
+      for (const [id, worktreePath] of [
+        ["bound", alias],
+        ["other", f.repo],
+      ] as const) {
+        yield* sql`INSERT INTO orchestration_v2_projection_threads
+          (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+          VALUES (${id},'project-reliability',${id},'codex','full-access','default',${iso(BASE)},${iso(BASE)},${JSON.stringify({ worktreePath })})`;
+      }
+      yield* withService(
+        { launch: () => Effect.die("a saved task must not launch") },
+        ({ service }) =>
+          Effect.gen(function* () {
+            const bound = { threadId: "bound", threadMode: "continue", creationSource: "mcp" };
+            const task = yield* upsert(service, "First", every60s, bound);
+            assert.deepEqual(task.workspaceStrategy, { type: "root" });
+            assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, [f.worktree]);
+            yield* service.setEnabled({ id: task.id, enabled: false });
+            yield* sql`INSERT INTO scheduled_task_webhook_pending
+              (delivery_id,task_id,coalesce_key,due_at,task_json,request_json,delivery_ids_json)
+              VALUES ('queued',${task.id},'queued',0,${JSON.stringify(task)},'{}','[]')`;
+            assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, [f.worktree]);
+            yield* sql`DELETE FROM scheduled_task_webhook_pending WHERE delivery_id='queued'`;
+            yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${f.worktree},'fixture','retiring','retirement:held')`;
+            assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, []);
+            const create = yield* upsert(service, "Conflict", every60s, bound).pipe(Effect.result);
+            const enable = yield* service
+              .setEnabled({ id: task.id, enabled: true })
+              .pipe(Effect.result);
+            assert.equal(create._tag, "Failure");
+            assert.equal(enable._tag, "Failure");
+            const missing = yield* upsert(service, "Unknown", every60s, {
+              ...bound,
+              threadId: "unresolved",
+            }).pipe(Effect.result);
+            assert.equal(missing._tag, "Failure");
+            assert.equal((yield* find(service, task.id))?.enabled, false);
+            const other = yield* upsert(service, "Other", every60s, {
+              ...bound,
+              threadId: "other",
+            });
+            assert.equal(other.enabled, true);
+            assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, []);
+            assert.deepEqual((yield* nativeWorkloads(sql, f.repo)).paths, [f.repo]);
+            yield* sql`DELETE FROM jones_workspace_retirement_state WHERE receipt_id='retirement:held'`;
+            yield* service.setEnabled({ id: task.id, enabled: true });
+            assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, [f.worktree]);
+          }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
   it.effect.each(["gate first", "retirement first", "saved target"] as const)(
     "excludes a new-thread gate using an existing checkout alias (%s)",
     (order) =>
