@@ -576,7 +576,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       assert.deepStrictEqual(
         imported.threads.map((row) => row.thread_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
       assert.deepStrictEqual(
         imported.schema.map((row) => row.name),
