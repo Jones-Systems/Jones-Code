@@ -1633,6 +1633,35 @@ it.each([
   },
 );
 
+it("cancels a card drop when another client unpins the source during the drag", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("a1", { activeOrderKey: "m" }),
+        makeThread("a2", { activeOrderKey: "t" }),
+        makeThread("b1", { activeOrderKey: "m" }),
+        makeThread("pin", { pinnedAt: DateTime.makeUnsafe(at), activeOrderKey: "z" }),
+      ],
+      assignments: { a1: "alpha", a2: "alpha", b1: "beta", pin: "beta" },
+    },
+    async ({ assign, unpinSavedThread }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2"]));
+      expect(rows("beta")).toEqual(["pin", "b1"]);
+      const { gap, landing } = await previewDropAt(row("pin"), row("a1"), true);
+      expect(gap).not.toBeNull();
+      await unpinSavedThread("pin");
+      await vi.waitFor(() => expect(rows("beta")).toEqual(["b1", "pin"]));
+      await act(() => pressAt(document, "pointerup", landing));
+      expect(insertion()).toBeNull();
+      expect(placements).toEqual([]);
+      expect(assign).not.toHaveBeenCalled();
+      expect(unpins()).toEqual([]);
+      expect(activeWrites()).toEqual([]);
+      expect(rows("beta")).toEqual(["b1", "pin"]);
+    },
+  );
+});
+
 it("assigns a dragged pin before ordering it in the destination pinned section", async () => {
   await withSidebar(
     {

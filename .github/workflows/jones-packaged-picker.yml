@@ -155,7 +155,11 @@ jobs:
   picker:
     name: Native packaged picker (diagnostic)
     needs: locate
-    if: needs.locate.outputs.applicable == 'true'
+    # workflow_run skips the PR-only gate, so require success from locate explicitly.
+    if: >-
+      !cancelled() &&
+      needs.locate.result == 'success' &&
+      needs.locate.outputs.applicable == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
