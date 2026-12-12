@@ -21,7 +21,7 @@ const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId
 
 it("blocks option selection on revocation and restores select-only behavior after a new grant", async () => {
   using _timers = fakeTimers();
-  const onToggleOption = vi.fn();
+  const onToggleOption = vi.fn(() => true);
   const onAdvance = vi.fn();
   const onDismiss = vi.fn();
   const prompt = {
@@ -56,29 +56,27 @@ it("blocks option selection on revocation and restores select-only behavior afte
     />
   );
   await using screen = await render(panel(false));
-  const container = screen.container;
-  // A disabled button swallows the click, as it would for a user.
-  const chooseOption = () =>
-    [...container.querySelectorAll("button")]
-      .find((button) => button.textContent?.includes("Incremental"))!
-      .click();
-  await act(async () => chooseOption());
+  const option = () =>
+    [...screen.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Incremental"),
+    )!;
+  // Cover the former auto-advance delay without draining unrelated recurring timers.
+  const formerAutoAdvanceDelayMs = 200;
+  await act(() => option().click());
   expect(onToggleOption).toHaveBeenCalledWith("approach", "Incremental");
   expect(onAdvance).not.toHaveBeenCalled();
 
   await screen.rerender(panel(true));
-  await act(async () => {
-    chooseOption();
-    vi.runAllTimers();
-  });
+  expect(option().disabled).toBe(true);
+  await act(() => option().click());
+  await act(() => vi.advanceTimersByTime(formerAutoAdvanceDelayMs));
   expect(onToggleOption).toHaveBeenCalledTimes(1);
   expect(onAdvance).not.toHaveBeenCalled();
 
   await screen.rerender(panel(false));
-  await act(async () => {
-    chooseOption();
-    vi.runAllTimers();
-  });
+  expect(option().disabled).toBe(false);
+  await act(() => option().click());
+  await act(() => vi.advanceTimersByTime(formerAutoAdvanceDelayMs));
   expect(onToggleOption).toHaveBeenCalledTimes(2);
   expect(onAdvance).not.toHaveBeenCalled();
 });
