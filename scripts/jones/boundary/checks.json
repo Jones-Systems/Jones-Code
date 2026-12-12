@@ -133,11 +133,13 @@
         "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/threadPaneDrop.browser.test.tsx",
-        "apps/web/src/jones/popoutThreads/WorkstreamGutter.browser.test.tsx"
+        "apps/web/src/jones/popoutThreads/WorkstreamGutter.browser.test.tsx",
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx",
+        "apps/web/src/components/RightPanelTabs.browser.test.tsx"
       ],
       "commands": [
         "vp test run apps/web/src/jones/popoutThreads/popoutSlots.test.ts apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts apps/web/src/jones/popoutThreads/workstreamGutterModel.test.ts",
-        "vp run --filter @t3tools/web test src/jones/popoutThreads/popoutSlotStore.browser.test.ts src/jones/popoutThreads/PopoutThreads.browser.test.tsx src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx src/jones/popoutThreads/threadPaneDrop.browser.test.tsx src/jones/popoutThreads/WorkstreamGutter.browser.test.tsx src/jones/focusMode/FocusShell.browser.test.tsx src/components/chat/threadContextDrag.browser.test.tsx src/components/chat/useChatShortcuts.browser.test.tsx src/components/chat/ThreadDetailsCard.browser.test.tsx src/components/chat/ThreadDetailsPanel.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ChatView.browser.test.tsx src/jones/workstreams/personalNative.browser.test.tsx src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx",
+        "vp run --filter @t3tools/web test src/jones/popoutThreads/popoutSlotStore.browser.test.ts src/jones/popoutThreads/PopoutThreads.browser.test.tsx src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx src/jones/popoutThreads/threadPaneDrop.browser.test.tsx src/jones/popoutThreads/WorkstreamGutter.browser.test.tsx src/jones/focusMode/FocusShell.browser.test.tsx src/components/chat/threadContextDrag.browser.test.tsx src/components/chat/ChatHeader.browser.test.tsx src/components/RightPanelTabs.browser.test.tsx src/components/chat/useChatShortcuts.browser.test.tsx src/components/chat/ThreadDetailsCard.browser.test.tsx src/components/chat/ThreadDetailsPanel.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ChatView.browser.test.tsx src/jones/workstreams/personalNative.browser.test.tsx src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -956,15 +958,16 @@
     {
       "id": "jones-preview-input-isolation",
       "tests": [
+        "apps/desktop/src/jones/previewInputIsolation.test.ts",
         "apps/desktop/src/preview/GuestInput.test.ts",
         "apps/desktop/src/preview/DesktopBrowserHost.test.ts",
         "apps/desktop/src/preview/Manager.test.ts"
       ],
       "commands": [
-        "cd apps/desktop && vp test run src/preview/GuestInput.test.ts src/preview/DesktopBrowserHost.test.ts src/preview/Manager.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/desktop && vp test run src/jones/previewInputIsolation.test.ts src/preview/GuestInput.test.ts src/preview/DesktopBrowserHost.test.ts src/preview/Manager.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/desktop typecheck",
-        "vp lint apps/desktop/src/preview/GuestInput.ts apps/desktop/src/preview/DesktopBrowserHost.ts apps/desktop/src/preview/GuestInput.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts",
-        "vp fmt --check apps/desktop/src/preview/GuestInput.ts apps/desktop/src/preview/DesktopBrowserHost.ts apps/desktop/src/preview/GuestInput.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts scripts/jones/boundary/fragments/preview-input-isolation.json scripts/jones/boundary/inventory.json scripts/jones/boundary/features.json scripts/jones/boundary/checks.json",
+        "vp lint apps/desktop/src/jones/previewInputIsolation.test.ts apps/desktop/src/preview/GuestInput.ts apps/desktop/src/preview/DesktopBrowserHost.ts apps/desktop/src/preview/GuestInput.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts",
+        "vp fmt --check apps/desktop/src/jones/previewInputIsolation.test.ts apps/desktop/src/preview/GuestInput.ts apps/desktop/src/preview/DesktopBrowserHost.ts apps/desktop/src/preview/GuestInput.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts scripts/jones/boundary/fragments/preview-input-isolation.json scripts/jones/boundary/inventory.json scripts/jones/boundary/features.json scripts/jones/boundary/checks.json",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -1072,6 +1075,11 @@
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/update-qualification-gates.node-test.mjs"
       ]
+    },
+    {
+      "id": "jones-action-pins",
+      "tests": ["scripts/jones/ci/action-pins.node-test.mjs"],
+      "commands": ["node --test scripts/jones/ci/action-pins.node-test.mjs"]
     },
     {
       "id": "jones-pr-cache-capacity",

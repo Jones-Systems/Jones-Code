@@ -4,13 +4,14 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { afterEach, vi } from "vite-plus/test";
 import {
@@ -187,10 +188,32 @@ it.effect.each([128, 32] as const)(
             after,
           );
         } else {
-          const failure = yield* count.pipe(Effect.flip);
+          const spans: Array<ReadonlyMap<string, unknown>> = [];
+          const failure = yield* count.pipe(
+            Effect.provideService(Statement.SpanPropagationEnabled, true),
+            Effect.provideService(Statement.CurrentTransformer, (statement, _sql, _fiber, span) => {
+              spans.push(span.attributes);
+              return Effect.succeed(statement);
+            }),
+            Effect.flip,
+          );
           assert.deepEqual(findSqliteReaderAdmissionFailure(failure), {
             _tag: "SqliteReaderAdmissionError",
             reason: "checkpoint-held",
+          });
+          expect(spans[0]?.get("db.reader.admission_timeout")).toMatchObject({
+            reason: "checkpoint-held",
+            checkpoint: {
+              state: "pressure",
+              progress: {
+                logFrames: state.log,
+                checkpointedFrames: state.checkpointed,
+                frameLimitReached: false,
+                lastWriterSizeLimitExceeded: true,
+                truncatePending: false,
+                truncateAcknowledged: false,
+              },
+            },
           });
           assert.lengthOf(readers(), 1, "checkpoint admission must precede a free slot's startup");
           const recovered = yield* recover(fixture, releasePin);

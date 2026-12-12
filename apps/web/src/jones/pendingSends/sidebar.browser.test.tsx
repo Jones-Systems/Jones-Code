@@ -172,6 +172,50 @@ function InputHookCarrier(props: {
   return null;
 }
 
+it("does not rescan sidebar shells for delivery-only updates", async () => {
+  expect(pendingSends.getSnapshot()).toEqual([]);
+  let reads = 0;
+  const rows = Array.from({ length: 1_000 }, (_, index) => {
+    const id = ThreadId.make(`delivery-${index}`);
+    return {
+      ...presentThreadShell(A, wireRow(id), null),
+      get id() {
+        reads++;
+        return id;
+      },
+    };
+  });
+  const target = rows[0]!;
+  const ledger: InputLedger = { row: undefined, all: [] };
+  const record = (row: EnvironmentThreadShell, all: readonly EnvironmentThreadShell[]) => {
+    ledger.row = row;
+    ledger.all = all;
+  };
+  await using _screen = await render(
+    <InputHookCarrier thread={target} threads={rows} onCommit={record} />,
+    { router: false },
+  );
+  let key = "";
+  try {
+    await act(() => {
+      key = pendingSends.admit(A, target.id, message("delivery-only", T0));
+    });
+    expect(ledger.row?.runtime?.status).toBe("running");
+    expect(ledger.all[0]?.runtime?.status).toBe("running");
+    reads = 0;
+    await act(() => pendingSends.issuing(key));
+    await act(() => pendingSends.finish(key, "accepted"));
+    expect(pendingSends.getSnapshot()[0]?.delivery).toBe("accepted");
+    expect(reads).toBe(0);
+    await act(() => pendingSends.dismiss(key));
+    expect(ledger.row).toBe(target);
+    expect(ledger.all[0]).toBe(target);
+    expect(reads).toBeGreaterThan(0);
+  } finally {
+    if (key) await act(() => pendingSends.dismiss(key));
+  }
+});
+
 it("keeps row and list Working after detail acknowledgement until their shell catches up", async () => {
   expect(pendingSends.getSnapshot()).toEqual([]);
   const runId = RunId.make("handoff-run");
