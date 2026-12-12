@@ -1616,6 +1616,10 @@ it("a delegated thread names its source by the environment's current name in bot
 
   await expect.element(page.getByText("Subagent of")).toBeVisible();
   await expect
-    .element(page.getByText(/^From /), { timeout: 5_000 })
-    .toHaveTextContent("From Render scenarios");
+    .element(page.getByRole("button", { name: "Open parent thread", exact: true }))
+    .toHaveTextContent("Subagent of· Parent on Render scenarios");
+  // Jones names the source in the header's machine route badge instead of upstream's "From" badge.
+  await expect
+    .element(page.getByRole("img", { name: /^From / }), { timeout: 5_000 })
+    .toHaveAccessibleName("From Render scenarios to Render scenarios");
 });

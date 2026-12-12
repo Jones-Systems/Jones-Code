@@ -268,14 +268,24 @@ it("waits for the title lookup before showing a transfer whose thread has no she
     />
   );
 
+  // Jones folds transfers into Linked groups that start collapsed.
+  const expandLinkedGroups = async (container: HTMLElement) => {
+    for (const toggle of container.querySelectorAll<HTMLButtonElement>(
+      '[data-linked-group] > button[aria-expanded="false"]',
+    ))
+      await act(() => toggle.click());
+  };
+
   state.threadTitlesLookup = "pending";
   const pending = await render(panel);
   await expect.element(pending.getByText("source", { exact: true })).toBeVisible();
+  await expandLinkedGroups(pending.container);
   expect(pending.container.textContent).not.toContain(deletedSideChat);
   await pending[Symbol.asyncDispose]();
 
   state.threadTitlesLookup = "failed";
   await using failed = await render(panel);
+  await expandLinkedGroups(failed.container);
   await expect.element(failed.getByText(deletedSideChat, { exact: true })).toBeVisible();
 });
 

@@ -18,6 +18,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
+import "../index.css";
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
@@ -43,6 +44,9 @@ async function openBootstrapThread(codex: Record<string, unknown>) {
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
+  // Jones' narrow layout folds the project breadcrumb away; read it at a desktop width.
+  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1400, 900);
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
@@ -52,6 +56,7 @@ async function openBootstrapThread(codex: Record<string, unknown>) {
     [Symbol.asyncDispose]: async () => {
       await app[Symbol.asyncDispose]();
       environment[Symbol.dispose]();
+      await page.viewport(previousViewport.width, previousViewport.height);
     },
   };
 }
@@ -68,7 +73,10 @@ it("the empty thread the server made on Codex uses the agent that is set up", as
     setup: { canAuthenticate: true, canInstall: true },
   });
 
-  await expect.element(page.getByRole("button", { name: /Opus 4\.6/ })).toBeVisible();
+  // Jones' quick controls also name the model, so read the picker itself.
+  const picker = page.getByTestId("provider-model-picker");
+  await expect.element(picker).toBeVisible();
+  await expect.element(picker).toHaveAccessibleName(/Opus 4\.6/);
   await expect
     .element(page.getByRole("button", { name: "GPT-5.4", exact: true }))
     .not.toBeInTheDocument();

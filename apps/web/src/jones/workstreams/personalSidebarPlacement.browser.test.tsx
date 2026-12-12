@@ -1392,7 +1392,7 @@ it("pins at the bottom of Unassigned using keys from every Workstream", async ()
       await act(() => {
         card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       });
-      await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
       await vi.waitFor(() =>
         expect(pins().map(({ threadId, orderKey }) => [threadId, orderKey])).toEqual([
           ["to-pin", pinOrderKeyBetween("t", null)],
@@ -1425,7 +1425,7 @@ it("pins below the existing named pins and restores the saved active position on
       await act(() => {
         card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       });
-      await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
       await vi.waitFor(() =>
         expect(pins().map(({ threadId, orderKey }) => [threadId, orderKey])).toEqual([
           ["to-pin", pinOrderKeyBetween("m", null)],

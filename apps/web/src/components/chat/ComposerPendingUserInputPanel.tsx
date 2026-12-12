@@ -422,7 +422,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                                   previewOpen ? gt`Hide option details` : gt`Show option details`
                                 }
                                 data-option-preview-toggle
-                                className="absolute end-1 bottom-1 flex h-5 w-7 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25 sm:w-6"
+                                // The shortcut key ends flush with the row and grows only leftward
+                                // for a modifier prefix, so a key-wide end slot keeps the chevron under its digit.
+                                className="absolute end-0 bottom-1 flex size-5 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25"
                                 onClick={() => {
                                   setExpandedPreviews((existing) => {
                                     const next = new Set(existing);

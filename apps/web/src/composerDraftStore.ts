@@ -3062,8 +3062,11 @@ function toHydratedThreadDraft(
     images,
     files,
     nonPersistedImageIds: [],
-    persistedAttachments: persistedDraft.attachments.filter((attachment) =>
-      hydratedImageIds.has(attachment.id),
+    // Jones: an Auto launch recovery placeholder hydrates its bytes later from IndexedDB.
+    persistedAttachments: persistedDraft.attachments.filter(
+      (attachment) =>
+        hydratedImageIds.has(attachment.id) ||
+        (attachment.autoLaunchRecovery !== undefined && attachment.dataUrl.length === 0),
     ),
     terminalContexts:
       persistedDraft.terminalContexts?.map((context) => ({
