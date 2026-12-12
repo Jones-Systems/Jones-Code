@@ -5,6 +5,7 @@ import { GitCommandError } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type {
   ExecuteGitInput,
@@ -503,11 +504,23 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           return yield* failure("Cannot prove the rollback tree");
         yield* verifyRollback;
         yield* beforeAdd;
-        let unregistered = false;
-        yield* Effect.acquireRelease(
+        // The input stream can close before Git reports the transaction outcome.
+        // Both sets of originals belong to the outer rollback scope until then.
+        const rollbackScope = yield* Effect.scope;
+        let committed = false;
+        const finalize = (files: Awaited<ReturnType<typeof drainManagedCheckout>>) =>
+          probe(committed ? files.discard : files.restore).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Inspect retained worktree files before retrying", {
+                worktreePath,
+                directory: files.saved,
+                cause,
+              }),
+            ),
+          );
+        const checkout = yield* Effect.acquireRelease(
           probe(() => drainManagedCheckout(isolated, tree.stdout, gitFile)),
-          (files) =>
-            probe(unregistered ? files.discard : files.restore).pipe(Effect.ignore({ log: true })),
+          finalize,
         );
         const main = yield* verify("drained");
         const mainBranch = main?.find((field) => field.startsWith("branch "))?.slice(7);
@@ -518,30 +531,53 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         const guard = mainBranch
           ? `symref-verify HEAD\0${mainBranch}`
           : `verify HEAD\0${mainCommit}`;
-        const prepared = yield* Deferred.make<void>();
-        const finish = Effect.gen(function* () {
-          yield* Deferred.await(prepared);
-          yield* probe(async () => {
+        const checkIsolation = (registered: boolean) =>
+          probe(async () => {
             await checkParents(true);
             await directory(staging, true);
-            await directory(admin, true);
+            await directory(registrations, true);
+            if (registered) await directory(admin, true);
             if ((await inspect(isolated)) || (await inspect(worktreePath)))
               throw new Error("Repopulated rollback checkout");
             const linked = await NodeFSP.readdir(registrations);
-            if (linked.length !== 1 || linked[0] !== path.basename(admin))
+            if (
+              registered
+                ? linked.length !== 1 || linked[0] !== path.basename(admin)
+                : linked.length !== 0
+            )
               throw new Error("Another checkout appeared during rollback");
           });
+        const prepared = yield* Deferred.make<void>();
+        const finish = Effect.gen(function* () {
+          yield* Deferred.await(prepared);
+          // A descriptor opened before the move can still write to a staged inode.
+          yield* probe(checkout.verify);
+          yield* checkIsolation(true);
           yield* checkLock(admin, false);
-          yield* probe(() =>
-            drainRegistration(isolated, (file, target) => {
-              confirmLock(file);
-              NodeFS.renameSync(file, target);
-            }),
-          ).pipe(Effect.uninterruptible);
-          unregistered = true;
+          const registrationFiles = yield* Effect.acquireRelease(
+            probe(() =>
+              drainRegistration(isolated, (file, target) => {
+                confirmLock(file);
+                NodeFS.renameSync(file, target);
+              }),
+            ),
+            finalize,
+          ).pipe(Scope.provide(rollbackScope));
+          // Staging the admin files can itself race a writer. This is the last
+          // reversible decision. Git cannot lock file descriptors, so discard
+          // still checks each inode immediately before unlinking after commit.
+          yield* probe(checkout.verify);
+          yield* probe(registrationFiles.verify);
+          yield* checkIsolation(false);
           return "commit\0";
-        }).pipe(Effect.orElseSucceed(() => "abort\0"));
-        yield* execute({
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Aborting managed worktree rollback", { worktreePath, cause }).pipe(
+              Effect.as("abort\0"),
+            ),
+          ),
+        );
+        const result = yield* execute({
           operation: "GitVcsDriver.createWorktree.deleteBranch",
           cwd: physicalCwd,
           args: ["--git-dir", commonDir, "update-ref", "--no-deref", "--stdin", "-z"],
@@ -553,7 +589,10 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
             `start\0${guard}\0delete refs/heads/${branch.name}\0${branch.startCommit}\0prepare\0`,
           ).pipe(Stream.concat(Stream.fromEffect(finish)), Stream.encodeText),
         });
-        if (!unregistered) return yield* failure("Preserving the worktree registration");
+        // A successful abort also exits zero.
+        if (!result.stdout.split(/\r?\n/).includes("commit: ok"))
+          return yield* failure("Preserving the worktree registration");
+        committed = true;
         yield* verifyAbsent;
       },
       Effect.scoped,

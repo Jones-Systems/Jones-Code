@@ -98,14 +98,13 @@ export async function readManagedRegistration(
   }
   return async (isolated: string, takeLock: (file: string, target: string) => void) => {
     expected.set("gitdir", Buffer.from(`${NodePath.join(isolated, ".git")}\n`));
-    const files = await stageFiles(
+    return stageFiles(
       admin,
       expected,
       "locked",
       NodePath.dirname(NodePath.dirname(admin)),
       takeLock,
     );
-    await files.discard();
   };
 }
 
@@ -147,10 +146,14 @@ async function stageFiles(
   };
   const moved: Array<{ source: string; target: string; identity: string }> = [];
   const removed: Array<{ directory: string; mode: number }> = [];
-  const drain = async (directory: string, prefix: string): Promise<void> => {
+  const checkDirectory = async (directory: string) => {
     const stat = await NodeFSP.lstat(directory);
     if (!stat.isDirectory() || (await NodeFSP.realpath(directory)) !== directory)
       throw new Error("Redirected rollback directory");
+    return stat;
+  };
+  const drain = async (directory: string, prefix: string): Promise<void> => {
+    const stat = await checkDirectory(directory);
     const names = await NodeFSP.readdir(directory);
     if (!prefix) {
       if (!names.includes(last)) throw new Error("Missing rollback reservation");
@@ -194,24 +197,45 @@ async function stageFiles(
     removed.push({ directory, mode: stat.mode });
   };
   const restore = async () => {
-    // Do not overwrite files recreated by a concurrent writer. A conflict leaves
-    // the remaining originals beside the checkout for the caller's retention warning.
-    for (const { directory, mode } of removed.reverse()) await NodeFSP.mkdir(directory, { mode });
-    for (const { source, target } of moved.reverse()) {
-      if ((await NodeFSP.realpath(NodePath.dirname(source))) !== NodePath.dirname(source))
-        throw new Error("Redirected rollback destination");
-      await NodeFSP.link(target, source);
-      await NodeFSP.unlink(target);
+    // A writer may have recreated logs/ with a backup. Recover each independent
+    // entry even when a conflicting leaf or redirect blocks part of the tree.
+    const conflicts: unknown[] = [];
+    for (const { directory, mode } of removed.reverse()) {
+      try {
+        await checkDirectory(NodePath.dirname(directory));
+        await NodeFSP.mkdir(directory, { mode }).catch((cause: unknown) => {
+          if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
+        });
+        await checkDirectory(directory);
+      } catch (cause) {
+        conflicts.push(cause);
+      }
     }
+    for (const { source, target } of moved.reverse()) {
+      try {
+        await checkDirectory(NodePath.dirname(target));
+        await checkDirectory(NodePath.dirname(source));
+        // Linking is exclusive and preserves edits through an open descriptor.
+        await NodeFSP.link(target, source);
+        await NodeFSP.unlink(target);
+      } catch (cause) {
+        conflicts.push(cause);
+      }
+    }
+    if (conflicts.length)
+      throw new AggregateError(conflicts, `Rollback conflicts retained in "${saved}"`);
     await removeEmptyDirectories();
   };
-  try {
-    await drain(root, "");
-    if (expected.size) throw new Error("Incomplete rollback tree");
+  const verify = async () => {
     for (const { target, identity } of moved) {
       if (stamp(await NodeFSP.lstat(target, { bigint: true })) !== identity)
         throw new Error("Rollback file changed during removal");
     }
+  };
+  try {
+    await drain(root, "");
+    if (expected.size) throw new Error("Incomplete rollback tree");
+    await verify();
   } catch (cause) {
     await restore();
     throw cause;
@@ -227,5 +251,5 @@ async function stageFiles(
     }
     await removeEmptyDirectories();
   };
-  return { restore, discard };
+  return { saved, verify, restore, discard };
 }

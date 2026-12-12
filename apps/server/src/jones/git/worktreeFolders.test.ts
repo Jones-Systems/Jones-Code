@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Directory junctions allow this fixture without Windows symlink privileges.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise junctions and writes through descriptors retained across Git moves.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -11,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -319,42 +321,65 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect("restores the registration when a backup arrives after enumeration", () =>
-    Effect.gen(function* () {
-      const { fs, path, root, git, repository } = yield* fixture();
-      const cwd = yield* repository(path.join(root, "project"));
-      const checkout = path.join(root, "checkout");
-      const startCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
-      yield* git(cwd, [
-        "worktree",
-        "add",
-        "--lock",
-        "--reason",
-        "fixture",
-        "-b",
-        "paused",
-        checkout,
-        "main",
-      ]);
-      const admin = yield* git(checkout, ["rev-parse", "--absolute-git-dir"]);
-      const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
-      const before = yield* list;
-      const backup = path.join(admin, "local-backup.patch");
-      const drain = yield* Effect.promise(() =>
-        readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "fixture"),
-      );
-      yield* Effect.promise(() =>
-        expect(
-          drain(checkout, (file, target) => {
-            NodeFS.renameSync(file, target);
-            NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
-          }),
-        ).rejects.toThrow(),
-      );
-      assert.equal(yield* fs.readFileString(backup), "only copy");
-      assert.equal(yield* list, before);
-      assert.equal(yield* git(checkout, ["status", "--porcelain"]), "");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  it.effect.each(["backup", "recreated logs", "conflicting reflog", "redirected logs"] as const)(
+    "restores the registration after a late arrival (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const { fs, path, root, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        const checkout = path.join(root, "checkout");
+        const startCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, [
+          "worktree",
+          "add",
+          "--lock",
+          "--reason",
+          "fixture",
+          "-b",
+          "paused",
+          checkout,
+          "main",
+        ]);
+        const admin = yield* git(checkout, ["rev-parse", "--absolute-git-dir"]);
+        const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+        const before = yield* list;
+        const logs = path.join(admin, "logs");
+        const outside = path.join(root, "outside");
+        yield* fs.makeDirectory(outside);
+        const reflog = yield* fs.readFileString(path.join(logs, "HEAD"));
+        const backup = path.join(
+          mode === "backup" ? admin : mode === "redirected logs" ? outside : logs,
+          mode === "conflicting reflog" ? "HEAD" : "local-backup.patch",
+        );
+        const drain = yield* Effect.promise(() =>
+          readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "fixture"),
+        );
+        const conflict = mode === "conflicting reflog" || mode === "redirected logs";
+        yield* Effect.promise(() =>
+          expect(
+            drain(checkout, (file, target) => {
+              NodeFS.renameSync(file, target);
+              if (mode === "redirected logs") NodeFS.symlinkSync(outside, logs, "junction");
+              else if (mode !== "backup") NodeFS.mkdirSync(logs);
+              NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
+            }),
+          ).rejects.toThrow(conflict ? /retained.*\.t3-files-/i : /ENOTEMPTY|EEXIST/),
+        );
+        assert.equal(yield* fs.readFileString(backup), "only copy");
+        assert.equal(yield* list, before);
+        assert.equal(yield* git(checkout, ["rev-parse", "--absolute-git-dir"]), admin);
+        assert.equal(yield* git(checkout, ["ls-files"]), "README.md");
+        assert.equal(yield* git(checkout, ["status", "--porcelain"]), "");
+        const common = path.join(cwd, ".git");
+        const saved = (yield* fs.readDirectory(common)).filter((name) =>
+          name.startsWith(".t3-files-"),
+        );
+        assert.lengthOf(saved, conflict ? 1 : 0);
+        if (mode === "redirected logs")
+          assert.deepEqual(yield* fs.readDirectory(outside), ["local-backup.patch"]);
+        const retained = conflict ? path.join(common, saved[0]!) : admin;
+        assert.equal(yield* fs.readFileString(path.join(retained, "logs", "HEAD")), reflog);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   const cancellationCases = [
@@ -370,6 +395,8 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "relative-write",
     "ignored-write",
     "tracked-write",
+    "descriptor-write",
+    "descriptor-after-drain",
     "admin-backup",
     "admin-late",
     "admin-reflog",
@@ -418,6 +445,15 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         let arrival = "";
         let admin = "";
         let adopted = false;
+        let descriptor: number | undefined;
+        const descriptorWrite = mode === "descriptor-write" || mode === "descriptor-after-drain";
+        const writeThroughDescriptor = () => {
+          assert.isDefined(descriptor);
+          assert.isNotEmpty(isolated);
+          assert.isFalse(NodeFS.existsSync(isolated));
+          arrival = path.join(isolated, "README.md");
+          NodeFS.writeSync(descriptor, "late work\n", 0);
+        };
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             if (ChildProcess.isStandardCommand(command)) {
@@ -469,6 +505,8 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
                 arrival = path.join(admin, "logs", "local-backup.patch");
                 NodeFS.writeFileSync(arrival, "only copy", { flag: "wx" });
               }
+              if (mode === "descriptor-write" && args.includes("update-ref"))
+                writeThroughDescriptor();
               if (
                 (mode === "adopted" && args.includes("update-ref")) ||
                 (mode === "linked-adoption" &&
@@ -538,6 +576,29 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         const before = yield* list;
         assert.include(before.split("\0"), `worktree ${checkout}`);
         assert.match(before, /locked t3-create-/);
+        if (descriptorWrite) {
+          descriptor = yield* Effect.acquireRelease(
+            Effect.sync(() => NodeFS.openSync(path.join(checkout, "README.md"), "r+")),
+            (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
+          );
+          if (mode === "descriptor-after-drain") {
+            // Write after the actual admin rmdir, while Git is waiting for commit or abort.
+            const rmdir = NodeFS.promises.rmdir;
+            const spy = vi
+              .spyOn(NodeFS.promises, "rmdir")
+              .mockImplementation(async (dir, options) => {
+                await rmdir(dir, options);
+                if (dir === admin) writeThroughDescriptor();
+              });
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                spy.mockRestore();
+                NodeModule.syncBuiltinESMExports();
+              }),
+            );
+            NodeModule.syncBuiltinESMExports();
+          }
+        }
         yield* Fiber.interrupt(creation);
         if (mode === "admin-backup" || mode === "admin-late" || mode === "admin-reflog") {
           assert.isNotEmpty(arrival);
@@ -563,9 +624,24 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         } else if (
           mode === "relative-write" ||
           mode === "ignored-write" ||
+          descriptorWrite ||
           mode === "tracked-write"
         ) {
           assert.isNotEmpty(arrival);
+          if (descriptorWrite) {
+            assert.deepEqual(
+              {
+                branch: yield* git(cwd, ["branch", "--list", "paused", "--format=%(objectname)"]),
+                registration: yield* fs.exists(admin),
+                checkout: yield* fs.exists(arrival),
+              },
+              { branch: start, registration: true, checkout: true },
+            );
+            assert.equal(yield* git(isolated, ["rev-parse", "--absolute-git-dir"]), admin);
+            assert.match(yield* list, /locked t3-create-/);
+            assert.equal(yield* git(isolated, ["status", "--porcelain"]), "M README.md");
+            assert.equal(NodeFS.statSync(arrival).ino, NodeFS.fstatSync(descriptor!).ino);
+          }
           assert.equal(yield* fs.readFileString(arrival), "late work\n");
           if (mode === "ignored-write") {
             assert.equal(yield* fs.readFileString(path.join(isolated, "README.md")), "synthetic\n");
@@ -595,6 +671,12 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         } else {
           assert.isFalse(yield* fs.exists(original));
           assert.isFalse(yield* fs.exists(admin));
+          assert.isFalse(yield* fs.exists(path.dirname(isolated)));
+          assert.isEmpty(
+            (yield* fs.readDirectory(path.join(cwd, ".git"))).filter((name) =>
+              name.startsWith(".t3-files-"),
+            ),
+          );
           assert.notInclude(yield* list, original);
           assert.equal(yield* git(cwd, ["branch", "--list", "paused"]), "");
         }
