@@ -1726,10 +1726,13 @@ describe("ChatMarkdown Windows file links", () => {
       lineBreaks: !parseRawHtml,
       parseRawHtml,
     });
+  // A descriptive label renders as the file link itself rather than a chip; neither opens a new tab.
   const fileHrefs = (container: HTMLElement) =>
-    [...container.querySelectorAll(".chat-markdown-file-link")].map((chip) =>
-      chip.getAttribute("href"),
-    );
+    [
+      ...container.querySelectorAll(
+        ".chat-markdown-file-link, a[data-markdown-copy]:not([target])",
+      ),
+    ].map((link) => link.getAttribute("href"));
 
   it.each([
     ["drive paths", "[Open](C:/Users/shawn/project/src/main.ts)"],
@@ -1760,7 +1763,7 @@ describe("ChatMarkdown Windows file links", () => {
     using _fixture = setup();
     for (const parseRawHtml of [true, false]) {
       await using distinctScreen = await renderWindows(
-        String.raw`[Source](C:\Users\shawn\project\src\index.ts) and [Test](C:\Users\shawn\project\test\index.ts)`,
+        String.raw`[index.ts](C:\Users\shawn\project\src\index.ts) and [index.ts](C:\Users\shawn\project\test\index.ts)`,
         parseRawHtml,
       );
       const { container: distinct } = distinctScreen;
