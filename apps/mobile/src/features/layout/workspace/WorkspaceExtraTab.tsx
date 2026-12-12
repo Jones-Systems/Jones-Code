@@ -6,13 +6,15 @@ import { WorkflowsScreen } from "../../workflows/WorkflowsScreen";
 import { MobileOrchestratorScreen } from "../../../jones/mobileOrchestrator/MobileOrchestratorScreen";
 
 export function WorkspaceExtraTab(props: {
-  readonly tab: Extract<NavigationTab, "usage" | "workflows">;
+  readonly tab: Extract<NavigationTab, "usage" | "workflows" | "orchestrator">;
   readonly headerTrailing?: ReactNode;
 }) {
   return (
     <>
       <NativeStackScreenOptions options={{ headerSearchBarOptions: undefined }} />
-      {props.tab === "workflows" ? (
+      {props.tab === "orchestrator" ? (
+        <MobileOrchestratorScreen />
+      ) : props.tab === "workflows" ? (
         <WorkflowsScreen />
       ) : (
         <UsageRouteScreen workspace headerTrailing={props.headerTrailing} />

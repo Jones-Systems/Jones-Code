@@ -619,6 +619,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     readonly port: number;
     readonly distro: string | null;
     readonly readiness: LaunchReadiness;
+    readonly selectPort?: (distro: {
+      readonly name: string;
+      readonly version: 1 | 2;
+    }) => Effect.Effect<number, PlatformError.PlatformError>;
     readonly hostTailscaleServe?: DesktopBackendManager.DesktopBackendStartConfig["hostTailscaleServe"];
   },
 ): Effect.fn.Return<
@@ -890,6 +894,19 @@ export const make = Effect.gen(function* () {
       port: backendExposure.port,
       distro: persistedSettings.wslDistro,
       readiness: yield* makeLaunchReadiness,
+      ...(Option.isSome(environment.configuredBackendPort)
+        ? {}
+        : {
+            selectPort: (distro) =>
+              readWslOccupiedPorts(distro).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.flatMap((ports) =>
+                  refreshBackendPort(environment.configuredBackendPort, serverExposure, ports),
+                ),
+                Effect.map((exposure) => exposure.port),
+                Effect.provideService(Net.NetService, net),
+              ),
+          }),
       hostTailscaleServe: {
         tailscaleServeEnabled: backendExposure.tailscaleServeEnabled,
         tailscaleServePort: backendExposure.tailscaleServePort,

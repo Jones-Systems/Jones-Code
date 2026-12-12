@@ -111,6 +111,11 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
   return result as Awaited<ReturnType<DesktopBridge["ensureSshEnvironment"]>>;
 }
 
+// Its own global, so the shared desktop bridge contract stays unchanged.
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld("jonesAttentionPanel", createAttentionPanelBridge());
+}
+
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 

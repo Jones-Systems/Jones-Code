@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommonActions,
@@ -724,7 +725,15 @@ vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: () => AsyncResult.success(readPreferences()),
   saveMobilePreferences: mocks.savePreferences,
 }));
-vi.mock("../../state/presentation", () => ({ useEnvironmentPresentation: () => ({}) }));
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  // No environment presentation is known, matching the empty presentation map used before.
+  const unknownPresentation = Atom.make(undefined);
+  return {
+    useEnvironmentPresentation: () => ({}),
+    environmentPresentations: { presentationAtom: () => unknownPresentation },
+  };
+});
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({}) }));
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => mocks.canOperate,

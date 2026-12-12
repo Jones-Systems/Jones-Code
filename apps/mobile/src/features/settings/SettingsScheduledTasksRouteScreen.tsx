@@ -885,9 +885,7 @@ function TaskForm({
       // Tasks have no mode picker; a mode above the administrator's ceiling is refused.
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
-      interactionMode: draft.task?.interactionMode ?? "default",
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
-      creationSource: draft.task?.creationSource ?? "mobile",
     };
     submissionPending.current = true;
     setSaving(true);

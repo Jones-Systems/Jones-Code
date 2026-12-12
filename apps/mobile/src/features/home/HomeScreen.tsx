@@ -85,6 +85,7 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout } from "../threads/thread-row-layout";
 import {
+  ThreadListV2WorkstreamHeader,
   renderThreadListV2ProjectFolderRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
@@ -508,7 +509,8 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: boringSidebarEnabled,
+    // Workstream grouping owns the list when enabled; project folders apply otherwise.
+    enabled: boringSidebarEnabled && !workstreams.enabled,
     projectScopes,
     threads: props.threads,
     filterScope: v2ScopedProjectGroup,
@@ -590,6 +592,15 @@ export function HomeScreen(props: HomeScreenProps) {
       requestThreadMessageJump(scopedThreadKey(thread.environmentId, thread.id), messageId);
     }
     onSelectThread(thread);
+  };
+  const moveWithinWorkstream = (
+    thread: EnvironmentThreadShell,
+    direction: ThreadMoveDestination,
+  ) => {
+    const target = workstreams.enabled
+      ? mobileWorkstreamMoveDestination(threadListV2Items, thread, direction)
+      : direction;
+    if (target !== null) handleMoveThread(thread, target);
   };
   const visibleThreads = threadListV2Items.flatMap((item) =>
     item.type === "v2-thread" ? [item.item.thread] : [],

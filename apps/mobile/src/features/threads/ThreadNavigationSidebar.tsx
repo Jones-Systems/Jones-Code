@@ -89,6 +89,7 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
 import { useThreadRowLayout } from "./thread-row-layout";
 import {
+  ThreadListV2WorkstreamHeader,
   renderThreadListV2ProjectFolderRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
@@ -346,7 +347,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: boringSidebarEnabled,
+    // Workstream grouping owns the list when enabled; project folders apply otherwise.
+    enabled: boringSidebarEnabled && !workstreams.enabled,
     projectScopes,
     threads: launchingThreads,
     filterScope: selectedProjectScope,
@@ -403,6 +405,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+  });
+  const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
+    enabled: workstreams.enabled,
+    groups: workstreams.groups,
+    collapsedKeys: workstreams.collapsedKeys,
+    secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
+    confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
+    routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+    selectedThreadKey: selectedThreadKey ?? null,
+    searching: props.searchQuery.trim().length > 0,
   });
   const visibleThreads = threadListV2Items.flatMap((item) =>
     item.type === "v2-thread" ? [item.item.thread] : [],

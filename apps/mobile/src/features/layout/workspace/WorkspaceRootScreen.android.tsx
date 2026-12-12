@@ -76,6 +76,46 @@ function WorkspaceRoot() {
     },
   );
 
+  const renderPane = (tab: WorkspaceTab) =>
+    tab === "threads" ? (
+      <HomeRouteScreen />
+    ) : tab === "usage" || tab === "workflows" || tab === "orchestrator" ? (
+      <WorkspacePageFrame width={workspacePageWidth ?? null}>
+        <WorkspaceExtraTab tab={tab} />
+      </WorkspacePageFrame>
+    ) : layout.usesSplitView ? (
+      <>
+        <NativeStackScreenOptions options={{ headerShown: false }} />
+        <AppBar
+          embedded
+          title={
+            tab === "issues"
+              ? gt({ context: "screen title, list of issues" })`Issues`
+              : gt`Pull requests`
+          }
+        />
+        <WorkspaceEmptyDetail tab={tab} />
+      </>
+    ) : tab === "issues" ? (
+      <IssuesScreen
+        renderFrame={(filters, list) => (
+          <>
+            <ListSearchToolbar tab="issues" filters={filters} />
+            <ScreenContent>{list}</ScreenContent>
+          </>
+        )}
+      />
+    ) : (
+      <PullRequestsScreen
+        renderFrame={(filters, list) => (
+          <>
+            <ListSearchToolbar tab="pullRequests" filters={filters} />
+            <ScreenContent>{list}</ScreenContent>
+          </>
+        )}
+      />
+    );
+
   return (
     <WorkspaceTabsContext value={paneContext}>
       <View className={layout.usesSplitView ? "flex-1 bg-screen" : "flex-1 bg-header"}>

@@ -638,6 +638,8 @@ describe("getPreviewAutomationRuntimeIdentity", () => {
   it("exposes an async preload getter using the identity channel", async () => {
     vi.stubGlobal("window", { addEventListener: vi.fn() });
     vi.stubGlobal("document", Object.assign(new EventTarget(), { fullscreenElement: null }));
+    // The build injects the connect config; a test run has no build.
+    vi.stubGlobal("__T3CODE_BUILD_CONNECT_CONFIG__", null);
     try {
       await import("../../preload.ts");
       const bridge = exposeInMainWorld.mock.calls.find(

@@ -71,9 +71,6 @@ export function LabsScreen() {
   const m = useMessages();
   const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
   const environments = useConnectedEnvironments();
-  const threadGroups = environments.filter(
-    (entry) => entry.config.environment.capabilities.threadGroups,
-  );
   const fastCheckout = environments.filter(
     (entry) => entry.config.environment.capabilities.fastWorktreeCheckout === true,
   );
@@ -97,25 +94,7 @@ export function LabsScreen() {
           onChange={(value) => void savePreferences({ boringSidebarEnabled: value })}
         />
       </GroupedSection>
-      {threadGroups.length === 0 ? null : (
-        <GroupedSection
-          key="groups"
-          title={m(msg`Beta: ${{ feature: m(msg("Thread groups")) }}`)}
-          footer={m(
-            msg(
-              "Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Create and edit groups on web or desktop.",
-            ),
-          )}
-        >
-          {threadGroups.map((entry) => (
-            <MachineBetaRow
-              key={entry.environmentId}
-              environment={entry}
-              setting="threadGroupsEnabled"
-            />
-          ))}
-        </GroupedSection>
-      )}
+      {/* Jones: Workstreams own thread grouping, so the Thread groups beta stays hidden. */}
       {fastCheckout.length === 0 ? null : (
         <GroupedSection
           key="checkout"
@@ -151,7 +130,7 @@ export function LabsScreen() {
           )}
         </Note>
       )}
-      {threadGroups.length + fastCheckout.length + feedback.length === 0 ? (
+      {fastCheckout.length + feedback.length === 0 ? (
         <Note key="empty">{m(msg("Connect an environment to try its betas."))}</Note>
       ) : null}
     </SettingsPage>

@@ -512,7 +512,7 @@ it.each(["picker open", "reading image"] as const)(
     });
     const picking = pickQuestionAttachments({
       key: questionKey,
-      kind: "media",
+      kind: "library",
       isActive: () => true,
       append: (attachments) => appendComposerDraftAttachments(questionKey, attachments),
     });
@@ -524,7 +524,8 @@ it.each(["picker open", "reading image"] as const)(
     }
     resolveQuestionImagePreparations(questionKey, threadKey);
     selection.resolve(screenshot);
-    bytes.resolve("YWJj");
+    // A 1x1 PNG header: preparation rejects image bytes that neither expose dimensions nor decode.
+    bytes.resolve("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ");
     await picking;
 
     expect(getComposerDraftSnapshot(questionKey).attachments).toEqual([]);

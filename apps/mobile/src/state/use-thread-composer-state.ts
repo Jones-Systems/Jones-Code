@@ -731,8 +731,10 @@ export function useThreadComposerState(input: {
       return null;
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
-    const modelSelection =
-      draft.modelSelection ?? resolveThreadModelSelection(serverConfig, thread);
+    const { modelSelection, modelSelectionExplicit } = captureFollowUpModelSelection(
+      draft.modelSelection,
+      resolveThreadModelSelection(serverConfig, thread),
+    );
     const modelUnavailable =
       selectedEnvironmentRuntime?.connectionState === "connected" &&
       isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId);

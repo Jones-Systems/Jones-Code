@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { SharedValue } from "react-native-reanimated";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { act, type ReactNode } from "react";

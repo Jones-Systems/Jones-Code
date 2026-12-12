@@ -106,6 +106,7 @@ describe("buildPendingNewTasks", () => {
       sendGate: {
         connectedEnvironmentIds: new Set([sending, syncing, readOnly, retrying, held]),
         operableEnvironmentIds: new Set([sending, syncing, retrying, held]),
+        automaticAccountEnvironmentIds: new Set(),
         shellStatuses: new Map([
           [sending, "live"],
           [syncing, "synchronizing"],
@@ -136,6 +137,7 @@ describe("buildPendingNewTasks", () => {
       operableEnvironmentIds: new Set([environmentId]),
       shellStatuses: new Map([[environmentId, "live"]] as const),
       retryingMessageIds: {},
+      heldMessageIds: {},
     };
     const input = { queuedMessages: [automatic, queuedCreation("sending")], drafts: {} };
 
@@ -188,6 +190,7 @@ describe("buildPendingNewTasks", () => {
         automaticAccountEnvironmentIds: new Set(),
         shellStatuses: new Map(),
         retryingMessageIds: {},
+        heldMessageIds: {},
       },
     });
 

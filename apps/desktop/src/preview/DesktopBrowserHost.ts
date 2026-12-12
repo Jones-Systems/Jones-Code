@@ -674,7 +674,8 @@ export const make = Effect.gen(function* () {
         assertCurrent();
         if (annotated(method)) throw new Error(ANNOTATING_MESSAGE);
       };
-      refuseAnnotated();
+      const initializingFrameTree = method === "Page.getFrameTree" && received !== undefined;
+      if (initializingFrameTree) refuseStaleOrAnnotated();
       if (sessionId === undefined) {
         const blocked = tab.leave?.state === "blocked" ? tab.leave : null;
         if (blocked && method === "Page.handleJavaScriptDialog") {
@@ -693,7 +694,7 @@ export const make = Effect.gen(function* () {
         }
         if (LEAVE_METHODS.has(method)) tab.leave = { method, params, state: "sent" };
       }
-      const result = await (method === "Page.getFrameTree" && received !== undefined
+      const result = await (initializingFrameTree
         ? debuggee.sendCommand(method, params, sessionId).then((result) => {
             received();
             return result;

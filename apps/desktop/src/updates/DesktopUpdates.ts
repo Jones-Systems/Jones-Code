@@ -2,7 +2,7 @@ import { DesktopUpdates, makeDesktopUpdateStateCell } from "./DesktopUpdatesServ
 export { DesktopUpdates } from "./DesktopUpdatesService.ts";
 import { makeJonesDesktopUpdates } from "../jones/updates/jonesDesktopUpdatesService.ts";
 import { isJonesPreviewUpdateTarget } from "../jones/updates/previewUpdateTarget.ts";
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native plan adapter supplies UUIDs and its scheduling clock.
+// oxlint-disable effecttsgo/node-builtin-import -- Native plan adapter supplies UUIDs and its scheduling clock.
 import * as NodeCrypto from "node:crypto";
 import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,

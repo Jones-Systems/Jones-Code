@@ -33,7 +33,7 @@ vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
   make: () => ({ recover: () => Promise.resolve() }),
 }));
 vi.mock("../backend/DesktopHomeOwner.ts", () => ({
-  awaitHomeOwnershipRelease: () => Effect.succeed(true),
+  awaitHomeAvailable: () => Effect.succeed(true),
 }));
 
 import * as DesktopApp from "./DesktopApp.ts";
@@ -102,7 +102,9 @@ interface StubbedDesktop {
   readonly windowStarted: Deferred.Deferred<void>;
   readonly registerLinuxUrlHandler: Effect.Effect<void>;
   readonly initializeSnapShot?: Effect.Effect<void>;
-  readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
+  readonly backends?: ReadonlyArray<
+    Pick<DesktopBackendPool.DesktopBackendInstance, "id" | "snapshot" | "stop">
+  >;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;

@@ -76,6 +76,7 @@ export const make = Effect.gen(function* () {
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
         : null;
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- The pre-ready platform probe reads the launch flag before desktop config services exist.
     const companion = process.env.JONES_PREVIEW_COMPANION_PRODUCT === "true";
     const linux = companionLinuxIdentity(
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null,

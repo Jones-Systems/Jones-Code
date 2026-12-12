@@ -35,6 +35,8 @@ function targetPersistenceError(
   operation:
     | "list-targets"
     | "list-disabled-targets"
+    | "list-compatibility-hints"
+    | "set-compatibility-hint"
     | "list-pinned-targets"
     | "register-connection"
     | "set-connection-routes"
@@ -68,6 +70,7 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.disabledEnvironmentIds),
         Effect.mapError((error) => targetPersistenceError("list-disabled-targets", error)),
       ),
+      listCompatibilityHints: catalog.compatibilityHints.read,
       listRemoved: catalog.read.pipe(
         Effect.map((document) => document.removedEnvironmentIds ?? []),
         Effect.mapError((error) => targetPersistenceError("list-targets", error)),
@@ -82,6 +85,7 @@ export const layer = Layer.effectContext(
         catalog.compatibilityHints.set(environmentId, routeBinding, kind).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- Storage details stay out of the established persistence error; adding a cause is outside this upstream sync.
               new Persistence.ConnectionPersistenceError({
                 operation: "set-compatibility-hint",
                 message: "Could not save historical connection compatibility hints.",
@@ -102,6 +106,10 @@ export const layer = Layer.effectContext(
               Effect.mapError((error) => targetPersistenceError("set-connection-routes", error)),
             ),
       ),
+      reorderEnvironments: (orderedEnvironmentIds) =>
+        catalog
+          .reorderEnvironments(orderedEnvironmentIds)
+          .pipe(Effect.mapError((error) => targetPersistenceError("reorder-environments", error))),
       remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(
         (environmentId, options) =>
           catalog

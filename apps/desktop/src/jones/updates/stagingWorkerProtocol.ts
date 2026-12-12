@@ -13,12 +13,14 @@ export type JonesStagingWorkerMessage =
   | { readonly type: "result"; readonly jobId: string; readonly value: unknown }
   | { readonly type: "error"; readonly jobId: string; readonly error: JonesStagingWorkerFailure };
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesStagingStopped extends Error {
   constructor() {
     super("Download stopped. Nothing was installed.");
     this.name = "JonesStagingStopped";
   }
 }
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesStagingExitUnproved extends Error {
   readonly worker: { readonly pid: number; readonly processGroup: number };
   readonly copyAdmitted: boolean;

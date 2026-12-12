@@ -66,13 +66,7 @@ export function SettingsLabsRouteScreen() {
             {gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
           </Text>
         </View>
-        <MachineBetaSection
-          title={gt`Thread groups`}
-          icon="square.grid.2x2"
-          capability="threadGroups"
-          setting="threadGroupsEnabled"
-          description={gt`Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Create and edit groups on web or desktop.`}
-        />
+        {/* Jones: Workstreams own thread grouping, so the Thread groups beta stays hidden. */}
         <MachineBetaSection
           title={gt`Fast worktree checkout`}
           icon="bolt.circle"

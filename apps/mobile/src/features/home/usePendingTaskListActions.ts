@@ -74,9 +74,26 @@ export function usePendingTaskListActions(
       );
       return;
     }
+    const { message } = pendingTask;
+    const key = scopedThreadKey(message.environmentId, message.threadId);
+    // An automatic launch may already be on the server; keep it until delivery is reconciled.
+    const canDiscard = () => {
+      const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+      const latest = queued[key]?.find((entry) => entry.messageId === message.messageId);
+      return latest === undefined || !automaticLaunchNeedsReconciliation(latest);
+    };
+    const showVerifying = () =>
+      Dialog.alert(
+        m(msg("Verifying task delivery")),
+        m(msg("The task may already be on the server. Reconnect to check its delivery.")),
+      );
+    if (!canDiscard()) {
+      showVerifying();
+      return;
+    }
     // Hold delivery while the confirmation is open so a reconnect cannot send the task the
     // user is deleting. Keep an editor's hold unless removal succeeds.
-    const messageId = pendingTask.message.messageId;
+    const messageId = message.messageId;
     if (deletingMessageIds.has(messageId)) return;
     deletingMessageIds.add(messageId);
     const heldByEditor = appAtomRegistry.get(editingQueuedMessageIdsAtom)[messageId];
@@ -94,15 +111,25 @@ export function usePendingTaskListActions(
       destructive: true,
       onCancel: releaseUnlessEditing,
       onConfirm: () => {
+        // Delivery can become uncertain while the confirmation is open.
+        if (!canDiscard()) {
+          releaseUnlessEditing();
+          showVerifying();
+          return;
+        }
         // The editor can release the shared hold mid-animation; remove edited tasks at once.
-        const remove = () => removeThreadOutboxMessage(pendingTask.message);
+        const remove = () => removeThreadOutboxMessage(message, undefined, canDiscard);
         void (
           heldByEditor
             ? remove()
             : withThreadDismissal(pendingTask.key, remove, (removed) => removed)
         )
           .then((removed) => {
-            if (!removed) return releaseUnlessEditing();
+            if (!removed) {
+              releaseUnlessEditing();
+              if (!canDiscard()) showVerifying();
+              return;
+            }
             deletingMessageIds.delete(messageId);
             releaseEditingQueuedMessage(messageId);
           })

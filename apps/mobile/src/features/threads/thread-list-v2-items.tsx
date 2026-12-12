@@ -23,6 +23,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
+import type { ThreadRowPermissions } from "../../state/thread-row-permissions";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -526,6 +527,47 @@ export const ThreadListV2SettledShelfHeader = memo(function ThreadListV2SettledS
   props: ThreadListV2ShelfHeaderProps,
 ) {
   return <ThreadListV2ShelfHeader {...props} kind="settled" />;
+});
+
+export const ThreadListV2WorkstreamHeader = memo(function ThreadListV2WorkstreamHeader(props: {
+  readonly name: string;
+  readonly color: string;
+  readonly borderColor?: string;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly onOpen: () => void;
+}) {
+  return (
+    <View
+      className="flex-row items-center px-3 py-1"
+      style={{ borderLeftWidth: 2, borderLeftColor: props.borderColor ?? props.color }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${props.name}, ${props.count} threads`}
+        accessibilityState={{ expanded: props.expanded }}
+        onPress={props.onToggle}
+        className="min-h-[44px] flex-1 flex-row items-center gap-2 px-2"
+      >
+        <View style={{ backgroundColor: props.color, width: 8, height: 8, borderRadius: 4 }} />
+        <Text className="flex-1 text-sm font-t3-medium" numberOfLines={1}>
+          {props.name}
+        </Text>
+        <Text className="text-sm">
+          {props.count} {props.expanded ? "⌄" : "›"}
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Manage ${props.name}`}
+        onPress={props.onOpen}
+        className="min-h-[44px] min-w-[44px] items-center justify-center"
+      >
+        <Text>•••</Text>
+      </Pressable>
+    </View>
+  );
 });
 
 const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
@@ -1083,6 +1125,11 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 });
 
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+  readonly inWorkingShelf: boolean;
+  readonly secondaryWorkstreamLabel?: string;
+  readonly routedUnseen?: boolean;
+  readonly routedAccentColor?: string | null;
+  readonly onOpenWorkstreams?: (thread: EnvironmentThreadShell) => void;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListV2Variant;
@@ -1304,10 +1351,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     },
     m,
   );
-  const threadAccessibilityLabel =
-    hostPressure === null
-      ? baseAccessibilityLabel
-      : `${baseAccessibilityLabel}, ${hostPressure.title}`;
+  const threadAccessibilityLabel = [
+    baseAccessibilityLabel,
+    props.routedUnseen ? gt`Routed` : null,
+    hostPressure?.title,
+  ]
+    .filter(Boolean)
+    .join(", ");
   // The group heading is drawn inside its first row, so that row announces it.
   const rowAccessibilityLabel = props.outline?.heading
     ? `${props.outline.heading}, ${threadAccessibilityLabel}`
@@ -1506,9 +1556,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const secondaryMetaItems = useMemo<MenuAction[]>(
     () => [
-      ...(thread.latestRun?.completedAt != null && threadCanArchive(thread.runtime)
-        ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
-        : []),
       ...buildThreadTitleRegenerationMenuItems(
         {
           supported: props.titleRegenerationSupported,
@@ -1517,14 +1564,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         m,
       ),
     ],
-    [
-      gt,
-      m,
-      props.titleRegenerationSupported,
-      thread.latestRun,
-      thread.runtime,
-      isRegeneratingTitle,
+    [m, props.titleRegenerationSupported, isRegeneratingTitle],
+  );
+  // Workstreams and Mark unread stay at the top level of the row menu; the rest of the upstream
+  // actions sit under More.
+  const topLevelItems = useMemo<MenuAction[]>(
+    () => [
+      ...(onOpenWorkstreams ? [{ id: "workstreams", title: "Workstreams", image: "folder" }] : []),
+      ...(canMarkUnread
+        ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
+        : []),
     ],
+    [canMarkUnread, gt, onOpenWorkstreams],
   );
   const menuActions = useMemo<MenuAction[]>(() => {
     const localized = (action: UnresolvedMenuAction): MenuAction => ({
@@ -1608,7 +1659,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       return layoutThreadListV2RowMenuActions(
         {
           ...shared,
-          direct: [localized(SNOOZED_MENU_ACTIONS[0]!), ...quickTail],
+          direct: [...topLevelItems, localized(SNOOZED_MENU_ACTIONS[0]!), ...quickTail],
           organize: organizeBase,
           trailing: trailingWithArchive,
           destructive: [localized(SNOOZED_MENU_ACTIONS[1]!)],
@@ -1620,7 +1671,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       return layoutThreadListV2RowMenuActions(
         {
           ...shared,
-          direct: [archiveAction, ...pinMenuItems, ...quickTail],
+          direct: [...topLevelItems, archiveAction, ...pinMenuItems, ...quickTail],
           organize: [...organizeBase, ...reorderMenuItems],
           trailing: copyActions,
           destructive: [localized(LEGACY_MENU_ACTIONS[1]!)],
@@ -1632,7 +1683,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       return layoutThreadListV2RowMenuActions(
         {
           ...shared,
-          direct: [localized(SLIM_MENU_ACTIONS[0]!), ...pinMenuItems, ...quickTail],
+          direct: [
+            ...topLevelItems,
+            // Restoring a settled thread stays at the top level too.
+            ...settlementRestoreMenuItems({
+              settled: thread.settledOverride === "settled",
+              canOperate: canOperateThread,
+              capabilities: restoreCapabilities,
+            }),
+            localized(SLIM_MENU_ACTIONS[0]!),
+            ...pinMenuItems,
+            ...quickTail,
+          ],
           organize: [
             ...organizeBase,
             ...reorderMenuItems.filter(
@@ -1649,6 +1711,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       {
         ...shared,
         direct: [
+          ...topLevelItems,
           localized(CARD_MENU_ACTIONS[0]!),
           ...(swipeActions.secondary === "snooze"
             ? [
@@ -1663,7 +1726,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ...pinMenuItems,
           ...quickTail,
         ],
-        organize: [...organizeBase, ...reorderMenuItems],
+        organize: [
+          ...organizeBase,
+          // Arranging replaces nudging a card one place at a time.
+          ...reorderMenuItems.filter(
+            (action) => action.id !== "move-up" && action.id !== "move-down",
+          ),
+        ],
         trailing: trailingWithArchive,
         destructive: [localized(CARD_MENU_ACTIONS[1]!)],
       },
@@ -1679,10 +1748,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onStartMultiSelect,
     thread.runtime,
     canUnsettle,
-    onOpenWorkstreams,
     pinMenuItems,
     props.settlementSupported,
     reorderMenuItems,
+    restoreCapabilities,
     secondaryMetaItems,
     snoozePresetActions,
     snoozedRow,
@@ -1690,6 +1759,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     m,
     swipeActions.secondary,
     thread.branch,
+    thread.settledOverride,
+    topLevelItems,
   ]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
@@ -1697,6 +1768,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         onStartMultiSelect?.(thread);
         return;
       }
+      if (nativeEvent.event === "workstreams") onOpenWorkstreams?.(thread);
       if (nativeEvent.event === "new-thread-on-branch") onNewThreadOnBranch(thread);
       if (nativeEvent.event === "settle") handleSettle();
       if (nativeEvent.event === "undo-settle") void onUndoSettleThread(thread);
@@ -1771,6 +1843,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       gt,
       m,
       onNewThreadOnBranch,
+      onOpenWorkstreams,
       onStartMultiSelect,
       thread,
       navigation,

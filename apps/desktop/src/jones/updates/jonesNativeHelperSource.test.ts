@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic helper filesystem fixture; no live native app is launched.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic helper filesystem fixture; no live native app is launched.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

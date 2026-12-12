@@ -1,6 +1,7 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as Layer from "effect/Layer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off - Owns synthetic SQLite files and captured cross-process fixture children.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns synthetic SQLite files and captured cross-process fixture children.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -177,6 +178,7 @@ it("serializes exact record operations across independent processes", async () =
       throw new AggregateError(
         [...(failure === undefined ? [] : [failure]), error],
         `Could not remove owned fixture ${directory}`,
+        { cause: error },
       );
     }
   }

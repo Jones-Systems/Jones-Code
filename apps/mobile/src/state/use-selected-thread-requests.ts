@@ -260,7 +260,16 @@ export function useSelectedThreadRequests() {
     activePendingApprovals.find(({ requestId }) => requestAction(requestId)?.attempt)?.requestId ??
     null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const selection = useInputRequestSelection(
+    selectedThreadShell,
+    pendingRequests?.userInputs ?? null,
+  );
+  const activePendingUserInput =
+    activePendingUserInputs.find((request) => request.requestId === selection.requestId) ?? null;
+  const respondingUserInputId =
+    activePendingUserInput && requestAction(activePendingUserInput.requestId)?.attempt
+      ? activePendingUserInput.requestId
+      : null;
   const questionServerConfig = useEnvironmentServerConfig(
     activePendingUserInput ? (selectedThreadShell?.environmentId ?? null) : null,
   );
