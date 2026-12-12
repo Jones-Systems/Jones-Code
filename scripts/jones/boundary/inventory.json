@@ -604,6 +604,7 @@
     "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx": "accepted-shared",
     "apps/server/integration/TransferBudgetReport.integration.ts": "accepted-shared",
     "apps/server/integration/TransferBudgetV2Fixture.integration.ts": "accepted-shared",
+    "apps/server/integration/WireTransferBenchmarkReport.integration.ts": "accepted-shared",
     "apps/server/integration/jones-e2e/cross-server-message.integration.test.ts": "jones-owned",
     "apps/server/integration/jones-e2e/multi-workspace.integration.test.ts": "jones-owned",
     "apps/server/integration/jones-e2e/physicalHost.md": "jones-owned",
