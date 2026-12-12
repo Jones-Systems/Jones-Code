@@ -1,4 +1,5 @@
 import { planCreation } from "../jones/pendingSends/planCreation";
+import { observeSystemResume } from "../jones/connection/systemResume";
 import { clearMonitorEnvironment } from "../jones/threadMonitor/store";
 import {
   ClientCapabilities,
@@ -132,6 +133,16 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
+      Stream.callback<"system-resume">((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            observeSystemResume(document, window, window.desktopBridge, () => {
+              Queue.offerUnsafe(queue, "system-resume");
+            }),
+          ),
+          (dispose) => Effect.sync(dispose),
+        ).pipe(Effect.asVoid),
+      ),
       Stream.callback<"application-active">((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
