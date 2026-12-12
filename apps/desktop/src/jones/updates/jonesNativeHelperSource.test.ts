@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
+import * as NodeReadline from "node:readline";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -49,11 +50,129 @@ function spawnAsync(
   });
 }
 
+// Linux only. Each single-threaded interpreter compiles the common prefix once.
+// Only a fresh fork executes scenarios, so even monkey patches to stdlib modules,
+// process state and open SQLite handles die with the case. Keep standalone CLI
+// invocations (including syntax checks and interleaved processes) on execFile.
+const pythonWorker = String.raw`
+import json, os, select, signal, sys
+import argparse, fcntl, hashlib, pathlib, sqlite3, subprocess, time, uuid, shutil, stat, plistlib, struct
+
+definitions = json.loads(sys.stdin.readline())
+compiled = compile(definitions, '<jones-native-helper>', 'exec')
+
+def run(request):
+    out, err = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.dup2(out[1], 1)
+        os.dup2(err[1], 2)
+        with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
+        for fd in out + err: os.close(fd)
+        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
+        sys.argv = request['args']
+        filename = sys.argv[0]
+        if filename == '-':
+            filename = '<stdin>'
+            source = request['input']
+        else:
+            sys.path[0] = os.path.dirname(filename)
+            source = pathlib.Path(filename).read_text()
+        scope = {'__name__': '__main__', '__file__': filename}
+        if request['suffix'] or source.startswith(definitions):
+            exec(compiled, scope)
+            if not request['suffix']: source = source[len(definitions):]
+        exec(compile(source, filename, 'exec'), scope)
+        sys.exit(0)
+
+    os.close(out[1])
+    os.close(err[1])
+    streams = {out[0]: bytearray(), err[0]: bytearray()}
+    pending = list(streams)
+    while pending:
+        for fd in select.select(pending, [], [])[0]:
+            block = os.read(fd, 65536)
+            if not block:
+                pending.remove(fd)
+                os.close(fd)
+            else:
+                streams[fd].extend(block)
+                if len(streams[fd]) > request['maxBuffer']:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    raise RuntimeError('Python scenario exceeded maxBuffer')
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+
+for line in sys.stdin:
+    print(json.dumps(run(json.loads(line))), flush=True)
+`;
+
+const helperDefinitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0]!;
+function startWorker() {
+  const child = NodeChildProcess.spawn("python3", ["-c", pythonWorker], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  let failure: Error | undefined;
+  child.once("error", (error) => {
+    failure = error;
+  });
+  child.stdin.on("error", () => {});
+  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  child.stdin.write(JSON.stringify(helperDefinitions) + "\n");
+  shutdown.push(async () => {
+    child.stdin.end();
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
+  });
+  return async (
+    args: ReadonlyArray<string>,
+    { input, timeout, maxBuffer = 1024 * 1024 }: ExecOptions,
+  ) => {
+    const suffix = input?.startsWith(helperDefinitions) ?? false;
+    child.stdin.write(
+      JSON.stringify({
+        args,
+        input: suffix ? input?.slice(helperDefinitions.length) : input,
+        suffix,
+        timeout,
+        maxBuffer,
+      }) + "\n",
+    );
+    const line = await lines.next();
+    if (line.done) throw new Error("Python worker closed before returning a result");
+    const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
+    if (status !== 0)
+      throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
+    return stdout;
+  };
+}
+
+const shutdown: Array<() => Promise<void>> = [];
+afterAll(async () => {
+  await Promise.all(shutdown.map((close) => close()));
+});
+const idleWorkers: Array<ReturnType<typeof startWorker>> = [];
+
 async function execFileAsync(
   command: string,
   args: ReadonlyArray<string>,
   options: ExecOptions,
 ): Promise<string> {
+  if (
+    HostProcess.Platform.defaultValue() === "linux" &&
+    command === "python3" &&
+    (args[0] === "-" || args[0]?.endsWith(".py"))
+  ) {
+    const worker = idleWorkers.pop() ?? startWorker();
+    try {
+      return await worker(args, options);
+    } finally {
+      idleWorkers.push(worker);
+    }
+  }
   const result = await spawnAsync(command, args, options);
   if (result.status === 0 && !result.error) return result.stdout;
   const error = Object.assign(
