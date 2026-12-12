@@ -72,6 +72,7 @@ import {
   VoiceWorkstreamCorrectionSession,
 } from "../../components/voiceReview/RecentVoicePrompts";
 import { useVoiceReview } from "../../components/voiceReview/useVoiceReview";
+import { usePromptReads } from "../../components/voiceReview/promptReads";
 import { WorkQueueMetadataPanel, type QueueSampleDeadline } from "./WorkQueueMetadataPanel";
 import { SentPrompts } from "./SentPrompts";
 import { SentAssignmentDetails } from "./SentWorkstreamAssignment";
@@ -749,7 +750,7 @@ function EnvironmentPrompts({
   }
   const linkedItem = linkedKey ? findPromptItem(built, linkedKey) : null;
   const refreshRecent = useStableCallback(() => {
-    if (voiceConfigured) void voice.refresh().catch(() => undefined);
+    if (voiceConfigured) void voice.followRelease().catch(() => undefined);
   });
   const recentDraftIds = voice.recent
     ? new Set(voice.recent.entries.map((entry) => entry.draft.id))
@@ -1267,14 +1268,18 @@ function PromptStageList({
                   />
                 ) : null
               }
-              namesUnavailable={Boolean(
-                voice?.labelsFailed ||
-                personal.environments.some(
-                  (environment) =>
-                    environment.environmentId === environmentId &&
-                    environment.status === "sync_failed",
-                ),
-              )}
+              namesUnavailable={
+                voice?.labelsRefused
+                  ? "refused"
+                  : Boolean(
+                      voice?.labelsFailed ||
+                      personal.environments.some(
+                        (environment) =>
+                          environment.environmentId === environmentId &&
+                          environment.status === "sync_failed",
+                      ),
+                    )
+              }
             />
           ) : (
             <section className="rounded-md border p-4 text-sm text-muted-foreground">
@@ -1334,7 +1339,7 @@ function PromptItemDetail({
   formatTime: (ms: number) => string;
   workstreamName: (id: string) => string;
   lines: readonly PromptWorkstreamLine[];
-  namesUnavailable: boolean;
+  namesUnavailable: boolean | "refused";
   sentAssignment: ReactNode;
 }) {
   const [routingOpen, setRoutingOpen] = useState(false);
@@ -1436,7 +1441,7 @@ function PromptItemDetail({
                 transport={voice.review}
                 session={correctionSession}
                 onRefresh={voice.refresh}
-                unavailable={correctionsBlocked || namesUnavailable}
+                unavailable={correctionsBlocked || namesUnavailable !== false}
               />
             ) : null)
           }
@@ -1540,9 +1545,14 @@ function PromptSourceDiscovery({
   onChange: (environmentId: EnvironmentId, sources: PromptSources) => void;
 }) {
   const { environmentId } = environment;
-  const { fetchList } = useVoiceReview(environmentId);
+  const reads = usePromptReads(useVoiceReview(environmentId));
   const loadQueue = useWorkQueueMetadata(environmentId);
-  const probeVoice = useEffectEvent(() => fetchList("pending"));
+  // The first probe is the Pending view's first read, and a reopened tab reuses the last one, so
+  // the view does not wait on a second round trip. A reconnect or retry reads past older reads.
+  const probed = useRef(false);
+  const probeVoice = useEffectEvent((fresh: boolean) =>
+    fresh ? reads.pending.refresh() : reads.pending.read({ maxAgeMs: Infinity }),
+  );
   const probeQueue = useEffectEvent((signal: AbortSignal) => loadQueue(signal));
   const connected = environment.entry.enabled && environment.connection.phase === "connected";
   const supportsQueue =
@@ -1597,7 +1607,9 @@ function PromptSourceDiscovery({
         ...(kind === "voice" ? { voiceFailure: failure } : {}),
       }));
     };
-    void probeVoice().then(
+    const fresh = probed.current;
+    probed.current = true;
+    void probeVoice(fresh).then(
       () => publish("voice", "configured"),
       (error) => {
         const failure = voiceProbeFailure(error);

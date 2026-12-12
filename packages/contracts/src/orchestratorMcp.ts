@@ -819,6 +819,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
+export const LINKED_SEND_RECEIPT_VERSION = "jones.linked-send-receipt/v2";
 export const REMOTE_FOLLOW_UP_RECEIPT_VERSION = "jones.remote-followup-receipt/v1";
 
 // Receipt identity must not be silently stripped before the authenticated owner validates it.
@@ -833,6 +834,7 @@ const remoteFollowUpStruct = <Fields extends Schema.Struct.Fields>(fields: Field
 
 /** Read-only lookup in the same authenticated origin namespace as SEND. No dispatch on a miss. */
 export const OrchestratorMcpThreadSendReceiptLookupInput = remoteFollowUpStruct({
+  receiptVersion: Schema.optionalKey(Schema.Literal(LINKED_SEND_RECEIPT_VERSION)),
   threadId: ThreadId,
   clientRequestId: Schema.NonEmptyString,
   requestDigest: Schema.NonEmptyString,
@@ -840,29 +842,40 @@ export const OrchestratorMcpThreadSendReceiptLookupInput = remoteFollowUpStruct(
 export type OrchestratorMcpThreadSendReceiptLookupInput =
   typeof OrchestratorMcpThreadSendReceiptLookupInput.Type;
 
-const RemoteFollowUpReceiptIdentity = {
-  version: Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION),
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  clientRequestId: Schema.NonEmptyString,
-  requestDigest: Schema.NonEmptyString,
+const sendReceiptResult = <const Version extends string>(version: Version) => {
+  const identity = {
+    version: Schema.Literal(version),
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    clientRequestId: Schema.NonEmptyString,
+    requestDigest: Schema.NonEmptyString,
+  };
+  return Schema.Union([
+    remoteFollowUpStruct({
+      ...identity,
+      outcome: Schema.Literal("accepted"),
+      sent: remoteFollowUpStruct(OrchestratorMcpThreadSendResult.fields),
+    }).check(Schema.makeFilter((value) => value.sent.threadId === value.threadId)),
+    remoteFollowUpStruct({
+      ...identity,
+      outcome: Schema.Literals(["rejected", "unknown"]),
+      sent: Schema.Null,
+    }),
+  ]);
 };
 
-/** A missing/pruned receipt is unknown; rejected requires a durable pre-effect refusal. */
-export const OrchestratorMcpThreadSendReceiptLookupResult = Schema.Union([
-  remoteFollowUpStruct({
-    ...RemoteFollowUpReceiptIdentity,
-    outcome: Schema.Literal("accepted"),
-    sent: remoteFollowUpStruct(OrchestratorMcpThreadSendResult.fields),
-  }).check(Schema.makeFilter((value) => value.sent.threadId === value.threadId)),
-  remoteFollowUpStruct({
-    ...RemoteFollowUpReceiptIdentity,
-    outcome: Schema.Literals(["rejected", "unknown"]),
-    sent: Schema.Null,
-  }),
-]);
+// Keep v1 decoders separate. Its admission refusal cannot certify message non-delivery.
+export const OrchestratorMcpThreadSendReceiptLookupResult = sendReceiptResult(
+  REMOTE_FOLLOW_UP_RECEIPT_VERSION,
+);
 export type OrchestratorMcpThreadSendReceiptLookupResult =
   typeof OrchestratorMcpThreadSendReceiptLookupResult.Type;
+export const LinkedSendPeerReceipt = sendReceiptResult(LINKED_SEND_RECEIPT_VERSION);
+export const PeerSendReceiptResult = Schema.Union([
+  OrchestratorMcpThreadSendReceiptLookupResult,
+  LinkedSendPeerReceipt,
+]);
+export type PeerSendReceiptResult = typeof PeerSendReceiptResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   remoteTaskSend: Schema.optionalKey(RemoteTaskSendProof),
@@ -1135,7 +1148,9 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   features: Schema.Struct({
     dispatcherSlotVersion: ForwardCompatibleOptional(Schema.Literal(DISPATCHER_SLOT_VERSION)),
     threadAttachmentForwardingVersion: Schema.optionalKey(Schema.String),
-    // Optional acceptance only. The server advertises both only after the full mechanism exists.
+    // Only this opt-in version certifies rejection of an ordinary linked message.
+    linkedSendReceiptVersion: Schema.optional(Schema.Literal(LINKED_SEND_RECEIPT_VERSION)),
+    // The follow-up protocol advertises SEND and receipt support independently.
     remoteFollowUpSendVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     remoteFollowUpReceiptVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),

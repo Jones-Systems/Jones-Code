@@ -1,6 +1,12 @@
+import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
+import { createPromptReads } from "@t3tools/client-runtime/jones/prompt-sync";
 import * as ManagedRelay from "@t3tools/client-runtime/relay";
-import { createEnvironmentCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  type AtomCommand,
+  createEnvironmentCommand,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   fetchVoiceReviewDraft,
   fetchVoiceReviewDrafts,
@@ -28,9 +34,12 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Cause from "effect/Cause";
+import type { AtomRegistry } from "effect/reactivity";
+import { useContext } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { documentVisibility, type VoiceReviewReads } from "./promptReads";
 
 const requestContext = Effect.gen(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
@@ -148,6 +157,7 @@ export function useVoiceReviewHoldSettings(environmentId: EnvironmentId) {
 }
 
 export function useVoiceReview(environmentId: EnvironmentId) {
+  const atomRegistry = useContext(RegistryContext);
   const runList = useAtomCommand(list, { reportFailure: false, reportDefect: false });
   const runGet = useAtomCommand(get, { reportFailure: false, reportDefect: false });
   const runMutate = useAtomCommand(mutate, { reportFailure: false, reportDefect: false });
@@ -215,5 +225,50 @@ export function useVoiceReview(environmentId: EnvironmentId) {
       return result.value;
     },
   };
-  return { fetchList, transport, review };
+  return { fetchList, transport, review, reads: sharedReads(atomRegistry, environmentId) };
+}
+
+const readsByRegistry = new WeakMap<
+  AtomRegistry.AtomRegistry,
+  Map<EnvironmentId, VoiceReviewReads>
+>();
+
+/**
+ * One environment's Prompts reads, shared by every view on this registry so a reopened tab
+ * starts from the last values instead of a cold probe. Values stay in memory only and are
+ * dropped a few minutes after the last view leaves.
+ */
+function sharedReads(atomRegistry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) {
+  let byEnvironment = readsByRegistry.get(atomRegistry);
+  if (byEnvironment === undefined) {
+    byEnvironment = new Map();
+    readsByRegistry.set(atomRegistry, byEnvironment);
+  }
+  let reads = byEnvironment.get(environmentId);
+  if (reads === undefined) {
+    const run = async <W, A, E>(
+      command: AtomCommand<{ environmentId: EnvironmentId; input: W }, A, E>,
+      input: W,
+    ) => {
+      const result = await runAtomCommand(
+        atomRegistry,
+        command,
+        { environmentId, input },
+        { reportFailure: false, reportDefect: false },
+      );
+      if (result._tag === "Failure") throw Cause.squash(result.cause);
+      return result.value;
+    };
+    reads = createPromptReads(
+      {
+        pending: () => run(list, "pending" as const),
+        recent: () => run(recent, undefined),
+        registry: () => run(registry, undefined),
+        workstreams: () => run(workstreams, undefined),
+      },
+      { visibility: documentVisibility },
+    );
+    byEnvironment.set(environmentId, reads);
+  }
+  return reads;
 }
