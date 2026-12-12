@@ -35,7 +35,7 @@ export const ThreadLinksTool = Tool.make("t3_thread_links", {
   parameters: ThreadLinksToolInput,
   success: LinkedThreadsListResult,
   description:
-    "List navigation-only links and sibling launches for a thread. Omit threadId for the caller; environmentId routes the query and threadEnvironmentId scopes its subject. Links grant no permissions, visibility, lineage or task management.",
+    "List navigation links, sibling launches and the caller’s own side chats. Omit threadId for self. environmentId routes, threadEnvironmentId scopes the subject. Links grant no access, lineage or control.",
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true)

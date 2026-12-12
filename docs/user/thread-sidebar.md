@@ -429,10 +429,14 @@ In the desktop app, enable **Settings → Labs → Thread pop-out windows**, the
 
 ## Side chats
 
-Ask a quick side question about a thread without polluting its history. A side chat starts with the parent thread's context, folder, model, and permissions while the parent keeps working.
+Ask about a thread while it keeps working. A side chat has its own conversation and shares the main thread's working folder, so edits to files are visible to both.
 
-- **Start** (web/desktop): Send `/side <question>` or `/btw <question>`, or choose **Side chat** from the right panel's **+** menu.
-- **Ask about a passage** (web/desktop): Select text in an assistant message and click **Ask in side chat**. A new side chat opens with the selection quoted in its composer. Nothing is sent until you send it, and the parent thread's draft stays as it is. The action shows once the thread's worktree is set up, and needs a server that supports side chats.
-- **Find later**: Listed under **Side chats** in thread details (web/desktop) or above the composer (mobile); hidden from the main sidebar.
-- **Bring results back**: Click **Add to chat** in the side chat, or `@`-mention its title in the parent composer (not readable by external OpenCode servers).
-- **Lifecycle**: Closing an unused side chat deletes it. Deleting or archiving the parent thread deletes or archives its side chats.
+On web and desktop, send the first message in the main thread, then choose **Start Side Chat** below the project actions in thread details. This opens an empty composer beside the main chat and leaves your main draft alone. When you send a question, the side chat gets short excerpts of recent messages and can look up more history as needed. The button requires a server that supports this mode and a ready workspace.
+
+You can also send `/side <question>` or `/btw <question>`, choose **Side chat** from the right panel's **+** menu, or select an assistant passage and click **Ask in side chat** to start with an unsent quote. These entry points can inherit the main thread's earlier conversation.
+
+Expand **Linked → Side chats** in thread details to reopen a conversation or see a diagram again. If you hide Linked, the separate **Side chats** section remains available. On mobile, look above the composer. Side chats stay out of the main sidebar.
+
+Ask the main thread to refer to a side chat by name, or use **Add to chat** in the side chat. You can also `@`-mention its title in the parent composer. External OpenCode servers cannot read those mentions.
+
+Closing a side chat after sending a question keeps its history. Closing an unused one deletes it. Deleting or archiving the parent thread deletes or archives its side chats.

@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import type { ReactNode } from "react";
 import type { LinkedEntry } from "./model";
 
@@ -10,7 +11,12 @@ export function LinkedLineageGroups(props: {
     readonly expanded: boolean;
   }) => ReactNode;
 }) {
+  const gt = useGT();
   const delegated = props.entries.filter((entry) => entry.group === "delegated");
+  const sideChats = props.entries.filter((entry) => entry.group === "sideChats");
+  const runningSideChats = sideChats.filter((entry) =>
+    entry.lineage.some((row) => row.status === "running"),
+  ).length;
   const previous = (entry: LinkedEntry) =>
     entry.lineage.every((row) =>
       ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(
@@ -50,6 +56,13 @@ export function LinkedLineageGroups(props: {
           })}
         </div>
       ) : null}
+      {props.renderGroup({
+        id: "side-chats",
+        label:
+          runningSideChats > 0 ? gt`Side chats · ${{ runningSideChats }} running` : gt`Side chats`,
+        rows: sideChats,
+        expanded: true,
+      })}
       {props.renderGroup({
         id: "children",
         label: "Children",

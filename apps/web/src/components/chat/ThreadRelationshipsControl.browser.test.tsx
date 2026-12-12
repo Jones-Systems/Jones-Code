@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   projection: null as unknown,
   commandSucceeds: false,
   relatedShells: [] as unknown[],
+  hiddenThreadKeys: new Set<string>(),
   remoteShells: new Map<string, { title: string }>(),
   remoteListeners: new Set<() => void>(),
   connectedEnvironment: null as EnvironmentId | null,
@@ -88,7 +89,7 @@ vi.mock(import("../../state/entities"), async (original) => {
         ? []
         : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
     useProjects: (() => []) as never,
-    useHiddenThreadKeys: (() => new Set()) as never,
+    useHiddenThreadKeys: () => state.hiddenThreadKeys,
     useAnyEnvironmentHiding: (() => false) as never,
     // `useAtomValue` is stubbed to false above, so the real hook would not return a set.
     useReopenedRemoteTasks: (() => new Set()) as never,
@@ -147,6 +148,7 @@ vi.mock(import("../../jones/linkedThreads/useLinkedThreads"), () => ({
 }));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 
 import { render as renderBase, act } from "../../../test/render";
 
@@ -174,6 +176,7 @@ function setup() {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
   state.relatedShells = [];
+  state.hiddenThreadKeys.clear();
   state.remoteShells.clear();
   state.connectedEnvironment = null;
   state.family = null;
@@ -395,31 +398,43 @@ it("keeps focus on the list when Show more pages reveal the last rows", async ()
 });
 
 it.each([false, true])(
-  "shows one side chat with its full title on hover (Linked: %s)",
+  "shows one side chat with its full title and reopens it beside the parent (Linked: %s)",
   async (showLineage) => {
     setup();
     const longTitle = "Side chat question with a title that the side chat row truncates";
+    const lineage = {
+      parentThreadId: threadId,
+      relationshipToParent: "fork",
+      rootThreadId: threadId,
+      sideChat: true,
+    };
+    state.hiddenThreadKeys.add(threadKey(scopeThreadRef(environmentId, ThreadId.make("hidden"))));
     state.relatedShells = [
-      {
-        id: "side",
-        title: longTitle,
-        lineage: {
-          parentThreadId: threadId,
-          relationshipToParent: "fork",
-          rootThreadId: threadId,
-          sideChat: true,
-        },
-      },
+      { id: "side", title: longTitle, status: "running", lineage },
+      { id: "hidden", title: "Hidden by tag", status: "running", lineage },
     ];
-    await using screen = await render(
+    const relationships = (showSideChats: boolean) => (
       <ThreadRelationshipsPanel
         environmentId={environmentId}
         threadId={threadId}
         showLineage={showLineage}
-        showSideChats
-      />,
+        showSideChats={showSideChats}
+      />
     );
+    await using screen = await render(relationships(true), { router: "/environment/fork" });
 
+    const row = screen.getByRole("button", { name: /^Side chat question/ });
+    const group = screen.container.querySelector(
+      showLineage ? '[data-linked-group="side-chats"]' : "[data-thread-side-chats-panel]",
+    );
+    expect(group?.textContent).toContain("Side chats · 1 running");
+    expect(group?.contains(row.element())).toBe(true);
+    expect(screen.container.textContent).not.toContain("Hidden by tag");
+    if (showLineage) {
+      expect(screen.container.querySelector("[data-thread-side-chats-panel]")).toBeNull();
+    } else {
+      expect(screen.container.querySelector("[data-thread-relationships-panel]")).toBeNull();
+    }
     await expect
       .element(screen.getByRole("button", { name: /^Children\b/ }))
       .not.toBeInTheDocument();
@@ -428,6 +443,32 @@ it.each([false, true])(
       expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
         longTitle,
       ),
+    );
+    const parent = scopeThreadRef(environmentId, threadId);
+    const panel = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, parent);
+    await row.click();
+    expect(panel().activeSurfaceId).toBe("thread:side");
+    await act(() => useRightPanelStore.getState().closeSurface(parent, "thread:side"));
+    expect(panel().surfaces).toHaveLength(0);
+    await row.click();
+    expect(panel()).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "thread:side",
+      surfaces: [{ kind: "thread", threadId: "side" }],
+    });
+    expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+    await screen.rerender(relationships(false));
+    await expect.element(row).not.toBeInTheDocument();
+    expect(screen.container.textContent).not.toContain("Side chats");
+    await screen.rerender(relationships(true));
+    const collapsed = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Linked threads"][aria-expanded="false"]',
+    );
+    if (collapsed) await act(() => collapsed.click());
+    await row.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe("/environment/side"),
     );
   },
 );

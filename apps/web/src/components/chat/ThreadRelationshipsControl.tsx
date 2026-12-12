@@ -1151,19 +1151,16 @@ export function ThreadRelationshipsPanel(props: {
   readonly showLineage?: boolean;
   readonly showSideChats?: boolean;
 }) {
-  return (
-    <>
-      {props.showLineage !== false ? (
-        <JonesLinkedRelationshipsPanel
-          environmentId={props.environmentId}
-          threadId={props.threadId}
-        />
-      ) : null}
-      <NativeThreadRelationshipsPanel
-        {...props}
-        showLineage={false}
+  if (props.showLineage !== false) {
+    return (
+      <JonesLinkedRelationshipsPanel
+        environmentId={props.environmentId}
+        threadId={props.threadId}
         showSideChats={props.showSideChats !== false}
       />
-    </>
-  );
+    );
+  }
+  return props.showSideChats !== false ? (
+    <NativeThreadRelationshipsPanel {...props} showLineage={false} showSideChats />
+  ) : null;
 }

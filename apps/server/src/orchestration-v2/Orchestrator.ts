@@ -1,4 +1,5 @@
 import { RotationCommit } from "../jones/dispatcher/slotStore.ts";
+import { readSideChatDigest } from "../jones/linkedThreads/sideChatDigest.ts";
 import {
   isQuestionAnswerCommandId,
   linkedAnswerCommandOwner,
@@ -1848,6 +1849,8 @@ function runForSourcePoint(
   >["sourcePoint"],
 ): OrchestrationV2Run | null {
   switch (sourcePoint.type) {
+    case "side_chat_digest":
+      return null;
     case "latest_stable":
       return latestStableRun(projection);
     case "run":
@@ -8454,9 +8457,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThreadRecords(command.sourceThreadId, [
         "runs",
         ...(command.sourcePoint.type === "checkpoint" ? (["checkpoints"] as const) : []),
-        "providerThreads",
-        "providerTurns",
-        "attempts",
+        ...(command.sourcePoint.type === "side_chat_digest"
+          ? []
+          : (["providerThreads", "providerTurns", "attempts"] as const)),
       ])
       .pipe(
         Effect.mapError(
@@ -8503,10 +8506,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
 
-    // A side chat may open during the parent's first turn; it starts from a digest instead.
+    // A digest-only fork has no provider run to copy, even when a stable one exists.
     if (
       sourceRun === null &&
-      !(command.sideChat === true && command.sourcePoint.type === "latest_stable")
+      !(
+        command.sideChat === true &&
+        (command.sourcePoint.type === "latest_stable" ||
+          command.sourcePoint.type === "side_chat_digest")
+      )
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -11927,10 +11934,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : yield* projectionStore
             .getThreadRecords(pendingForkTransfer.sourceThreadId, [
               "runs",
-              "attempts",
-              "providerThreads",
-              "providerTurns",
-              "providerSessions",
+              ...(pendingForkTransfer.sourcePoint.runId === undefined
+                ? []
+                : (["attempts", "providerThreads", "providerTurns", "providerSessions"] as const)),
             ])
             .pipe(
               Effect.mapError(
@@ -11961,7 +11967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           undefined);
     const sideChatFork =
       pendingForkTransfer !== undefined && projection.thread.lineage.sideChat === true;
-    // Opened during the parent's first turn: the digest is the whole context.
+    // A digest-only chat, or a chat opened during the parent's first turn.
     const sideChatWithoutSource =
       sideChatFork && pendingForkTransfer.sourcePoint.runId === undefined;
     if (pendingForkTransfer !== undefined) {
@@ -12037,9 +12043,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : sourceProjection.runs.filter(
             (candidate) => sourceRun === null || candidate.ordinal > sourceRun.ordinal,
           );
-    const sourceProviderTurn = sourceProjection?.providerTurns.find(
-      (turn) => turn.id === sourceProviderTurnId,
-    );
+    const sourceProviderTurn =
+      sourceProviderTurnId === undefined
+        ? undefined
+        : sourceProjection?.providerTurns.find((turn) => turn.id === sourceProviderTurnId);
     // A fork from the provider thread's newest turn forks the session head, which every native fork supports.
     const rolledBackRunIds = new Set(
       sourceRunsAfterFork.filter((run) => run.status === "rolled_back").map((run) => run.id),
@@ -12058,11 +12065,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) ?? false);
     // Agents can advertise native forks only when a session negotiates them.
     const forkCapabilities =
-      sourceProjection?.providerSessions.find(
-        (session) =>
-          session.id === sourceProviderThread?.providerSessionId &&
-          session.providerInstanceId === modelSelection.instanceId,
-      )?.capabilities ?? capabilities;
+      sourceProviderThread === undefined
+        ? capabilities
+        : (sourceProjection?.providerSessions.find(
+            (session) =>
+              session.id === sourceProviderThread?.providerSessionId &&
+              session.providerInstanceId === modelSelection.instanceId,
+          )?.capabilities ?? capabilities);
     // Without truncation, rolling back a later run swaps in an empty native session.
     const sourceSessionLostForkHistory =
       !forkCapabilities.checkpointing.providerCanRollbackConversation &&
@@ -12194,27 +12203,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
-    // Without a source run the digest covers the parent's whole history: inherited fork rows
-    // first, so the cap truncates them first, then imported and run items.
-    const sideChatParentRunIds = [
-      // Queued messages have not reached the main thread yet.
-      ...sourceRunsAfterFork.filter((run) => run.status !== "queued").map((run) => run.id),
-      ...(sourceRun === null && sourceProjection?.thread.historyOrigin === "v1_import"
-        ? [null]
-        : []),
-    ];
+    const sideChatParentRunIds = sourceRunsAfterFork
+      .filter((run) => run.status !== "queued")
+      .map((run) => run.id);
     const sideChatParentItems =
       !sideChatFork || sourceProjection === null
         ? []
-        : [
-            ...(sideChatWithoutSource ? yield* readInheritedItems(sourceProjection.thread) : []),
-            ...(sideChatParentRunIds.length === 0
-              ? []
-              : visibleConversationItems(
-                  sourceProjection,
-                  yield* readHandoffItems(sourceProjection.thread.id, sideChatParentRunIds),
-                )),
-          ];
+        : sideChatWithoutSource
+          ? yield* readSideChatDigest(
+              projectionStore,
+              sourceProjection.thread.id,
+              sourceProjection.runs,
+            ).pipe(mapDispatchError(command))
+          : sideChatParentRunIds.length === 0
+            ? []
+            : visibleConversationItems(
+                sourceProjection,
+                yield* readHandoffItems(sourceProjection.thread.id, sideChatParentRunIds),
+              );
     // The framing note goes in even when the parent has no activity after the fork point.
     const sideChatContextHandoff =
       !sideChatFork || pendingForkTransfer === undefined || sourceProjection === null

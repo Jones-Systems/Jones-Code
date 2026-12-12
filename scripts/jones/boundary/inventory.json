@@ -7,6 +7,10 @@
   },
   "baseline": "53b686f2133e7618f084e61ab9fcaed8216e51a5",
   "paths": {
+    "apps/server/src/orchestration-v2/ContextHandoffService.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/ThreadCommands.ts": "accepted-shared",
+    "apps/web/src/components/chat/threadDetailsItems.test.ts": "jones-tests-in-upstream",
+    "packages/client-runtime/src/unconfirmedSideChatFork.ts": "accepted-shared",
     "apps/server/src/provider/AntigravityProvider.test.ts": "jones-tests-in-upstream",
     "apps/server/src/provider/antigravityUsageLimits.test.ts": "jones-tests-in-upstream",
     "packages/contracts/src/server.test.ts": "jones-tests-in-upstream",

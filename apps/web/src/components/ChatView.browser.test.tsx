@@ -1183,6 +1183,53 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await expect.element(mainEditor).toHaveTextContent("main draft");
 });
 
+it("starts an unsent side chat below the project actions and keeps the main draft", async () => {
+  await using _viewport = await chatViewport(1600);
+  const parent = threadWithHistory("details-side-parent", 1);
+  const fixtures = [parent];
+  using _environment = installFakeEnvironment(fixtures, { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const path = `/${ENVIRONMENT_ID}/${parent.id}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  const editor = screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true });
+  await userEvent.click(editor);
+  await insertText("main draft");
+  const button = screen.getByRole("button", { name: "Start Side Chat", exact: true });
+  await expect.element(button).toBeVisible();
+  const block = button.element().closest("[data-thread-details-block-id]");
+  expect(block?.previousElementSibling?.getAttribute("data-thread-details-block-id")).toBe(
+    "scripts",
+  );
+  await userEvent.click(button);
+  const fork = await vi.waitFor(() => {
+    const forks = dispatchedCommands().filter((command) => command.type === "thread.fork");
+    expect(forks).toHaveLength(1);
+    return forks[0]!;
+  });
+  expect(fork).toMatchObject({
+    sourceThreadId: parent.id,
+    sideChat: true,
+    sourcePoint: { type: "side_chat_digest" },
+  });
+  fixtures.push({
+    ...threadWithHistory(fork.targetThreadId, 0),
+    sideChatOf: parent.id,
+    title: fork.title ?? "Side chat",
+  });
+  await act(() => refreshFakeShell());
+  await expect
+    .element(screen.getByRole("textbox", { name: "Message Side chat", exact: true }))
+    .toBeVisible();
+  await expect.element(editor).toHaveTextContent("main draft");
+  expect(router.history.location.pathname).toBe(path);
+  expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
+});
+
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
   await using _viewport = await chatViewport();
   const thread = threadWithHistory("side-attachments", 1);
@@ -1232,7 +1279,11 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       expect(forks).toHaveLength(openTabs);
       return forks[openTabs - 1]!;
     });
-    expect(fork).toMatchObject({ sideChat: true, sourceThreadId: thread.id });
+    expect(fork).toMatchObject({
+      sideChat: true,
+      sourceThreadId: thread.id,
+      sourcePoint: { type: "latest_stable" },
+    });
     fixtures.push({
       ...threadWithHistory(fork.targetThreadId, 0),
       sideChatOf: fork.sourceThreadId,
