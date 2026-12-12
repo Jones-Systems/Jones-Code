@@ -26,6 +26,8 @@ import {
   VoiceReviewSendOptions,
   VoiceReviewSendReviewedPayload,
   VoiceReviewSendReviewedResult,
+  VoiceReviewHoldSettings,
+  VoiceReviewHoldSettingsPayload,
   VoiceReviewNotConfiguredError,
   VoiceReviewForbiddenError,
   VoiceReviewNotFoundError,
@@ -66,7 +68,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const RECEIPT_LOOKUP_BUDGET_MS = 4_000;
 const RECENT_READ_TOTAL_MS = 13_000;
 const MAX_RECEIPT_LOOKUPS = 50;
-const missingSendOptionsRoute = Symbol("missingSendOptionsRoute");
+const missingBrokerRoute = Symbol("missingBrokerRoute");
 const Token = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(4096),
@@ -92,6 +94,17 @@ const decodeVoiceReviewSendReviewedPayload = Schema.decodeUnknownSync(
   VoiceReviewSendReviewedPayload,
 );
 const decodeVoiceReviewSendReviewedResult = Schema.decodeUnknownSync(VoiceReviewSendReviewedResult);
+const decodeVoiceReviewHoldSettingsOption = Schema.decodeUnknownOption(VoiceReviewHoldSettings);
+/** A settings answer counts only when it decodes and names this server's configured source. */
+const sourceHoldSettings = (raw: unknown, sourceId: string) => {
+  const settings = decodeVoiceReviewHoldSettingsOption(raw);
+  if (Option.isNone(settings) || settings.value.source_id !== sourceId)
+    throw new VoiceReviewUnavailableError({});
+  return settings.value;
+};
+const decodeVoiceReviewHoldSettingsPayload = Schema.decodeUnknownSync(
+  VoiceReviewHoldSettingsPayload,
+);
 const isVoiceReviewNotFoundError = Schema.is(VoiceReviewNotFoundError);
 const isVoiceReviewConflictError = Schema.is(VoiceReviewConflictError);
 const isVoiceReviewForbiddenError = Schema.is(VoiceReviewForbiddenError);
@@ -353,6 +366,8 @@ const isMissingBrokerRoute = async (response: Response): Promise<boolean> => {
 };
 
 const draftPath = (id: string) => `/v1/prompt-review/drafts/${encodeURIComponent(id)}`;
+const holdSettingsPath = (trusted: VoiceReviewConfig) =>
+  `/v1/prompt-review/settings?source_id=${encodeURIComponent(trusted.source_id)}`;
 
 export interface VoiceReviewThreadIdentity {
   readonly source_instance_id: string;
@@ -419,6 +434,9 @@ export const makeVoiceReviewBridge = (
       readonly allowMissingRoute?: boolean;
       readonly reportForbidden?: boolean;
       readonly maxResponseBytes?: number;
+      readonly method?: "PUT";
+      /** Only 409 is a stale revision; any other rejection is reported as unavailable. */
+      readonly conflictOnlyOn409?: boolean;
     },
   ) => {
     const receiptSignal = options?.receiptSignal;
@@ -433,7 +451,7 @@ export const makeVoiceReviewBridge = (
         throw new VoiceReviewConflictError({});
       }
       const response = await fetcher(`${trusted.broker_url}${path}`, {
-        method: body === undefined ? "GET" : "POST",
+        method: options?.method ?? (body === undefined ? "GET" : "POST"),
         redirect: "error",
         cache: "no-store",
         signal:
@@ -449,7 +467,7 @@ export const makeVoiceReviewBridge = (
       });
       if (!response.ok) {
         if (options?.allowMissingRoute && response.status === 404) {
-          if (await isMissingBrokerRoute(response)) return missingSendOptionsRoute;
+          if (await isMissingBrokerRoute(response)) return missingBrokerRoute;
           throw new VoiceReviewNotFoundError({});
         }
         await response.body?.cancel();
@@ -457,6 +475,8 @@ export const makeVoiceReviewBridge = (
           throw new VoiceReviewForbiddenError({});
         if (response.status === 404) throw new VoiceReviewNotFoundError({});
         if (response.status === 409 || response.status === 422 || response.status === 400) {
+          if (options?.conflictOnlyOn409 && response.status !== 409)
+            throw new VoiceReviewUnavailableError({});
           if (options?.allowMissingRoute) throw new VoiceReviewUnavailableError({});
           // A read sends no revision, so a rejected read is not a draft conflict.
           if (body === undefined && response.status !== 409)
@@ -982,7 +1002,43 @@ export const makeVoiceReviewBridge = (
       const result = await request(trusted, `${draftPath(id)}/send-options`, undefined, {
         allowMissingRoute: true,
       });
-      return result === missingSendOptionsRoute ? null : decodeVoiceReviewSendOptions(result);
+      return result === missingBrokerRoute ? null : decodeVoiceReviewSendOptions(result);
+    },
+    /** The configured source's review time, or null when its broker has no settings route. */
+    holdSettings: async (principal: EnvironmentSessionPrincipalShape) => {
+      const trusted = authorize(principal, false);
+      // The broker answers 403 when its reviewer grant does not cover this source.
+      const result = await request(trusted, holdSettingsPath(trusted), undefined, {
+        allowMissingRoute: true,
+        reportForbidden: true,
+      });
+      return result === missingBrokerRoute ? null : sourceHoldSettings(result, trusted.source_id);
+    },
+    /**
+     * Changes the review time for prompts captured after the change. A stale revision is a
+     * conflict. Only an answer for this source at a newer revision with the requested value
+     * counts as saved; anything else is reported as unavailable, never as success.
+     */
+    updateHoldSettings: async (
+      principal: EnvironmentSessionPrincipalShape,
+      payload: VoiceReviewHoldSettingsPayload,
+    ) => {
+      const trusted = authorize(principal, true);
+      const validated = decodeVoiceReviewHoldSettingsPayload(payload);
+      const result = await request(
+        trusted,
+        holdSettingsPath(trusted),
+        { source_id: trusted.source_id, ...validated },
+        // Writes need the same operate scope as pause and play; the broker grant needs both.
+        { method: "PUT", reportForbidden: true, conflictOnlyOn409: true },
+      );
+      const settings = sourceHoldSettings(result, trusted.source_id);
+      if (
+        settings.revision <= validated.expected_revision ||
+        settings.hold_seconds !== validated.hold_seconds
+      )
+        throw new VoiceReviewUnavailableError({});
+      return settings;
     },
     sendReviewed: async (
       principal: EnvironmentSessionPrincipalShape,
@@ -1084,6 +1140,13 @@ export class VoiceReview extends Context.Service<
       id: string,
       payload: VoiceReviewSendReviewedPayload,
     ) => Effect.Effect<VoiceReviewSendReviewedResult, VoiceReviewError>;
+    readonly holdSettings: (
+      principal: EnvironmentSessionPrincipalShape,
+    ) => Effect.Effect<VoiceReviewHoldSettings | null, VoiceReviewError>;
+    readonly updateHoldSettings: (
+      principal: EnvironmentSessionPrincipalShape,
+      payload: VoiceReviewHoldSettingsPayload,
+    ) => Effect.Effect<VoiceReviewHoldSettings, VoiceReviewError>;
   }
 >()("t3/voiceReview/bridge/VoiceReview") {}
 
@@ -1147,6 +1210,12 @@ const make = Effect.gen(function* () {
     ),
     sendReviewed: Effect.fn("VoiceReview.sendReviewed")((principal, id, payload) =>
       call(() => bridge.sendReviewed(principal, id, payload)),
+    ),
+    holdSettings: Effect.fn("VoiceReview.holdSettings")((principal) =>
+      call(() => bridge.holdSettings(principal)),
+    ),
+    updateHoldSettings: Effect.fn("VoiceReview.updateHoldSettings")((principal, payload) =>
+      call(() => bridge.updateHoldSettings(principal, payload)),
     ),
   });
 });

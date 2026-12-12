@@ -20,6 +20,9 @@ export const FIXTURE_SOURCE_ID = "fixture-voice";
 export const FIXTURE_TEXT_PREFIX = "FIXTURE · ";
 const SENT_AFTER_MS = 30_000;
 const DAY_MS = 86_400_000;
+const DEFAULT_HOLD_SECONDS = 30;
+const MAX_HOLD_SECONDS = 30;
+const SEED_REMAINING_MS = 24_000;
 const MAX_BODY_BYTES = 1_048_576;
 const WORKSTREAMS = [
   { id: "inferred:fx-alpha", name: `${FIXTURE_TEXT_PREFIX}Alpha workstream` },
@@ -243,6 +246,10 @@ export const startVoiceReviewFixture = async (
     let delayMs = 0;
     let queueMode: QueueMode = "fresh";
     let offsetMs = 0;
+    // Review time for prompts captured after it changes; the seeded held prompt keeps its own.
+    let holdSeconds = DEFAULT_HOLD_SECONDS;
+    let settingsRevision = 1;
+    let captured = 0;
     // Frozen by default, so Held and Paused evidence does not drift while a dev server boots.
     let epoch = wallNow();
     const virtualNow = () => (options.realtime === true ? wallNow() : epoch) + offsetMs;
@@ -291,10 +298,13 @@ export const startVoiceReviewFixture = async (
       start = virtualNow();
       seedDraft(
         "fx-held",
-        `${FIXTURE_TEXT_PREFIX}Held prompt: review me before it auto-releases.`,
+        `${FIXTURE_TEXT_PREFIX}Held prompt: review me, then send me when I'm ready.`,
         {
           state: "held",
-          dueAt: start + 150_000,
+          // Captured 6 s ago with the default 30 s review time.
+          createdAt: start - 6_000,
+          updatedAt: start - 6_000,
+          dueAt: start + SEED_REMAINING_MS,
         },
       );
       seedDraft(
@@ -354,15 +364,14 @@ export const startVoiceReviewFixture = async (
         sentAt: at + SENT_AFTER_MS,
       });
     };
-    // Time-driven transitions are applied lazily so the injected clock alone moves them.
+    // Time-driven transitions are applied lazily so the injected clock alone moves them. As in
+    // the broker, a countdown only displays review time: when it ends the prompt stays held
+    // with nothing remaining until someone sends it or it expires.
     const tick = () => {
       const now = virtualNow();
       let changed = false;
       for (const draft of drafts.values()) {
-        if (draft.state === "held" && draft.dueAt !== null && draft.dueAt <= now) {
-          release(draft, now);
-          changed = true;
-        } else if (isOpen(draft) && draft.expiresAt <= now) {
+        if (isOpen(draft) && draft.expiresAt <= now) {
           draft.state = "expired";
           draft.revision += 1;
           draft.updatedAt = now;
@@ -550,7 +559,7 @@ export const startVoiceReviewFixture = async (
         typeof fields.edit_handle === "string" &&
         fields.edit_handle === draft.editHandle;
       let editHandle: string | null = null;
-      if (action === "pause" && draft.state === "held" && draft.dueAt !== null) {
+      if (action === "pause" && draft.state === "held") {
         stopTimer(draft, now);
         draft.state = "paused";
       } else if (action === "pause" && draft.state === "editing") {
@@ -573,7 +582,8 @@ export const startVoiceReviewFixture = async (
         draft.state = action === "edit-cancel" && routeRequired(draft) ? "blocked" : "paused";
         draft.editHandle = null;
       } else if (action === "play" && draft.state === "paused" && !routeRequired(draft)) {
-        draft.dueAt = now + (draft.pausedRemainingMs ?? 0);
+        // A prompt captured with the countdown off stays held until someone sends it.
+        draft.dueAt = draft.pausedRemainingMs === null ? null : now + draft.pausedRemainingMs;
         draft.pausedRemainingMs = null;
         draft.state = "held";
       } else if (
@@ -697,6 +707,37 @@ export const startVoiceReviewFixture = async (
         if (method === "POST" && MUTATIONS.some((action) => action === leaf))
           return mutate(id, leaf ?? "", body);
       }
+      if (area === "prompt-review" && kind === "settings" && id === undefined) {
+        if (profile === "legacy") return notFound();
+        // As in the broker, a missing, repeated or foreign source is outside the reviewer's scope.
+        const sources = url.searchParams.getAll("source_id");
+        if (method === "GET" && (sources.length !== 1 || sources[0] !== FIXTURE_SOURCE_ID))
+          return reply(403, { detail: "source is outside reviewer scope" });
+        const view = () => ({
+          source_id: FIXTURE_SOURCE_ID,
+          hold_seconds: holdSeconds,
+          revision: settingsRevision,
+        });
+        if (method === "GET") return reply(200, view());
+        if (method === "PUT") {
+          const fields = isRecord(body) ? body : {};
+          const keys = Object.keys(fields);
+          if (
+            keys.length !== 3 ||
+            typeof fields.source_id !== "string" ||
+            !isInt(fields.hold_seconds, 0, MAX_HOLD_SECONDS) ||
+            !isInt(fields.expected_revision, 1, Number.MAX_SAFE_INTEGER)
+          )
+            return reply(422, { detail: "settings update rejected" });
+          if (fields.source_id !== FIXTURE_SOURCE_ID)
+            return reply(403, { detail: "source is outside reviewer scope" });
+          if (fields.expected_revision !== settingsRevision)
+            return reply(409, { detail: "stale settings revision" });
+          holdSeconds = fields.hold_seconds;
+          settingsRevision += 1;
+          return reply(200, view());
+        }
+      }
       if (method === "GET" && area === "prompt-review" && kind === "recent")
         return reply(200, {
           schema: "voice.recent-prompts/v1",
@@ -737,16 +778,19 @@ export const startVoiceReviewFixture = async (
     };
 
     const control = (body: unknown): Reply => {
-      const known = ["reset", "advance_ms", "profile", "delay_ms", "queue"];
+      const known = ["reset", "advance_ms", "profile", "delay_ms", "queue", "capture", "hold"];
       if (!isRecord(body) || Object.keys(body).some((key) => !known.includes(key)))
         return reply(422, { detail: "invalid control body" });
-      const { reset, advance_ms, profile: nextProfile, delay_ms, queue } = body;
+      const { reset, advance_ms, profile: nextProfile, delay_ms, queue, capture, hold } = body;
       if (
         (reset !== undefined && reset !== true) ||
         (advance_ms !== undefined && !isInt(advance_ms, 0, 7 * DAY_MS)) ||
         (delay_ms !== undefined && !isInt(delay_ms, 0, 60_000)) ||
         (nextProfile !== undefined && !PROFILES.some((p) => p === nextProfile)) ||
-        (queue !== undefined && !QUEUE_MODES.some((mode) => mode === queue))
+        (queue !== undefined && !QUEUE_MODES.some((mode) => mode === queue)) ||
+        (hold !== undefined && !isInt(hold, 0, MAX_HOLD_SECONDS)) ||
+        (capture !== undefined &&
+          (!isText(capture) || !(capture as string).startsWith(FIXTURE_TEXT_PREFIX)))
       )
         return reply(422, { detail: "invalid control value" });
       if (reset === true) {
@@ -756,17 +800,48 @@ export const startVoiceReviewFixture = async (
         profile = "current";
         delayMs = 0;
         queueMode = "fresh";
+        holdSeconds = DEFAULT_HOLD_SECONDS;
+        settingsRevision = 1;
+        captured = 0;
         seed();
       }
       if (typeof advance_ms === "number") offsetMs += advance_ms;
       if (delay_ms !== undefined) delayMs = delay_ms as number;
       if (typeof nextProfile === "string") profile = nextProfile as FixtureProfile;
       if (typeof queue === "string") queueMode = queue as QueueMode;
+      // `hold` changes review time as another reviewer would, so a stale save sees a conflict.
+      if (typeof hold === "number") {
+        holdSeconds = hold;
+        settingsRevision += 1;
+      }
+      if (typeof capture === "string") {
+        // A new prompt follows the current review time; zero leaves it held without a countdown.
+        const now = virtualNow();
+        captured += 1;
+        drafts.set(`fx-new-${captured}`, {
+          id: `fx-new-${captured}`,
+          revision: 1,
+          text: capture,
+          edited: false,
+          editHandle: null,
+          createdAt: now,
+          updatedAt: now,
+          dueAt: holdSeconds === 0 ? null : now + holdSeconds * 1000,
+          pausedRemainingMs: null,
+          expiresAt: now + DAY_MS,
+          commandId: null,
+          commandStatus: null,
+          reason: null,
+          routingState: null,
+          state: "held",
+        });
+      }
       tick();
       return reply(200, {
         profile,
         delay_ms: delayMs,
         queue: queueMode,
+        hold_seconds: holdSeconds,
         offset_ms: offsetMs,
         realtime: options.realtime === true,
         server_now: iso(virtualNow()),
@@ -807,7 +882,7 @@ export const startVoiceReviewFixture = async (
         const url = new URL(request.url ?? "/", "http://127.0.0.1");
         let body: unknown;
         try {
-          body = method === "POST" ? await readBody(request) : undefined;
+          body = method === "POST" || method === "PUT" ? await readBody(request) : undefined;
         } catch (error) {
           return send(
             error instanceof RangeError
@@ -822,7 +897,7 @@ export const startVoiceReviewFixture = async (
         }
         if (delayMs > 0) await sleep(delayMs);
         const result = route(method, url, body);
-        if (method === "POST" && result.status === 200) await refreshQueue();
+        if ((method === "POST" || method === "PUT") && result.status === 200) await refreshQueue();
         return send(result);
       } catch {
         return send(reply(500, { detail: "fixture error" }));
