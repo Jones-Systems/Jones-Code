@@ -463,19 +463,36 @@ export const make = Effect.gen(function* () {
             omitSettledSubagentRecords: true,
             turnItemTypes: ["command_execution"],
             turnItemStatuses: ["pending", "running", "waiting"],
-            runStatuses: endedWatches.size > 0 ? ["rolled_back", "queued"] : ["rolled_back"],
+            runStatuses: ["rolled_back", "queued"],
           },
         )
         .pipe(backgroundRead);
-      // A provider failure can hold a final notice past grace, even behind other queued runs.
-      // Match queue delivery: any still-current stamp keeps a grouped notice deliverable.
-      const queuedIds = records.runs
-        .filter((run) => run.status === "queued")
-        .map((run) => run.userMessageId);
-      if (queuedIds.length > 0) {
-        const messages = yield* projections
-          .getMessagesById(current.id, queuedIds)
-          .pipe(backgroundRead);
+      const rolledBack = new Map(
+        records.runs.filter((run) => run.status === "rolled_back").map((run) => [run.id, run]),
+      );
+      // A provider failure can hold a wake past grace, even behind other queued runs.
+      // Without an ended watch, only read messages reserved by a rewound owner.
+      const queued = new Map(
+        records.runs
+          .filter((run) => run.status === "queued")
+          .map((run) => [run.userMessageId, run.id]),
+      );
+      const queuedIds =
+        endedWatches.size > 0
+          ? [...queued.keys()]
+          : [...rolledBack.values()].flatMap((run) => {
+              const cohort = run.delegatedCompletion;
+              const id = cohort?.delivery?.messageId;
+              return cohort?.disposition === "open" && id !== undefined && queued.has(id)
+                ? [id]
+                : [];
+            });
+      const messages =
+        queuedIds.length > 0
+          ? yield* projections.getMessagesById(current.id, queuedIds).pipe(backgroundRead)
+          : undefined;
+      if (messages && endedWatches.size > 0) {
+        // Match queue delivery: any still-current stamp keeps a grouped notice deliverable.
         for (const message of messages.values()) {
           const source = message.notification?.source;
           if (source?.kind !== "monitor" || !source.pullRequest) continue;
@@ -490,25 +507,40 @@ export const make = Effect.gen(function* () {
             return false;
         }
       }
-      const rolledBack = new Map(
-        records.runs
-          .filter((run) => run.status === "rolled_back")
-          .map((run) => [run.id, run.completedAt]),
-      );
       const hasHiddenDelegate = records.subagents.some((task) => {
         if (task.origin !== "app_owned") return false;
-        const rewind = task.runId === null ? undefined : rolledBack.get(task.runId);
+        const owner = task.runId === null ? undefined : rolledBack.get(task.runId);
         // Otherwise the summary already accounts for runs with a reserved delivery.
-        if (!hidesBackgroundWork && rewind === undefined) return false;
-        // Exclude cancelled work after a rewind. Only the task's own rollback
-        // invalidates its start time, and a same-millisecond follow-up still counts.
+        if (!hidesBackgroundWork && owner === undefined) return false;
         if (
-          (latestRolledBack || rewind !== undefined) &&
+          (latestRolledBack || owner !== undefined) &&
           (task.cancelledRunId !== undefined || task.completionDelivery?.state === "disposed")
         )
           return false;
-        if (rewind != null && DateTime.isLessThan(task.startedAt ?? task.updatedAt, rewind))
-          return false;
+        // A child can finish after its owner rolls back and keep its original start time.
+        // Only a current queued claim distinguishes it from obsolete pre-rewind siblings.
+        if (
+          owner?.completedAt != null &&
+          DateTime.isLessThan(task.startedAt ?? task.updatedAt, owner.completedAt)
+        ) {
+          const cohort = owner.delegatedCompletion;
+          const delivery = cohort?.delivery;
+          if (
+            task.completionDelivery?.state !== "claimed" ||
+            cohort?.disposition !== "open" ||
+            !delivery
+          )
+            return false;
+          const message = messages?.get(delivery.messageId);
+          const wake = message?.delegatedCompletion;
+          return (
+            message?.runId === queued.get(delivery.messageId) &&
+            wake?.parentRunId === owner.id &&
+            wake.generation === delivery.generation &&
+            wake.taskIds.includes(task.id) &&
+            delivery.taskIds.includes(task.id)
+          );
+        }
         return (
           isOrchestrationV2WorkActive(task.status) ||
           task.completionDelivery?.state === "pending" ||
