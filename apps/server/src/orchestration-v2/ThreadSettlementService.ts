@@ -247,14 +247,20 @@ export function isSnoozed(
   return !wokeOnError;
 }
 
-export function resolveAutoSettlementAt(input: {
+interface AutoSettlementInput {
   readonly thread: ProjectionStore.ProjectionSettlementCandidate;
   readonly pullRequest: SettlementPullRequest | null;
   readonly nowMs: number;
   readonly autoSettleAfterDays: number | null;
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
-}): DateTime.Utc | null {
+}
+
+export function resolveAutoSettlementAt(input: AutoSettlementInput): DateTime.Utc | null {
+  return resolveAutoSettlement(input)?.settledAt ?? null;
+}
+
+function resolveAutoSettlement(input: AutoSettlementInput) {
   const { thread } = input;
   let pullRequest = input.pullRequest;
   const links = settlementPullRequestLinks(thread.pullRequests ?? []);
@@ -280,7 +286,9 @@ export function resolveAutoSettlementAt(input: {
   if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
   const activityAtMs = threadActivityAtMs(thread);
   if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
-    return DateTime.makeUnsafe(activityAtMs);
+    // A live monitor keeps Jones threads waiting even without an explicit awaited flag.
+    if (thread.pendingBackgroundTasks?.some((task) => task.kind === "monitor")) return null;
+    return { settledAt: DateTime.makeUnsafe(activityAtMs), byPullRequest: true };
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
   if (isSnoozed(thread, input.nowMs)) return null;
@@ -297,7 +305,7 @@ export function resolveAutoSettlementAt(input: {
   const inactivityAtMs =
     latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
-    ? DateTime.makeUnsafe(inactivityAtMs)
+    ? { settledAt: DateTime.makeUnsafe(inactivityAtMs), byPullRequest: false }
     : null;
 }
 
@@ -418,6 +426,60 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const pullRequestStillSettles = Effect.fn("ThreadSettlementServiceV2.pullRequestStillSettles")(
+    function* (input: AutoSettlementInput) {
+      // Work can arrive during a shared forge lookup without advancing the millisecond
+      // timestamp. Recheck each thread and keep the original snapshot guard on dispatch.
+      const [current] = yield* projections
+        .getSettlementCandidates(input.thread.id)
+        .pipe(backgroundRead);
+      if (
+        current === undefined ||
+        toMillis(current.updatedAt) !== toMillis(input.thread.updatedAt) ||
+        !resolveAutoSettlement({ ...input, thread: current })?.byPullRequest
+      )
+        return false;
+      if (current.status !== "queued") return true;
+
+      // The shell omits background tasks while a wake is queued. Settlement can cancel that
+      // wake, so check the outstanding child results and monitors behind it.
+      const records = yield* projections
+        .getThreadRecords(current.id, ["subagents", "providerThreads", "turnItems", "runs"], {
+          omitSettledSubagents: true,
+          omitSettledSubagentRecords: true,
+          turnItemTypes: ["command_execution"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+          runStatuses: ["rolled_back"],
+        })
+        .pipe(backgroundRead);
+      const rolledBack = new Set(
+        records.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+      );
+      const activeProvider = records.thread.activeProviderThreadId;
+      return !(
+        records.subagents.some(
+          (task) =>
+            task.origin === "app_owned" &&
+            (task.runId === null || !rolledBack.has(task.runId)) &&
+            (isOrchestrationV2WorkActive(task.status) ||
+              task.completionDelivery?.state === "pending" ||
+              task.completionDelivery?.state === "claimed"),
+        ) ||
+        records.providerThreads.some(
+          (provider) =>
+            (activeProvider === null || provider.id === activeProvider) &&
+            provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor"),
+        ) ||
+        records.turnItems.some(
+          (item) =>
+            item.type === "command_execution" &&
+            item.monitor === true &&
+            (item.runId === null || !rolledBack.has(item.runId)),
+        )
+      );
+    },
+  );
+
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
@@ -455,21 +517,24 @@ export const make = Effect.gen(function* () {
         const delegated = isDelegatedAppThread(thread);
         if (delegated && isSnoozed(thread, nowMs)) return null;
         let settledAt: DateTime.Utc | undefined;
+        let prDecision: AutoSettlementInput | undefined;
         if (!delegated) {
           // thread.auto-settle does not recheck settings, so read them per decision; reads are cached.
           const serverSettings = yield* settingsService.getSettings;
           const currentSettings = resolveProjectSettings(serverSettings, thread.projectId).settings;
           const decisionNow = yield* DateTime.now;
-          const ordinarySettledAt = resolveAutoSettlementAt({
+          const input = {
             thread: settlementActivity(thread, serverSettings),
             pullRequest,
             nowMs: DateTime.toEpochMillis(decisionNow),
             autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
             autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
             autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
-          });
-          if (ordinarySettledAt === null) return thread;
-          settledAt = ordinarySettledAt;
+          };
+          const decision = resolveAutoSettlement(input);
+          if (decision === null) return thread;
+          if (decision.byPullRequest) prDecision = input;
+          settledAt = decision.settledAt;
         }
         // A recovery obligation can arrive after the candidate read, including during a PR lookup.
         const recovery = yield* (
@@ -488,6 +553,7 @@ export const make = Effect.gen(function* () {
         }
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if (prDecision && !(yield* pullRequestStillSettles(prDecision))) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
