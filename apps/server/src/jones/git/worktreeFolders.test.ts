@@ -347,8 +347,26 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "paused"),
     );
     const tree = yield* git(cwd, ["ls-tree", "-rtz", "HEAD"]);
-    const rollback = prepare(checkout, tree, NodeFS.readFileSync(path.join(checkout, ".git")));
-    return { path, root, git, fs, cwd, startCommit, add, checkout, admin, rollback };
+    const lock = NodeFS.lstatSync(path.join(admin, "locked"), { bigint: true });
+    const rollback = prepare(
+      checkout,
+      tree,
+      NodeFS.readFileSync(path.join(checkout, ".git")),
+      (file) => {
+        const current = NodeFS.lstatSync(file, { bigint: true });
+        assert.equal(current.ino, lock.ino);
+        assert.equal(current.ctimeNs, lock.ctimeNs);
+      },
+    );
+    const snapshot = (dir: string) =>
+      Object.fromEntries(
+        NodeFS.readdirSync(dir, { recursive: true, encoding: "utf8" }).flatMap((name) => {
+          const file = path.join(dir, name);
+          const stat = NodeFS.lstatSync(file, { bigint: true });
+          return stat.isFile() ? [[name, [stat.ino, NodeFS.readFileSync(file)]]] : [];
+        }),
+      );
+    return { path, root, git, fs, cwd, startCommit, add, checkout, admin, rollback, snapshot };
   });
 
   const afterEnumeration = (directory: string, replace: () => void) => {
@@ -439,7 +457,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "checkout partially staged",
   ] as const)("leaves a replacement worktree intact (%s)", (mode) =>
     Effect.gen(function* () {
-      const { path, root, git, cwd, startCommit, add, checkout, admin, rollback } =
+      const { path, root, git, cwd, startCommit, add, checkout, admin, rollback, snapshot } =
         yield* rollbackFixture();
       const peer = yield* add("peer");
       const registration = mode.startsWith("admin");
@@ -452,14 +470,6 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
       NodeFS.writeFileSync(path.join(peer.checkout, ".git"), `gitdir: ${peerAdmin}\n`);
       NodeFS.writeFileSync(path.join(peer.admin, "gitdir"), `${path.join(peerCheckout, ".git")}\n`);
-      const snapshot = (dir: string) =>
-        Object.fromEntries(
-          NodeFS.readdirSync(dir, { recursive: true, encoding: "utf8" }).flatMap((name) => {
-            const file = path.join(dir, name);
-            const stat = NodeFS.lstatSync(file, { bigint: true });
-            return stat.isFile() ? [[name, [stat.ino, NodeFS.readFileSync(file)]]] : [];
-          }),
-        );
       const original = snapshot(source);
       const peerFiles = snapshot(peer.checkout);
       const peerRegistration = snapshot(peer.admin);
@@ -491,6 +501,116 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       assert.deepEqual({ ...snapshot(displaced), ...snapshot(tree.saved) }, original);
       if (registration) assert.isFalse(NodeFS.existsSync(checkout));
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each([
+    { change: "admin swap", boundary: "enumeration" },
+    { change: "admin swap", boundary: "README.md" },
+    { change: "relock", boundary: "enumeration" },
+    { change: "relock", boundary: "README.md" },
+    { change: "relock", boundary: ".git" },
+    { change: "checkout reuse", boundary: "enumeration" },
+    { change: "checkout reuse", boundary: "HEAD" },
+    { change: "checkout reuse", boundary: "logs" },
+    { change: "checkout reuse", boundary: "refs" },
+    { change: "checkout reuse", boundary: "locked" },
+  ] as const)("stops draining on counterpart $change after $boundary", ({ change, boundary }) =>
+    Effect.gen(function* () {
+      const { path, root, git, cwd, startCommit, add, checkout, admin, rollback, snapshot } =
+        yield* rollbackFixture();
+      const registration = change === "checkout reuse";
+      const tree = registration ? rollback.registration : rollback.files;
+      const source = registration ? admin : checkout;
+      const peer = registration ? yield* add("peer") : undefined;
+      if (peer) {
+        NodeFS.writeFileSync(path.join(peer.admin, "gitdir"), `${path.join(checkout, ".git")}\n`);
+        NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
+        yield* Effect.promise(() => rollback.files.drain());
+      }
+      const state = () => ({
+        source: NodeFS.lstatSync(source, { bigint: true }).ino,
+        remaining: NodeFS.readdirSync(source, { recursive: true }).sort(),
+        checkout: snapshot(checkout),
+        admin: snapshot(admin),
+        staged: snapshot(rollback.files.saved),
+        registration: registration ? snapshot(tree.saved) : undefined,
+        peer: peer && snapshot(peer.admin),
+      });
+      let interrupted: ReturnType<typeof state> | undefined;
+      const replace = () => {
+        const original = path.join(root, "original");
+        if (peer) NodeFS.renameSync(peer.checkout, checkout);
+        else if (change === "admin swap") {
+          // Even the backlink, HEAD and creation lock have the expected bytes.
+          NodeFS.renameSync(admin, original);
+          NodeFS.cpSync(original, admin, { recursive: true });
+        } else {
+          const lock = path.join(admin, "locked");
+          NodeFS.renameSync(lock, original);
+          NodeFS.writeFileSync(lock, "user-kept\n", { flag: "wx" });
+        }
+        interrupted = state();
+      };
+      yield* Effect.promise(() =>
+        expect(
+          withInterception(
+            boundary === "enumeration" || boundary === "logs" || boundary === "refs"
+              ? afterEnumeration(
+                  boundary === "enumeration" ? source : path.join(source, boundary),
+                  replace,
+                )
+              : afterStage(() => path.join(tree.saved, boundary), replace),
+            () => tree.drain().finally(rollback.restore),
+          ),
+        ).rejects.toThrow(/retained.*\.t3-files-/i),
+      );
+      assert.isDefined(interrupted);
+      assert.deepEqual(state(), interrupted);
+      assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), startCommit);
+      if (peer) assert.equal(yield* git(checkout, ["branch", "--show-current"]), "peer");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["restore", "release"] as const)(
+    "stops registration %s when the reserved checkout is replaced",
+    (phase) =>
+      Effect.gen(function* () {
+        const { path, root, checkout, admin, rollback, snapshot } = yield* rollbackFixture();
+        const { registration, files } = rollback;
+        yield* Effect.promise(() => files.drain());
+        yield* Effect.promise(() => registration.drain());
+        const state = () => [snapshot(admin), snapshot(registration.saved), snapshot(files.saved)];
+        let interrupted: ReturnType<typeof state> | undefined;
+        const replace = () => {
+          if (interrupted) return;
+          NodeFS.renameSync(checkout, path.join(root, "original"));
+          NodeFS.mkdirSync(checkout);
+          NodeFS.writeFileSync(path.join(checkout, "foreign"), "only copy");
+          interrupted = state();
+        };
+        const builtins = process.getBuiltinModule("node:fs");
+        const { linkSync, unlinkSync } = builtins;
+        yield* Effect.promise(() =>
+          expect(
+            withInterception(
+              phase === "restore"
+                ? vi.spyOn(builtins, "linkSync").mockImplementation((from, to) => {
+                    linkSync(from, to);
+                    if (to === path.join(admin, "HEAD")) replace();
+                  })
+                : vi.spyOn(builtins, "unlinkSync").mockImplementation((target) => {
+                    unlinkSync(target);
+                    if (target === path.join(registration.saved, "HEAD")) replace();
+                  }),
+              rollback.restore,
+            ),
+          ).rejects.toThrow(/retained.*\.t3-files-/i),
+        );
+        assert.isDefined(interrupted);
+        assert.deepEqual(state(), interrupted);
+        assert.deepEqual(NodeFS.readdirSync(checkout), ["foreign"]);
+        assert.equal(NodeFS.readFileSync(path.join(checkout, "foreign"), "utf8"), "only copy");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect.each(["logs", "refs", "index", "staging root", "staged logs", "staged lock"] as const)(
@@ -578,6 +698,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "descriptor-after-drain",
     "admin-reused",
     "checkout-reused",
+    "checkout-reused-during-drain",
     "admin-swapped",
     "admin-before-drain",
     "backlink-failure",
@@ -780,6 +901,25 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         }
         const replacedAdmin =
           mode === "admin-reused" || mode === "admin-swapped" || mode === "admin-before-drain";
+        const reusedCheckout =
+          mode === "checkout-reused" || mode === "checkout-reused-during-drain";
+        const reuseCheckout = () => {
+          NodeFS.mkdirSync(isolated);
+          NodeFS.writeFileSync(path.join(isolated, "foreign"), "only copy");
+        };
+        if (mode === "checkout-reused-during-drain") {
+          // The branch transaction is prepared, but the admin files are still in place.
+          const spy = afterEnumeration(admin, () => {
+            if (isolated && !NodeFS.existsSync(isolated)) reuseCheckout();
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spy.mockRestore();
+              NodeModule.syncBuiltinESMExports();
+            }),
+          );
+          NodeModule.syncBuiltinESMExports();
+        }
         let backlinkFailed = false;
         if (
           mode === "descriptor-after-drain" ||
@@ -800,10 +940,8 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
             rmdir(dir, options);
             if (dir !== admin) return;
             if (mode === "admin-reused") replaceAdmin();
-            else if (mode === "checkout-reused") {
-              NodeFS.mkdirSync(isolated);
-              NodeFS.writeFileSync(path.join(isolated, "foreign"), "only copy");
-            } else writeThroughDescriptor();
+            else if (mode === "checkout-reused") reuseCheckout();
+            else writeThroughDescriptor();
           });
           const link = NodeFS.linkSync;
           const failedLink =
@@ -826,7 +964,7 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           NodeModule.syncBuiltinESMExports();
         }
         yield* Fiber.interrupt(creation);
-        if (replacedAdmin || mode === "checkout-reused" || mode === "backlink-failure") {
+        if (replacedAdmin || reusedCheckout || mode === "backlink-failure") {
           assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), start);
           assert.isNotEmpty(isolated);
           assert.deepEqual(
@@ -852,7 +990,7 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
             );
             assert.equal(yield* fs.readFileString(path.join(admin, "commondir")), "../..\n");
             assert.equal(yield* fs.readFileString(path.join(peer, ".git")), `gitdir: ${admin}\n`);
-          } else if (mode === "checkout-reused") {
+          } else if (reusedCheckout) {
             assert.deepEqual(yield* fs.readDirectory(isolated), ["foreign"]);
             assert.equal(yield* fs.readFileString(path.join(isolated, "foreign")), "only copy");
           } else {
@@ -872,7 +1010,9 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           const registration =
             mode === "admin-before-drain"
               ? path.join(root, "original-admin")
-              : saved(path.join(cwd, ".git"));
+              : mode === "checkout-reused-during-drain"
+                ? admin
+                : saved(path.join(cwd, ".git"));
           assert.equal(
             yield* fs.readFileString(path.join(registration, "gitdir")),
             `${path.join(isolated, ".git")}\n`,

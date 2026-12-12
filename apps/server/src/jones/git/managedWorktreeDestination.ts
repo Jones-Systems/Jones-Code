@@ -514,7 +514,7 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         )
           return yield* failure("Cannot prove the rollback tree");
         const rollbackFiles = yield* Effect.try({
-          try: () => prepareRollback(isolated, tree.stdout, gitFile),
+          try: () => prepareRollback(isolated, tree.stdout, gitFile, confirmLock),
           catch: failure,
         });
         yield* verifyRollback;
@@ -572,13 +572,14 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           yield* probe(checkout.verify);
           yield* checkIsolation(true);
           yield* checkLock(admin, false);
-          yield* probe(() => registrationFiles.drain(confirmLock)).pipe(Effect.uninterruptible);
+          yield* probe(registrationFiles.drain).pipe(Effect.uninterruptible);
           // Staging the admin files can itself race a writer. This is the last
           // reversible decision. Git cannot lock file descriptors, so discard
           // still checks each inode immediately before unlinking after commit.
           yield* probe(checkout.verify);
           yield* probe(registrationFiles.verify);
           yield* checkIsolation(false);
+          yield* Effect.try({ try: rollbackFiles.checkPair, catch: failure });
           return "commit\0";
         }).pipe(
           Effect.catch((cause) =>

@@ -106,19 +106,27 @@ export async function readManagedRegistration(
     )
       throw new Error("Modified registration file");
   }
-  return (isolated: string, tree: string, gitFile: Buffer) => {
+  return (isolated: string, tree: string, gitFile: Buffer, confirmLock: (file: string) => void) => {
     expected.set("gitdir", Buffer.from(`${NodePath.join(isolated, ".git")}\n`));
+    // Neither half may move on the strength of its own pointer alone. Bind both
+    // views once, including for recursive visits and recovery after an abort.
+    function checkPair(): void {
+      registration.checkOwnership();
+      files.checkOwnership();
+    }
     const registration = prepareFiles(
       admin,
       expected,
-      "locked",
+      { last: "locked", confirmLock },
       NodePath.dirname(NodePath.dirname(admin)),
+      checkPair,
     );
     const files = prepareFiles(
       isolated,
       checkoutEntries(tree, gitFile),
-      ".git",
+      { last: ".git" },
       NodePath.dirname(isolated),
+      checkPair,
     );
     // Reserve both roots before publishing anything. Keep the private links until
     // the original registration and checkout point to one another again.
@@ -126,14 +134,11 @@ export async function readManagedRegistration(
       if (!registration.saved && !files.saved) return;
       const conflicts: unknown[] = [];
       try {
-        registration.checkOwnership();
-        files.checkOwnership();
         registration.reserve();
         files.reserve();
-        await registration.restore(conflicts, files.checkOwnership);
-        await files.restore(conflicts, registration.checkOwnership);
-        registration.checkOwnership();
-        files.checkOwnership();
+        await registration.restore(conflicts);
+        await files.restore(conflicts);
+        checkPair();
         await registration.release(conflicts);
         await files.release(conflicts);
       } catch (cause) {
@@ -145,7 +150,7 @@ export async function readManagedRegistration(
           `Rollback conflicts retained in ${[registration.saved, files.saved].filter(Boolean).join(", ")}`,
         );
     };
-    return { registration, files, restore };
+    return { registration, files, checkPair, restore };
   };
 }
 
@@ -176,9 +181,12 @@ function checkoutEntries(tree: string, gitFile: Buffer) {
 function prepareFiles(
   root: string,
   expected: Map<string, Entry>,
-  last: ".git" | "locked",
+  reservation: { last: ".git" } | { last: "locked"; confirmLock: (file: string) => void },
   parent: string,
+  checkPair: () => void,
 ) {
+  const { last } = reservation;
+  const marker = NodePath.join(root, last);
   let saved = "";
   const savedDirectories: string[] = [];
   const moved = new Map<string, { target: string; id: string; stamp: string; restored: boolean }>();
@@ -213,9 +221,11 @@ function prepareFiles(
   };
   const removeEmptyDirectories = async () => {
     for await (const directory of inBatches(savedDirectories.reverse())) {
+      checkPair();
       checkSaved(directory);
       if (directory !== saved) checkDirectory(NodePath.dirname(directory));
       NodeFS.rmdirSync(directory);
+      if (directory === saved) saved = "";
     }
   };
   // Directory changes are expected while draining. The reciprocal links, branch
@@ -236,6 +246,9 @@ function prepareFiles(
       if (NodeFS.lstatSync(root, { throwIfNoEntry: false }))
         throw new Error("Reused rollback root");
     } else checkRoot();
+    // Linking the original lock changes ctime. After that transition ownership
+    // follows its pinned inode and contents through staging and restoration.
+    if (reservation.last === "locked" && !moved.has(marker)) reservation.confirmLock(marker);
     for (const [source, { value, id }] of ownership) {
       const entry = moved.get(source);
       const leaf = entry?.restored ? undefined : entry;
@@ -255,11 +268,7 @@ function prepareFiles(
     }
   };
   const observed = new Map<string, string>();
-  const visit = async (
-    directory: string,
-    prefix: string,
-    confirmLock?: (file: string) => void,
-  ): Promise<void> => {
+  const visit = async (directory: string, prefix: string): Promise<void> => {
     checkDirectory(directory);
     const names = await NodeFSP.readdir(directory);
     if (!prefix) {
@@ -277,7 +286,7 @@ function prepareFiles(
       // An await can leave the same names pointing at another checkout. Recheck
       // both sides and claim the destination exclusively in this turn. Separate
       // filesystem calls still cannot exclude a concurrent OS rename.
-      checkOwnership();
+      checkPair();
       if (directory !== root) {
         checkDirectory(directory);
         checkDirectory(NodePath.dirname(target));
@@ -293,7 +302,6 @@ function prepareFiles(
       const current = NodeFS.lstatSync(source, { bigint: true });
       if (stamp(current) !== observed.get(source)) throw new Error("Replaced rollback file");
       observed.delete(source);
-      if (relative === last) confirmLock?.(source);
       NodeFS.linkSync(source, target);
       const id = identity(current);
       if (
@@ -319,15 +327,15 @@ function prepareFiles(
       )
         throw new Error("Modified rollback file");
     }
-    checkOwnership();
+    checkPair();
     checkDirectory(NodePath.dirname(directory));
     const mode = checkDirectory(directory);
     NodeFS.rmdirSync(directory);
     if (!prefix) removedRootMode = mode;
     else removed.push({ directory, mode });
   };
-  const drain = async (confirmLock?: (file: string) => void) => {
-    checkOwnership();
+  const drain = async () => {
+    checkPair();
     // Pin every expected child before enumeration. A later lstat alone could
     // accept a replacement that arrived while reading names or staging a sibling.
     for (const [relative, entry] of expected) {
@@ -340,17 +348,17 @@ function prepareFiles(
         observed.set(source, stamp(stat));
       else throw new Error("Unexpected rollback entry type");
     }
-    checkOwnership();
+    checkPair();
     checkDirectory(parent);
     saved = NodeFS.mkdtempSync(NodePath.join(parent, ".t3-files-"));
     pinDirectory(saved);
     savedDirectories.push(saved);
-    await visit(root, "", confirmLock);
+    await visit(root, "");
     if (expected.size) throw new Error("Incomplete rollback tree");
     await verify();
   };
   const reserve = () => {
-    checkDirectory(base);
+    checkPair();
     if (removedRootMode !== undefined) {
       // Even an empty EEXIST here belongs to somebody else.
       NodeFS.mkdirSync(root, { mode: removedRootMode });
@@ -359,12 +367,12 @@ function prepareFiles(
     }
     checkRoot();
   };
-  const restore = async (conflicts: unknown[], checkCounterpart: () => void) => {
+  const restore = async (conflicts: unknown[]) => {
     // A writer may have recreated logs/ with a backup. Recover each independent
     // entry even when a conflicting leaf or redirect blocks part of the tree.
     for await (const { directory, mode } of inBatches(removed.reverse())) {
+      checkPair();
       try {
-        checkRoot();
         checkDirectory(NodePath.dirname(directory));
         try {
           NodeFS.mkdirSync(directory, { mode });
@@ -378,6 +386,7 @@ function prepareFiles(
     }
     for await (const [source, leaf] of inBatches(moved)) {
       const { target } = leaf;
+      checkPair();
       try {
         checkSaved(NodePath.dirname(target));
         checkDirectory(NodePath.dirname(source));
@@ -385,10 +394,6 @@ function prepareFiles(
           throw new Error("Replaced staged file");
         // Linking is exclusive and preserves edits through an open descriptor.
         // Publish the reservation last, without yielding after the reciprocal check.
-        if (ownership.has(source)) {
-          checkOwnership();
-          checkCounterpart();
-        } else checkRoot();
         NodeFS.linkSync(target, source);
         leaf.restored = true;
       } catch (cause) {
@@ -401,10 +406,10 @@ function prepareFiles(
   const release = async (conflicts: unknown[]) => {
     for await (const [source, { target, id, restored }] of inBatches(moved)) {
       if (!restored) continue;
+      checkPair();
       try {
         checkSaved(NodePath.dirname(target));
         checkDirectory(NodePath.dirname(source));
-        checkRoot();
         if (
           identity(NodeFS.lstatSync(source, { bigint: true })) !== id ||
           identity(NodeFS.lstatSync(target, { bigint: true })) !== id
@@ -423,15 +428,18 @@ function prepareFiles(
       checkSaved(NodePath.dirname(target));
       if (stamp(stat) !== expectedStamp) throw new Error("Rollback file changed during removal");
     }
+    checkPair();
   };
   // Yield between batches on large trees, never between the final identity check
   // and the unlink of that private entry.
   const discard = async () => {
-    for await (const { target, stamp: expectedStamp } of inBatches(moved.values())) {
+    for await (const [source, { target, stamp: expectedStamp }] of inBatches(moved)) {
+      checkPair();
       checkSaved(NodePath.dirname(target));
       if (stamp(NodeFS.lstatSync(target, { bigint: true })) !== expectedStamp)
         throw new Error("Rollback file changed before unlink");
       NodeFS.unlinkSync(target);
+      ownership.delete(source);
     }
     await removeEmptyDirectories();
   };
