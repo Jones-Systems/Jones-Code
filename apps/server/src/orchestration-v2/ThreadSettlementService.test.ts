@@ -1462,7 +1462,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
     }),
   );
 
-  const mergedParent = Effect.fn("mergedParent")(function* (wake: "watch" | "delegate") {
+  const mergedParent = Effect.fn("mergedParent")(function* (wake: "watch" | "delegate" | null) {
     yield* TestClock.setTime(Date.parse(NOW));
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const earlier = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
@@ -1586,6 +1586,46 @@ describe("ThreadSettlementServiceV2 worker", () => {
       nativeTaskRef: null,
       model: null,
     };
+    const resultItem = {
+      ...task,
+      type: "subagent" as const,
+      id: TurnItemId.make("result-item"),
+      nodeId: taskId,
+      subagentId: taskId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+    };
+    const laterAt = DateTime.add(earlier, { hours: 1 });
+    const laterRun = {
+      ...run,
+      id: RunId.make("later"),
+      ordinal: 2,
+      userMessageId: MessageId.make("later-message"),
+      rootNodeId: NodeId.make("later-root"),
+      requestedAt: laterAt,
+      startedAt: laterAt,
+      completedAt: laterAt,
+      delegatedCompletion: undefined,
+    };
+    const rewindLaterRun = Effect.gen(function* () {
+      yield* store.apply({
+        id: EventId.make("later-completed"),
+        type: "run.updated",
+        threadId,
+        occurredAt: laterAt,
+        payload: laterRun,
+      });
+      const rewind = DateTime.add(laterAt, { hours: 1 });
+      yield* store.apply({
+        id: EventId.make("later-rewound"),
+        type: "run.updated",
+        threadId,
+        occurredAt: rewind,
+        payload: { ...laterRun, status: "rolled_back", completedAt: rewind },
+      });
+    });
     const settlements = Effect.gen(function* () {
       const fixture = yield* makeHarness({
         snapshot: makeSnapshot([]),
@@ -1605,8 +1645,10 @@ describe("ThreadSettlementServiceV2 worker", () => {
       thread,
       threadId,
       run,
-      task,
+      resultItem,
       delegate,
+      laterRun,
+      rewindLaterRun,
       queueWake,
       settlements,
     };
@@ -1652,6 +1694,105 @@ describe("ThreadSettlementServiceV2 worker", () => {
             { ...merged, number: 43, source: "stack-dismissed", watch },
           ],
         },
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["running", "pending", "claimed"] as const)(
+    "a partial rewind keeps earlier delegated work from settling with the PR (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const { store, earlier, threadId, delegate, resultItem, rewindLaterRun, settlements } =
+          yield* mergedParent(state === "running" ? null : "delegate");
+        const active = { status: "running" as const, completedAt: null, result: null };
+        yield* store.apply({
+          id: EventId.make("original-task"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            ...(state === "running"
+              ? active
+              : { completionDelivery: { state, observedByRunId: null } }),
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("original-item"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: { ...resultItem, ...(state === "running" ? active : {}) },
+        });
+        expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+          { status: "completed", pendingBackgroundTasks: [{ kind: "subagent" }] },
+        ]);
+        yield* rewindLaterRun;
+        expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+          { status: "rolled_back", pendingBackgroundTasks: [] },
+        ]);
+        expect(yield* settlements).toEqual([]);
+
+        const endedAt = DateTime.add(earlier, { hours: 3 });
+        yield* store.apply({
+          id: EventId.make("original-ended"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: endedAt,
+          payload: {
+            ...delegate,
+            ...(state === "running"
+              ? { ...active, cancelledRunId: RunId.make("cancelled-child") }
+              : { completionDelivery: { state: "delivered", observedByRunId: null } }),
+            updatedAt: endedAt,
+          },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a partial rewind preserves an earlier monitor and drops the rewound one", () =>
+    Effect.gen(function* () {
+      const { store, threadId, run, laterRun, rewindLaterRun, settlements } =
+        yield* mergedParent(null);
+      const monitor = (owner: OrchestrationV2Run) => ({
+        id: TurnItemId.make(`monitor-${owner.id}`),
+        threadId,
+        runId: owner.id,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        type: "command_execution" as const,
+        status: "running" as const,
+        monitor: true,
+        input: "watch progress",
+        title: null,
+        startedAt: owner.startedAt,
+        completedAt: null,
+        updatedAt: owner.requestedAt,
+      });
+      for (const owner of [run, laterRun]) {
+        yield* store.apply({
+          id: EventId.make(`started-${owner.id}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: owner.requestedAt,
+          payload: monitor(owner),
+        });
+      }
+      yield* rewindLaterRun;
+      expect(yield* settlements).toEqual([]);
+      const endedAt = DateTime.add(laterRun.requestedAt, { hours: 2 });
+      yield* store.apply({
+        id: EventId.make("monitor-ended"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: endedAt,
+        payload: { ...monitor(run), status: "completed", completedAt: endedAt, updatedAt: endedAt },
       });
       expect(yield* settlements).toEqual([threadId]);
     }).pipe(Effect.provide(projectionStoreSql)),
@@ -1750,25 +1891,14 @@ describe("ThreadSettlementServiceV2 worker", () => {
 
   it.effect("a merged PR waits for a delegated result even when its wake is queued", () =>
     Effect.gen(function* () {
-      const { store, earlier, threadId, task, delegate, queueWake, settlements } =
+      const { store, earlier, threadId, resultItem, delegate, queueWake, settlements } =
         yield* mergedParent("delegate");
-      const taskId = delegate.id;
       yield* store.apply({
         id: EventId.make("result-item"),
         type: "turn-item.updated",
         threadId,
         occurredAt: earlier,
-        payload: {
-          ...task,
-          type: "subagent",
-          id: TurnItemId.make("result-item"),
-          nodeId: taskId,
-          subagentId: taskId,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-        },
+        payload: resultItem,
       });
       for (const state of ["pending", "claimed", "delivered"] as const) {
         yield* store.apply({
