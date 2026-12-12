@@ -58,10 +58,21 @@ const layer = Layer.mergeAll(
   Layer.succeed(ProviderHost.ProviderHost, host),
 );
 
+// A live runtime that owns the thread starts the fresh native session in place, keeping its
+// process (and the agent's dev servers); only a terminated runtime is replaced by a new process.
+const replacementRoutes = [
+  { route: "a fresh session in the live runtime", restartsProcess: false },
+  { route: "a replacement runtime after termination", restartsProcess: true },
+] as const;
+
 describe("ACP adapter origin composition", () => {
-  it.effect.each([false, true])(
-    "keeps captured generations through replacement (failed candidate: %s)",
-    (failCandidate) =>
+  it.effect.each(
+    replacementRoutes.flatMap((route) =>
+      [false, true].map((failCandidate) => ({ ...route, failCandidate })),
+    ),
+  )(
+    "keeps captured generations through $route (failed candidate: $failCandidate)",
+    ({ restartsProcess, failCandidate }) =>
       Effect.gen(function* () {
         const instanceId = ProviderInstanceId.make("acp-origin");
         const driver = ProviderDriverKind.make("acp-origin");
@@ -76,6 +87,7 @@ describe("ACP adapter origin composition", () => {
           AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]
         >[0][] = [];
         const prompts: AcpSchema.PromptRequest["prompt"][] = [];
+        const terminations: Array<() => Effect.Effect<void>> = [];
         let opens = 0;
         const adapter = yield* makeAcpAdapterV2({
           instanceId,
@@ -83,10 +95,12 @@ describe("ACP adapter origin composition", () => {
           flavor: {
             driver,
             capabilities: AcpProviderCapabilitiesV2,
-            makeRuntime: () =>
+            makeRuntime: (runtimeInput) =>
               Effect.sync(() => {
                 const ordinal = ++opens;
-                const sessionId = `native-origin-${ordinal}`;
+                terminations[ordinal - 1] = () =>
+                  runtimeInput.onTermination(new AcpErrors.AcpProcessExitedError({ code: 1 }));
+                let sessionId = `native-origin-${ordinal}`;
                 const startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult = {
                   sessionId,
                   initializeResult: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
@@ -122,7 +136,18 @@ describe("ACP adapter origin composition", () => {
                       callbacks[ordinal - 1] = handler;
                     }),
                   initialize: () => Effect.succeed(startResult.initializeResult),
-                  newSession: unused,
+                  newSession: () =>
+                    failCandidate
+                      ? Effect.fail(
+                          new AcpErrors.AcpTransportError({
+                            detail: "synthetic fresh session refusal",
+                            cause: "synthetic",
+                          }),
+                        )
+                      : Effect.sync(() => {
+                          sessionId = `native-origin-${ordinal}-fresh`;
+                          return { ...startResult, sessionId, sessionSetupResult: { sessionId } };
+                        }),
                   start: () =>
                     ordinal === 2 && failCandidate
                       ? Effect.fail(
@@ -242,6 +267,7 @@ describe("ACP adapter origin composition", () => {
         yield* origin!.producer.revalidateCurrent;
         assert.include(JSON.stringify(prompts[0]), "Jones Code");
         assert.include(JSON.stringify(prompts[0]), "synthetic-acp-origin");
+        if (restartsProcess) yield* terminations[0]!();
         const replacement = yield* Effect.exit(
           runtime.ensureThread({
             threadId,
@@ -250,12 +276,17 @@ describe("ACP adapter origin composition", () => {
             forceNewNativeThread: true,
           }),
         );
+        assert.equal(opens, restartsProcess ? 2 : 1);
         if (failCandidate) {
           assert.isTrue(Exit.isFailure(replacement));
           yield* origin!.producer.revalidateCurrent;
-        } else {
+        } else if (restartsProcess) {
           assert.isTrue(Exit.isSuccess(replacement));
           assert.isTrue(Exit.isFailure(yield* Effect.exit(origin!.producer.revalidateCurrent)));
+        } else {
+          // The fresh session runs in the same process, so that process's producer stays current.
+          assert.isTrue(Exit.isSuccess(replacement));
+          yield* origin!.producer.revalidateCurrent;
         }
         yield* callbacks[0]!({
           sessionId: "native-origin-1",
@@ -283,7 +314,11 @@ describe("ACP adapter origin composition", () => {
           assert.isDefined(next);
           const nextOrigin = Origin.readProviderEventOrigin(next!);
           assert.isDefined(nextOrigin);
-          assert.notStrictEqual(nextOrigin!.producer.token, origin!.producer.token);
+          if (restartsProcess) {
+            assert.notStrictEqual(nextOrigin!.producer.token, origin!.producer.token);
+          } else {
+            assert.strictEqual(nextOrigin!.producer.token, origin!.producer.token);
+          }
           yield* nextOrigin!.producer.revalidateCurrent;
           assert.notInclude(JSON.stringify(successor), "stale callback");
         }

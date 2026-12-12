@@ -618,7 +618,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
               yield* Effect.sleep("4 seconds");
               const url = "http://127.0.0.1:4096";
               const version = verify ? yield* verify(url) : "2.4.5";
-              return { url, version, isRunning: Effect.succeed(true), exitCode: Effect.never };
+              return {
+                url,
+                version,
+                isRunning: Effect.succeed(true),
+                exitCode: yield* exitOnClose,
+              };
             }),
         };
         const instance = yield* OpenCodeDriver.create({

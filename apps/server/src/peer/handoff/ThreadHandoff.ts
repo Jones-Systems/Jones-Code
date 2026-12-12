@@ -606,6 +606,13 @@ const make = Effect.gen(function* () {
 
   /** The move itself, from `departing`: package, send, import, then mark departed. */
   const recovering = new Map<ThreadId, string>();
+  // Jones: the receiver imports a bundle only with the signed token from its upload. The token is
+  // a credential, so it stays in this process and never in the persisted `sentBundle`: a retry
+  // here can resend the bundle it uploaded, and one after a restart repacks or fails safely.
+  const sentUploadTokens = new Map<
+    string,
+    { readonly attachmentId: string; readonly uploadToken: string }
+  >();
   const departOnce = Effect.fn("ThreadHandoff.depart")(function* (
     thread: OrchestrationV2AppThread,
     handoff: Extract<OrchestrationV2ThreadHandoff, { state: "departing" }>,
@@ -613,6 +620,7 @@ const make = Effect.gen(function* () {
     const threadId = thread.id;
     const stopRecovering = () => {
       if (recovering.get(threadId) === handoff.handoffId) recovering.delete(threadId);
+      sentUploadTokens.delete(handoff.handoffId);
     };
     let uncertain = handoff.confirmingImport === true;
     if (uncertain) recovering.set(threadId, handoff.handoffId);
@@ -694,8 +702,22 @@ const make = Effect.gen(function* () {
         ...[...checkouts].map(([cwd, branch]) => ({ cwd, branch })),
       ];
       // A retry still confirms the import it sent when the checkout is gone since.
+      const sentToken = sentUploadTokens.get(handoff.handoffId);
+      const resendable =
+        handoff.sentBundle !== undefined &&
+        sentToken?.attachmentId === handoff.sentBundle.attachmentId
+          ? { ...handoff.sentBundle, uploadToken: sentToken.uploadToken }
+          : undefined;
+      const unsendable = new ThreadHandoffError({
+        reason: "failed",
+        message: "The checkout this move sent before the server restarted can no longer be resent.",
+      });
       const orSentBundle = <E>(error: E) =>
-        handoff.sentBundle === undefined ? Effect.fail(error) : Effect.undefined;
+        handoff.sentBundle === undefined
+          ? Effect.fail(error)
+          : resendable === undefined
+            ? Effect.fail(unsendable)
+            : Effect.undefined;
       const packed =
         cwd === undefined
           ? undefined
@@ -719,15 +741,21 @@ const make = Effect.gen(function* () {
           ? undefined
           : yield* upload(scope, handoff.environmentId, packed).pipe(
               // Jones sends the signed upload token with the attachment id.
-              Effect.map((sent) => ({
-                ...sent,
-                branch: packed.branch,
-                tip: packed.tip,
-                snapshot: packed.snapshot,
-              })),
+              Effect.map((sent) => {
+                sentUploadTokens.set(handoff.handoffId, sent);
+                return {
+                  ...sent,
+                  branch: packed.branch,
+                  tip: packed.tip,
+                  snapshot: packed.snapshot,
+                };
+              }),
               Effect.catch(orSentBundle),
             );
-      const bundle = uploaded ?? handoff.sentBundle;
+      // Without a checkout to pack, a move that already sent one must not import without it.
+      if (uploaded === undefined && handoff.sentBundle !== undefined && resendable === undefined)
+        return yield* unsendable;
+      const bundle = uploaded ?? resendable;
       const extras = packed?.extras ?? [];
       const subagentBranches = extras.flatMap(({ branch, commit }) =>
         commit === null ? [] : [{ branch, commit }],
@@ -778,7 +806,16 @@ const make = Effect.gen(function* () {
           {
             ...handoff,
             confirmingImport: true,
-            ...(bundle === undefined ? {} : { sentBundle: bundle }),
+            ...(bundle === undefined
+              ? {}
+              : {
+                  sentBundle: {
+                    attachmentId: bundle.attachmentId,
+                    branch: bundle.branch,
+                    tip: bundle.tip,
+                    snapshot: bundle.snapshot,
+                  },
+                }),
           },
           "confirming-import",
         ).pipe(
