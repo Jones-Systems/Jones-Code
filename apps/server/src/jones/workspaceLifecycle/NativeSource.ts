@@ -14,33 +14,13 @@ import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as Targets from "../ordinaryCheckout/CheckoutTarget.ts";
 import * as Store from "./TransitionStore.ts";
 import * as Sources from "./CheckoutSource.ts";
+import * as Owner from "./NativeCheckoutOwner.ts";
 import { LifecycleError } from "./Protocol.ts";
 import {
   NativeLifecycleSource,
   type NativeSource,
   type NativeTransition,
 } from "./WorkspaceLifecycle.ts";
-
-export interface NativeOwnerEvidence {
-  readonly id: string;
-  readonly generation: string;
-  readonly provenance?: readonly { readonly id: string; readonly kind: string }[];
-}
-export class NativeCheckoutOwner extends Context.Service<
-  NativeCheckoutOwner,
-  {
-    readonly verify: (
-      input: NativeTransition,
-      target: Target,
-      birth: { readonly eventId: string; readonly sequence: number },
-    ) => Effect.Effect<NativeOwnerEvidence, LifecycleError>;
-    /** Native SQL validation only; EventSink invokes this within its transaction. */
-    readonly validate: (
-      input: NativeTransition,
-      evidence: NativeOwnerEvidence,
-    ) => Effect.Effect<void, LifecycleError>;
-  }
->()("t3/jones/workspaceLifecycle/NativeSource/NativeCheckoutOwner") {}
 
 export class LifecycleConfiguration extends Context.Service<
   LifecycleConfiguration,
@@ -108,7 +88,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const git = yield* Git.GitVcsDriver;
   const store = yield* Store.TransitionStore;
-  const nativeOwner = yield* Effect.serviceOption(NativeCheckoutOwner);
+  const nativeOwner = yield* Effect.serviceOption(Owner.NativeCheckoutOwner);
   const capture = Effect.fn("NativeLifecycleSource.capture")(
     function* (input: NativeTransition) {
       if (Option.isSome(yield* Effect.serviceOption(sql.transactionService)))
