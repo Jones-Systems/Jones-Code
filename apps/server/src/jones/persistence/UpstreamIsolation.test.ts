@@ -484,6 +484,8 @@ it.effect(
         [190, "UsageLimitRecovery"],
         [191, "HistoryMirrorControlPlane"],
         [192, "UnreleasedWorkspaceClaims"],
+        [193, "LinkedSendOrigins"],
+        [194, "LinkedSendRejections"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

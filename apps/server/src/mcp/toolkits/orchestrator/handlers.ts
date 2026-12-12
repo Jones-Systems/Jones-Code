@@ -1,4 +1,5 @@
 import { lookupSendReceiptHandler } from "../../../jones/remoteDelegation/SendIngressHandler.ts";
+import { linkedSendReceiptHandler } from "../../../jones/peerTransport/SendOriginTool.ts";
 import {
   threadRequestFulfillHandler,
   threadDependencyReleaseHandler,
@@ -49,6 +50,7 @@ const UNMATCHED_WAIT_CODES = {
 } as const;
 
 export const handlers = {
+  t3_thread_send_receipt: linkedSendReceiptHandler,
   t3_thread_send_receipt_lookup: lookupSendReceiptHandler,
   t3_thread_continuity: goalContinuityHandler,
   t3_document_sections: documentSectionsHandler,

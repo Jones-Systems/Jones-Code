@@ -22078,7 +22078,6 @@
   "66530989574cef05": "Resumed. Automatic release continues.",
   "7561838109371bd9": "Saved. The prompt stays paused.",
   "c27805d96f9805f8": "Local changes discarded.",
-  "d83d9a7637711339": "Sent. The prompt is released for delivery.",
   "606f7b5f808496d0": "Deleted before send. This prompt will not be delivered.",
   "ee52b63b5519907d": "This prompt no longer exists on the source. Nothing here can change it; copy any text you need, then discard it.",
   "6e525097d3761960": "Your changes were saved, but the prompt was not sent. Review its current state before sending again.",
@@ -24208,5 +24207,18 @@
     ]
   ],
   "41c31c6ea26aba37": "Organisera",
-  "cdba86ce40c29852": "Lämna över"
+  "cdba86ce40c29852": "Lämna över",
+  "59cc54ba0d3665f1": "Finish setting up the Dispatcher before sending again.",
+  "4d699501106a90bb": "An upload failed before the message was sent. Check the prompt before sending again.",
+  "138813a6296a5fb2": "The Dispatcher rejected the message. Check the Dispatcher thread before sending again.",
+  "4fbaa859e11c97e8": "New voice prompts appear here for review. You can edit, pause, delete or send them.",
+  "b6b28260b06d6353": "Released. Delivery is not confirmed yet; Queued and Sent show its progress.",
+  "43ce49dd9f2c54cd": "Workstream names unavailable: the prompt source does not allow this server to read them.",
+  "069b195c7b74cd96": "Held",
+  "f98861a43c314e9a": "Review time over",
+  "80c37a942e5eade0": [["time"], " left"],
+  "792590b0fa7b9fe2": "Whether this source sends a prompt by itself is unknown. Choose Send now when it's ready, or Pause to keep it here.",
+  "2e20c54c6104c378": "It won't send by itself while paused. Choose Send now when it's ready.",
+  "dfea7e65b3d5af12": "Released. Delivery is not confirmed yet; the next Queued read shows its progress.",
+  "de4701fcdf4c255d": "Dispatcher accepted · other deliveries not confirmed"
 }

@@ -2642,6 +2642,7 @@
     {
       "id": "peer-transport",
       "tests": [
+        "apps/server/src/jones/peerTransport/SendOrigin.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpClient.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpSessions.test.ts",
         "apps/server/src/jones/peerTransport/LinkedMessageOrigin.test.ts",
@@ -4966,6 +4967,15 @@
         "apps/server/src/ws.test.ts"
       ],
       "scope": "An authenticated /ws upgrade no longer waits for the single SQLite writer. SessionStore.markConnected counts the socket in memory and returns; the socket's client presentation hints, last-connected time and presence upsert run afterwards in a fiber owned by the store's scope, tracked per session by apps/server/src/jones/auth/connectionBookkeeping.ts. markDisconnected decrements the count, then waits for that session's unfinished connect bookkeeping before it publishes, so a disconnect never precedes its connect's presence update. SessionPresentation.overlay reads one snapshot on a reader instead of taking the writer. Authentication, scopes, expiry, revocation and awaitInvalidation are unchanged; a hint write refused for an ended session is logged and the socket is closed by awaitInvalidation. The ws.test.ts case is a recorded Jones exception: only that file's /ws harness can serve the real store, and it holds the writer while a real socket upgrades. connectionBookkeeping.test.ts holds the writer of an on-disk store and covers presence ordering, concurrent sockets, revoked sessions and scope shutdown. No schema, wire, client or provider change."
+    },
+    {
+      "id": "prompt-read-sync",
+      "tests": [
+        "packages/client-runtime/src/jones/promptSync/readLane.test.ts",
+        "packages/client-runtime/src/jones/promptSync/promptReads.test.ts",
+        "apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx"
+      ],
+      "scope": "Prompts reads for each environment go through shared in-memory read lanes: pending drafts, recent prompts, the thread registry and workstream labels. Each lane joins reads in flight, applies results in start order, lets a refresh start past a hung read with at most two reads in flight, keeps a cadence anchored to read starts, backs off transient failures, holds refused reads (not configured, forbidden, not found) for a long interval, pauses while the document is hidden and keeps the last value for five minutes after the tab closes. One slow or forbidden source does not delay or multiply reads of the others. A release triggers a bounded recent read and two follow-ups only while a view watches. Nothing is persisted and no write is retried."
     }
   ]
 }
