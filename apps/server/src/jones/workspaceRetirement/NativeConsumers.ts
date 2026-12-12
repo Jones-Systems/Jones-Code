@@ -274,13 +274,13 @@ function projectServices(target: string, capture: ServiceCapture): Probe {
 function appendCommandPaths(line: string, paths: string[]) {
   if (line.length > 65536) throw new Error("bound_exceeded");
   let remaining = 512;
-  for (const field of line.split(" ; ")) {
-    for (const start of field.matchAll(/(?:^|[\s\0"'{};=:])\//gu)) {
-      const tail = field.slice(start.index + start[0].length - 1);
-      for (const end of tail.matchAll(/[\s\0"'{};:]|$/gu)) {
-        if (--remaining < 0) throw new Error("bound_exceeded");
-        paths.push(tail.slice(0, end.index));
-      }
+  // Even " ; " can be literal filename text. Enumerate across possible field
+  // separators as well as up to them, retaining the original spelling.
+  for (const start of line.matchAll(/(?:^|[\s\0"'{};=:])\//gu)) {
+    const tail = line.slice(start.index + start[0].length - 1);
+    for (const end of tail.matchAll(/[\s\0"'{};=:]|$/gu)) {
+      if (--remaining < 0) throw new Error("bound_exceeded");
+      paths.push(tail.slice(0, end.index));
     }
   }
 }
@@ -314,7 +314,7 @@ async function exactServices(
         const paths = field ? [value] : [value, ...value.split(/[\s\0"'{};=]+/u)];
         if (platform === "linux" && line.startsWith("ExecStart=")) {
           appendCommandPaths(line, paths);
-          // The path field has a delimiter independent of argv whitespace.
+          // Also check the trimmed program spelling and reject relative programs.
           for (const match of line.matchAll(/(?:^|[\s{;])path=([^;{}]*)/gu)) {
             const program = match[1]!.trim();
             if (!program.startsWith("/")) throw new Error("unresolved_path");
@@ -385,7 +385,9 @@ export const sharedNativeServices = cachedNativeServices();
 export const nativeWorkloads = Effect.fn("WorkspaceRetirement.nativeWorkloads")(function* (
   sql: SqlClient.SqlClient,
   worktree: string,
+  admin?: string,
 ) {
+  const roots = admin === undefined ? [worktree] : [worktree, admin];
   // Read identifiers/status/bindings only: no prompts, transcript or task payload is loaded.
   // Bound the number of distinct bindings to resolve. A truncated inventory
   // or an unreadable alias cannot establish that the checkout is unused.
@@ -420,9 +422,7 @@ export const nativeWorkloads = Effect.fn("WorkspaceRetirement.nativeWorkloads")(
       partial = true;
       continue;
     }
-    const depends = yield* Effect.promise(() =>
-      dependsOnCheckout(path, [worktree]).catch(() => null),
-    );
+    const depends = yield* Effect.promise(() => dependsOnCheckout(path, roots).catch(() => null));
     if (depends === null) partial = true;
     if (depends) {
       used = true;

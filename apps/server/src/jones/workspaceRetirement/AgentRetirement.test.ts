@@ -35,8 +35,9 @@ import { make } from "./AgentRetirement.ts";
 import { command, completeConsumers, exactIntent, ownedFixture } from "./Conformance.testkit.ts";
 import { events, withProjectRegistration } from "./EventIntegration.ts";
 import * as Filesystem from "./Filesystem.ts";
-import { NativeObservations } from "./NativeObservations.ts";
-import { nativeServices } from "./NativeConsumers.ts";
+import { policyIO } from "./LinuxInfrastructureEvidence.testkit.ts";
+import { NativeObservations, nativeProcesses } from "./NativeObservations.ts";
+import { nativeServices, nativeWorkloads } from "./NativeConsumers.ts";
 import { attest } from "./OutputAttestation.ts";
 import * as OwnerAction from "./OwnerAction.ts";
 import * as Removal from "./ReadOnlyRemoval.ts";
@@ -96,6 +97,10 @@ const setup = Effect.gen(function* () {
   );
   db.db.exec(`
     CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,payload_json TEXT,deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,status TEXT);
+    CREATE TABLE scheduled_tasks(task_id TEXT,workspace_strategy_json TEXT,thread_id TEXT,enabled INTEGER,last_run_status TEXT);
+    CREATE TABLE scheduled_task_webhook_pending(task_json TEXT,state TEXT);
+    CREATE TABLE jones_scheduled_webhook_pending_runs(task_id TEXT);
     CREATE TABLE orchestration_v2_effect_outbox(thread_id TEXT,effect_type TEXT,status TEXT);
     CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT,tracked_folders_json TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE native_creation_intents(worktree_path TEXT);
@@ -129,6 +134,7 @@ const setup = Effect.gen(function* () {
     source: "web",
     scheduled: false,
     otherPath: null as string | null,
+    processCwd: null as null | { platform: "linux" | "darwin"; path: string },
     removal: "normal" as "normal" | "deregister" | "missing child" | "redirect",
     attached: true,
     active: false,
@@ -175,8 +181,24 @@ const setup = Effect.gen(function* () {
           admin,
         );
       },
-      processes: async () => completeConsumers().process,
-      workloads: () => Effect.succeed(completeConsumers().workloads),
+      processes: async (target, admin) => {
+        const cwd = state.processCwd;
+        if (!cwd) return completeConsumers().process;
+        return nativeProcesses(
+          target,
+          cwd.platform,
+          policyIO(undefined, {
+            readlink: async (path) => (path.endsWith("/cwd") ? cwd.path : "/outside"),
+            command: async (_file, args) => {
+              if (args.includes("-axo")) return "41 501";
+              if (args.includes("-Fpn")) return `p41\nn${cwd.path}\n`;
+              return "";
+            },
+          }),
+          admin,
+        );
+      },
+      workloads: nativeWorkloads,
     }),
     Settings.layerTest(),
     // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- The pre-sync fixture binds the project only to its disposable repository.
@@ -192,10 +214,10 @@ const setup = Effect.gen(function* () {
       getThread: () => Effect.succeed(thread as never),
       getThreadShell: () => Effect.succeed(thread as never),
       getCheckpointContext: () => Effect.succeed({ runs: [], checkpoints: [] } as never),
-      getThreadWorktreePaths: () =>
+      getThreadWorktreePaths: (options) =>
         Effect.succeed([
           { threadId, worktreePath: worktree },
-          ...(state.otherPath
+          ...(options?.includeArchived && state.otherPath
             ? [{ threadId: ThreadId.make("other"), worktreePath: state.otherPath }]
             : []),
         ]),
@@ -955,6 +977,167 @@ it.effect.each([false, true])(
     }),
 );
 
+it.effect.each(["assume-unchanged", "skip-worktree"] as const)(
+  "checks a literal flagged path against its own blob before a proposal (%s)",
+  (flag) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const name = ":(literal)tracked";
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(NodePath.join(f.worktree, name), "distinct\n");
+        await command(f.worktree, ["add", "."]);
+        await command(f.worktree, ["commit", "-m", "Literal path"]);
+        await command(f.worktree, ["update-index", "--" + flag, "--", name]);
+        await NodeFSP.copyFile(
+          NodePath.join(f.worktree, "tracked"),
+          NodePath.join(f.worktree, name),
+        );
+        expect(await command(f.worktree, ["status", "--porcelain"])).toBe("");
+      });
+      expect(yield* f.propose()).toMatchObject({ state: "refused", reasons: ["index_flags"] });
+      expect(f.requests.size).toBe(0);
+      expect(f.calls).toEqual([]);
+    }),
+);
+
+it.effect(
+  "accepts unchanged flagged files with literal punctuation, tabs, newlines and link text",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      yield* Effect.promise(async () => {
+        const name = ":(glob)*[a]?\t雪\n";
+        await NodeFSP.writeFile(NodePath.join(f.worktree, name), "distinct\n");
+        await NodeFSP.symlink("missing", NodePath.join(f.worktree, "link"));
+        await command(f.worktree, ["add", "."]);
+        await command(f.worktree, ["commit", "-m", "Unusual flagged names"]);
+        await command(f.worktree, [
+          "update-index",
+          "--assume-unchanged",
+          "--",
+          name,
+          "link",
+          "tracked",
+        ]);
+        await command(f.worktree, ["update-index", "--skip-worktree", "--", ".gitignore"]);
+        await NodeFSP.unlink(NodePath.join(f.worktree, ".gitignore"));
+      });
+      expect((yield* f.propose()).state).toBe("proposed");
+    }),
+);
+
+it.effect.each(["mode", "wrong path", "multiple stages", "invalid bytes"] as const)(
+  "withholds a proposal on uncertain flagged index evidence (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      yield* Effect.promise(() =>
+        command(f.worktree, ["update-index", "--assume-unchanged", "tracked"]),
+      );
+      if (kind === "mode")
+        yield* Effect.promise(() => NodeFSP.chmod(NodePath.join(f.worktree, "tracked"), 0o755));
+      const original = Filesystem.git;
+      const spy = vi.spyOn(Filesystem, "git").mockImplementation(async (cwd, args, timeout) => {
+        const bytes = await original(cwd, args, timeout);
+        if (!args.includes("ls-files") || !args.includes("tracked")) return bytes;
+        if (kind === "wrong path") return Buffer.from(bytes.toString().replace("tracked", "other"));
+        if (kind === "multiple stages")
+          return Buffer.concat([bytes, Buffer.from(bytes.toString().replace(" 0\t", " 2\t"))]);
+        if (kind === "invalid bytes") return Buffer.concat([bytes, Buffer.from([0xff])]);
+        return bytes;
+      });
+      try {
+        expect(yield* f.propose()).toMatchObject({ state: "refused", reasons: ["index_flags"] });
+        expect(f.requests.size).toBe(0);
+      } finally {
+        spy.mockRestore();
+      }
+    }),
+);
+
+it.effect.each([
+  "archived thread",
+  "caller",
+  "enabled schedule",
+  "bound schedule",
+  "running schedule",
+  "pending snapshot",
+  "pending thread",
+  "run",
+] as const)("protects a linked admin alias before and after approval (%s)", (kind) =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const alias = NodePath.join(f.base, "consumer");
+    const logs = NodePath.join(f.bound.git_dir, "logs");
+    const retarget = (path: string) =>
+      Effect.promise(async () => {
+        const replacement = NodePath.join(f.base, "replacement");
+        await NodeFSP.symlink(path, replacement);
+        await NodeFSP.rename(replacement, alias);
+      });
+    yield* retarget(logs);
+    const db = f.db.db;
+    const strategy = { type: "existing_worktree", worktreePath: alias };
+    if (kind === "bound schedule" || kind === "pending thread" || kind === "run")
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('bound',?,NULL)").run(
+        JSON.stringify({ worktreePath: alias }),
+      );
+    if (kind === "archived thread") f.state.otherPath = alias;
+    else if (kind === "caller") f.state.callerPath = alias;
+    else if (kind === "run")
+      db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('bound','running')");
+    else if (kind.startsWith("pending")) {
+      db.exec("INSERT INTO scheduled_tasks VALUES ('renamed','{}',NULL,0,'completed')");
+      db.prepare("INSERT INTO scheduled_task_webhook_pending VALUES (?,'pending')").run(
+        JSON.stringify(
+          kind === "pending thread"
+            ? { threadId: "bound", workspaceStrategy: { type: "root" } }
+            : { workspaceStrategy: strategy },
+        ),
+      );
+    } else {
+      const bound = kind === "bound schedule";
+      const running = kind === "running schedule";
+      db.prepare("INSERT INTO scheduled_tasks VALUES ('task',?,?,?,?)").run(
+        JSON.stringify(bound ? { type: "root" } : strategy),
+        bound ? "bound" : null,
+        running ? 0 : 1,
+        running ? "running" : "completed",
+      );
+    }
+    expect((yield* f.propose()).state).toBe("refused");
+    expect(f.requests.size).toBe(0);
+    yield* retarget(f.repo);
+    f.target.clientRequestId = "unrelated";
+    const proposal = yield* f.propose();
+    expect(proposal.state).toBe("proposed");
+    yield* f.answer(proposal, "Approve");
+    yield* retarget(logs);
+    expect((yield* f.retire(proposal)).state).toBe("refused");
+    expect(f.calls).toEqual([]);
+  }),
+);
+
+it.effect.each(["linux", "darwin"] as const)(
+  "holds an active process in linked admin logs before and after approval (%s)",
+  (platform) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const path = NodePath.join(f.bound.git_dir, "logs");
+      f.state.processCwd = { platform, path };
+      expect(yield* f.propose()).toMatchObject({ state: "refused", reasons: ["active_consumer"] });
+      expect(f.requests.size).toBe(0);
+      f.state.processCwd = { platform, path: f.repo };
+      f.target.clientRequestId = "unrelated";
+      const proposal = yield* f.propose();
+      expect(proposal.state).toBe("proposed");
+      yield* f.answer(proposal, "Approve");
+      f.state.processCwd = { platform, path };
+      expect((yield* f.retire(proposal)).state).toBe("refused");
+      expect(f.calls).toEqual([]);
+    }),
+);
+
 it.effect.each(["thread", "claim", "unresolved thread", "unresolved claim"] as const)(
   "refuses a parent symlink or unverifiable path for another %s",
   (kind) =>
@@ -1079,6 +1262,9 @@ it.effect.each([
   "spaced program",
   "argument",
   "spaced argument",
+  "semicolon argument",
+  "admin semicolon argument",
+  "unrelated semicolon argument",
   "unrelated spaced argument",
   "ambiguous argument",
   "launchd",
@@ -1087,7 +1273,14 @@ it.effect.each([
 ] as const)("checks projected inactive service dependencies before exact removal (%s)", (kind) =>
   Effect.gen(function* () {
     const f = yield* setup;
-    const alias = NodePath.join(f.base, kind.includes("spaced") ? "service folder" : "service");
+    const alias = NodePath.join(
+      f.base,
+      kind.includes("semicolon")
+        ? "service ; archive"
+        : kind.includes("spaced")
+          ? "service folder"
+          : "service",
+    );
     const unrelated = kind.startsWith("unrelated");
     let path = alias;
     if (kind === "bridge") path = yield* bridgePath(f);
@@ -1098,7 +1291,7 @@ it.effect.each([
             ? f.repo
             : kind === "loop"
               ? alias
-              : kind === "admin"
+              : kind.startsWith("admin")
                 ? f.bound.git_dir
                 : f.worktree,
           alias,

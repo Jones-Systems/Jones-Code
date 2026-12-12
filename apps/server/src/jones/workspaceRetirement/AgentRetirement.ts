@@ -21,6 +21,7 @@ import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import * as Agent from "./AgentProposal.ts";
 import { canonical, dependsOnCheckout, inside, sha256 } from "./Filesystem.ts";
+import { binding } from "./OutputAttestation.ts";
 import * as OwnerAction from "./OwnerAction.ts";
 import type { QualificationResult } from "./Qualification.ts";
 import * as Receipts from "./Receipts.ts";
@@ -184,7 +185,8 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(project) || (yield* classify(input.worktreePath)) !== "ordinary")
       return yield* hold("unmanaged_checkout");
     const root = project.value.workspaceRoot;
-    const callerPath = yield* fs.realPath(caller.thread.worktreePath ?? root);
+    const callerBinding = caller.thread.worktreePath ?? root;
+    const callerPath = yield* fs.realPath(callerBinding);
     const targetPath = yield* fs.realPath(input.worktreePath);
     if (
       targetPath !== input.worktreePath ||
@@ -193,14 +195,23 @@ export const make = Effect.gen(function* () {
       inside(yield* fs.realPath(root), targetPath)
     )
       return yield* hold("protected_checkout");
+    const bound = yield* Effect.tryPromise({
+      try: () => binding(targetPath),
+      catch: () => hold("binding_changed"),
+    });
+    if (bound.path !== targetPath) return yield* hold("binding_changed");
+    const roots = [targetPath, bound.git_dir];
+    const sharesRoot = (path: string) =>
+      Effect.tryPromise({
+        try: () => dependsOnCheckout(path, roots),
+        catch: () => hold("binding_changed"),
+      });
+    if ((yield* sharesRoot(callerBinding)) || (callerBinding !== root && (yield* sharesRoot(root))))
+      return yield* hold("protected_checkout");
     const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
     for (const other of bindings) {
       if (other.threadId === thread.id) continue;
-      const shared = yield* Effect.tryPromise({
-        try: () => dependsOnCheckout(other.worktreePath, [targetPath]),
-        catch: () => hold("binding_changed"),
-      });
-      if (shared) return yield* hold("shared_checkout");
+      if (yield* sharesRoot(other.worktreePath)) return yield* hold("shared_checkout");
     }
     return {
       origin,
@@ -212,6 +223,7 @@ export const make = Effect.gen(function* () {
           scope.thread.providerInstanceId,
           origin,
           callerPath,
+          bound,
           thread.projectId,
           root,
           thread.branch,

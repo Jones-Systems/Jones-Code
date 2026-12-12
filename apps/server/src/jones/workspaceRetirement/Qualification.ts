@@ -617,32 +617,58 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     )
       reasons.add("untracked");
     stage = "index_flags";
-    const flags = (await g(["ls-files", "-v", "-z"]))
-      .toString()
+    const flaggedIndex = await g(["ls-files", "-v", "-z"]);
+    const listing = flaggedIndex.toString();
+    const flags = listing
       .split("\0")
       .filter((line) => line && (line[0] === line[0]!.toLowerCase() || line[0] === "S"));
-    if (flags.length > 2000) reasons.add("index_flags");
+    if (
+      flags.length > 2000 ||
+      !flaggedIndex.equals(Buffer.from(listing)) ||
+      (listing.length > 0 && !listing.endsWith("\0"))
+    )
+      reasons.add("index_flags");
     else
       for (const entry of flags) {
         const path = entry.slice(2);
-        if (!(await exists(NodePath.join(current.path, path)))) {
+        if (!/^[hSs] /u.test(entry) || !path) {
+          reasons.add("index_flags");
+          continue;
+        }
+        // "--" alone still interprets pathspec magic. Require exactly one
+        // stage-zero record, including the original name and NUL terminator.
+        const stageBytes = await g([
+          "--literal-pathspecs",
+          "ls-files",
+          "--stage",
+          "-z",
+          "--",
+          path,
+        ]);
+        const header = /^(100644|100755|120000) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t/u.exec(
+          stageBytes.toString(),
+        );
+        if (!header || !stageBytes.equals(Buffer.from(header[0] + path + "\0"))) {
+          reasons.add("index_flags");
+          continue;
+        }
+        const absolute = NodePath.join(current.path, path);
+        if (!(await exists(absolute))) {
           if (entry[0] !== "S") reasons.add("index_flags");
           continue;
         }
-        const object = (await g(["ls-files", "-s", "--", path]))
-          .toString()
-          .match(/^(\d+) ([a-f0-9]+) 0\t/);
-        if (!object) {
+        const stat = await NodeFSP.lstat(absolute);
+        const link = header[1] === "120000";
+        const matches = link
+          ? stat.isSymbolicLink()
+          : stat.isFile() && Boolean(stat.mode & 0o100) === (header[1] === "100755");
+        if (!matches) {
           reasons.add("index_flags");
           continue;
         }
         // A tracked symlink's blob records its link text, never the referent.
-        const content = await readBounded(
-          NodePath.join(current.path, path),
-          16 * 1024 * 1024,
-          object[1] === "120000",
-        );
-        if (!content.equals(await g(["cat-file", "blob", object[2]!]))) reasons.add("index_flags");
+        const content = await readBounded(absolute, 16 * 1024 * 1024, link);
+        if (!content.equals(await g(["cat-file", "blob", header[2]!]))) reasons.add("index_flags");
       }
     stage = "operation_state";
     for (const file of [
@@ -809,14 +835,13 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     if (await exists(NodePath.join(current.path, ".t3/setup-unfinalized")))
       reasons.add("setup_unfinalized");
     if ((await outputObligations(current.path)).length) reasons.add("obligation");
-    result.consumers = consumerDecision(current.path, input.consumers);
-    result.consumers.holds.forEach((reason) => reasons.add(reason));
     // Consumers are observed under the requested spelling, which may traverse a symlink
     // (macOS /var, /tmp, or a linked T3 home) to the canonical binding path.
-    if (input.worktree !== current.path)
-      consumerDecision(input.worktree, input.consumers).holds.forEach((reason) =>
-        reasons.add(reason),
-      );
+    result.consumers = consumerDecision(
+      input.worktree === current.path ? protectedRoots : [...protectedRoots, input.worktree],
+      input.consumers,
+    );
+    result.consumers.holds.forEach((reason) => reasons.add(reason));
     result.consumers.unknown.forEach((reason) => unknown.add(reason));
     stage = "identity_recheck";
     if (input.exactBranch !== undefined && !reasons.size && !unknown.size)

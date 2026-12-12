@@ -334,7 +334,8 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
           Promise.resolve(unavailable("fresh service dependencies unavailable")))
         : nativeObservations.services(request.worktree),
     );
-    const workloads = yield* nativeObservations.workloads(sql, bound.path);
+    const admin = request.exact ? bound.git_dir : undefined;
+    const workloads = yield* nativeObservations.workloads(sql, bound.path, admin);
     const notApplicable = (limit: string): Probe => ({ ...observed([]), limits: [limit] });
     let registryProbe =
         selected === null && registry === null
@@ -458,7 +459,9 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
         workloads,
         registry: registryProbe,
         obligations,
-        process: yield* io(request.worktree, () => nativeObservations.processes(request.worktree)),
+        process: yield* io(request.worktree, () =>
+          nativeObservations.processes(request.worktree, admin),
+        ),
       },
     } satisfies QualificationInput;
   }).pipe(mapError);
