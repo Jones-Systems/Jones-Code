@@ -87,6 +87,10 @@ import type { ThreadTitleCommitContext } from "../jones/threadTitle/commitContex
 import type { CodexFailoverCommitContext } from "../jones/codexFailover/CodexFailover.ts";
 import { makeSettlementRestoreStore } from "../jones/settlementRestore/store.ts";
 import {
+  type PullRequestSettlement,
+  settlementNotice,
+} from "../jones/orchestration/PullRequestSettlement.ts";
+import {
   makeQueueHoldStore,
   acceptQueueHoldEvents,
   type QueueHoldOrigin,
@@ -520,6 +524,7 @@ export interface EventSinkV2Shape {
     };
     readonly usageLimitClaim?: UsageLimitClaim;
     readonly automaticSettlement?: true;
+    readonly pullRequestSettlement?: PullRequestSettlement;
     readonly usageLimitChoice?: true;
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
@@ -2258,7 +2263,21 @@ const layerBase: Layer.Layer<
                   (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
             );
           });
+          const prDecision =
+            input.automaticSettlement === true && input.commandType === "thread.auto-settle"
+              ? input.pullRequestSettlement
+              : undefined;
           if (input.automaticSettlement === true) {
+            if (
+              prDecision !== undefined &&
+              (yield* eventStore.latestSequence({ threadId: input.threadId })) !==
+                prDecision.sequence
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: input.events.length,
+                cause: "The thread changed before pull request settlement.",
+              });
             const hold = yield* usageRecovery.store.getOpenForThread(input.threadId);
             if (hold !== null)
               return yield* new EventSinkWriteError({
@@ -2378,6 +2397,21 @@ const layerBase: Layer.Layer<
               ? input.events
               : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
           );
+          if (prDecision?.verifiedState != null) {
+            // Keep the settlement itself at the stream head for restore and history pruning.
+            const index = normalized.findIndex(
+              (event) => event.type === "thread.settled" && event.threadId === input.threadId,
+            );
+            if (index >= 0) {
+              const notice = yield* settlementNotice(
+                input.commandId,
+                normalized[index]!,
+                prDecision.verifiedState,
+                turnItemPositions.allocate,
+              );
+              normalized.splice(index, 0, notice);
+            }
+          }
           if (ordinary !== undefined && Option.isSome(checkoutIntent)) {
             if (
               planDigests({ events: normalized, effects: input.effects }).authority !==

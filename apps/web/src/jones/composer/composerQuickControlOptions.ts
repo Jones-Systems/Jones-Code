@@ -16,6 +16,7 @@ export const QUICK_EFFORTS = [
     name: "Extra high",
     alternate: { value: "max", label: "Max", name: "Max" },
   },
+  { value: "persistent", label: "P", name: "Persistent", alternate: null },
 ] as const;
 
 export function getQuickServiceTier(selects: ReadonlyArray<SelectDescriptor>) {

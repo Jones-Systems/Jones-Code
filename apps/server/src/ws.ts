@@ -5115,6 +5115,13 @@ export const layer = Layer.unwrap(
         const ackWindow = parseSocketAckWindow(
           url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
         );
+        // Retain the subscription across admission and RPC startup. Both session lookups use
+        // committed SQLite readers, so a busy writer cannot hold the upgrade.
+        const invalidation = yield* sessions.watchInvalidation(
+          session.sessionId,
+          session.proofKeyThumbprint,
+        );
+        if (invalidation === null) return yield* failEnvironmentAuthInvalid("invalid_credential");
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5233,25 +5240,26 @@ export const layer = Layer.unwrap(
             }),
           ),
         );
+        // Finish the committed check after RPC setup, before starting connection bookkeeping
+        // or allowing the HTTP effect to upgrade the socket.
+        if (!(yield* invalidation.admit))
+          return yield* failEnvironmentAuthInvalid("invalid_credential");
         return yield* Effect.acquireUseRelease(
           // Jones: counts the socket without waiting for the database; its client hints and
-          // presence are written after the upgrade. awaitInvalidation below still closes the
-          // socket when its session is revoked or expires.
+          // presence are written off the upgrade path.
           sessions.markConnected(session.sessionId, clientPresentation),
           () =>
             Effect.raceFirst(
+              Effect.as(invalidation.wait, HttpServerResponse.empty()),
               framedRpcWebSocketHttpEffect,
-              sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
-                Effect.as(HttpServerResponse.empty()),
-                Effect.catchTags({
-                  SessionCredentialVerificationError: (error) =>
-                    failEnvironmentInternal("internal_error", error),
-                }),
-              ),
             ),
           () => sessions.markDisconnected(session.sessionId),
         );
       }).pipe(
+        Effect.catchTags({
+          SessionCredentialVerificationError: (error) =>
+            failEnvironmentInternal("internal_error", error),
+        }),
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
           EnvironmentInternalError: HttpServerRespondable.toResponse,

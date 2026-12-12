@@ -41,6 +41,7 @@ type Mode = "ok" | "hang" | "forbidden" | "unavailable";
 const script = {
   latency: { list: 1_000, recent: 2_000, labels: 500 },
   registry: "ok" as Mode,
+  recentMode: "ok" as Mode,
   workstreams: "ok" as Mode,
   drafts: [] as VoiceReviewDraft[],
   recent: null as VoiceReviewRecentList | null,
@@ -95,7 +96,16 @@ function labelResponse(mode: Mode, value: unknown): Promise<Response> {
 const fetchPromptSource: typeof fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
   const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-  if (url.origin !== origin || method !== "GET") throw new Error("Unexpected fixture request");
+  if (url.origin !== origin) throw new Error("Unexpected fixture origin");
+  if (method === "POST" && url.pathname === `/api/voice-review/drafts/${held.id}/delete`) {
+    count("delete");
+    script.drafts = [];
+    return Response.json({
+      draft: { ...held, state: "deleted", revision: held.revision + 1, text: null },
+      edit_handle: null,
+    });
+  }
+  if (method !== "GET") throw new Error("Unexpected fixture request");
   switch (url.pathname) {
     case "/api/voice-review/drafts":
       count("list");
@@ -107,6 +117,7 @@ const fetchPromptSource: typeof fetch = async (input, init) => {
       );
     case "/api/voice-review/recent":
       count("recent");
+      if (script.recentMode !== "ok") return labelResponse(script.recentMode, null);
       return after(script.latency.recent, () =>
         script.recent === null
           ? Response.json({ _tag: "VoiceReviewUnavailableError" }, { status: 502 })
@@ -202,6 +213,7 @@ describe("Prompts read timing (synthetic latencies)", () => {
   async function setup() {
     script.latency = { list: 1_000, recent: 2_000, labels: 500 };
     script.registry = "ok";
+    script.recentMode = "ok";
     script.workstreams = "ok";
     script.drafts = [held];
     script.recent = recentList(["timing-sent"]);
@@ -319,6 +331,65 @@ describe("Prompts read timing (synthetic latencies)", () => {
     expect(reopen.queued).toBe(0);
     expect(reopen.rows).toBeLessThanOrEqual(1_100);
     expect(reopenListReads).toBe(1);
+  });
+
+  it("does not restore a confirmed deletion on immediate reopen while the next list is delayed", async () => {
+    await using _screen = await setup();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    await open();
+    expect(await timeUntil(pendingShown, 2_000)).toBeLessThan(2_000);
+    const remove = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Delete prompt to Timing fixture before send"]',
+      );
+    expect(container.textContent).toContain(held.text);
+    await act(() =>
+      container
+        .querySelector<HTMLButtonElement>('ul[aria-label^="Pending prompts:"] li button')!
+        .click(),
+    );
+    script.latency.list = 10_000;
+    await act(() => remove()!.click());
+    await advance(50);
+    expect(calls("delete")).toBe(1);
+    expect(container.textContent).toContain("Deleted before send");
+    await close();
+    await open();
+    for (const delay of [50, 3_000]) {
+      await advance(delay);
+      expect(pendingShown()).toBe(false);
+      expect(container.textContent).not.toContain(held.text);
+      expect(remove()).toBeNull();
+      expect(container.querySelector('button[aria-label^="Send now"]')).toBeNull();
+    }
+    expect(calls("list")).toBeGreaterThan(1);
+  });
+
+  it("keeps Recent withdrawn through a timeout after a refusal until a successful read", async () => {
+    await using _screen = await setup();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    await open();
+    expect(await timeUntil(() => queuedCount() === 1, 5_000)).toBeLessThan(5_000);
+    await act(() => container.querySelector<HTMLElement>("#queue-queued-tab")!.click());
+    const text = "Keep the recent prompts readable.";
+    const openPrompt = () => container.querySelector('ul[aria-label^="Queued prompts:"] li button');
+    expect(container.textContent).toContain(text);
+    expect(openPrompt()).not.toBeNull();
+    script.recentMode = "forbidden";
+    await advance(10_000);
+    expect(container.textContent).not.toContain(text);
+    expect(openPrompt()).toBeNull();
+    script.recentMode = "hang";
+    await advance(45_000);
+    expect(calls("recent")).toBe(3);
+    expect(container.textContent).not.toContain(text);
+    expect(openPrompt()).toBeNull();
+    script.recentMode = "ok";
+    await advance(15_000);
+    expect(container.textContent).toContain(text);
+    expect(openPrompt()).not.toBeNull();
   });
 
   it("keeps recent prompts and release follow-up moving while the registry hangs", async () => {

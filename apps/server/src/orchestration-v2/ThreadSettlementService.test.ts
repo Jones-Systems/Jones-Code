@@ -2,6 +2,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitManagerError,
@@ -11,6 +12,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  PullRequestUnavailableError,
   MessageId,
   RuntimeRequestId,
   RunAttemptId,
@@ -62,9 +64,13 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -510,6 +516,7 @@ interface HarnessOptions {
   readonly unreadablePaths?: ReadonlyArray<string>;
   readonly onExists?: (path: string) => Effect.Effect<void>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
+  readonly getThreadEventSequence?: Orchestrator.OrchestratorV2Shape["getThreadEventSequence"];
   readonly onScriptRun?: (
     input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
   ) => Effect.Effect<ProjectSetupScriptRunner.ProjectSetupScriptRunnerResult | void>;
@@ -668,6 +675,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       ...unusedCorePorts(),
+      getThreadEventSequence: options.getThreadEventSequence ?? (() => Effect.succeed(0)),
       acquireDomainEvents: PubSub.subscribe(domainEvents).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.map((subscription) =>
@@ -1123,6 +1131,34 @@ describe("ThreadSettlementServiceV2 worker", () => {
         const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
         expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("keeps a thread open when its terminal becomes busy during forge confirmation", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const busy = yield* Ref.make(false);
+      const link = persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z"));
+      const thread = makeThread("busy-during-read", {
+        pullRequests: [
+          { ...link, snapshot: { ...link.snapshot!, state: "merged", mergedAt: NOW } },
+        ],
+      });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([thread]),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        pullRequestSummary: (input) =>
+          Ref.set(busy, true).pipe(
+            Effect.as({ ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW }),
+          ),
+        hasActiveSubprocess: () => Ref.get(busy),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(yield* Ref.get(busy)).toBe(true);
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -2190,6 +2226,470 @@ describe("ThreadSettlementServiceV2 worker", () => {
         expect(yield* settlements, state).toEqual(state === "delivered" ? [threadId] : []);
       }
     }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  const timelineRuntime = ProviderReplayHarness.layerWithRegistryAndServices(
+    { name: "pr-settlement-timeline" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    { runEffectWorker: false },
+  );
+
+  it.effect.each([
+    { reason: "open", evidence: { state: "open", closedAt: null } },
+    { reason: "unreadable", evidence: null },
+    { reason: "wrong host", evidence: { url: "https://other.test/owner/repository/pull/42" } },
+    { reason: "wrong repository", evidence: { repository: "other/repository" } },
+    { reason: "wrong number", evidence: { number: 43 } },
+    { reason: "different outcome", evidence: { state: "merged", mergedAt: NOW } },
+    { reason: "different time", evidence: { closedAt: "2026-08-27T12:00:00.000Z" } },
+    { reason: "missing time", evidence: { closedAt: null } },
+  ] as const)(
+    "withholds a client-synced settlement claim when the forge reports $reason",
+    ({ evidence }) =>
+      Effect.gen(function* () {
+        const { store, threadId, merged } = yield* mergedParent(null);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make("server:pr-sync:lookalike"),
+          threadId,
+          host: merged.host,
+          repository: merged.repository,
+          number: merged.number,
+          snapshot: { ...merged.snapshot, state: "closed", mergedAt: null, closedAt: NOW },
+          stack: null,
+        });
+        expect((yield* store.getThread(threadId)).pullRequests?.[0]?.snapshot?.state).toBe(
+          "closed",
+        );
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          projections: store,
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+          getThreadEventSequence: orchestrator.getThreadEventSequence,
+          pullRequestSummary: (input) => {
+            if (evidence === null)
+              return Effect.fail(
+                new PullRequestUnavailableError({ reason: "cli-unauthenticated" }),
+              );
+            return Effect.succeed({
+              ...makePullRequestSummary({ ...input, state: "closed" }),
+              closedAt: NOW,
+              ...evidence,
+            });
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        const result = yield* orchestrator.dispatch(commands[0]!);
+        expect(result.storedEvents.map(({ event }) => event.type)).toEqual(["thread.settled"]);
+        expect((yield* store.getThreadProjection(threadId)).turnItems).toEqual([]);
+        expect(yield* Ref.get(fixture.summaryCalls)).toMatchObject([
+          {
+            projectId: PROJECT_ID,
+            host: merged.host,
+            repository: merged.repository,
+            number: merged.number,
+          },
+        ]);
+      }).pipe(Effect.provide(timelineRuntime)),
+  );
+
+  it.effect.each(["linked", "branch", "revalidated", "rollback"] as const)(
+    "records the server's final PR settlement reason in the timeline (%s)",
+    (kind) =>
+      Effect.gen(function* () {
+        const { store, thread, threadId, earlier, merged, resultItem } = yield* mergedParent(null);
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sql = yield* SqlClient.SqlClient;
+        const event = { threadId, occurredAt: earlier };
+        if (kind === "branch")
+          yield* store.apply({
+            ...event,
+            id: EventId.make("branch-only"),
+            type: "thread.metadata-updated",
+            payload: { ...thread, branch: "feature", pullRequests: [] },
+          });
+        yield* sink.write({
+          events: [
+            {
+              ...event,
+              id: EventId.make("history"),
+              type: "turn-item.updated",
+              payload: resultItem,
+            },
+          ],
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+          projections: store,
+          pullRequestSummary: (input, options) => {
+            if (input.host !== merged.host || !options?.bypassCache)
+              return Effect.succeed(makePullRequestSummary({ ...input, state: "open" }));
+            const state = kind === "revalidated" ? "closed" : "merged";
+            return Effect.succeed({
+              ...makePullRequestSummary({ ...input, state }),
+              mergedAt: state === "merged" ? NOW : null,
+              closedAt: state === "closed" ? NOW : null,
+            });
+          },
+          branchPullRequest: (_, options) =>
+            Effect.succeed(
+              makeBranchPullRequest(readsFreshGitState(options) ? "closed" : "merged"),
+            ),
+          getThreadEventSequence: (id) =>
+            Effect.gen(function* () {
+              // A same-millisecond link update before the final reads changes which reason won.
+              if (kind === "revalidated")
+                yield* store
+                  .apply({
+                    ...event,
+                    id: EventId.make("changed-link"),
+                    type: "thread.pull-request-synced",
+                    payload: {
+                      ...thread,
+                      pullRequests: [
+                        {
+                          ...merged,
+                          snapshot: {
+                            ...merged.snapshot,
+                            state: "closed",
+                            mergedAt: null,
+                            closedAt: NOW,
+                          },
+                        },
+                      ],
+                    },
+                  })
+                  .pipe(Effect.orDie);
+              return yield* orchestrator.getThreadEventSequence(id);
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        const command = commands[0]!;
+        if (kind === "rollback") {
+          yield* sql`CREATE TEMP TRIGGER fail_settlement BEFORE INSERT ON jones_settlement_restores
+            WHEN EXISTS (SELECT 1 FROM orchestration_events
+              WHERE command_id = NEW.settle_command_id AND event_type = 'turn-item.updated')
+            BEGIN SELECT RAISE(ABORT, 'settlement write failed'); END`;
+          expect(yield* orchestrator.dispatch(command).pipe(Effect.flip)).toBeDefined();
+          expect((yield* store.getThread(threadId)).settledOverride).toBeNull();
+          expect(
+            yield* sql`SELECT ordinal FROM orchestration_v2_turn_item_positions
+            WHERE thread_id = ${threadId}`,
+          ).toHaveLength(1);
+          expect(Array.from(yield* sink.readByCommandId(command).pipe(Stream.runCollect))).toEqual(
+            [],
+          );
+          return;
+        }
+        const result = yield* orchestrator.dispatch(command);
+        expect(result.storedEvents.map(({ event }) => event.type)).toEqual([
+          "turn-item.updated",
+          "thread.settled",
+        ]);
+        const reason = kind === "linked" ? "merged" : "closed";
+        const now = DateTime.makeUnsafe(NOW);
+        const notice = result.storedEvents[0]!.event;
+        assert(notice.type === "turn-item.updated");
+        expect(notice).toMatchObject({
+          occurredAt: now,
+          payload: {
+            type: "system_notice",
+            status: "completed",
+            level: "info",
+            runId: null,
+            nodeId: null,
+            message: `Jones Code automatically settled this thread because the pull request ${reason}.`,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+        expect(result.sequence).toBe(result.storedEvents[1]!.sequence);
+        expect((yield* store.getThread(threadId)).settledAt).toEqual(earlier);
+        expect((yield* orchestrator.dispatch(command)).replayed).toBe(true);
+        if (kind === "linked") {
+          const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* maintenance.pruneEventStore();
+          yield* TestClock.adjust("2 days");
+          yield* maintenance.pruneEventStore();
+          const replay = yield* orchestrator.dispatch(command);
+          expect(replay.replayed).toBe(true);
+          expect(replay.storedEvents.map(({ event }) => event.type)).toEqual(["thread.settled"]);
+        }
+        const projection = yield* store.getThreadProjection(threadId);
+        expect(projection.visibleTurnItems.map(({ item }) => item.id)).toEqual([
+          resultItem.id,
+          notice.payload.id,
+        ]);
+        const window = yield* store.getThreadSnapshotWindow(threadId, {
+          rowLimit: 1,
+          deferWork: true,
+        });
+        expect(window.projection.visibleTurnItems.at(-1)?.item).toEqual(notice.payload);
+        const activity = yield* store.getTimelinePage(threadId, {
+          view: "activity",
+          beforePosition: Number.POSITIVE_INFINITY,
+          limit: 1,
+        });
+        expect(activity.items.map(({ item }) => item)).toEqual([notice.payload]);
+        expect(yield* orchestrator.getThreadEventSequence(threadId)).toBe(result.sequence);
+        yield* orchestrator.dispatch({
+          type: "thread.settlement.restore",
+          commandId: CommandId.make("undo"),
+          threadId,
+          settleCommandId: command.commandId,
+        });
+        expect((yield* store.getThread(threadId)).settledOverride).toBe("active");
+      }).pipe(
+        Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provideMerge(timelineRuntime))),
+      ),
+  );
+
+  it.effect.each(["thread.auto-settle", "thread.settle"] as const)(
+    "does not attribute a lookalike %s command to a merged PR",
+    (type) =>
+      Effect.gen(function* () {
+        const { store, threadId, earlier } = yield* mergedParent(null);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const command = {
+          type,
+          threadId,
+          commandId: CommandId.make(`server:auto-settle:${threadId}:lookalike`),
+          snapshotAt: earlier,
+          pullRequestSettlementSequence: 0,
+          pullRequestSettlement: { sequence: 0, state: "merged", verifiedState: "merged" },
+        };
+        yield* orchestrator.dispatch(command);
+        expect((yield* store.getThread(threadId)).settledOverride).toBe("settled");
+        expect((yield* store.getThreadProjection(threadId)).turnItems).toEqual([]);
+      }).pipe(Effect.provide(timelineRuntime)),
+  );
+
+  it.effect.each(["goal", "delegate", "claimed", "monitor", "idle", "inactivity"] as const)(
+    "preserves work arriving between the PR check and commit at the same timestamp (%s)",
+    (kind) => {
+      const at = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+      const link = persistedLink("open", at);
+      const thread = {
+        ...appThread(kind, null),
+        createdAt: at,
+        updatedAt: at,
+        pullRequests:
+          kind === "inactivity"
+            ? []
+            : [
+                {
+                  ...link,
+                  snapshot: { ...link.snapshot!, state: "merged" as const, mergedAt: NOW },
+                },
+              ],
+      };
+      const threadId = thread.id;
+      // Exercise both an ordinary finished turn and a queued automatic wake outside the grace period.
+      const queued = kind !== "goal";
+      const event = { threadId, occurredAt: at };
+      const driver = ProviderDriverKind.make("codex");
+      const providerInstanceId = thread.providerInstanceId;
+      const work: OrchestrationV2DomainEvent =
+        kind === "delegate" || kind === "claimed"
+          ? {
+              ...event,
+              id: EventId.make("delegate"),
+              type: "subagent.updated",
+              payload: {
+                id: NodeId.make("task"),
+                threadId,
+                runId: null,
+                parentNodeId: NodeId.make("parent"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver,
+                providerInstanceId,
+                providerThreadId: null,
+                childThreadId: ThreadId.make("child"),
+                nativeTaskRef: null,
+                prompt: "Check",
+                title: null,
+                model: null,
+                startedAt: at,
+                updatedAt: at,
+                ...(kind === "delegate"
+                  ? { status: "running", completedAt: null, result: null }
+                  : {
+                      status: "completed",
+                      completedAt: at,
+                      result: "done",
+                      completionDelivery: { state: "claimed", observedByRunId: null },
+                    }),
+              },
+            }
+          : {
+              ...event,
+              id: EventId.make("provider"),
+              type: "provider-thread.updated",
+              payload: {
+                id: ProviderThreadId.make("provider"),
+                appThreadId: threadId,
+                ownerNodeId: null,
+                driver,
+                providerInstanceId,
+                providerSessionId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: at,
+                updatedAt: at,
+                ...(kind === "goal"
+                  ? { goal: { objective: "Finish the work", status: "active" } }
+                  : { pendingBackgroundTasks: [{ taskId: "monitor", kind: "monitor" }] }),
+              },
+            };
+      const runtime = ProviderReplayHarness.layerWithRegistryAndServices(
+        { name: "pr-settlement" },
+        ProviderAdapterRegistry.layerFromAdapters([]),
+        {
+          runEffectWorker: false,
+          // A provider write can commit after the thread-locked command has planned its events.
+          wrapEventSink: (sink) => ({
+            ...sink,
+            commitCommand: (input) =>
+              input.commandType === "thread.auto-settle" &&
+              (kind === "monitor" || kind === "inactivity")
+                ? sink.write({ events: [work] }).pipe(Effect.andThen(sink.commitCommand(input)))
+                : sink.commitCommand(input),
+          }),
+        },
+      );
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const runId = RunId.make("wake");
+        const messageId = MessageId.make("wake");
+        yield* sink.write({
+          events: [
+            { ...event, id: EventId.make("created"), type: "thread.created", payload: thread },
+            {
+              ...event,
+              id: EventId.make("message"),
+              type: "message.updated",
+              payload: {
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user",
+                text: "Background wake",
+                createdBy: "agent",
+                creationSource: "provider",
+                notification: {
+                  source: { kind: "background_task" },
+                  outcome: "updated",
+                  summary: "Background wake",
+                },
+                attachments: [],
+                streaming: false,
+                createdAt: at,
+                updatedAt: at,
+              },
+            },
+            {
+              ...event,
+              id: EventId.make("run"),
+              type: "run.created",
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection: thread.modelSelection,
+                providerThreadId: null,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: queued ? "queued" : "completed",
+                requestedAt: at,
+                startedAt: queued ? null : at,
+                completedAt: queued ? null : at,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sidebarAutoSettleAfterDays: kind === "inactivity" ? 1 : null,
+          },
+          projections,
+          getThreadEventSequence: orchestrator.getThreadEventSequence,
+          // Exercise the commit guard with and without a verified notice.
+          pullRequestSummary: (input) =>
+            Effect.succeed(
+              kind === "monitor"
+                ? makePullRequestSummary({ ...input, state: "open" })
+                : { ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW },
+            ),
+          onDispatch: (command) =>
+            Effect.gen(function* () {
+              if (kind === "goal" || kind === "delegate" || kind === "claimed")
+                yield* sink.write({ events: [work] });
+              yield* orchestrator.dispatch(command).pipe(Effect.result);
+            }).pipe(Effect.orDie),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          // A fresh sweep must still see the blocker, even though its event is now in the snapshot.
+          yield* TestClock.adjust("1 minute");
+          yield* service.drain;
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        expect(DateTime.toEpochMillis(commands[0]!.snapshotAt)).toBe(DateTime.toEpochMillis(at));
+        const after = yield* projections.getThreadRecords(threadId, [
+          "runs",
+          "providerThreads",
+          "subagents",
+          "turnItems",
+        ]);
+        expect(after.turnItems.filter((item) => item.type === "system_notice")).toHaveLength(
+          kind === "idle" ? 1 : 0,
+        );
+        if (kind !== "idle") expect([...after.providerThreads, ...after.subagents]).toHaveLength(1);
+        if (kind === "idle" || kind === "inactivity") {
+          expect(after.thread.settledOverride).toBe("settled");
+          expect(after.runs[0]?.status).toBe("cancelled");
+        } else {
+          expect(after.thread.settledOverride).toBeNull();
+          expect(after.runs[0]?.status).toBe(queued ? "queued" : "completed");
+          const stored = yield* sink
+            .readByCommandId({ commandId: commands[0]!.commandId })
+            .pipe(Stream.runCollect);
+          expect(Array.from(stored)).toEqual([]);
+        }
+      }).pipe(Effect.provide(runtime));
+    },
   );
 
   it.effect("reevaluates immediately after a pull request merge", () =>

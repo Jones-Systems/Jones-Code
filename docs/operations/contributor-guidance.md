@@ -557,11 +557,16 @@ stacked, fork and unknown-scope runs stay fresh and cannot produce this sample.
 
 New archives require headroom within GitHub's included cache allowance. The
 [Jones PR cache capacity workflow](../../.github/workflows/jones-pr-cache-capacity.yml)
-checks usage after each CI run completes. Above 9 GiB, it deletes PR-scoped
-archives in order of oldest access until usage returns to 9 GiB or the PR
-archives run out. Shared branch caches stay outside this cleanup. GitHub's own
-repository-wide eviction still applies at its limit. When headroom is low or
-unknown and there is no usable archive, the shard runs fresh.
+checks usage after each CI run completes. Above 9 GiB, it first reclaims
+redundant PR archives. A newer server result must share the same PR ref,
+restore prefix and cache version to supersede an older one. When those older
+results alone cannot cover the shortfall, the workflow first removes PR
+copies of Linux Vite+ pnpm stores with the exact key and version on `main`.
+It uses oldest access first within each group and for all remaining PR
+archives, stopping at 9 GiB or when PR archives run out. Shared branch caches
+stay outside this cleanup. GitHub's own repository-wide eviction still applies
+at its limit. When headroom is low or unknown and there is no usable archive,
+the shard runs fresh.
 
 For a rollback, go to **Settings → Secrets and variables → Actions → Variables**
 and set `JONES_SERVER_RESULT_CACHE` to `off` or remove it. Re-run the affected

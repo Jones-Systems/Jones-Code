@@ -70,8 +70,16 @@ Known shared consumers:
 The header's fixed panel controls expose their actual element to ChatHeader.
 The Jones host-status clearance hook measures overlap and reserves an 8px gap,
 including when the monitor/maximize controls appear or the chat column resizes.
-Host pills keep their existing progressive compression. Quick M/H/E controls
+Host pills keep their existing progressive compression. Quick effort controls
 use a 15% black selection overlay, increasing to 20% on hover.
+
+In a wide draft or thread composer, choose a model offering persistent reasoning.
+The [quick controls](../../apps/web/src/jones/composer/ComposerQuickControls.tsx)
+show **P** after **E**. Select **P** for Persistent, then **E** to return to
+Extra High. The highlight should follow the selection. Switch to a model without
+persistent reasoning and check that **P** disappears. The
+[browser test](../../apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx)
+exercises the control and saved selection without sending a turn.
 
 The focused browser regression checks growing controls, narrowing the header,
 moving controls outside its column, and restoring the original layout. Local

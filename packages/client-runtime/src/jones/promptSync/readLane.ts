@@ -59,7 +59,7 @@ export interface ReadFailure {
 }
 
 export interface ReadLaneSnapshot<A> {
-  /** The newest successful read, if it is newer than {@link ReadLaneSnapshot.failure}. */
+  /** The newest successful read since the last refusal, retained across transient failures. */
   readonly observation: ReadObservation<A> | null;
   /** The newest settled read failed. Any observation shown is older than this failure. */
   readonly failure: ReadFailure | null;
@@ -73,6 +73,7 @@ interface InFlight<A> {
   readonly sequence: number;
   readonly startedAt: number;
   readonly outcome: Promise<ReadObservation<A>>;
+  readonly corrections: Array<(value: A) => A>;
 }
 
 /** Monotonic browser time and global timers, resolved at each call so test timers apply. */
@@ -105,6 +106,7 @@ export class ReadLane<A> {
   private sequence = 0;
   /** Sequence of the newest read whose outcome applied. */
   private applied = 0;
+  private lastSuccess = 0;
   /** Discards reads started before the last idle eviction. */
   private epoch = 0;
   private readonly inFlight: InFlight<A>[] = [];
@@ -204,6 +206,18 @@ export class ReadLane<A> {
     return this.trailing;
   }
 
+  /** Apply a confirmed change to cached and already-started reads without renewing their age. */
+  reconcile(correct: (value: A) => A) {
+    for (const read of this.inFlight) read.corrections.push(correct);
+    const { observation } = this.snapshot;
+    if (observation === null) return;
+    const value = correct(observation.value);
+    if (value !== observation.value) {
+      this.snapshot = { ...this.snapshot, observation: { ...observation, value } };
+      this.publish({});
+    }
+  }
+
   /** Stops timers and drops the value. Reads in flight finish without effect. */
   dispose() {
     this.listeners.clear();
@@ -216,6 +230,7 @@ export class ReadLane<A> {
 
   private start(): Promise<ReadObservation<A>> {
     const sequence = ++this.sequence;
+    const corrections: Array<(value: A) => A> = [];
     const epoch = this.epoch;
     const startedAt = this.clock.now();
     let settle!: (result: PromiseSettledResult<A>) => void;
@@ -226,12 +241,14 @@ export class ReadLane<A> {
       const index = this.inFlight.findIndex((read) => read.sequence === sequence);
       if (index !== -1) this.inFlight.splice(index, 1);
       const receivedAt = this.clock.now();
-      // Only the newest settled read of the current epoch applies.
+      // The newest settled read controls failure reporting and cadence.
       const applies = epoch === this.epoch && sequence > this.applied;
       if (applies) this.applied = sequence;
       if (result.status === "fulfilled") {
-        const observation = { value: result.value, startedAt, receivedAt };
+        const value = corrections.reduce((value, correct) => correct(value), result.value);
+        const observation = { value, startedAt, receivedAt };
         if (applies) {
+          this.lastSuccess = sequence;
           this.failures = 0;
           this.publish({ observation, failure: null });
         } else this.publish({});
@@ -243,16 +260,24 @@ export class ReadLane<A> {
         const kind = this.classify(error);
         this.failures = kind === "transient" ? this.failures + 1 : 0;
         this.publish({
-          observation: this.snapshot.observation,
+          observation: kind === "refused" ? null : this.snapshot.observation,
           failure: { error, kind, startedAt, receivedAt },
         });
+      } else if (
+        epoch === this.epoch &&
+        sequence > this.lastSuccess &&
+        this.snapshot.observation !== null &&
+        this.classify(error) === "refused"
+      ) {
+        // A newer timeout cannot authorize retaining a sample that this read refused.
+        this.publish({ observation: null });
       } else this.publish({});
       this.continueCadence();
       throw error;
     });
     // A caller that ignores the outcome must not surface an unhandled rejection.
     outcome.catch(noop);
-    this.inFlight.push({ sequence, startedAt, outcome });
+    this.inFlight.push({ sequence, startedAt, outcome, corrections });
     this.publish({});
     try {
       this.options.read().then(

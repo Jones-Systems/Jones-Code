@@ -224,6 +224,7 @@ import {
 } from "../jones/settlementRestore/dispatch.ts";
 import { settlementRestoreRejection } from "../jones/settlementRestore/plan.ts";
 import { makeSettlementRestoreStore } from "../jones/settlementRestore/store.ts";
+import { pullRequestSettlement } from "../jones/orchestration/PullRequestSettlement.ts";
 import type { HoldReservation } from "../jones/startRefusal/model.ts";
 import * as NativeStage from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
 import * as NativeRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
@@ -24075,6 +24076,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           acceptedAt,
           ...(usageLimitClaim === undefined ? {} : { usageLimitClaim }),
+          ...(command.type === "thread.auto-settle" && command[pullRequestSettlement] !== undefined
+            ? { pullRequestSettlement: command[pullRequestSettlement] }
+            : {}),
           ...(command.type === "thread.auto-settle" ||
           (command.type === "thread.settle" &&
             (command.guard !== undefined || command.expectedLatestRunId !== undefined))
