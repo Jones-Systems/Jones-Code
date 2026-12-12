@@ -15,10 +15,11 @@ import { environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { monitorStore } from "./store";
 
-// Keep observing removals while the hidden monitor has no list subscription.
+// Keep observing removals even when a hidden monitor with no editor suspends its list.
 export const monitorCatalogAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
-  monitorStore.observeCatalog(new Set(catalog.entries.keys()));
+  // The loading fallback is empty too, but cannot prove a registration was removed.
+  if (catalog.isReady) monitorStore.observeCatalog(new Set(catalog.entries.keys()));
   return catalog;
 }).pipe(Atom.withLabel("jones-thread-monitor-catalog"));
 

@@ -38,6 +38,7 @@ function observeMonitorList(onReveal: () => void) {
   let previous: MonitorList | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopInputs: (() => void) | null = null;
+  let visible = false;
   let actionRevision = monitorStore.actionRevision;
 
   const refresh = () => {
@@ -76,27 +77,30 @@ function observeMonitorList(onReveal: () => void) {
     window.removeEventListener("focus", refresh);
     window.removeEventListener("pageshow", refresh);
   };
-  const visibilityChanged = () => {
-    if (!readMonitorNativeState()?.visible) {
-      stop();
+  const sync = () => {
+    const wasVisible = visible;
+    visible = readMonitorNativeState()?.visible === true;
+    const revealed = visible && !wasVisible;
+    const actionsChanged = actionRevision !== monitorStore.actionRevision;
+    actionRevision = monitorStore.actionRevision;
+    // Observe Working -> Done before expiry even if the editor is hidden for hours.
+    if (!visible && !monitorStore.viewState.editor) {
+      if (stopInputs) stop();
       return;
     }
-    if (stopInputs) return;
-    project = createMonitorList();
-    stopInputs = appAtomRegistry.subscribe(monitorInputsAtom, refresh);
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("pageshow", refresh);
-    refresh();
-    onReveal();
+    if (!stopInputs) {
+      project = createMonitorList();
+      stopInputs = appAtomRegistry.subscribe(monitorInputsAtom, refresh);
+      document.addEventListener("visibilitychange", refresh);
+      window.addEventListener("focus", refresh);
+      window.addEventListener("pageshow", refresh);
+      refresh();
+    } else if (revealed || actionsChanged) refresh();
+    if (revealed) onReveal();
   };
-  const stopVisibility = subscribeMonitorNativeState(visibilityChanged);
-  const stopActions = monitorStore.subscribe(() => {
-    if (actionRevision === monitorStore.actionRevision) return;
-    actionRevision = monitorStore.actionRevision;
-    if (project) refresh();
-  });
-  visibilityChanged();
+  const stopVisibility = subscribeMonitorNativeState(sync);
+  const stopStore = monitorStore.subscribe(sync);
+  sync();
   return {
     refresh,
     invalidate() {
@@ -105,7 +109,7 @@ function observeMonitorList(onReveal: () => void) {
     },
     dispose() {
       stopVisibility();
-      stopActions();
+      stopStore();
       stopCatalog();
       stop();
     },
@@ -124,9 +128,9 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     let initialized = false;
     let queue = Promise.resolve();
     let displayRevision = 0;
-    let scheduledViewRevision = -1;
     let theme: ThreadMonitorTheme | null = null;
     let scheduled: ReturnType<typeof setTimeout> | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     const accepts = (frame: ThreadMonitorPublisherFrame) => {
       if (frame.type === "viewState")
         return (
@@ -143,91 +147,102 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         );
       return true;
     };
-    const publishBatch = (frames: ReadonlyArray<ThreadMonitorPublisherFrame>) => {
-      const next = queue.then(async () => {
-        for (const frame of frames) {
-          if (alive && accepts(frame)) await bridge.publish(frame);
-        }
-      });
+    const enqueue = (send: () => Promise<void>) => {
+      const next = queue.then(send);
       queue = next.catch(() => undefined);
       return next;
     };
-    const publish = (frame: ThreadMonitorPublisherFrame) => publishBatch([frame]);
+    const sendFrame = async (frame: ThreadMonitorPublisherFrame) => {
+      if (alive && accepts(frame)) await bridge.publish(frame);
+    };
+    const publish = (frame: ThreadMonitorPublisherFrame) => enqueue(() => sendFrame(frame));
     transport.current = publish;
     const readView = () => ({
       environments: monitorStore.environments,
       rows: monitorStore.visibleRows(),
       counts: monitorStore.counts,
     });
-    let previousView: ReturnType<typeof readView> | null = null;
-    const viewFrames = (replay: boolean) => {
-      scheduledViewRevision = monitorStore.snapshotRevision;
+    let delivered: { revision: number; view: ReturnType<typeof readView> } | null = null;
+    // Compare inside the queue: the preceding view may still be in flight or fail.
+    const sendView = async (replay: boolean) => {
+      const revision = monitorStore.snapshotRevision;
+      if (!replay && delivered?.revision === revision) return;
       const view = readView();
       // A row below a group's cap may have changed without changing any visible data.
-      if (!replay && Equal.equals(view, previousView)) return [];
-      previousView = view;
-      return monitorSnapshot({
+      if (!replay && delivered && Equal.equals(view, delivered.view)) {
+        delivered.revision = revision;
+        return;
+      }
+      const frames = monitorSnapshot({
         publisherGeneration: monitorStore.fence.publisherGeneration,
         revision: ++displayRevision,
         ...view,
       });
+      // A rejected IPC call may already have reached the peer. Require a complete replacement.
+      delivered = null;
+      for (const frame of frames) {
+        if (!alive || !accepts(frame)) return;
+        await bridge.publish(frame);
+      }
+      if (alive && view.environments.every((env) => monitorStore.fence.accepts(env)))
+        delivered = { revision, view };
     };
-    const publishView = async () => {
-      if (
-        !alive ||
-        !initialized ||
-        !readMonitorNativeState()?.visible ||
-        scheduledViewRevision === monitorStore.snapshotRevision
-      )
-        return;
-      const frames = viewFrames(false);
-      if (frames.length > 0) await publishBatch(frames);
+    const sendVisibleView = async () => {
+      if (alive && readMonitorNativeState()?.visible) await sendView(false);
     };
-    const list = observeMonitorList(() => {
-      void publishView().catch(() => undefined);
-    });
-    const fullReplay = async (restoreIdentityReplay = false) => {
-      if (!alive || !initialized) return;
-      list.refresh();
-      const frames: ThreadMonitorPublisherFrame[] = [...viewFrames(true)];
-      if (theme)
-        frames.push({
-          type: "theme",
-          publisherGeneration: monitorStore.fence.publisherGeneration,
-          theme,
-        });
-      for (const draft of monitorStore.drafts.values()) frames.push({ type: "draft", draft });
-      if (monitorStore.detail) frames.push({ type: "detail", detail: monitorStore.detail });
-      else if (monitorStore.selection)
-        frames.push({
-          type: "detail",
-          detail: projectMonitorDetail({
-            selection: monitorStore.selection,
-            projection: null,
-            revision: monitorStore.nextDetailRevision(),
-            unavailableReason: "Waiting for current thread detail",
-            planUnavailableReason: "Waiting for current thread detail",
-            childAttention: false,
-          }),
-        });
-      frames.push(...monitorStore.replayResults(restoreIdentityReplay), {
-        type: "viewState",
-        state: monitorStore.viewState,
-      });
-      await publishBatch(frames);
+    const retryViewOnce = () => {
+      if (!alive || scheduled !== null || !readMonitorNativeState()?.visible) return;
+      retry = setTimeout(() => {
+        retry = null;
+        void enqueue(sendVisibleView);
+      }, 250);
     };
     const scheduleView = () => {
-      if (
-        initialized &&
-        readMonitorNativeState()?.visible &&
-        scheduled === null &&
-        scheduledViewRevision !== monitorStore.snapshotRevision
-      )
-        scheduled = setTimeout(() => {
+      if (!alive || !initialized || !readMonitorNativeState()?.visible || scheduled !== null)
+        return;
+      // A newer update supersedes the one pending retry. Only retry list replacements.
+      if (retry !== null) clearTimeout(retry);
+      retry = null;
+      scheduled = setTimeout(() => {
+        void enqueue(() => {
           scheduled = null;
-          void publishView().catch(() => undefined);
-        }, 16);
+          return sendVisibleView();
+        }).catch(retryViewOnce);
+      }, 16);
     };
+    const list = observeMonitorList(scheduleView);
+    const fullReplay = (restoreIdentityReplay = false) =>
+      enqueue(async () => {
+        if (!alive || !initialized) return;
+        list.refresh();
+        const frames: ThreadMonitorPublisherFrame[] = [];
+        if (theme)
+          frames.push({
+            type: "theme",
+            publisherGeneration: monitorStore.fence.publisherGeneration,
+            theme,
+          });
+        for (const draft of monitorStore.drafts.values()) frames.push({ type: "draft", draft });
+        if (monitorStore.detail) frames.push({ type: "detail", detail: monitorStore.detail });
+        else if (monitorStore.selection)
+          frames.push({
+            type: "detail",
+            detail: projectMonitorDetail({
+              selection: monitorStore.selection,
+              projection: null,
+              revision: monitorStore.nextDetailRevision(),
+              unavailableReason: "Waiting for current thread detail",
+              planUnavailableReason: "Waiting for current thread detail",
+              childAttention: false,
+            }),
+          });
+        frames.push(...monitorStore.replayResults(restoreIdentityReplay), {
+          type: "viewState",
+          state: monitorStore.viewState,
+        });
+        await sendView(true);
+        for (const frame of frames) await sendFrame(frame);
+      });
     const actions = new MonitorActionController(router, publish);
     const unsubscribe = bridge.onIntent((intent) => {
       if (intent.type === "ready" || intent.type === "requestSnapshot") {
@@ -293,13 +308,21 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         return;
       void actions.dispatch(intent).catch(() => undefined);
     });
-    monitorStore.bindInvalidator((frame) => {
-      list.invalidate();
-      previousView = null;
-      return bridge.invalidateEnvironment(frame);
-    });
+    monitorStore.bindInvalidator(
+      (frame) => {
+        list.invalidate();
+        delivered = null;
+        return bridge.invalidateEnvironment(frame);
+      },
+      () => appAtomRegistry.refresh(monitorInputsAtom),
+    );
     const stopState = bridge.onState(setMonitorNativeState);
-    const stopStore = monitorStore.subscribe(scheduleView);
+    let observedRevision = monitorStore.snapshotRevision;
+    const stopStore = monitorStore.subscribe(() => {
+      if (observedRevision === monitorStore.snapshotRevision) return;
+      observedRevision = monitorStore.snapshotRevision;
+      scheduleView();
+    });
     const stopTheme = observeMonitorTheme((next) => {
       theme = next;
       if (initialized)
@@ -339,6 +362,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       stopStore();
       stopTheme();
       if (scheduled !== null) clearTimeout(scheduled);
+      if (retry !== null) clearTimeout(retry);
       monitorStore.bindInvalidator(null);
       transport.current = null;
       list.dispose();

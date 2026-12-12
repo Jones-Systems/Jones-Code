@@ -1,10 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
-import { buildMonitorCohort } from "@t3tools/client-runtime/jones/thread-monitor";
+import { buildMonitorCohort, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import {
   DESKTOP_THREAD_MONITOR_PROTOCOL,
+  THREAD_MONITOR_LIMITS,
   decodeThreadMonitorFrame,
   type ThreadMonitorNativeState,
   type ThreadMonitorPeerIntent,
@@ -68,58 +69,83 @@ import { monitorStore, refOf } from "./store";
 import { testEnvironment } from "./fixtures.test-support";
 import "./monitor.css";
 
+function nativeMonitor(visible: boolean, receive?: (frame: ThreadMonitorPublisherFrame) => void) {
+  const state = {
+    supported: true,
+    enabled: visible,
+    visible,
+    mainVisible: true,
+    mainFocused: true,
+    expanded: false,
+    reason: null,
+  };
+  let changeState!: (state: ThreadMonitorNativeState) => void;
+  let dispatch!: (value: ThreadMonitorPeerIntent) => void;
+  const views: ThreadMonitorViewChunk[] = [];
+  const threadMonitor = {
+    getState: async () => state,
+    onState: (listener: typeof changeState) => {
+      changeState = listener;
+      return () => undefined;
+    },
+    onIntent: (listener: typeof dispatch) => {
+      dispatch = listener;
+      return () => undefined;
+    },
+    publish: async (frame: ThreadMonitorPublisherFrame) => {
+      receive?.(frame);
+      if (frame.type === "view") views.push(frame);
+    },
+    invalidateEnvironment: async (frame: object) => ({
+      ...frame,
+      type: "environmentInvalidated",
+    }),
+  };
+  return {
+    threadMonitor,
+    views,
+    state,
+    visibility: (next: ThreadMonitorNativeState) => changeState(next),
+    intent: (next: ThreadMonitorPeerIntent) => dispatch(next),
+  };
+}
+
+function renderPublisher() {
+  const router = { navigate: vi.fn() } as unknown as AppRouter;
+  return render(<MonitorController router={router} />, { router: false, locale: false });
+}
+
+const flush = (milliseconds = 20) => act(() => vi.advanceTimersByTimeAsync(milliseconds));
+
+function updateInputs(inputs: ReadonlyArray<MonitorEnvironmentInput>) {
+  ports.inputs = inputs;
+  for (const listener of ports.listeners) listener();
+}
+
+function registerInput(id: string, thread: MonitorEnvironmentInput["threads"][number]) {
+  const environmentId = EnvironmentId.make(id);
+  const input = {
+    environment: { ...testEnvironment, ...monitorStore.register(environmentId)! },
+    threads: [thread],
+    projectLabels: new Map(),
+    canOperate: true,
+    canQueue: true,
+  };
+  ports.inputs = [input];
+  return input;
+}
+
 describe("authenticated publisher replay into recreated peers", () => {
   it("publishes current rows on reveal and replay, skipping hidden and streaming-only changes", async () => {
-    using _timers = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    using _timers = fakeTimers();
     const thread = makeThreadFixture({ id: ThreadId.make("streaming") }).source;
-    const input: MonitorEnvironmentInput = {
-      environment: { ...testEnvironment, environmentId: EnvironmentId.make("visibility") },
-      threads: [thread],
-      projectLabels: new Map(),
-      canOperate: true,
-      canQueue: true,
-    };
-    ports.inputs = [input];
-    monitorStore.register(input.environment.environmentId);
-    const state = {
-      supported: true,
-      enabled: false,
-      visible: false,
-      mainVisible: true,
-      mainFocused: true,
-      expanded: false,
-      reason: null,
-    };
-    let visibility!: (state: ThreadMonitorNativeState) => void;
-    let intent!: (value: ThreadMonitorPeerIntent) => void;
-    const views: ThreadMonitorViewChunk[] = [];
-    using _bridge = stubGlobal("desktopBridge", {
-      threadMonitor: {
-        getState: async () => state,
-        onState: (listener: typeof visibility) => {
-          visibility = listener;
-          return () => undefined;
-        },
-        onIntent: (listener: typeof intent) => {
-          intent = listener;
-          return () => undefined;
-        },
-        publish: async (frame: ThreadMonitorPublisherFrame) => {
-          if (frame.type === "view") views.push(frame);
-        },
-        invalidateEnvironment: async (frame: object) => ({
-          ...frame,
-          type: "environmentInvalidated",
-        }),
-      },
-    });
+    const input = registerInput("visibility", thread);
+    const { threadMonitor, views, state, visibility, intent } = nativeMonitor(false);
+    using _bridge = stubGlobal("desktopBridge", { threadMonitor });
     const update = (title: string, itemCount = 1) => {
-      ports.inputs = [{ ...input, threads: [{ ...thread, title, itemCount }] }];
-      for (const listener of ports.listeners) listener();
+      updateInputs([{ ...input, threads: [{ ...thread, title, itemCount }] }]);
     };
-    const flush = () => act(() => vi.advanceTimersByTimeAsync(20));
-    const router = { navigate: vi.fn() } as unknown as AppRouter;
-    await using _publisher = await render(<MonitorController router={router} />, { router: false });
+    await using _publisher = await renderPublisher();
     await flush();
     expect(views.map((view) => view.upserts[0]?.title)).toEqual([thread.title]);
     const initial = monitorStore.snapshotRevision;
@@ -156,8 +182,7 @@ describe("authenticated publisher replay into recreated peers", () => {
 
     const earlier = { ...thread, id: ThreadId.make("older"), updatedAt: DateTime.makeUnsafe(0) };
     const updateEarlier = (title: string) => {
-      ports.inputs = [{ ...input, threads: [thread, { ...earlier, title }] }];
-      for (const listener of ports.listeners) listener();
+      updateInputs([{ ...input, threads: [thread, { ...earlier, title }] }]);
     };
     updateEarlier("Earlier");
     await flush();
@@ -187,6 +212,132 @@ describe("authenticated publisher replay into recreated peers", () => {
     intent({ type: "requestSnapshot" });
     await flush();
     expect(views.at(-1)).toMatchObject({ environments: [], upserts: [], counts: { waiting: 0 } });
+  });
+
+  it.each(["environment is disabled", "working thread completes"])(
+    "keeps a hidden quick draft across Done expiry when the %s",
+    async (scenario) => {
+      using _timers = fakeTimers();
+      const disabled = scenario === "environment is disabled";
+      const now = Date.parse("2026-10-28T12:00:00Z");
+      vi.setSystemTime(now);
+      const thread = makeThreadFixture().source;
+      const completed = {
+        ...thread,
+        status: "completed" as const,
+        latestRunCompletedAt: DateTime.makeUnsafe(now - (disabled ? 59 * 60_000 : 0)),
+      };
+      const input = registerInput(
+        disabled ? "disabled" : "working",
+        disabled ? completed : { ...thread, status: "running" },
+      );
+      const requests: ThreadMonitorPeerIntent[] = [];
+      let peer = new MonitorPeerStore(async (value) => {
+        requests.push(value);
+      });
+      const { threadMonitor, views, state, visibility, intent } = nativeMonitor(true, (frame) =>
+        peer.receive(frame),
+      );
+      using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+      await using _publisher = await renderPublisher();
+      await flush();
+      const row = views[0]!.upserts[0]!;
+      expect(row.group).toBe(disabled ? "done" : "working");
+      const editor = {
+        ref: refOf(row),
+        quick: true,
+        focused: true,
+        selectionStart: 2,
+        selectionEnd: 4,
+      };
+      intent({
+        type: "setViewState",
+        state: { ...monitorStore.viewState, revision: monitorStore.viewState.revision + 1, editor },
+      });
+      const draft = { ...monitorStore.draft(row), revision: 1, text: "unsent" };
+      intent({ type: "editDraft", draft });
+      await flush();
+      expect(peer.quick).toBe(monitorThreadKey(row));
+      expect(peer.draft(row)).toEqual(draft);
+      requests.length = 0;
+      await act(() => visibility({ ...state, visible: false }));
+      const done = { ...input, threads: [completed] };
+      updateInputs(disabled ? [] : [done]);
+      vi.setSystemTime(
+        DateTime.toEpochMillis(completed.latestRunCompletedAt) + THREAD_MONITOR_LIMITS.doneWindowMs,
+      );
+      expect(views).toHaveLength(1);
+      await act(() => visibility(state));
+      await flush();
+      expect(peer.counts.done).toBe(0);
+      expect(monitorStore.draft(row)).toEqual(draft);
+      if (disabled) {
+        expect(views.at(-1)).toMatchObject({ environments: [], upserts: [] });
+        expect(peer.environments.size).toBe(0);
+        expect(peer.rows.size).toBe(0);
+        intent({ type: "requestSnapshot" });
+        await flush();
+        expect(views.at(-1)).toMatchObject({ environments: [], upserts: [] });
+        updateInputs([done]);
+        await flush();
+      }
+      expect(requests.filter((request) => request.type === "requestSnapshot")).toEqual([]);
+      // A recreated peer cannot fall back to any rows or drafts that it kept locally.
+      peer = new MonitorPeerStore(async () => undefined);
+      peer.receive({ type: "reset", publisherGeneration: row.publisherGeneration });
+      intent({ type: "ready" });
+      await flush();
+      expect(peer.counts.done).toBe(0);
+      expect(peer.rows.get(monitorThreadKey(row))).toMatchObject({
+        group: "done",
+        status: "completed",
+      });
+      expect(peer.quick).toBe(monitorThreadKey(row));
+      expect(peer.draft(row)).toEqual(draft);
+      await monitorStore.retire(row.environmentId);
+    },
+  );
+
+  it("retries a failed approval view once without a new shell and cancels retries on teardown", async () => {
+    using _timers = fakeTimers();
+    const thread = makeThreadFixture().source;
+    const input = registerInput("delivery", thread);
+    const attempts: number[] = [];
+    let fail = false;
+    const { threadMonitor, views } = nativeMonitor(true, (frame) => {
+      if (frame.type !== "view") return;
+      attempts.push(frame.revision);
+      if (fail) throw new Error("Synthetic IPC failure");
+    });
+    using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+    await using publisher = await renderPublisher();
+    await flush();
+    const approval = {
+      ...thread,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("approval"),
+        kind: "permission" as const,
+        createdAt: thread.updatedAt,
+      },
+    };
+    fail = true;
+    updateInputs([{ ...input, threads: [approval] }]);
+    await flush();
+    expect(attempts).toEqual([1, 2]);
+    expect(views).toHaveLength(1);
+    fail = false;
+    await flush(1_000);
+    expect(attempts).toEqual([1, 2, 3]);
+    expect(views.at(-1)?.upserts[0]).toMatchObject({ group: "needsYou", status: "approval" });
+    fail = true;
+    updateInputs([input]);
+    await flush(5_000);
+    expect(attempts).toEqual([1, 2, 3, 4, 5]);
+    updateInputs([{ ...input, threads: [{ ...thread, title: "Another change" }] }]);
+    await flush();
+    await publisher.unmount();
+    await flush(1_000);
+    expect(attempts).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   it("reconciles the original rowless Restore after TWO peer recreations through fullReplay", async () => {
