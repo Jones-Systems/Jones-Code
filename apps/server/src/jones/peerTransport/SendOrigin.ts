@@ -196,7 +196,9 @@ export const make = Effect.gen(function* () {
         .currentGeneration(environmentId)
         .pipe(Effect.mapError(unavailable));
       if (Option.isNone(current) || current.value !== row.link_generation) return unknown;
-      if (receipt.outcome !== "accepted") return { outcome: receipt.outcome, sent: null };
+      // A v1 refusal covers one admission. An earlier ordinary SEND with the
+      // same key could have bypassed screening and still commit after this read.
+      if (receipt.outcome !== "accepted") return unknown;
       const { messageId, runId, status, delivery } = receipt.sent;
       return { outcome: "accepted", sent: { messageId, runId, status, delivery } };
     },

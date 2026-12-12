@@ -13,7 +13,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -30,8 +32,18 @@ import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
+import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { writeAcceptedSendReceipt } from "../remoteAdmissionIntegration/receiver.testkit.ts";
+import {
+  p1Owner,
+  p1Scope,
+  p1Services,
+  receiverP1Layer,
+} from "../remoteAdmissionIntegration/receiverP1.testkit.ts";
 import { sha256Hex } from "../testing/PinnedFixtures.testkit.ts";
 import { canonicalSendArguments } from "../remoteDelegation/shared.ts";
+import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 
 const scope: McpThreadInvocationScope = {
   environmentId: EnvironmentId.make("sender"),
@@ -96,6 +108,7 @@ const fixture = Effect.gen(function* () {
     >,
     supported: true,
     preflightFailure: false,
+    dispatch: Effect.void as Effect.Effect<unknown, OrchestratorMcpFailure>,
     reply: undefined as unknown,
     caller: liveThreadShell(scope.thread.threadId, { runtimeMode: "auto" }),
   };
@@ -117,6 +130,7 @@ const fixture = Effect.gen(function* () {
       if (invocation.tool === "t3_thread_send") {
         assert.deepEqual(invocation.arguments, wire);
         assert.lengthOf(yield* rows.pipe(Effect.orDie), 1);
+        yield* peer.dispatch;
         peer.reply = accepted;
         return yield* failure;
       }
@@ -232,6 +246,81 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("a denied retry cannot rule out late acceptance of an unscreened SEND", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const receiver = yield* Layer.build(receiverP1Layer);
+    const { sql, intake } = yield* p1Services.pipe(Effect.provide(receiver));
+    const receipts = makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql));
+    const sender = {
+      ...p1Scope,
+      environmentId: input.environmentId,
+      client: {
+        ...p1Scope.client!,
+        remoteOrigin: {
+          ...p1Scope.client!.remoteOrigin!,
+          thread: { threadId: scope.thread.threadId },
+        },
+      },
+    };
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let dispatched = 0;
+    intake.register(
+      "t3_thread_send",
+      () =>
+        Effect.gen(function* () {
+          dispatched++;
+          yield* Deferred.succeed(entered, undefined);
+          yield* Deferred.await(release);
+          return yield* writeAcceptedSendReceipt(sql, sender.requestNamespace, wire).pipe(
+            Effect.orDie,
+          );
+        }),
+      () => Effect.succeed({ receiverResolvedTarget: "synthetic" }),
+    );
+    f.peer.dispatch = intake.invoke("t3_thread_send", wire, sender);
+    const lookup = Effect.gen(function* () {
+      const receipt = yield* receipts.lookup({
+        ...request,
+        originNamespace: sender.requestNamespace,
+        linkSessionId: sender.client.sessionId,
+      });
+      f.peer.reply = { ...accepted, ...receipt };
+      return yield* f.lookup();
+    });
+
+    yield* sql`UPDATE jones_remote_admission_policy SET policy_json=json_set(policy_json,'$.enabled',json('false'))`;
+    const first = yield* f.send.pipe(Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* sql`UPDATE jones_remote_admission_policy SET policy_json=json_set(policy_json,'$.enabled',json('true'))`;
+    const held = yield* f.send;
+    assert.equal(held.code, "remote_admission_pending");
+    const { id, bindingDigest } = held.remoteAdmission!;
+    const denied = yield* intake.decide({ id, bindingDigest, decision: "deny" }, p1Owner);
+    assert.equal(denied.status, "denied");
+    const pending = yield* lookup;
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(first)).code, "orchestration_error");
+    const recovered = yield* lookup;
+    assert.deepEqual(pending, unknown);
+    assert.deepEqual(recovered, {
+      outcome: "accepted",
+      sent: {
+        messageId: threadSendIdentity(sender.requestNamespace, forwarded).messageId,
+        runId: RunId.make("synthetic-run"),
+        status: "queued",
+        delivery: "queued",
+      },
+    });
+    assert.equal(dispatched, 1);
+    assert.lengthOf(
+      f.calls.filter((tool) => tool === "t3_thread_send"),
+      2,
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("keeps missing, stale and mismatched evidence unknown without replay", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
@@ -283,6 +372,7 @@ it.effect("keeps missing, stale and mismatched evidence unknown without replay",
     for (const reply of [
       undefined,
       { ...accepted, ...unknown },
+      { ...accepted, outcome: "rejected", sent: null },
       { ...accepted, version: "future" },
       { ...accepted, requestDigest: "c".repeat(64) },
       { ...accepted, clientRequestId: "different" },
@@ -293,8 +383,6 @@ it.effect("keeps missing, stale and mismatched evidence unknown without replay",
       f.peer.reply = reply;
       assert.deepEqual(yield* f.lookup(), unknown);
     }
-    f.peer.reply = { ...accepted, outcome: "rejected", sent: null };
-    assert.deepEqual(yield* f.lookup(), { outcome: "rejected", sent: null });
     f.peer.generation = Effect.succeedSome("link-2");
     f.peer.reply = accepted;
     assert.deepEqual(yield* f.lookup(), unknown);
