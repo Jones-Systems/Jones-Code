@@ -47,6 +47,8 @@ const fixture = vi.hoisted(() => ({
     },
   ],
   voiceList: vi.fn(),
+  holdRead: vi.fn(),
+  holdUpdate: vi.fn(),
   voiceGet: vi.fn(),
   voiceMutation: vi.fn(),
   selfIdentity: vi.fn(),
@@ -92,6 +94,7 @@ vi.mock("./useWorkQueueMetadata", async (importOriginal) => ({
 }));
 vi.mock("../../components/voiceReview/useVoiceReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/voiceReview/useVoiceReview")>()),
+  useVoiceReviewHoldSettings: () => ({ read: fixture.holdRead, update: fixture.holdUpdate }),
   useVoiceReview: () => ({
     fetchList: fixture.voiceList,
     fetchSelfIdentity: fixture.selfIdentity,
@@ -189,6 +192,8 @@ describe("Prompts environment composition", () => {
       fixture.workstreamsRead.mockReset().mockResolvedValue({ workstreams: [] });
       fixture.selfIdentity.mockReset();
       fixture.voiceList.mockReset().mockResolvedValue({ drafts: [] });
+      fixture.holdRead.mockReset().mockResolvedValue(null);
+      fixture.holdUpdate.mockReset();
       fixture.voiceGet.mockReset();
       fixture.voiceMutation.mockReset();
       fixture.blockerStatus = "idle";
@@ -549,6 +554,23 @@ describe("Prompts environment composition", () => {
     await act(async () => option.click());
     await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
   }
+  /** Opens the Sources summary and returns its per-server details. */
+  async function sourceDetails() {
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label^="Prompt sources:"]');
+    if (!trigger) throw new Error("Missing Sources summary");
+    await act(async () => trigger.click());
+    const popup = await vi.waitFor(() => {
+      const element = document.querySelector('[aria-label="Prompt sources"]');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    const text = popup.textContent ?? "";
+    await act(async () => trigger.click());
+    await vi.waitFor(() =>
+      expect(document.querySelector('[aria-label="Prompt sources"]')).toBeNull(),
+    );
+    return text;
+  }
   function groups() {
     return [...container.querySelectorAll('section[aria-label$=" prompts"]')].map((element) =>
       element.getAttribute("aria-label"),
@@ -773,9 +795,8 @@ describe("Prompts environment composition", () => {
     expect(rows[0]!.textContent).toContain("Linked prompt text");
     expect(rows[0]!.textContent).toContain("Handed off · Turn not started");
     expect(container.textContent).toContain("Coverage: partial");
-    expect(container.textContent).toContain(
-      "Handoff to a thread is confirmed. This does not mean the work is finished.",
-    );
+    // Stage descriptions are no longer repeated above every list.
+    expect(container.textContent).not.toContain("Handoff to a thread is confirmed.");
     await act(async () => rows[0]!.querySelector<HTMLButtonElement>("button")!.click());
     const detail = container.querySelector('section[aria-label="Sent prompts"] section')!;
     expect(detail.textContent).toContain("Handed to thread");
@@ -994,10 +1015,12 @@ describe("Prompts environment composition", () => {
     fixture.load.mockRejectedValue(new Error("Offline"));
     await render();
     expect(groups()).toEqual([]);
-    expect(container.textContent).toContain("Could not check prompt sources on Alpha");
-    expect(container.textContent).not.toContain("No prompt sources configured");
+    // One empty state carries the actionable failure; nothing claims the sources are absent.
+    expect(container.textContent).toContain("Prompt sources could not be checked");
+    expect(container.textContent).toContain("The work queue on Alpha could not be checked.");
+    expect(container.textContent).not.toContain("Prompt review isn't set up");
     fixture.voiceList.mockResolvedValue({ drafts: [] });
-    await click("Retry sources");
+    await click("Check again");
     expect(groups()).toEqual(["Alpha prompts", "Beta prompts"]);
   });
 
@@ -1006,7 +1029,11 @@ describe("Prompts environment composition", () => {
     fixture.voiceList.mockRejectedValue({ _tag: "VoiceReviewNotConfiguredError" });
     await render();
     expect(groups()).toEqual([]);
-    expect(container.textContent).toContain("No prompt sources configured");
+    expect(container.textContent).toContain("Prompt review isn't set up");
+    expect(container.textContent).toContain("connected to Alpha, Beta.");
+    // Status is summarized once, not repeated per server.
+    expect(container.textContent).not.toContain("is not set up on");
+    expect(await sourceDetails()).toContain("AlphaPrompt reviewNot set upWork queueNot set up");
     expect(container.querySelector('[aria-label="Alpha prompts"]')).toBeNull();
     expect(container.querySelector('[aria-label="Prompts environment"]')).toBeNull();
   });
@@ -1026,9 +1053,10 @@ describe("Prompts environment composition", () => {
     setConnection("beta", "disconnected");
     await render();
     expect(groups()).toEqual(["Alpha prompts"]);
-    expect(container.textContent).toContain(
-      "Cannot check prompt sources on Beta: server disconnected",
-    );
+    expect(await sourceDetails()).toContain("BetaPrompt reviewServer disconnected");
+    // An offline server is not raised as a failure on the page.
+    expect(container.textContent).not.toContain("need attention");
+    expect(container.textContent).not.toContain("could not be checked");
     expect(fixture.voiceList).toHaveBeenCalledTimes(1);
     setConnection("beta", "connected");
     await render();
@@ -1051,7 +1079,7 @@ describe("Prompts environment composition", () => {
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(editor("alpha").value).toBe("Review while another source is offline");
-    expect(container.textContent).toContain("Cannot check prompt sources on Beta");
+    expect(await sourceDetails()).toContain("BetaPrompt reviewServer disconnected");
     expect(fixture.load).toHaveBeenCalledTimes(1);
   });
 
@@ -1064,7 +1092,7 @@ describe("Prompts environment composition", () => {
     expect(groups()).toEqual(["Alpha prompts"]);
     await click("Queued");
     expect(container.textContent).toContain("the source cannot be read");
-    expect(container.textContent).toContain("Cannot check prompt sources on Beta");
+    expect(await sourceDetails()).toContain("BetaPrompt reviewServer disconnected");
     expect(fixture.voiceList).toHaveBeenCalledTimes(1);
   });
 
@@ -1073,10 +1101,9 @@ describe("Prompts environment composition", () => {
     setConnection("beta", "disconnected");
     fixture.voiceList.mockRejectedValue({ _tag: "VoiceReviewNotConfiguredError" });
     await render();
-    expect(container.textContent).toContain("No prompt review or queue is configured on Alpha.");
-    expect(container.textContent).toContain(
-      "Reconnect unavailable servers to access their prompts.",
-    );
+    expect(container.textContent).toContain("Prompt review isn't set up");
+    expect(container.textContent).toContain("connected to Alpha.");
+    expect(container.textContent).not.toContain("offline");
     expect(container.textContent).not.toContain("Prompt sources have not all been checked.");
   });
 
@@ -1090,18 +1117,12 @@ describe("Prompts environment composition", () => {
       expect(container.textContent).not.toContain("Set up this device");
       expect(container.querySelector('[aria-label$="device setup"]')).toBeNull();
       expect(fixture.selfIdentity).not.toHaveBeenCalled();
-      expect(container.textContent).toContain(
+      // A server without the advertised routes may predate prompt review: not a failure.
+      expect(container.textContent).toContain("Prompt review isn't set up");
+      expect(await sourceDetails()).toContain(
         _tag === "VoiceReviewNotConfiguredError"
-          ? "Prompt review is not set up on Alpha."
-          : "Prompt review could not be reached on Alpha. Its server may predate prompt review.",
-      );
-      expect(container.textContent).toContain(
-        _tag === "VoiceReviewNotConfiguredError"
-          ? "No prompt review or queue is configured on Alpha."
-          : "Could not check prompt sources on Alpha",
-      );
-      expect(container.textContent).toContain(
-        "Reconnect unavailable servers to access their prompts.",
+          ? "AlphaPrompt reviewNot set up"
+          : "AlphaPrompt reviewNot available on this server version",
       );
     },
   );
@@ -1131,7 +1152,8 @@ describe("Prompts environment composition", () => {
     await using _fixture = await setupFixture1();
     fixture.environments = [];
     await render();
-    expect(container.textContent).toContain("No prompt sources configured.");
+    expect(container.textContent).toContain("Prompt review isn't set up");
+    expect(container.querySelector('[aria-label^="Prompt sources:"]')).toBeNull();
     expect(groups()).toEqual([]);
     expect(fixture.load).not.toHaveBeenCalled();
   });
@@ -1561,31 +1583,36 @@ describe("Prompts environment composition", () => {
     {
       error: { _tag: "VoiceReviewNotConfiguredError" },
       flagged: false,
-      copy: "Prompt review is not set up on Alpha.",
+      copy: "Prompt review isn't set up",
+      detail: "AlphaPrompt reviewNot set up",
     },
     {
       error: { _tag: "VoiceReviewUnavailableError" },
       flagged: false,
-      copy: "Prompt review on Alpha is not responding. Retry sources.",
+      copy: "Prompt review on Alpha is not responding.",
+      detail: "AlphaPrompt reviewNot responding",
     },
     {
       error: { _tag: "RemoteEnvironmentAuthTimeoutError" },
       flagged: true,
-      copy: "Prompt review on Alpha is not responding. Retry sources.",
+      copy: "Prompt review on Alpha is not responding.",
+      detail: "AlphaPrompt reviewNot responding",
     },
     {
       error: { _tag: "VoiceReviewNotFoundError" },
       flagged: false,
-      copy: "Prompt review could not be reached on Alpha. Its server may predate prompt review.",
+      copy: "Prompt review isn't set up",
+      detail: "AlphaPrompt reviewNot available on this server version",
     },
     {
       error: { _tag: "VoiceReviewNotFoundError" },
       flagged: true,
-      copy: "Prompt review could not be checked on Alpha. Retry sources.",
+      copy: "Prompt review on Alpha could not be checked.",
+      detail: "AlphaPrompt reviewCould not check",
     },
   ])(
     "distinguishes not set up, not responding and possibly unsupported ($error._tag, flag $flagged)",
-    async ({ error, flagged, copy }) => {
+    async ({ error, flagged, copy, detail }) => {
       await using _fixture = await setupFixture1();
       alphaOnly();
       if (flagged)
@@ -1601,9 +1628,108 @@ describe("Prompts environment composition", () => {
       fixture.voiceList.mockRejectedValue(error);
       await render();
       expect(container.textContent).toContain(copy);
+      expect(await sourceDetails()).toContain(detail);
       expect(container.textContent).not.toMatch(/not supported/i);
+      expect(container.textContent).not.toContain("Retry sources");
     },
   );
+
+  function withVoiceReviewVersion(version: number) {
+    fixture.environments[0] = {
+      ...fixture.environments[0]!,
+      serverConfig: {
+        environment: {
+          environmentId: "alpha",
+          capabilities: { workQueueMetadata: true, voiceReview: { version } },
+        },
+      },
+    } as (typeof fixture.environments)[number];
+  }
+  async function openReviewTime() {
+    const trigger = await vi.waitFor(() => {
+      const element = container.querySelector<HTMLButtonElement>('[aria-label^="Review time"]');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    await act(async () => trigger.click());
+    return await vi.waitFor(() => {
+      const popup = document.querySelector<HTMLElement>(
+        '[aria-label="Review time"][role="dialog"]',
+      );
+      expect(popup).not.toBeNull();
+      return popup!;
+    });
+  }
+  async function press(popup: HTMLElement, text: string) {
+    const button = [...popup.querySelectorAll("button")].find((item) => item.textContent === text);
+    if (!button) throw new Error(`Missing button: ${text}`);
+    await act(async () => button.click());
+  }
+
+  it("changes review time against the revision shown, from an empty Pending list", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    withVoiceReviewVersion(2);
+    const view = (hold_seconds: number, revision: number) => ({
+      source_id: "fixture-voice",
+      hold_seconds,
+      revision,
+    });
+    fixture.holdRead.mockResolvedValue(view(30, 1));
+    fixture.holdUpdate.mockImplementation(
+      async (payload: { hold_seconds: number; expected_revision: number }) =>
+        view(payload.hold_seconds, payload.expected_revision + 1),
+    );
+    await render();
+    await vi.waitFor(() =>
+      expect(container.querySelector('[aria-label="Review time: 30s"]')).not.toBeNull(),
+    );
+    const popup = await openReviewTime();
+    expect(popup.textContent).toContain("Prompts never send by themselves");
+    expect(popup.textContent).toContain(
+      "New prompts count down from 30 seconds, then wait for you.",
+    );
+    // Nothing to save until something changes.
+    expect([...popup.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Save");
+    await act(async () => popup.querySelector<HTMLElement>('[role="switch"]')!.click());
+    expect(popup.textContent).toContain("New prompts wait for you with no countdown.");
+    await press(popup, "Save");
+    expect(fixture.holdUpdate).toHaveBeenCalledWith({ hold_seconds: 0, expected_revision: 1 });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "Saved. New prompts wait for you with no countdown.",
+      ),
+    );
+    expect(container.querySelector('[aria-label="Review time: Off"]')).not.toBeNull();
+
+    // A change made elsewhere is reported with the value now in effect; nothing is claimed saved.
+    fixture.holdUpdate.mockRejectedValueOnce({ _tag: "VoiceReviewConflictError" });
+    fixture.holdRead.mockResolvedValue(view(10, 3));
+    const again = document.querySelector<HTMLElement>('[aria-label="Review time"][role="dialog"]')!;
+    await act(async () => again.querySelector<HTMLElement>('[role="switch"]')!.click());
+    await press(again, "Save");
+    expect(fixture.holdUpdate).toHaveBeenLastCalledWith({ hold_seconds: 30, expected_revision: 2 });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "Review time was changed somewhere else to 10 seconds. Not saved.",
+      ),
+    );
+    expect(container.querySelector('[aria-label="Review time: 10s"]')).not.toBeNull();
+  });
+
+  it("explains that an older server keeps its own countdown without asking it", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    withVoiceReviewVersion(1);
+    await render();
+    const popup = await openReviewTime();
+    expect(popup.textContent).toContain(
+      "Review time can't be changed on Alpha yet. Its prompt source keeps its own countdown.",
+    );
+    // An older source may still release when its countdown ends, so nothing promises otherwise.
+    expect(popup.textContent).not.toContain("never send");
+    expect(fixture.holdRead).not.toHaveBeenCalled();
+  });
 
   it("offers Refresh queue on the Sent pane", async () => {
     await using _fixture = await setupFixture1();
