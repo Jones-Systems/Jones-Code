@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";

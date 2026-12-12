@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Agent from "./agentService.ts";
 import * as Access from "../../../mcp/McpToolAccess.ts";

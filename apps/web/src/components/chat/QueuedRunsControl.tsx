@@ -33,6 +33,7 @@ import {
   parseGoalCommand,
   type ChatAttachment as ContractChatAttachment,
   type EnvironmentId,
+  type KeybindingShortcut,
   type MessageId,
   type RunId,
   type ThreadId,
@@ -66,8 +67,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
+import { trimMessageText } from "@t3tools/shared/model";
+import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Kbd, KbdGroup } from "../ui/kbd";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
@@ -111,7 +115,7 @@ export function QueuedRunsControl({
   ...props
 }: {
   readonly ref?: Ref<QueuedRunsControlHandle>;
-  readonly steerShortcutLabel?: string | null;
+  readonly steerShortcut?: KeybindingShortcut | null;
   readonly editShortcutLabel?: string | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -136,6 +140,10 @@ export function QueuedRunsControl({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const steerShortcutLabel = props.steerShortcut ? formatShortcutLabel(props.steerShortcut) : null;
+  const steerShortcutKeyParts = props.steerShortcut
+    ? formatShortcutKeyParts(props.steerShortcut)
+    : null;
   const projection = useQuietThreadProjection(
     scopeThreadRef(props.environmentId, props.threadId),
   )?.projection;
@@ -286,27 +294,30 @@ export function QueuedRunsControl({
   });
   const queueBusy = busyRunId !== null || batch.pending || removals.busy;
   const removalBlocked = busyRunId !== null || batch.pending;
-  // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
-  const canSteerRun = (freshContext: boolean) =>
+  // A message that starts its own turn may skip compaction, but not steer into a turn.
+  const canSteerRun = (startsOwnTurn: boolean) =>
     workflow?.canPromoteToSteer === true &&
-    (!freshContext || workflow.promoteSkipsCompaction === true);
-  const canDispatchRun = (freshContext: boolean, stopBlocksPromotion = false) =>
+    (!startsOwnTurn || workflow.promoteSkipsCompaction === true);
+  const canDispatchRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
     !props.workspaceMissing &&
     canDispatchQueuedRun({
       busy: liveQuestion || queueBusy,
       importedHistory: importedEligible,
       canStart: workflow?.canSendNow === true,
-      canSteer: !stopBlocksPromotion && canSteerRun(freshContext),
+      canSteer: !stopBlocksPromotion && canSteerRun(startsOwnTurn),
       queuedRunStart: serverConfig?.environment.capabilities.queuedRunStart,
     });
   const items = [
     ...queued.map(
-      ({ run, text, attachments, context, message, stopBlocksPromotion }, serverIndex) => ({
+      (
+        { run, text, attachments, context, message, startsOwnTurn, stopBlocksPromotion },
+        serverIndex,
+      ) => ({
         key: run.id,
         message,
         runId: run.id,
         messageId: run.userMessageId,
-        freshContext: run.freshContext === true,
+        startsOwnTurn,
         stopBlocksPromotion,
         serverIndex,
         text,
@@ -329,7 +340,7 @@ export function QueuedRunsControl({
       message: undefined,
       runId: null,
       messageId: message.id,
-      freshContext: false,
+      startsOwnTurn: false,
       stopBlocksPromotion: false,
       serverIndex: null,
       text: message.text,
@@ -371,7 +382,7 @@ export function QueuedRunsControl({
     const message = queued.find(({ run }) => run.id === queuedRunId);
     if (
       !message ||
-      !canDispatchRun(message.run.freshContext === true, message.stopBlocksPromotion) ||
+      !canDispatchRun(message.startsOwnTurn, message.stopBlocksPromotion) ||
       steerInFlightRef.current ||
       removals.isBusy()
     )
@@ -399,11 +410,12 @@ export function QueuedRunsControl({
   useImperativeHandle(ref, () => ({
     steerNext(repeat) {
       const next = queued[0];
-      if (!next || !canDispatchRun(next.run.freshContext === true)) return false;
-      // Keep the chord while Stop settles or the message is being edited, or the composer takes it as a line break.
+      if (!next) return optimisticQueued.length > 0;
+      // Keep the chord whenever a queued head exists, even if blocked or being edited,
+      // so it cannot fall through to submit the composer draft or insert a line break.
       if (
         next.run.id === props.editingRunId ||
-        !canDispatchRun(next.run.freshContext === true, next.stopBlocksPromotion)
+        !canDispatchRun(next.startsOwnTurn, next.stopBlocksPromotion)
       ) {
         return true;
       }
@@ -490,9 +502,11 @@ export function QueuedRunsControl({
         {visibleItems.map((item, position) => {
           const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
             ? ""
-            : composerFileLinksToPlainText(
-                replaceComposerContextReferences(item.text, (reference) => reference.label),
-              ).trim();
+            : trimMessageText(
+                composerFileLinksToPlainText(
+                  replaceComposerContextReferences(item.text, (reference) => reference.label),
+                ),
+              );
           const rowRunId = item.runId;
           const rowServerIndex = item.serverIndex;
           const rowDraggable =
@@ -586,7 +600,7 @@ export function QueuedRunsControl({
                   </Button>
                 ) : null}
                 {(workflow?.canSendNow ||
-                  (!item.stopBlocksPromotion && canSteerRun(item.freshContext))) &&
+                  (!item.stopBlocksPromotion && canSteerRun(item.startsOwnTurn))) &&
                 !isEditing ? (
                   <>
                     <Tooltip>
@@ -594,7 +608,7 @@ export function QueuedRunsControl({
                         <Button
                           size="xs"
                           variant="ghost-muted"
-                          disabled={item.runId === null || !canDispatchRun(item.freshContext)}
+                          disabled={item.runId === null || !canDispatchRun(item.startsOwnTurn)}
                           onClick={() => {
                             if (item.runId !== null) {
                               void sendQueuedMessage(item.runId);
@@ -603,12 +617,25 @@ export function QueuedRunsControl({
                         >
                           <ArrowUpIcon />
                           {workflow?.canSendNow ? "Send now" : "Steer"}
+                          {item.serverIndex === 0 && steerShortcutKeyParts ? (
+                            <span aria-hidden className="inline-flex pointer-coarse:hidden">
+                              <KbdGroup>
+                                {steerShortcutKeyParts.map((part, index) => (
+                                  <Kbd
+                                    key={index === steerShortcutKeyParts.length - 1 ? "key" : part}
+                                  >
+                                    {part === "Enter" ? "\u21b5" : part}
+                                  </Kbd>
+                                ))}
+                              </KbdGroup>
+                            </span>
+                          ) : null}
                         </Button>
                       </TooltipTrigger>
                       <TooltipPopup>
                         {steerHint}
-                        {item.serverIndex === 0 && props.steerShortcutLabel
-                          ? ` (${props.steerShortcutLabel})`
+                        {item.serverIndex === 0 && steerShortcutLabel
+                          ? ` (${steerShortcutLabel})`
                           : null}
                       </TooltipPopup>
                     </Tooltip>

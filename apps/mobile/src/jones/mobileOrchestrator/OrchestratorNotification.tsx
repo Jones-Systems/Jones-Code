@@ -4,8 +4,6 @@ import { useGT } from "gt-react-native";
 import { Pressable } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { useControlTheme } from "../../components/ui/useControlTheme";
-import { themeAccentWithContrast } from "../../lib/mobileTheme";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RequestIdentityCue, requestAccentRail } from "./RequestCardHeading";
@@ -23,12 +21,11 @@ export function OrchestratorNotification({
   onOpen,
   identity,
 }: {
-  readonly notice: DispatcherNoticeDismissal;
+  readonly notice: DispatcherNoticeDismissal & { readonly kind: "failure" };
   readonly onOpen: () => void;
   readonly identity?: RequestIdentity | undefined;
 }) {
   const gt = useGT();
-  const { colors } = useControlTheme();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const stored = AsyncResult.isSuccess(preferences)
@@ -38,21 +35,11 @@ export function OrchestratorNotification({
     return null;
   }
 
-  const surface = colors["--color-screen"];
-  const sent = notice.kind === "sent";
-  const failed = notice.kind === "failure";
-  const label = sent
-    ? gt`Dispatcher sent`
-    : failed
-      ? gt`Dispatcher failure`
-      : gt`Dispatcher answer`;
-  const dismissLabel = sent
-    ? gt`Dismiss sent notification`
-    : failed
-      ? gt`Dismiss failure notification`
-      : gt`Dismiss answer notification`;
+  const label = gt`Dispatcher failure`;
+  const dismissLabel = gt`Dismiss failure notification`;
   return (
     <DismissibleOrchestratorNotice
+      card
       noticeKey={`${notice.kind}:${dispatcherNoticeKey(notice)}`}
       title={label}
       accentRail={requestAccentRail(identity)}
@@ -79,13 +66,7 @@ export function OrchestratorNotification({
           }}
         >
           {identity ? <RequestIdentityCue identity={identity} /> : null}
-          <Text
-            accessibilityLiveRegion="polite"
-            className={
-              failed ? "font-t3-medium text-danger-foreground" : "font-t3-medium text-foreground"
-            }
-            style={sent ? { color: themeAccentWithContrast("#168545", [surface]) } : undefined}
-          >
+          <Text accessibilityLiveRegion="polite" className="font-t3-medium text-danger-foreground">
             {label}
           </Text>
         </Pressable>

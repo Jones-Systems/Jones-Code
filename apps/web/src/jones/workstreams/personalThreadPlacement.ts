@@ -68,7 +68,7 @@ export interface PersonalThreadPlacementInput {
 const shellKey = (thread: EnvironmentThreadShell): string =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 
-type OrderWrites = NonNullable<ReturnType<typeof planWorkstreamThreadReorder>>;
+type OrderWrites = NonNullable<ReturnType<typeof planWorkstreamThreadReorder>["assignments"]>;
 
 const SAFE_WRITE_ORDER_STATE_CAP = 2_048;
 
@@ -271,7 +271,7 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
       const sortKey = activeThreadSortKey(member);
       keysById.set(key, sortKey.startsWith(LEADING_ORDER_TIER) ? null : sortKey);
     }
-    const plan = planWorkstreamThreadReorder({
+    const decision = planWorkstreamThreadReorder({
       activeOrder: [...membersByKey.keys()],
       keysById,
       movedId,
@@ -287,6 +287,7 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
       changesGroup && shellKey(row) === movedId
         ? destinationId
         : visiblePersonalWorkstreamId(state, row);
+    const plan = decision.assignments;
     const safe =
       plan === null
         ? null
@@ -308,11 +309,21 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
             },
             plan,
           });
-    if (
-      safe === null ||
-      (safe.length > 1 &&
-        safe.some(({ id }) => !input.supportsExpectedPosition(membersByKey!.get(id)!)))
-    ) {
+    const missingGuard =
+      safe !== null &&
+      safe.length > 1 &&
+      safe.some(({ id }) => !input.supportsExpectedPosition(membersByKey!.get(id)!));
+    if (import.meta.env.DEV && import.meta.env.MODE === "development") {
+      let cancelReason = null;
+      if (decision.assignments === null) cancelReason = decision.reason;
+      else if (safe === null) cancelReason = "unsafe-order";
+      else if (missingGuard) cancelReason = "guard-unavailable";
+      console.debug("[workstream thread drop plan]", {
+        plannerBranch: decision.branch,
+        cancelReason,
+      });
+    }
+    if (safe === null || missingGuard) {
       input.onPositionRejected();
       return false;
     }
@@ -407,7 +418,7 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
           if (!saved)
             throw new Error("The drop position may not have been saved. Refresh before retrying.");
           const position = expected.get(assignment.id)!;
-          expected.set(assignment.id, { ...position, orderKey: assignment.orderKey });
+          expected.set(assignment.id, { ...position, orderKeyOrAnchor: assignment.orderKey });
         }
       } catch (cause) {
         input.onPositionFailure(assignmentSaved, cause);

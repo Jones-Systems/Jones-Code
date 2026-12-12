@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Shared fixtures capture bigint birthtimeNs/dev/inode and synchronously own exact-root setup and teardown.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Shared fixtures capture bigint birthtimeNs/dev/inode and synchronously own exact-root setup and teardown.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

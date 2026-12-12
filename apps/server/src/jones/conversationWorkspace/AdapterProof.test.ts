@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic Git repositories and exact fixture teardown; no provider executable or installed state.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Git repositories and exact fixture teardown; no provider executable or installed state.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -407,6 +408,7 @@ it.effect.each([
           );
           return;
         }
+        // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
           if (scenario !== "registered-callback") return yield* worktree.handoff(scope, input);
           yield* policy.attachForTurn(threadId, "run:registered", input.continuationPrompt, []);

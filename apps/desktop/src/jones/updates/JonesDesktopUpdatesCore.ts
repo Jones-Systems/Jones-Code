@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-rpc-permission-bypass -- The preserved controller client is a Jones Actions catalog client, never an environment RPC client. */
-// @effect-diagnostics nodeBuiltinImport:off - Native updater uses ordinary-UID filesystem and process operations.
+// oxlint-disable effecttsgo/node-builtin-import -- Native updater uses ordinary-UID filesystem and process operations.
 import type { JonesRecoveryPreflightInput } from "@t3tools/contracts/jones/jonesOperations";
 import {
   NativeRecoveryPreflights,

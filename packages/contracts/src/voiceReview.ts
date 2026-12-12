@@ -195,6 +195,30 @@ export const VoiceReviewSendReviewedPayload = strictPayload({
 });
 export type VoiceReviewSendReviewedPayload = typeof VoiceReviewSendReviewedPayload.Type;
 
+/** Review time path on the Jones server. GET reads it; PUT changes it for new prompts only. */
+export const VOICE_REVIEW_SETTINGS_PATH = "/api/voice-review/settings";
+/** Longest review time a person can choose. Zero turns the countdown off. */
+export const VOICE_REVIEW_MAX_HOLD_SECONDS = 30;
+/** The broker's review time for a source nobody has changed yet. */
+export const VOICE_REVIEW_DEFAULT_HOLD_SECONDS = 30;
+/**
+ * The configured source's review time: how long a new prompt waits before it is released on its
+ * own. Zero means no countdown; prompts then wait for review. Prompts created before a change keep
+ * their own timer, so a value outside 0–30 (a broker's older fixed hold) still decodes for display.
+ */
+export const VoiceReviewHoldSettings = Schema.Struct({
+  source_id: Schema.String,
+  hold_seconds: NonNegativeInt.check(Schema.isLessThanOrEqualTo(86_400)),
+  revision: PositiveInt,
+});
+export type VoiceReviewHoldSettings = typeof VoiceReviewHoldSettings.Type;
+/** The source is the server's configured source, never one a client names. */
+export const VoiceReviewHoldSettingsPayload = strictPayload({
+  hold_seconds: NonNegativeInt.check(Schema.isLessThanOrEqualTo(VOICE_REVIEW_MAX_HOLD_SECONDS)),
+  expected_revision: PositiveInt,
+});
+export type VoiceReviewHoldSettingsPayload = typeof VoiceReviewHoldSettingsPayload.Type;
+
 export const VoiceReviewSendReviewedResult = Schema.Struct({
   draft: VoiceReviewDraft,
   edit_handle: Schema.Null,

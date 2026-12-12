@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Worker-only bounded FD4 capability, no spawner or VCS implementation.
+// oxlint-disable effecttsgo/node-builtin-import -- Worker-only bounded FD4 capability, no spawner or VCS implementation.
 import type * as NodeStream from "node:stream";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

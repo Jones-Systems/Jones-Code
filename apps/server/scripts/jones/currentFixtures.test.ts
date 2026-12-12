@@ -1,10 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native custody fixtures allocate UUIDs before runtime acquisition and report retained scratch synchronously after teardown.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Native custody fixtures allocate UUIDs before runtime acquisition and report retained scratch synchronously after teardown.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import * as NodeConsole from "node:console";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Custody checks require native device/inode observations and raw SQLite header reads.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Custody checks require native device/inode observations and raw SQLite header reads.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Bind canonical fixture paths synchronously before runtime acquisition.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind canonical fixture paths synchronously before runtime acquisition.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";
@@ -117,7 +118,7 @@ async function invocation<A>(
       !current.isSymbolicLink()
     )
       NodeFS.rmSync(parent, { recursive: true });
-    // @effect-diagnostics-next-line globalConsole:off - Preserve retained-root evidence without a manual test runtime.
+    // oxlint-disable-next-line effecttsgo/global-console -- Preserve retained-root evidence without a manual test runtime.
     else NodeConsole.error(`fixture test scratch retained: ${parent}`);
   }
 }
@@ -289,6 +290,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 189, name: "DispatcherFailover" },
           { id: 190, name: "UsageLimitRecovery" },
           { id: 191, name: "HistoryMirrorControlPlane" },
+          { id: 192, name: "UnreleasedWorkspaceClaims" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

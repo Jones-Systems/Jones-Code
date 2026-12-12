@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reproduces the released idempotency key for synthetic legacy rows.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Reproduces the released idempotency key for synthetic legacy rows.
 import * as NodeCrypto from "node:crypto";
 import {
   syntheticReceiverAuth,
@@ -1469,6 +1470,7 @@ it.effect("B1-10: operation, session and namespace still select independent admi
       { ...invocation, client: { ...invocation.client!, sessionId: "another-session" } },
     ];
     const outcomes = [];
+    // oxlint-disable-next-line effecttsgo/for-loop-push-to-for-each -- legacy Jones loop keeps its explicit accumulator
     for (const scope of scopes) {
       outcomes.push(
         yield* intake.invoke("t3_thread_launch", input, scope).pipe(Effect.asVoid, Effect.flip),

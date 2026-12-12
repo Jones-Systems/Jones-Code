@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The harness hashes with node:crypto and observes through node:sqlite, so it adds no dependency.
+// oxlint-disable effecttsgo/node-builtin-import -- The harness hashes with node:crypto and observes through node:sqlite, so it adds no dependency.
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import * as C from "@t3tools/contracts";
@@ -55,6 +55,7 @@ export type Invariant =
   | "outbox"
   | "convergence";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class SimViolation extends Data.TaggedError("SimViolation")<{
   readonly seed: number;
   readonly step: number;

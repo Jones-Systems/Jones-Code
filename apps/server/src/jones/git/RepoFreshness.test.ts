@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -508,6 +509,7 @@ it.effect(
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(HostProcess.Environment, {
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           PATH: process.env.PATH,
           HOME: scratch,
           GIT_CONFIG_NOSYSTEM: "1",
@@ -732,6 +734,7 @@ it.effect(
         );
       }).pipe(
         Effect.provideService(HostProcess.Environment, {
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           PATH: process.env.PATH,
           HOME: scratch,
           GIT_CONFIG_NOSYSTEM: "1",

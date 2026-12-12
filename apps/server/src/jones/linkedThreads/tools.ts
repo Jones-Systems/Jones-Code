@@ -102,7 +102,7 @@ export const threadLinksHandler = Access.reads((input: typeof ThreadLinksToolInp
   }),
 );
 export const threadLinkHandler = Access.writesThreads(
-  (input: typeof ThreadLinkToolInput.Type) => [input.threadId],
+  (input: ThreadLinkToolInput) => [input.threadId],
   (input) =>
     Effect.gen(function* () {
       const caller = yield* readCaller();
@@ -178,7 +178,7 @@ export const threadLinkHandler = Access.writesThreads(
           })
           .pipe(Effect.mapError(mcpFailure));
       }
-      const mirrorInput: typeof ThreadLinkToolInput.Type = {
+      const mirrorInput: ThreadLinkToolInput = {
         action: input.action,
         kind: result.link.kind === "launch" ? undefined : result.link.kind,
         from: result.link.from,

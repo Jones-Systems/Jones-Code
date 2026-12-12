@@ -78,6 +78,7 @@ interface Template {
   readonly logs: ReadonlyArray<RecordedLog>;
 }
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class RestoreMismatch extends Data.TaggedError("RestoreMismatch")<{}> {}
 
 // Compared as one canonical string, since the content has a fixed key order.

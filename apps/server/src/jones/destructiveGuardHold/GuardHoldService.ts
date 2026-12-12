@@ -148,7 +148,7 @@ const make = Effect.fn("GuardHoldService.make")(function* (
     if (stored.hold.status === "pending" || stored.deliveredAt !== null) return;
     const text = guardResultMessageText(stored.hold);
     const sent = yield* delivery.deliver({ hold: stored.hold, text, attachments }).pipe(
-      Effect.map(() => true),
+      Effect.as(true),
       Effect.catch((error) =>
         // Files that cannot be claimed must not hold back the decision itself.
         attachments.length === 0
@@ -163,7 +163,7 @@ const make = Effect.fn("GuardHoldService.make")(function* (
                 attachments: [],
               })
               .pipe(
-                Effect.map(() => true),
+                Effect.as(true),
                 Effect.orElseSucceed(() => false),
               ),
       ),

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -30,6 +31,7 @@ import {
   requestHeaderBytes,
 } from "./LinkedRequestContext.ts";
 import { isPeerTransportFailure, readEnvelope } from "./PeerMcpTransport.ts";
+import { layerCallingEnvironment } from "./CallingEnvironment.testkit.ts";
 
 // Fixed seed: every run explores the same inputs, so a failure always replays.
 const SEED = 0x2_0311;
@@ -447,7 +449,11 @@ const runCall = (input: {
       return yield* Fiber.await(fiber);
     }).pipe(
       Effect.provide(
-        PeerMcpClient.layer.pipe(Layer.provide(links), Layer.provide(FetchHttpClient.layer)),
+        PeerMcpClient.layer.pipe(
+          Layer.provide(links),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(layerCallingEnvironment),
+        ),
       ),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );

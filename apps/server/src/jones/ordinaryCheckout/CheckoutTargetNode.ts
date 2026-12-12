@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Realpath and bigint inode/birth observations must refer to the same physical directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Realpath and bigint inode/birth observations must refer to the same physical directory.
 import * as NodeFSP from "node:fs/promises";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";

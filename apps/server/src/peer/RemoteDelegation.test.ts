@@ -1539,8 +1539,9 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder and every observed query. The shell
-      // hash moved with upstream's scheduled-task filter on the user-authored message subquery.
-      const shellDigest = "4c8c0f21e516e1bd539b6033577cd699479d6638fa92c7bc432a8bb24ddd15c0";
+      // hash moved with upstream's scheduled-task filter on the user-authored message subquery,
+      // then with upstream's live-item secret-request read through active_run_idx.
+      const shellDigest = "e38f89ef0cfd03054d29530b0cfbe7c82740de51c0c13305c4f6467882db6498";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
@@ -1741,51 +1742,6 @@ it.effect.each(["no active parent run"] as const)(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "with the beta off here, a task already running there still ends, and no new one starts",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const thread = yield* makeBoxThread;
-        const b = yield* serveBox(thread);
-        const offers = yield* SubscriptionRef.make<
-          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-        >([]);
-        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const a = yield* makeLaptop(database, offers);
-        yield* linkTo(a.links, b, "full-access");
-        yield* seedParent(a);
-        const delegated = yield* delegateToBox(a);
-
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        const refused = yield* a.call("delegate_task", {
-          task: "Run the linter on the box.",
-          target: {
-            environmentId: box.environmentId,
-            providerInstanceId: instanceId,
-            model: "gpt-5.4",
-          },
-          mode: "async",
-          clientRequestId: "lint-on-box",
-        });
-        expect(refused.isError).toBe(true);
-        expect(JSON.stringify(refused.content)).toContain(
-          PeerForwarding.linkedEnvironmentsOff.message,
-        );
-        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
-          1,
-        );
-
-        yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
-        yield* Ref.set(thread.status, "completed");
-        yield* Deferred.succeed(thread.finished, undefined);
-        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
-          status: "completed",
-          result: "All 412 tests pass on the box.",
-        });
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
 const decodeOrchestratorMcpDelegateTaskResult = Schema.decodeUnknownEffect(
   OrchestratorMcpDelegateTaskResult,
 );
@@ -1918,14 +1874,16 @@ it.effect.each([
           target: { environmentId: box.environmentId },
         });
         expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const expectedOptions = keepsMode ? [effort, mode] : [effort];
         expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual(
-          keepsMode ? [effort, mode] : [effort],
+          expectedOptions,
         );
+        expect(result.structuredContent).toMatchObject({ options: expectedOptions });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task naming another driver there never runs its model on the parent's instance", () =>
+it.effect("a task naming another driver launches and reports its remote instance and options", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -1944,12 +1902,20 @@ it.effect("a task naming another driver there never runs its model on the parent
           environmentId: box.environmentId,
           driverKind: "claudeAgent",
           model: "claude-sonnet-4-6",
+          options: { effort: "high" },
         },
       });
       expect(result.isError).toBe(false);
-      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.instanceId).toBe(
-        boxClaude.instanceId,
-      );
+      const options = [{ id: "effort", value: "high" }];
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+        options,
+      });
+      const delegated = yield* decodeOrchestratorMcpDelegateTaskResult(result.structuredContent);
+      expect(delegated).toMatchObject({ providerInstanceId: boxClaude.instanceId, options });
+      const status = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(status.structuredContent).toMatchObject({ taskId: delegated.taskId, options });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

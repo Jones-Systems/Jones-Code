@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -9,8 +10,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import type { SideChatThreadDetails } from "../../lib/sideChatPane";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "../focusMode/FocusModeLayoutContext";
 import { FocusShell } from "../focusMode/FocusShell";
@@ -121,13 +120,11 @@ vi.mock("../../components/ChatView", async () => {
   const { useComposerDraftStore: drafts, useComposerThreadDraft } =
     await import("../../composerDraftStore");
   const { useChatShortcuts } = await import("../../components/chat/useChatShortcuts");
-  const { ThreadDetailsCard } = await import("../../components/chat/ThreadDetailsCard");
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
 
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "ctrl+shift+m", command: "modelPicker.toggle", when: "!terminalFocus" },
     { key: "ctrl+shift+x", command: "thread.stop", when: "!terminalFocus" },
-    { key: "ctrl+shift+b", command: "threadPanel.toggle", when: "!terminalFocus" },
   ]);
   const shortcutContext = {
     terminalFocus: false,
@@ -145,7 +142,6 @@ vi.mock("../../components/ChatView", async () => {
     embedded?: {
       hostRef: { threadId: string };
       runShellCommand: (command: string) => void;
-      threadDetails?: SideChatThreadDetails;
     };
   }) {
     const ref = scope(props.environmentId as never, props.threadId as never);
@@ -171,20 +167,9 @@ vi.mock("../../components/ChatView", async () => {
       closeThreadFind: () => {},
       commands: {
         "thread.stop": () => void harness.shortcuts.push(`stop:${props.threadId}`),
-        // As the real chat does: an embedded chat toggles the details its host gives it.
-        ...(props.embedded
-          ? {
-              "threadPanel.toggle": () => {
-                const details = props.embedded?.threadDetails;
-                if (!details) return false;
-                details.onOpenChange(!details.open);
-              },
-            }
-          : {}),
       },
       fallback: () => undefined,
     });
-    const details = props.embedded?.threadDetails;
     return (
       <section
         data-testid="chat"
@@ -205,17 +190,6 @@ vi.mock("../../components/ChatView", async () => {
           <button type="button" onClick={() => props.embedded?.runShellCommand("ls")}>
             Run in {props.threadId}
           </button>
-        ) : null}
-        {details ? (
-          <ThreadDetailsCard
-            threadRef={ref}
-            anchor={details.anchor}
-            handle={details.handle}
-            controlled={details}
-            contentKey="stub"
-          >
-            {() => <p data-testid="details-content">Details of {props.threadId}</p>}
-          </ThreadDetailsCard>
         ) : null}
       </section>
     );
@@ -280,7 +254,6 @@ const headerIn = (slot: "left" | "right") =>
 const detailsToggleIn = (slot: "left" | "right") =>
   slotPane(slot)?.querySelector<HTMLElement>('button[aria-label="Toggle thread details panel"]') ??
   null;
-const detailsPopup = () => document.querySelector<HTMLElement>("[data-side-chat-details]");
 const gutterState = () =>
   document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-mode");
 
@@ -341,8 +314,8 @@ describe("Focus Mode gutters", () => {
       right: right.right,
     });
     expect(rect('[data-testid="chat-column"]').left).toBeGreaterThanOrEqual(core.left);
-    expect(slotPane("left")!.textContent).toContain("Title thread-a");
-    expect(slotPane("right")!.textContent).toContain("Title thread-b");
+    expect(slotPane("left")!.contains(composer("thread-a"))).toBe(true);
+    expect(slotPane("right")!.contains(composer("thread-b"))).toBe(true);
 
     await userEvent.fill(page.getByRole("textbox", { name: "Message thread-a" }), "left draft");
     await userEvent.fill(page.getByRole("textbox", { name: "Message thread-b" }), "right draft");
@@ -376,7 +349,9 @@ describe("Focus Mode gutters", () => {
       expect(header.textContent).not.toMatch(/\b(left|right)\b/i);
     }
 
-    // The breadcrumb reads as the main chat's: the project, a separator, then the thread's title.
+    // The live breadcrumb and panel controls come from ChatView, covered in PopoutWorkspace.
+    // While parked, the pane still names the project and thread even with no chat mounted.
+    await act(async () => harness.setMain(a));
     const crumbs = [
       ...headerIn("left")!.querySelectorAll('nav[aria-label="Pop-out thread"] li'),
     ].map((item) => item.textContent?.trim());
@@ -384,78 +359,9 @@ describe("Focus Mode gutters", () => {
     expect(
       headerIn("left")!.querySelector('li[aria-current="page"] h2')?.getAttribute("aria-label"),
     ).toBe("Title thread-a");
-    // A thread with no loaded project shows its title alone.
+    await act(async () => harness.setMain(b));
     expect(headerIn("right")!.querySelector("[data-jones-popout-project]")).toBeNull();
-
-    // Ghost toolbar controls of one size, with the app's own icons.
-    const controls = [
-      detailsToggleIn("left")!,
-      slotPane("left")!.querySelector<HTMLElement>('button[aria-label="Open in main"]')!,
-      closeButtonIn("left")!,
-    ];
-    const sizes = controls.map((control) => {
-      const box = control.getBoundingClientRect();
-      return `${box.width}x${box.height}`;
-    });
-    expect(new Set(sizes).size).toBe(1);
-    expect(controls[0]!.querySelector('svg[class*="lucide-square-menu"]')).not.toBeNull();
-    expect(controls[1]!.querySelector('svg[class*="lucide-external-link"]')).not.toBeNull();
-    expect(controls[2]!.querySelector('svg[class*="lucide-x"]')).not.toBeNull();
-  });
-
-  it("opens a pane's own Thread Details from its header, leaving the main view's alone", async () => {
-    await using _fixture = await fixture({ viewport: 1512, focus: true });
-    usePopoutSlotStore.getState().openThreadInSlot("left", a);
-    usePopoutSlotStore.getState().openThreadInSlot("right", b);
-    harness.setMain(c);
-    await using _screen = await render(<App />, { router: "/" });
-    await expect.poll(() => detailsToggleIn("left")).not.toBeNull();
-    const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
-
-    await userEvent.click(detailsToggleIn("left")!);
-    await expect.poll(() => detailsPopup()?.textContent ?? "").toContain("Details of thread-a");
-    expect(detailsToggleIn("left")!.getAttribute("aria-pressed")).toBe("true");
-    expect(detailsToggleIn("right")!.getAttribute("aria-pressed")).toBe("false");
-    // It hangs below the pane's own header, inside the pane's width.
-    const popup = detailsPopup()!.getBoundingClientRect();
-    const header = headerIn("left")!.getBoundingClientRect();
-    expect(popup.top).toBeGreaterThanOrEqual(header.bottom);
-    expect(popup.left).toBeGreaterThanOrEqual(header.left);
-    expect(popup.right).toBeLessThanOrEqual(header.right);
-    expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
-
-    await userEvent.click(detailsToggleIn("left")!);
-    await expect.poll(detailsPopup).toBeNull();
-    expect(detailsToggleIn("left")!.getAttribute("aria-pressed")).toBe("false");
-    expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
-  });
-
-  it("toggles only the focused pane's Thread Details with the thread panel shortcut", async () => {
-    await using _fixture = await fixture({ viewport: 1512, focus: true });
-    usePopoutSlotStore.getState().openThreadInSlot("left", a);
-    usePopoutSlotStore.getState().openThreadInSlot("right", b);
-    harness.setMain(c);
-    await using screen = await render(<App />, { router: "/" });
-    await expect
-      .poll(() => composer("thread-a") !== null && composer("thread-b") !== null)
-      .toBe(true);
-    const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
-
-    await userEvent.click(screen.getByRole("textbox", { name: "Message thread-b" }));
-    await userEvent.keyboard("{Control>}{Shift>}B{/Shift}{/Control}");
-    await expect.poll(() => detailsPopup()?.textContent ?? "").toContain("Details of thread-b");
-    expect(detailsToggleIn("left")!.getAttribute("aria-pressed")).toBe("false");
-
-    // The popover portals out of the pane, and the shortcut still closes it from inside.
-    await expect.poll(() => detailsPopup()?.contains(document.activeElement)).toBe(true);
-    await userEvent.keyboard("{Control>}{Shift>}B{/Shift}{/Control}");
-    await expect.poll(detailsPopup).toBeNull();
-
-    // The main chat's shortcut never reaches a pane's details.
-    await userEvent.click(screen.getByRole("textbox", { name: "Message thread-c" }));
-    await userEvent.keyboard("{Control>}{Shift>}B{/Shift}{/Control}");
-    expect(detailsPopup()).toBeNull();
-    expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
+    expect(headerIn("right")!.querySelector("h2")?.textContent).toBe("Title thread-b");
   });
 
   it("keeps both gutters' slots across leaving and re-entering Focus Mode and a reload of the saved slots", async () => {

@@ -103,7 +103,7 @@ jobs:
         run: test "$(uname -m)" = arm64
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: false
@@ -458,7 +458,7 @@ jobs:
           test "$(uname -m)" = arm64
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: false

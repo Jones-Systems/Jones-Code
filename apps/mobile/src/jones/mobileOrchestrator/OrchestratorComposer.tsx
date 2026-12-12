@@ -20,7 +20,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import { Keyboard, Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import Animated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
 
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { ComposerSurface } from "../../components/ComposerSurface";
@@ -29,6 +29,7 @@ import {
   ComposerInlineControl,
   ComposerToolbarButton,
 } from "../../components/ComposerToolbar";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { confirm } from "../../components/ui/Dialog";
@@ -124,6 +125,7 @@ import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import {
   orchestratorDraftKey,
   orchestratorOptionsKey,
+  readOrchestratorRequest,
   orchestratorRecoveryDraftKey,
   orchestratorRequest,
   recoverOrchestratorDraft,
@@ -135,6 +137,8 @@ import { OrchestratorClarificationSheet } from "./OrchestratorClarificationSheet
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
 import { OrchestratorTabSwipeExclusion } from "./OrchestratorTabSwipeSurface";
 import { attachOrchestratorPastedImages } from "./pastedImages";
+import { requestCardIdentity } from "./requestIdentity";
+import { RequestCardHeading, requestAccentRail } from "./RequestCardHeading";
 import { isUnknownOrchestratorDelivery } from "./requestRecovery";
 import { useDispatcherClarification } from "./useDispatcherClarification";
 
@@ -235,10 +239,19 @@ export function OrchestratorComposer(props: {
   const [pendingImageCount, setPendingImageCount] = useState(0);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [optionsHeight, setOptionsHeight] = useState(0);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [measurement, setMeasurement] = useState({ draftKey, height: 0 });
+  const { width, height, fontScale } = useWindowDimensions();
+  const stackHeader = width < 350 || fontScale > 1.25;
+  const openLabel = manual || props.browsingDraft ? gt`Open Thread` : gt`Open Dispatcher`;
   const editorHeight = orchestratorEditorHeight(
-    useWindowDimensions().height,
+    height,
     attachments.length > 0 || pendingImageCount > 0,
+    text && measurement.draftKey === draftKey ? measurement.height : 0,
   );
+  const editorStyle = useAnimatedStyle(() => ({
+    height: withTiming(editorHeight, { duration: 150, reduceMotion: ReduceMotion.System }),
+  }));
   const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
   const coveredHeight = optionsHeight + props.coveredHeight;
   // Layout, not a transform: the status rows above give up the room the composer takes.
@@ -312,8 +325,9 @@ export function OrchestratorComposer(props: {
     : null;
   const outbox = useThreadOutboxMessages();
   const pending =
-    (threadKey ? outbox[threadKey] : undefined)?.filter((message) => message.fromOrchestrator) ??
-    [];
+    (threadKey ? outbox[threadKey] : undefined)?.filter(
+      (message) => message.fromOrchestrator && queuedThreadDeliveryStatus(message) !== "accepted",
+    ) ?? [];
   const unknown = pending.filter(isUnknownOrchestratorDelivery);
   const dispatching = useAtomValue(dispatchingQueuedMessageIdsAtom);
   const deliveryError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[draftKey]);
@@ -563,8 +577,6 @@ export function OrchestratorComposer(props: {
     />
   ) : orchestratorSubmission ? (
     <Notice message={gt`Recovering the saved request…`} />
-  ) : pending.length > unknown.length ? (
-    <Notice message={gt`Waiting to reach the dispatcher.`} />
   ) : null;
   const latestSubmitted =
     lastSubmitted &&
@@ -596,8 +608,8 @@ export function OrchestratorComposer(props: {
           >
             <OrchestratorTabSwipeExclusion className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
               {props.leading}
-              <View className="flex-row items-center gap-2">
-                <View className="min-w-0 flex-1 gap-2">
+              <View className={stackHeader ? "gap-2" : "flex-row items-center gap-2"}>
+                <View className={stackHeader ? "gap-2" : "min-w-0 flex-1 gap-2"}>
                   {props.manualIdentity ? (
                     <ManualThreadBanner
                       {...props.manualIdentity}
@@ -616,43 +628,28 @@ export function OrchestratorComposer(props: {
                       disabled={saving}
                     />
                   )}
-                  <View className="flex-row flex-wrap items-center gap-2">
-                    {manual ? (
-                      <Button
-                        label={gt`Change thread`}
-                        tone="text"
-                        size="compact"
-                        onPress={chooseThread}
-                        disabled={saving}
-                      />
-                    ) : null}
-                    {target ? (
-                      <Button
-                        label={
-                          manual || props.browsingDraft ? gt`Open thread` : gt`Open dispatcher`
-                        }
-                        tone="text"
-                        size="compact"
-                        onPress={() => openDispatcher(props.savedTarget)}
-                      />
-                    ) : null}
-                  </View>
+                  {manual ? (
+                    <Button
+                      label={gt`Change thread`}
+                      tone="text"
+                      size="compact"
+                      onPress={chooseThread}
+                      disabled={saving}
+                    />
+                  ) : null}
                 </View>
-                {/* Stays in place while dictating, so the row never reflows under the thumb. */}
-                <View className="w-32 shrink-0">
-                  <Button
-                    label={gt`Send`}
-                    icon="arrow.up"
-                    tone="primary"
-                    fullWidth
-                    loading={saving}
-                    disabled={sendDisabled}
-                    accessibilityHint={
-                      voice.blocksSubmission ? gt`Finish dictation to send.` : undefined
-                    }
-                    onPress={() => void send()}
-                  />
-                </View>
+                {dispatcherRef ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={openLabel}
+                    className="min-h-11 items-center justify-center rounded-xl bg-grouped-card px-3 active:opacity-70"
+                    onPress={() => openDispatcher(dispatcherRef)}
+                  >
+                    <Text className="text-center text-sm font-t3-medium text-primary-text">
+                      {openLabel}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
               {!manual && limitedRouting && !blockedReason ? (
                 <Text className="text-sm text-foreground-muted">
@@ -690,14 +687,6 @@ export function OrchestratorComposer(props: {
                   onPress={() => void retryEnvironment(environmentId)}
                 />
               ) : null}
-              {dispatcherRef && !target ? (
-                <Button
-                  label={gt`Open dispatcher`}
-                  tone="text"
-                  size="compact"
-                  onPress={() => openDispatcher(dispatcherRef)}
-                />
-              ) : null}
               {props.showManualEscape ? <ManualThreadButton onPress={openManualPicker} /> : null}
               {props.children}
               <DispatcherFailureRecovery
@@ -713,7 +702,6 @@ export function OrchestratorComposer(props: {
                         fallbackLabel: props.environmentLabel,
                         environmentLabel: props.dispatcherHostLabel,
                         onStartOnFallback: fallbackAvailable ? startOnFallback : undefined,
-                        onOpenDispatcher: () => openDispatcher(dispatcherRef),
                       }
                     : undefined
                 }
@@ -760,7 +748,7 @@ export function OrchestratorComposer(props: {
                 return (
                   <OrchestratorRecoveryNotice
                     key={noticeKey}
-                    title={gt`Delivered · Needs clarification`}
+                    title={gt`Needs clarification`}
                     text={request.text}
                     onOpen={openClarification}
                     actions={[
@@ -768,48 +756,44 @@ export function OrchestratorComposer(props: {
                         label: gt`View clarification`,
                         onPress: openClarification,
                       },
-                      {
-                        label: gt`Open dispatcher`,
-                        onPress: () => openDispatcher(dispatcherRef),
-                      },
                     ]}
                     onDismiss={() => dismissNotice(noticeKey)}
                   />
                 );
               })}
-              {clarification.replies.map((reply) => (
-                <OrchestratorRecoveryNotice
-                  key={clarificationReplyKey(reply)}
-                  title={
-                    reply.state === "accepted"
-                      ? gt`Clarification delivered`
-                      : reply.state === "unavailable"
+              {clarification.replies
+                .filter((reply) => reply.state !== "accepted")
+                .map((reply) => (
+                  <OrchestratorRecoveryNotice
+                    key={clarificationReplyKey(reply)}
+                    title={
+                      reply.state === "unavailable"
                         ? gt`Clarification unavailable`
                         : reply.state === "issued"
                           ? gt`Clarification delivery unconfirmed`
                           : gt`Clarification reply saved on device`
-                  }
-                  text={reply.text}
-                  detail={
-                    reply.state === "unavailable"
-                      ? gt`This question is no longer available here. Your reply is still saved.`
-                      : reply.state === "issued"
-                        ? gt`The original reply is kept for delivery reconciliation.`
-                        : reply.state === "queued"
-                          ? (blockedReason ?? gt`Waiting for dispatcher state.`)
-                          : undefined
-                  }
-                  actions={[{ label: gt`Open dispatcher`, onPress: () => openDispatcher(reply) }]}
-                  onDismiss={
-                    reply.state === "accepted" || reply.state === "unavailable"
-                      ? () =>
-                          void dismissClarificationReply(reply).catch(() =>
-                            setFeedback(gt`Could not dismiss this reply.`),
-                          )
-                      : undefined
-                  }
-                />
-              ))}
+                    }
+                    text={reply.text}
+                    detail={
+                      reply.state === "unavailable"
+                        ? gt`This question is no longer available here. Your reply is still saved.`
+                        : reply.state === "issued"
+                          ? gt`The original reply is kept for delivery reconciliation.`
+                          : reply.state === "queued"
+                            ? (blockedReason ?? gt`Waiting for dispatcher state.`)
+                            : undefined
+                    }
+                    actions={[]}
+                    onDismiss={
+                      reply.state === "unavailable"
+                        ? () =>
+                            void dismissClarificationReply(reply).catch(() =>
+                              setFeedback(gt`Could not dismiss this reply.`),
+                            )
+                        : undefined
+                    }
+                  />
+                ))}
               {!continuingUnknown ? (
                 <>
                   {orchestratorFailure ? (
@@ -849,7 +833,23 @@ export function OrchestratorComposer(props: {
               {pending.map((message, index) => {
                 const sending = dispatching[message.messageId] === true;
                 const unconfirmed = isUnknownOrchestratorDelivery(message);
-                const delivered = queuedThreadDeliveryStatus(message) === "accepted";
+                const request = readOrchestratorRequest(message.text);
+                const status = sending
+                  ? gt`Dispatcher · Sending`
+                  : unconfirmed
+                    ? gt`Delivery unconfirmed`
+                    : gt`Saved on device`;
+                const identity = request
+                  ? requestCardIdentity(
+                      { ...message, requestId: request.id },
+                      {
+                        availability: request.text ? "resolved" : "attachments_only",
+                        text: request.text,
+                        attachments: message.attachments.map(({ name }) => ({ name })),
+                      },
+                      messages,
+                    )
+                  : undefined;
                 const reason =
                   index > 0
                     ? gt`Waiting for earlier requests.`
@@ -857,25 +857,23 @@ export function OrchestratorComposer(props: {
                 return (
                   <OrchestratorRecoveryNotice
                     key={message.messageId}
-                    title={
-                      sending
-                        ? gt`Sending`
-                        : unconfirmed
-                          ? gt`Delivery unconfirmed`
-                          : delivered
-                            ? gt`Delivered to dispatcher`
-                            : gt`Saved on device`
+                    title={status}
+                    accentRail={requestAccentRail(identity)}
+                    heading={
+                      identity ? (
+                        <RequestCardHeading identity={identity} status={status} />
+                      ) : undefined
                     }
                     text={recoverOrchestratorDraft(message.text)}
                     detail={
-                      sending || delivered
-                        ? undefined
-                        : unconfirmed
-                          ? gt`The original submission is kept for delivery reconciliation.`
+                      unconfirmed
+                        ? gt`The original submission is kept for delivery reconciliation.`
+                        : sending
+                          ? undefined
                           : reason
                     }
-                    actions={[
-                      ...(message.issuance?.state === "unissued"
+                    actions={
+                      message.issuance?.state === "unissued"
                         ? [
                             {
                               label: gt`Move to draft`,
@@ -893,12 +891,8 @@ export function OrchestratorComposer(props: {
                                 ),
                             },
                           ]
-                        : []),
-                      {
-                        label: gt`Open dispatcher`,
-                        onPress: () => openDispatcher(dispatcherRef),
-                      },
-                    ]}
+                        : []
+                    }
                   >
                     {message.reroutedFrom ? (
                       <Text className="text-sm text-foreground-muted">
@@ -1000,43 +994,47 @@ export function OrchestratorComposer(props: {
                 </Text>
               </View>
             ) : null}
-            <ComposerEditor
-              key={draftKey}
-              ref={inputRef}
-              multiline
-              value={text}
-              onChangeText={(value) => setComposerDraftText(draftKey, value)}
-              onFocus={() => setFocusedDraftKey(draftKey)}
-              onBlur={() =>
-                setFocusedDraftKey((current) => (current === draftKey ? null : current))
-              }
-              onSelectionChange={rememberSelection}
-              onPasteContext={(paste) => {
-                if (inFlight.current) return;
-                insertComposerDraftText(draftKey, paste.text, {
-                  text: paste.value,
-                  ...paste.selection,
-                });
-                inputRef.current?.setSelection({
-                  start: paste.selection.start + paste.text.length,
-                  end: paste.selection.start + paste.text.length,
-                });
-              }}
-              onPasteImages={(uris) => {
-                if (inFlight.current || draftBlocked) return;
-                setPendingImageCount((count) => count + uris.length);
-                void nativeImageSubmit
-                  .pasteImages(uris)
-                  .finally(() => setPendingImageCount((count) => count - uris.length));
-              }}
-              onPasteImagesPending={(delta) => setPendingImageCount((count) => count + delta)}
-              readResetGeneration={readResetGeneration}
-              readOnly={saving || draftBlocked || voice.freezesEditor}
-              placeholder={gt`What should I route?`}
-              enterBehavior="newline"
-              contentInsetVertical={8}
-              style={{ height: editorHeight }}
-            />
+            <Animated.View style={editorStyle}>
+              <ComposerEditor
+                key={draftKey}
+                ref={inputRef}
+                multiline
+                value={text}
+                onChangeText={(value) => setComposerDraftText(draftKey, value)}
+                onFocus={() => setFocusedDraftKey(draftKey)}
+                onBlur={() =>
+                  setFocusedDraftKey((current) => (current === draftKey ? null : current))
+                }
+                onSelectionChange={rememberSelection}
+                onPasteContext={(paste) => {
+                  if (inFlight.current) return;
+                  insertComposerDraftText(draftKey, paste.text, {
+                    text: paste.value,
+                    ...paste.selection,
+                  });
+                  inputRef.current?.setSelection({
+                    start: paste.selection.start + paste.text.length,
+                    end: paste.selection.start + paste.text.length,
+                  });
+                }}
+                onPasteImages={(uris) => {
+                  if (inFlight.current || draftBlocked) return;
+                  setPendingImageCount((count) => count + uris.length);
+                  void nativeImageSubmit
+                    .pasteImages(uris)
+                    .finally(() => setPendingImageCount((count) => count - uris.length));
+                }}
+                onPasteImagesPending={(delta) => setPendingImageCount((count) => count + delta)}
+                readResetGeneration={readResetGeneration}
+                readOnly={saving || draftBlocked || voice.freezesEditor}
+                placeholder={gt`What should I route?`}
+                enterBehavior="newline"
+                contentInsetVertical={8}
+                onContentSizeChange={({ height }) => setMeasurement({ draftKey, height })}
+                onSubmit={() => void send()}
+                style={{ flex: 1 }}
+              />
+            </Animated.View>
             <ComposerDictationError
               error={voice.state.phase === "error" ? voice.state.error : null}
               onDismiss={voice.cancel}
@@ -1080,6 +1078,26 @@ export function OrchestratorComposer(props: {
                       />
                     ) : null}
                   </View>
+                  {quickOptions.length > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Model options`}
+                      accessibilityState={{ expanded: optionsOpen }}
+                      className="min-h-11 min-w-11 items-center justify-center active:opacity-70"
+                      onPress={() => {
+                        if (!optionsOpen) dismissKeyboard();
+                        setOptionsOpen(!optionsOpen);
+                      }}
+                    >
+                      <SymbolView
+                        name="slider.horizontal.3"
+                        size={19}
+                        tintColorClassName={
+                          optionsOpen ? "accent-primary-text" : "accent-icon-muted"
+                        }
+                      />
+                    </Pressable>
+                  ) : null}
                   {hideKeyboardButton}
                   <ComposerDictationStartAction
                     state={voice.state}
@@ -1102,7 +1120,7 @@ export function OrchestratorComposer(props: {
         </OrchestratorTabSwipeExclusion>
       </Animated.View>
       <View onLayout={(event) => setOptionsHeight(event.nativeEvent.layout.height)}>
-        {selection && optionsKey && quickOptions.length > 0 ? (
+        {optionsOpen && selection && optionsKey && quickOptions.length > 0 ? (
           <View className="w-full max-w-[720px] self-center px-4 pt-1">
             <OrchestratorTabSwipeExclusion className="rounded-2xl bg-grouped-card">
               {quickOptions.map((descriptor) => (

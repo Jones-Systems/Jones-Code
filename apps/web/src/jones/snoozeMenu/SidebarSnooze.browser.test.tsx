@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -6,7 +7,7 @@ import { SortableContext } from "@dnd-kit/sortable";
 import { act, render } from "../../../test/render";
 import { makeThreadFixture } from "../../test-fixtures";
 import { SortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
-import { CustomSnoozeDialogHost } from "../../components/CustomSnoozeDialog";
+import { CustomSnoozeDialogHost } from "../../components/LazyRootDialogs";
 import { SidebarPointerSensor } from "../../components/Sidebar.pointer";
 import "~/index.css";
 vi.mock("../../state/session", async (original) => ({

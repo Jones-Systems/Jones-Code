@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic diagnostic JSON goes to stdout; the caller owns retention outside the repository.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic diagnostic JSON goes to stdout; the caller owns retention outside the repository.
 import * as NodeConsole from "node:console";
 import { assert, it } from "@effect/vitest";
 import {
@@ -519,7 +519,7 @@ function scenario(clients: number, ending: "complete" | "cancel" | "failure", hi
       ...observations.flatMap(({ measurements }) => measurements),
     ];
     const queries = yield* queryEvidence(measurements);
-    // @effect-diagnostics-next-line globalConsoleInEffect:off -- Raw diagnostic JSON must reach the invoking harness rather than Effect TestConsole.
+    // oxlint-disable-next-line effecttsgo/global-console-in-effect -- Raw diagnostic JSON must reach the invoking harness rather than Effect TestConsole.
     NodeConsole.log(
       JSON.stringify({
         diagnostic: "v2-shell-cost",

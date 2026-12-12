@@ -9,6 +9,8 @@
       // Keep vendored reference repositories outside the root project.
       "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
       "entry": [
+        // Playwright discovers the nearest test config from the working directory.
+        "playwright.config.ts",
         // CodeRabbit loads its configuration by filename.
         ".coderabbit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
@@ -144,6 +146,8 @@
         "@effect/platform-node-shared",
         "@t3tools/web",
         "ffi-rs",
+        "koffi",
+        "speech-rule-engine",
         "transcribe-cpp",
       ],
     },
@@ -199,6 +203,7 @@
       // Vitest loads this through the per-file @vitest-environment directive.
       "ignoreDependencies": ["jsdom"],
       "entry": [
+        "playwright.config.ts",
         // Worktree setup (scripts/setup-worktree.ts) runs this directly.
         "scripts/warm-dep-cache.ts",
         "src/epubPreviewMain.tsx!",
@@ -221,10 +226,12 @@
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      // Upstream's project-scope menu, retained for sync; the Jones sidebar does not mount it.
+      "ignore": ["src/components/sidebar/SidebarProjectScopeMenu.tsx"],
     },
     "apps/docs": {
-      // The blume CLI loads its config by file name.
-      "entry": ["blume.config.ts!"],
+      // The blume CLI loads its config and component overrides by file name.
+      "entry": ["blume.config.ts!", "components.ts!"],
     },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
@@ -236,7 +243,8 @@
       // The release helper is retained; the Nitro CD workflow that runs it stays disabled in Jones.
       "entry": ["src/index.tsx", "scripts/ios-release-identity.ts"],
       // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
-      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
+      // Nitro UI loads the bundler plugin by its path in app.json.
+      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx", "bundler/stripImportMetaEnv.ts"],
     },
     "apps/mobile": {
       // Awaited Metro generators create these string modules and license manifest.

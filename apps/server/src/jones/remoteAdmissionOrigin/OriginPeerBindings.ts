@@ -68,6 +68,7 @@ const make = Effect.gen(function* () {
         const generation = yield* links.currentGeneration(environmentId).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message: "The linked launch generation is unavailable.",
@@ -104,6 +105,7 @@ const make = Effect.gen(function* () {
         const latest = yield* links.currentGeneration(environmentId).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message: "The linked launch generation is unavailable.",
@@ -132,6 +134,7 @@ const make = Effect.gen(function* () {
     const listed = yield* links.list.pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new OrchestratorMcpFailure({
             code: "orchestration_error",
             message: "Linked launch peers are unavailable.",

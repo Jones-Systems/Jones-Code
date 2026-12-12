@@ -101,6 +101,7 @@ export type ImportedHistoryChoiceState =
       readonly effectOutcome: "known_no_effect";
       readonly reason: string;
     };
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class ImportedHistoryLockUnavailable extends Error {
   readonly _tag = "ImportedHistoryLockUnavailable";
   constructor() {

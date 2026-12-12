@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic files exercise native link, replacement, and byte-identity checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic files exercise native link, replacement, and byte-identity checks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

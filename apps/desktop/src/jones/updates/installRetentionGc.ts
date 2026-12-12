@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native updater retention runs beside the helper's runtime files.
+// oxlint-disable effecttsgo/node-builtin-import -- Native updater retention runs beside the helper's runtime files.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -50,6 +50,7 @@ type Plan = {
   readonly databaseCandidates: ReadonlyArray<string>;
 };
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Private sentinel matched with instanceof inside this module; it never enters an Effect failure channel.
 class Held extends Error {}
 
 const record = (value: unknown): Record<string, unknown> => {
@@ -184,7 +185,10 @@ export async function runBoundedInstallRetention(input: {
           reclaimedBundleBytes += result.reclaimedBundleBytes;
       }
       if (plan.databaseCandidates.length > 0) {
-        const selection = plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]);
+        const selection = [
+          "--automatic-install-retention",
+          ...plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]),
+        ];
         const inspected = await call(["--inspect-database-retirement", ...selection]);
         if (inspected.status === "ready" && typeof inspected.planSha256 === "string") {
           const retired = await call(

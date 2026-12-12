@@ -28,14 +28,18 @@ function packageBatch(packages) {
 
 // These scripts control selection, execution and sharding across packages.
 // Every workspace Vite config imports the typecheck task cache, and the root
-// Vite config, which every vp task loads, imports the remote cache.
+// Vite config, which every vp task loads, imports the remote cache and laptop test guard.
 function requiresFullQualification(files) {
   return (
     files === null ||
-    files.some((file) =>
-      /^scripts\/jones\/(ci\/|server-shard-weights\/|ci-test-progress-reporter\.ts$|tsrs\/task-cache\.ts$)|^infra\/task-cache\/src\/remoteCache\.ts$/.test(
-        file,
-      ),
+    files.some(
+      (file) =>
+        file.startsWith("scripts/jones/ci/") ||
+        file.startsWith("scripts/jones/server-shard-weights/") ||
+        file === "scripts/jones/ci-test-progress-reporter.ts" ||
+        file === "scripts/jones/laptop-test-guard.ts" ||
+        file === "scripts/jones/tsrs/task-cache.ts" ||
+        file === "infra/task-cache/src/remoteCache.ts",
     )
   );
 }
@@ -73,6 +77,9 @@ const UNDECLARED_PATH_READS = [
   ],
   // Desktop update tests import the native update fixtures.
   [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
+  // The root Vite config, which the server and scripts test configs load, imports
+  // the lint plugin's legacy mock allowlist.
+  [/^oxlint-plugin-t3code\/legacy-mock-soup-allowlist\.json$/, ["t3", "@t3tools/scripts"]],
   // apps/web/scripts imports the local typecheck capacity helpers and the Mac
   // admission check they use.
   [/^scripts\/jones\/(tsrs\/|worktree-setup\/local-mac-admission\.ts$)/, ["@t3tools/web"]],

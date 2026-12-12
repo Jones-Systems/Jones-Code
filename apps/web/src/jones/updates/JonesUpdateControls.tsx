@@ -41,10 +41,7 @@ import {
   sessionGrantsScope,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import {
-  verifiedRunningLaptop,
-  VERIFIED_LAPTOP_MAX_AGE_MS,
-} from "@t3tools/contracts/jones/installPlan";
+import { VERIFIED_LAPTOP_MAX_AGE_MS } from "@t3tools/contracts/jones/installPlan";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
@@ -67,19 +64,10 @@ import type { JonesSourceComparison } from "../fleetUpdates/sourceCurrency";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { isElectron } from "../../env";
 import { useNowAfter } from "../../hooks/useDeadline";
-import { installStatusStore, type InstallStatusSnapshot } from "../installStatus/panelUi";
-import { useInstallPlan } from "../installStatus/useInstallPlan";
+import { installStatusStore } from "../installStatus/panelUi";
+import { runningLaptop, useInstallPlan } from "../installStatus/useInstallPlan";
 import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-
-function runningLaptop({ native, nativeRefusal }: InstallStatusSnapshot, now: number) {
-  return isElectron &&
-    native?.view.matchRunningLaptop === 1 &&
-    native.readOnly === undefined &&
-    nativeRefusal === null
-    ? verifiedRunningLaptop(native.laptop, native.laptop.environmentId, now)
-    : undefined;
-}
 
 type AncestryAtom = Atom.Atom<AsyncResult.AsyncResult<JonesSourceComparison | undefined, unknown>>;
 
@@ -97,7 +85,7 @@ const installedSourceAncestryAtom = Atom.family((key: string): AncestryAtom => {
     .atom((get) => {
       const prepared = get(environmentSession.preparedConnectionValueAtom(environmentId));
       return prepared._tag === "None" || prepared.value.environmentId !== environmentId
-        ? Effect.sync(() => undefined)
+        ? Effect.undefined
         : readInstalledSourceAncestry(prepared.value, pair).pipe(
             Effect.provide(layerRemoteHttpClient(globalThis.fetch)),
           );

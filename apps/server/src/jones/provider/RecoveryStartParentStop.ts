@@ -194,13 +194,15 @@ function includesOwnedChild(
   reservation?: { readonly receipt: Statement.Fragment; readonly ownerNode: Statement.Fragment },
   failover = false,
 ) {
+  // Casting the bound receipt type keeps SQLite from recompiling the recursive
+  // reservation query each time the same text is bound.
   return sql`EXISTS (
     WITH RECURSIVE stop_root AS (
       SELECT receipt.result_sequence FROM orchestration_command_receipts AS receipt
       WHERE receipt.command_id = json_extract(${effect}.payload_json, '$.rootStop.commandId')
         AND receipt.aggregate_kind = 'thread' AND receipt.status = 'accepted' AND receipt.error IS NULL
         AND receipt.aggregate_id = json_extract(${effect}.payload_json, '$.rootStop.threadId')
-        AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+        AND receipt.command_type = CAST(${TASK_OWNED_STOP_RECEIPT} AS TEXT)
         ${
           reservation === undefined
             ? sql``
@@ -257,14 +259,33 @@ export const readStopAfterRemoteReservation = Effect.fn(
   taskId: NodeId,
   runId: RunId,
 ) {
-  const failover = yield* makeJonesTablePresence(sql)("jones_codex_failover_steps");
-  return yield* sql<{ readonly stopped: number }>`
+  const read = (fanout: Statement.Fragment) => sql<{ readonly stopped: number }>`
     WITH RECURSIVE ${delegatedAncestorTarget(sql, sql`${threadId}`)}, ${delegatedAncestors(sql)}
     SELECT EXISTS (
       SELECT 1 FROM orchestration_command_receipts AS stopped
+      ${fanout}
+      WHERE stopped.aggregate_kind = 'thread'
+        AND stopped.aggregate_id IN (SELECT ${threadId} UNION ALL SELECT thread_id FROM ancestors)
+        AND stopped.command_type IN ('thread.stop', 'run.interrupt', ${TASK_OWNED_STOP_RECEIPT})
+        AND stopped.status = 'accepted' AND stopped.error IS NULL
+        AND stopped.rowid > reserved.rowid
+    ) AS stopped FROM orchestration_command_receipts AS reserved
+    WHERE reserved.command_id = ${commandId} AND reserved.aggregate_kind = 'thread'
+      AND reserved.aggregate_id = ${threadId}
+      AND reserved.command_type = 'delegated_task.remote.request'
+      AND reserved.status = 'accepted' AND reserved.error IS NULL
+  `;
+
+  // Most reservations have no later Stop. Only prepare the ownership walk for a
+  // possible match, then recheck the reservation and Stop in the same statement.
+  const candidates = yield* read(sql``);
+  if (candidates[0]?.stopped !== 1) return candidates;
+
+  const failover = yield* makeJonesTablePresence(sql)("jones_codex_failover_steps");
+  return yield* read(sql`
       JOIN orchestration_v2_effect_outbox AS fanout
         ON fanout.thread_id = stopped.aggregate_id AND fanout.command_id = stopped.command_id
-      WHERE (
+        AND (
           (fanout.effect_type = 'delegated-tasks.stop'
             AND fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop')
           OR (fanout.effect_type = 'delegated-tasks.stop-owned'
@@ -287,18 +308,8 @@ export const readStopAfterRemoteReservation = Effect.fn(
               },
               failover,
             )}))
-        ) AND stopped.aggregate_kind = 'thread'
-        AND (stopped.aggregate_id = reserved.aggregate_id
-          OR stopped.aggregate_id IN (SELECT thread_id FROM ancestors))
-        AND stopped.command_type IN ('thread.stop', 'run.interrupt', ${TASK_OWNED_STOP_RECEIPT})
-        AND stopped.status = 'accepted' AND stopped.error IS NULL
-        AND stopped.rowid > reserved.rowid
-    ) AS stopped FROM orchestration_command_receipts AS reserved
-    WHERE reserved.command_id = ${commandId} AND reserved.aggregate_kind = 'thread'
-      AND reserved.aggregate_id = ${threadId}
-      AND reserved.command_type = 'delegated_task.remote.request'
-      AND reserved.status = 'accepted' AND reserved.error IS NULL
-  `;
+        )
+  `);
 });
 
 /** Called inside the continuation command's receipt transaction. */

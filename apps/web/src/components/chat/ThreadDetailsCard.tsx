@@ -1,8 +1,8 @@
+import { createPortal } from "react-dom";
 import { useGT } from "gt-react";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import {
   useLayoutEffect,
-  useRef,
   useState,
   type MouseEventHandler,
   type ReactNode,
@@ -33,11 +33,8 @@ export function ThreadDetailsCard({
   threadRef: ScopedThreadRef;
   anchor: RefObject<Element | null>;
   handle: ReturnType<typeof PopoverCreateHandle>;
-  /**
-   * Visibility owned by another surface, such as a pop-out pane. The card is then always its
-   * popover and never reads or writes the right panel store's thread panel state.
-   */
-  controlled?: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void };
+  /** A pop-out reserves a separate slot beside or above its chat. */
+  controlled?: { readonly open: boolean; readonly details: HTMLElement | null };
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
@@ -56,7 +53,6 @@ export function ThreadDetailsCard({
   const storedPopoverOpen = useRightPanelStore((state) =>
     selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, "popover"),
   );
-  const popoverOpen = controlled ? controlled.open : storedPopoverOpen;
   const measurementKey = `${threadRef.environmentId}:${threadRef.threadId}:${preferredPlacement?.width ?? "popup"}:${contentKey}`;
   const [measurements, setMeasurements] = useState({
     key: measurementKey,
@@ -65,20 +61,22 @@ export function ThreadDetailsCard({
   const contentHeights =
     measurements.key === measurementKey ? measurements.heights : { full: 0, compact: 0 };
   const height = placement?.height ?? Math.max(0, (canvas?.container.height ?? 0) - 52);
-  const density = resolveThreadDetailsCardDensity(height, contentHeights);
+  const density = controlled ? "full" : resolveThreadDetailsCardDensity(height, contentHeights);
   const measureDetailsCard = canvas?.measureDetailsCard;
   const cardWidth = preferredPlacement?.width;
   // The mode derives from canvas measurements, the preview frame and the
   // inline flag, which live in three stores, so no single write site sees the
   // card leave popover mode. A flag left set would reopen the popover unasked
-  // when the card returns to popover mode.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the popover flag in the right panel store when the derived mode turns inline
+  // when the card returns to popover mode, so an open popover moves to inline; a card
+  // opened as a popover before it measured can turn out to fit beside a preview.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves the open flag in the right panel store from popover to inline when the derived mode turns inline
   useLayoutEffect(() => {
-    if (mode === "inline" && storedPopoverOpen)
-      useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", false);
+    if (mode !== "inline" || !storedPopoverOpen) return;
+    const panels = useRightPanelStore.getState();
+    panels.setThreadPanelOpen(threadRef, "popover", false);
+    panels.setThreadPanelOpen(threadRef, "inline", true);
   }, [mode, storedPopoverOpen, threadRef]);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
-  const controlledPopupRef = useRef<HTMLDivElement | null>(null);
   const { environmentId, threadId } = threadRef;
   // Re-measures when the density or measurement key changes, so each density's
   // height is measured once it renders.
@@ -127,7 +125,8 @@ export function ThreadDetailsCard({
     <div
       className={cn(
         "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
-        mode === "popover" &&
+        !controlled &&
+          mode === "popover" &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
       style={placement ? { maxHeight: height } : undefined}
@@ -135,14 +134,29 @@ export function ThreadDetailsCard({
       data-thread-details-card
     >
       <ScrollArea scrollFade className="min-h-0">
-        <div ref={setContentElement}>{children(density)}</div>
+        <div ref={controlled ? undefined : setContentElement}>{children(density)}</div>
       </ScrollArea>
     </div>
   );
+  if (controlled) {
+    if (!controlled.open || !controlled.details) return null;
+    return createPortal(
+      <aside
+        aria-label={gt`Thread details`}
+        data-side-chat-details=""
+        data-thread-details-panel="inline"
+        data-density={density}
+        className="grid min-h-0 max-h-full min-w-0 grid-rows-[minmax(0,1fr)]"
+      >
+        {card}
+      </aside>,
+      controlled.details,
+    );
+  }
   return (
     <Popover
       handle={handle}
-      open={mode === "popover" && popoverOpen}
+      open={mode === "popover" && storedPopoverOpen}
       onOpenChange={(open, details) => {
         // Escape during a block drag cancels the drag, which listens on the document.
         if (
@@ -165,8 +179,7 @@ export function ThreadDetailsCard({
           details.cancel();
           return;
         }
-        if (controlled) controlled.onOpenChange(open);
-        else useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
+        useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
       }}
     >
       {placement && inlineOpen ? (
@@ -194,32 +207,13 @@ export function ThreadDetailsCard({
           mounted, because its exit animation never finishes. Staying in the tree
           lets it close cleanly when the card switches inline. */}
       <PopoverPopup
-        {...(controlled
-          ? // Outside the main workspace's focus areas, so it neither joins F6 nor takes the main
-            // view's details focus; the popup itself takes focus, as the main area does.
-            {
-              "aria-label": gt`Thread details`,
-              "data-side-chat-details": "",
-              tabIndex: -1,
-              ref: controlledPopupRef,
-            }
-          : mode === "popover"
-            ? detailsArea
-            : {})}
+        {...(mode === "popover" ? detailsArea : {})}
         role="dialog"
-        {...(controlled
-          ? {}
-          : {
-              "data-workspace-focus-key": `details:${threadRef.environmentId}:${threadRef.threadId}`,
-            })}
-        initialFocus={
-          controlled
-            ? controlledPopupRef
-            : () => {
-                requestWorkspaceFocus({ area: "details" });
-                return false;
-              }
-        }
+        data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
+        initialFocus={() => {
+          requestWorkspaceFocus({ area: "details" });
+          return false;
+        }}
         anchor={anchor}
         align="end"
         // Account for the find panel's 8px card padding.

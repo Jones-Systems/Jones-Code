@@ -133,7 +133,7 @@ const safeIdentifier = (value: string | undefined): string => {
   if (value === undefined) return "unselected";
   if (
     value.length > 128 ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._/\[\]-]*$/.test(value) ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._/[\]-]*$/.test(value) ||
     /^(sk-|gh[pousr]_|github_pat_|eyJ)/i.test(value)
   )
     return "[redacted]";

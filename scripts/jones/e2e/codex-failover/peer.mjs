@@ -132,7 +132,7 @@ const takeWriter = (id) => {
         holder.pid <= 0 ||
         typeof holder.processId !== "string"
       )
-        throw new Error("Invalid synthetic writer holder");
+        throw new Error("Invalid synthetic writer holder", { cause: error });
       if (holder.pid === process.pid && holder.processId === processId) return true;
       try {
         process.kill(holder.pid, 0);

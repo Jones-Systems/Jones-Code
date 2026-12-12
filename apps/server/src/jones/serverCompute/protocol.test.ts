@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
 import * as NodeStream from "node:stream";
 import { expect, it } from "vite-plus/test";
 import {

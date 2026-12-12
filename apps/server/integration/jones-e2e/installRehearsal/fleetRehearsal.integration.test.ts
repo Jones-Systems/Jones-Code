@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Writes the rehearsal trace to an explicit test-owned path.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Writes the rehearsal trace to an explicit test-owned path.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterAll, describe, expect, it, vi } from "vite-plus/test";

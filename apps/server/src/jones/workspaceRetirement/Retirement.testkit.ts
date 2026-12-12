@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact disposable fixtures execute production storage, qualification, reservation and unlink/removal paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact disposable fixtures execute production storage, qualification, reservation and unlink/removal paths.
 import { policyProbe } from "./LinuxInfrastructureEvidence.testkit.ts";
 import { consumerDecision, CONSUMER_LIMITS } from "./ConsumerProbe.ts";
 import { canonical } from "./Filesystem.ts";
@@ -1654,7 +1654,7 @@ export interface OutputStub {
   readonly owner: string;
   readonly class: string;
   readonly state: string;
-  readonly worktree: null;
+  readonly worktree: RetirementReceipt["binding"] | null;
 }
 /** The two registry operations a settled retirement's output finalization uses. */
 export interface RegistryStub {
@@ -2073,7 +2073,68 @@ export const absentCheckoutCases = (
           }
         });
         forgotten.length = 0;
-        // Both settle paths share this finalization, and either spelling of the path finds the entries.
+        // A confirmed proposal can read outputs before the executor finds an interrupted receipt.
+        await fixture(async ({ base, repo, worktree, input }) => {
+          const alias = NodePath.join(base, "alias");
+          await NodeFSP.symlink(base, alias);
+          const spelled = NodePath.join(alias, "checkout");
+          const f = await fixtureSql(NodePath.join(base, "outputs-reconcile.sqlite3"));
+          try {
+            f.db.exec(`
+              CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,payload_json TEXT,deleted_at TEXT);
+              CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT);
+              CREATE TABLE native_creation_intents(worktree_path TEXT);
+              CREATE TABLE jones_native_workspace_admissions(worktree_path TEXT);
+            `);
+            f.db.prepare("INSERT INTO projection_projects VALUES (?,NULL)").run(repo);
+            const remaining = new Map(
+              records(worktree).map((r) => [r.id, { ...r, worktree: input.expected }]),
+            );
+            remaining.set("replacement", {
+              ...remaining.get("active-build")!,
+              id: "replacement",
+              worktree: { ...input.expected, ino: input.expected.ino + 1 },
+            });
+            const configured = {
+              show: () => Effect.succeed({ generation: null, assessment: null }),
+              outputs: (root: string) =>
+                Effect.succeed(root === worktree ? [...remaining.values()] : []),
+              forgetOutputs: (entries: readonly OutputStub[]) =>
+                Effect.sync(() => {
+                  for (const entry of entries) remaining.delete(entry.id);
+                }),
+            };
+            const request = {
+              worktree: spelled,
+              projectRoot: repo,
+              cause: "owner_action" as const,
+              registry: configured,
+            };
+            const proposal = await evaluate(f.sql, { ...request, execute: false });
+            NodeAssert.equal(proposal.state, "proposed");
+            const result = await evaluate(f.sql, {
+              ...request,
+              execute: true,
+              ownerCoverage: { fingerprint: proposal.outcome.fingerprint!, paths: [] },
+              admit: Effect.promise(async () => {
+                await interruptedRetirement(f, input, {
+                  ...(await holderIdentity()),
+                  boot_id: "a boot before the restart",
+                });
+                await command(repo, ["worktree", "remove", "--", worktree]);
+              }),
+            });
+            NodeAssert.equal(result.state, "retired");
+            NodeAssert.deepEqual(result.reasons, ["interrupted_after_removal"]);
+            NodeAssert.deepEqual(
+              [...remaining.keys()],
+              ["evidence-log", "retired-build", "other-worktree", "replacement"],
+            );
+          } finally {
+            f.close();
+          }
+        });
+        // Duplicate entries found under both spellings are forgotten only once.
         await fixture(async ({ base, worktree, input }) => {
           const alias = NodePath.join(base, "alias");
           await NodeFSP.symlink(base, alias);

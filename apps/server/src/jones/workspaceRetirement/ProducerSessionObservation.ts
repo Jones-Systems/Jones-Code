@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Producer identities belong to the actual server host, independently of application platform injection.
+// oxlint-disable effecttsgo/node-builtin-import -- Producer identities belong to the actual server host, independently of application platform injection.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodeChildProcess from "node:child_process";

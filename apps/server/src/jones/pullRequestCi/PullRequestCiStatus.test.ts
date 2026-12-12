@@ -1,5 +1,7 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -122,10 +124,13 @@ function fixture(projects: ReadonlyArray<OrchestrationProjectShell>, supportsCi 
               new Map(supportsCi ? [[provider.kind, ci]] : []),
             ),
           ),
-          Layer.mock(ProjectService.ProjectService)({ listShells: () => Effect.succeed(projects) }),
+          Layer.mock(ProjectService.ProjectService)({
+            listShells: () => Effect.succeed(projects),
+            topologyRevision: Effect.succeed(0),
+          }),
           Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
           Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-            resolveLink: () => undefined,
+            resolveLink: () => Effect.undefined,
             get: (kind) =>
               SourceControlProvider.SourceControlProvider.pipe(
                 Effect.provide(
@@ -141,6 +146,7 @@ function fixture(projects: ReadonlyArray<OrchestrationProjectShell>, supportsCi 
           Layer.mock(PullRequestReadCache.PullRequestReadCache)({}),
           SourceControlRateLimit.layer,
           ServerSettings.layerTest(),
+          NodeCrypto.layerSecureRandom,
         ),
       ),
     );

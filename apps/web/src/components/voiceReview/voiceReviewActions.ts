@@ -201,9 +201,9 @@ export const VOICE_REVIEW_TEXT_LIMIT = 100_000;
 export function actionOutcome(action: PendingReviewAction) {
   switch (action) {
     case "pause":
-      return m(msg("Paused. Automatic release is stopped until you resume or send."));
+      return m(msg("Paused. It stays here until you resume or send."));
     case "play":
-      return m(msg("Resumed. Automatic release continues."));
+      return m(msg("Resumed. Its review time continues."));
     case "edit-save":
       return m(msg("Saved. The prompt stays paused."));
     case "edit-cancel":

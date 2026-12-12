@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact disposable Git fixtures exercise qualification and preservation without live application state.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact disposable Git fixtures exercise qualification and preservation without live application state.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { SqlError, UnknownError } from "effect/sql/SqlError";
 import { command, completeConsumers } from "./Conformance.testkit.ts";
+import { nativePlatform } from "./Filesystem.ts";
 import { layer } from "./Receipts.ts";
 import { retire } from "./RetirementExecutor.ts";
 import { binding } from "./OutputAttestation.ts";
@@ -337,15 +338,19 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
         "node:fs/promises",
       ) as typeof import("node:fs/promises");
       const original = fs.open;
+      const logs = NodePath.join(input.expected.git_dir, "logs");
       for (const [code, expected] of [
         ["EACCES", "permission_denied"],
         ["EIO", "native_read"],
         ["bound_exceeded", "bounds"],
       ]) {
         const opened = NodeTest.mock.method(fs, "open", (...args: unknown[]) => {
+          // Darwin reads HEAD in a Python helper. Node still opens the candidate's logs directory.
+          const path = String(args[0]);
           if (
-            String(args[0]).endsWith("/HEAD") &&
-            NodeFS.realpathSync(NodePath.dirname(String(args[0]))).endsWith("/logs")
+            nativePlatform === "darwin"
+              ? path === logs
+              : path.endsWith("/HEAD") && NodeFS.realpathSync(NodePath.dirname(path)) === logs
           )
             return Promise.reject(
               code === "bound_exceeded"

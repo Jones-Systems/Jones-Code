@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { scanAndSettle } from "./dueDispatch.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

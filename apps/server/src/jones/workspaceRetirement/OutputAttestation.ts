@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- C2 native descriptor/publication adapter shared with the dependency-free setup entrypoint.
+// oxlint-disable effecttsgo/node-builtin-import -- C2 native descriptor/publication adapter shared with the dependency-free setup entrypoint.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeFS from "node:fs";

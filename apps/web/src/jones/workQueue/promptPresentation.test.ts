@@ -37,6 +37,7 @@ const local = {
   conflict: false,
   ownsEdit: false,
   unavailable: false,
+  manualSend: true,
 };
 const queueItem = (overrides: Record<string, unknown> = {}) =>
   ({
@@ -136,15 +137,41 @@ describe("pending draft status", () => {
     );
     expect(draftStatus(held, { ...local, conflict: true }).label).toBe("Changed elsewhere");
   });
-  it("labels every draft state with the release countdown where known", () => {
+  it("labels every draft state with the review countdown where known", () => {
     expect(draftStatus(draft({ state: "held" }), { ...local, seconds: 12 }).label).toBe(
-      "Releasing in 12s",
+      "12s to review",
     );
-    expect(draftStatus(draft({ state: "held" }), local).label).toBe("Held");
+    // A source's older, longer timer reads as minutes and seconds.
+    expect(draftStatus(draft({ state: "held" }), { ...local, seconds: 165 }).label).toBe(
+      "2:45 to review",
+    );
+    // Review time off (no countdown) and an elapsed countdown both wait for a person.
+    expect(draftStatus(draft({ state: "held" }), local)).toMatchObject({
+      label: "Waiting for you",
+      explanation: "No countdown. It sends only when you choose Send now.",
+    });
+    expect(draftStatus(draft({ state: "held" }), { ...local, seconds: 0 })).toMatchObject({
+      label: "Waiting for you",
+      explanation: "Review time is over. It sends only when you choose Send now.",
+    });
     expect(draftStatus(draft({ state: "paused" }), { ...local, seconds: 4 }).label).toBe(
       "Paused · 4s left",
     );
+    expect(draftStatus(draft({ state: "paused" }), { ...local, seconds: 0 })).toMatchObject({
+      label: "Paused",
+      explanation: "It sends only when you choose Send now.",
+    });
     expect(draftStatus(draft({ state: "paused" }), local).label).toBe("Paused");
+    // A source that does not serve review time may still release when its countdown ends.
+    const older = { ...local, manualSend: false };
+    expect(draftStatus(draft({ state: "held" }), { ...older, seconds: 165 })).toMatchObject({
+      label: "Releasing in 2:45",
+      explanation: "Releases to the queue when the countdown ends.",
+    });
+    expect(draftStatus(draft({ state: "held" }), older).label).toBe("Held");
+    expect(draftStatus(draft({ state: "paused" }), older).explanation).toBe(
+      "Will not release until you resume or send.",
+    );
     expect(draftStatus(draft({ state: "editing" }), { ...local, ownsEdit: true }).label).toBe(
       "Editing",
     );
@@ -326,9 +353,9 @@ describe("item status and progress", () => {
         destinations: [],
       }),
       null,
-      { label: "Releasing in 3s", tone: "info", explanation: null },
+      { label: "3s to review", tone: "info", explanation: null },
     );
-    expect(pending[1]).toMatchObject({ status: "current", detail: "Releasing in 3s" });
+    expect(pending[1]).toMatchObject({ status: "current", detail: "3s to review" });
     expect(pending[2]!.status).toBe("not_observed");
     const sent = promptProgressSteps(
       item({
@@ -438,13 +465,13 @@ describe("remembered handoffs, omissions and source checks", () => {
       "Prompt review is not set up on VPS.",
     );
     expect(voiceProbeMessage("not_responding", "VPS", true)).toBe(
-      "Prompt review on VPS is not responding. Retry sources.",
+      "Prompt review on VPS is not responding.",
     );
     expect(voiceProbeMessage("other", "VPS", false)).toBe(
       "Prompt review could not be reached on VPS. Its server may predate prompt review.",
     );
     expect(voiceProbeMessage("other", "VPS", true)).toBe(
-      "Prompt review could not be checked on VPS. Retry sources.",
+      "Prompt review could not be checked on VPS.",
     );
     for (const failure of ["not_configured", "not_responding", "other"] as const)
       for (const flagged of [true, false])

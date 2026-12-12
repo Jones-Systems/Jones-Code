@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic runtime files in a temporary directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic runtime files in a temporary directory.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -127,8 +127,10 @@ describe("runBoundedInstallRetention", () => {
       "--inspect-install-retention",
     ]);
     expect(calls[1]).toContain("timeout=600000");
+    expect(calls[2]).toContain("--automatic-install-retention");
     expect(calls[3]).toEqual([
       "--retire-database-snapshots",
+      "--automatic-install-retention",
       "--snapshot",
       `manual:${id("1")}`,
       "--plan-sha256",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Closed same-build private FD4 protocol.
+// oxlint-disable effecttsgo/node-builtin-import -- Closed same-build private FD4 protocol.
 import type * as NodeStream from "node:stream";
 import {
   counter,
@@ -85,6 +85,7 @@ const failureReasons = [
   "cleanup-unknown",
 ] as const;
 export type ProbeFailureReason = (typeof failureReasons)[number];
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class SearchGitProbeFailure extends Error {
   readonly _tag = "SearchGitProbeFailure";
   readonly reason: ProbeFailureReason;

@@ -116,6 +116,7 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
       const encoded = yield* encodeSendInput(input).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "invalid_request",
               message: "The send input does not match the attachment and message contract.",
@@ -158,7 +159,11 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
         linkSessionId === undefined ||
         owner.remoteSendReceipts === undefined
       )
-        return yield* unavailable();
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Send receipt lookup is unavailable. The original send outcome is unknown. Do not resend.",
+        });
       if (input.clientRequestId.length === 0 || !/^[0-9a-f]{64}$/.test(input.requestDigest))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",

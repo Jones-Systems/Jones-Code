@@ -7,7 +7,7 @@ import {
   questionAnswerCommandId,
 } from "./QuestionAnswerCommand.ts";
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Hashes and IDs bind durable receiving intents.
+/* oxlint-disable effecttsgo/node-builtin-import -- hashes and IDs bind durable receiving intents. */
 import * as NodeCrypto from "node:crypto";
 import {
   OrchestratorMcpFailure,
@@ -285,8 +285,10 @@ const make = Effect.gen(function* () {
   });
   const withSettings = <A, E, R>(use: () => Effect.Effect<A, E, R>, requireLinked = true) => {
     if (Option.isNone(settings)) return Effect.fail(intakeError("settings_unavailable"));
-    return settings.value.withSettingsSnapshot<A, E | RemoteAdmissionIntakeError, R>((current) =>
-      !requireLinked || current.linkedEnvironmentsEnabled
+    // Linked environments are always on unless a managed policy turns them off.
+    const linksAllowed = settings.value.managedPolicy?.limits?.linkedEnvironments !== false;
+    return settings.value.withSettingsSnapshot<A, E | RemoteAdmissionIntakeError, R>(() =>
+      !requireLinked || linksAllowed
         ? use()
         : Effect.fail(intakeError("linked_environments_disabled")),
     );
@@ -979,15 +981,13 @@ const make = Effect.gen(function* () {
             }),
           ),
       }),
-      Effect.catch((error) =>
-        Effect.fail(
-          isOrchestratorMcpFailure(error)
-            ? error
-            : new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: "Remote request admission could not be completed.",
-              }),
-        ),
+      Effect.mapError((error) =>
+        isOrchestratorMcpFailure(error)
+          ? error
+          : new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Remote request admission could not be completed.",
+            }),
       ),
     ),
     snapshot,

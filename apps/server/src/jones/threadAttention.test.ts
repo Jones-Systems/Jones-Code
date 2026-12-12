@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   AuthSessionId,
   AuthOrchestrationReadScope,
@@ -154,7 +156,13 @@ function fixture(scopes: AuthEnvironmentScope[] = [AuthOrchestrationReadScope]) 
   );
   const routes = HttpApiBuilder.layer(
     HttpApi.make("environment").add(EnvironmentOrchestrationHttpApi),
-  ).pipe(Layer.provide(group), Layer.provide(auth), Layer.provide(HttpServer.layerServices));
+  ).pipe(
+    Layer.provide(group),
+    Layer.provide(auth),
+    Layer.provide(HttpServer.layerServices),
+    // HTTP handlers hash response bodies for ETags.
+    Layer.provide(NodeCrypto.layerDigest),
+  );
   return { ...HttpRouter.toWebHandler(routes, { disableLogger: true }), reads: () => reads };
 }
 function request(threadId: string, authenticated = true) {
