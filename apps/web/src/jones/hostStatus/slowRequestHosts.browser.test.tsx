@@ -12,7 +12,7 @@ it("names only the machines with outstanding slow requests before expanding the 
   const mini = { environmentId: "a", environmentLabel: "Dev’s Mac mini (2)" };
   try {
     await act(() => {
-      using _timers = fakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      using _timers = fakeTimers();
       trackRpcRequestSent("1", { ...mini, method: "first" });
       trackRpcRequestSent("2", { ...mini, method: "second" });
       trackRpcRequestSent("3", { environmentId: "b", environmentLabel: "home", method: "third" });
