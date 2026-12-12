@@ -777,8 +777,10 @@ it.effect("preserves production blocked-send refusal locally and through forward
               Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
               threads,
               Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+              SqlitePersistence.layerMemory,
               Layer.mock(PeerLinks.PeerLinks)({
                 disabled: undefined,
+                currentGeneration: () => Effect.succeedSome("original-link"),
                 enabled: Effect.succeed(true),
                 get: () => Effect.succeedNone,
               }),
@@ -1339,8 +1341,10 @@ it.effect("S3: a handoff to an existing thread keeps one send identity across cr
             Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
             threads,
             Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+            SqlitePersistence.layerMemory,
             Layer.mock(PeerLinks.PeerLinks)({
               disabled: undefined,
+              currentGeneration: () => Effect.succeedSome("original-link"),
               enabled: Effect.succeed(true),
               get: () => Effect.succeedNone,
             }),

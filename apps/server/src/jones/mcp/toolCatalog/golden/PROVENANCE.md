@@ -23,12 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-12 from `sync/t3-53b686f2-fix-unrepaired-u2` (the
-composed sync stack at `6031c78aa4`, upstream T3 Code through `53b686f2133e`
-with the restored Jones server) by the write mode of
-`ToolCatalog.golden.test.ts`. That regeneration changed only
-`t3_thread_launch`: its `modelSelection` advertises a string `instanceId` and
-no longer advertises the decode-only `provider` alias.
+Generated on 2026-12-12 by the write mode of `ToolCatalog.golden.test.ts`
+from the merge of `3a5e6e2ed8` into `96dc0c81de`. The catalog adds
+`t3_thread_send_receipt` for ordinary linked sends and preserves every
+registration from `3a5e6e2ed8`, including the `t3_thread_launch` input schema.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

@@ -2642,6 +2642,7 @@
     {
       "id": "peer-transport",
       "tests": [
+        "apps/server/src/jones/peerTransport/SendOrigin.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpClient.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpSessions.test.ts",
         "apps/server/src/jones/peerTransport/LinkedMessageOrigin.test.ts",
