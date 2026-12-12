@@ -526,6 +526,7 @@ it.effect(
           [191, "HistoryMirrorControlPlane"],
           [192, "UnreleasedWorkspaceClaims"],
           [193, "LinkedSendOrigins"],
+          [195, "RemoteDelegationTaskIndex"],
         ],
       );
       assert.deepStrictEqual(
@@ -801,6 +802,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [191, "HistoryMirrorControlPlane"],
       [192, "UnreleasedWorkspaceClaims"],
       [193, "LinkedSendOrigins"],
+      [195, "RemoteDelegationTaskIndex"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
