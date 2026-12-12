@@ -1235,54 +1235,67 @@ it.effect("application scope closure releases a still-armed subscription", () =>
   );
 });
 
-const rejectedAdmissions = (lost: boolean) => {
-  const fixture = fixtureLayer();
-  return Effect.gen(function* () {
-    const f = yield* setup;
-    yield* f.service.execute(scope, f.input);
-    // Persist a proved no-effect refusal at the admission boundary. The actual start
-    // service and guard read the real immutable command receipt on every attempt.
-    fixture.beforeStart((input) =>
-      f.sink
-        .commitRejectedCommand({
-          commandId: CommandId.make(`goal:${input.requestId}`),
-          threadId,
-          commandType: "message.dispatch",
-          rejectedAt: f.now,
-          error: "synthetic no-effect refusal",
-        })
-        .pipe(Effect.orDie, Effect.asVoid),
-    );
-    fixture.lose(lost);
-    yield* f.complete();
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      yield* fixture.waitAttempt;
-      const receipt = yield* f.receipt();
-      if (attempt === 1 && lost) {
-        expect(receipt.outcome).toBe("unknown");
-        fixture.lose(false);
-        yield* f.tick();
-        yield* fixture.waitObservation;
-        expect(yield* f.receipt()).toMatchObject({
-          outcome: "busy",
-          reason: "resume_armed_session_local_until_idle",
-        });
+it.effect.each([
+  { via: "direct", lostAt: 0 },
+  { via: "event", lostAt: 1 },
+  { via: "public read", lostAt: 1 },
+  { via: "public read", lostAt: 3 },
+])(
+  "caps proved rejections at three attempts via $via (lost attempt $lostAt)",
+  ({ via, lostAt }) => {
+    const fixture = fixtureLayer();
+    return Effect.gen(function* () {
+      const f = yield* setup;
+      yield* f.service.execute(scope, f.input);
+      // Persist a proved no-effect refusal at the admission boundary. The actual start
+      // service and guard read the real immutable command receipt on every attempt.
+      fixture.beforeStart((input) =>
+        f.sink
+          .commitRejectedCommand({
+            commandId: CommandId.make(`goal:${input.requestId}`),
+            threadId,
+            commandType: "message.dispatch",
+            rejectedAt: f.now,
+            error: "synthetic no-effect refusal",
+          })
+          .pipe(Effect.orDie, Effect.asVoid),
+      );
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        fixture.lose(attempt === lostAt);
+        if (attempt === 1) yield* f.complete();
+        else yield* f.tick();
+        yield* fixture.waitAttempt;
+        const receipt = yield* f.receipt();
+        if (attempt === lostAt) {
+          expect(receipt.outcome).toBe("unknown");
+          fixture.lose(false);
+          if (via === "public read") {
+            const mark = yield* f.sink.latestSequence({ threadId });
+            expect(yield* f.receipt({ action: "read" })).toMatchObject({ outcome: "observed" });
+            expect(yield* f.sink.latestSequence({ threadId })).toBe(mark);
+          } else {
+            yield* f.tick();
+            yield* fixture.waitObservation;
+          }
+        }
+        if (attempt < 3) {
+          expect(yield* f.receipt()).toMatchObject({
+            outcome: "busy",
+            reason: "resume_armed_session_local_until_idle",
+          });
+        }
+        expect(fixture.starts()).toBe(attempt);
       }
-      expect(fixture.starts()).toBe(attempt);
-      if (attempt < 3) yield* f.tick();
-    }
-    yield* fixture.waitClosed;
-    expect(yield* f.receipt()).toMatchObject({
-      outcome: "stale",
-      reason: "resume_discarded_dispatch_attempts_exhausted",
-    });
-    expect(fixture.readers()).toBe(0);
-    expect(fixture.starts()).toBe(3);
-  }).pipe(Effect.scoped, Effect.provide(fixture.layer));
-};
-it.effect.each([false, true])(
-  "caps proved rejections at three attempts with lost first readback = %s",
-  rejectedAdmissions,
+      expect(yield* f.receipt()).toMatchObject({
+        outcome: "stale",
+        reason: "resume_discarded_dispatch_attempts_exhausted",
+      });
+      yield* fixture.waitClosed;
+      expect(fixture.readers()).toBe(0);
+      expect(fixture.starts()).toBe(3);
+      expect(fixture.observations()).toBe(lostAt === 0 ? 0 : 1);
+    }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+  },
 );
 
 it.effect("captured capability and mode ceilings remain enforced after the caller ends", () => {

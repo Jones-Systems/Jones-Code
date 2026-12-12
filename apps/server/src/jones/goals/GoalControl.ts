@@ -83,6 +83,7 @@ interface Binding {
     readonly done: Deferred.Deferred<void>;
     readonly receipt: Receipt;
     readonly order: number;
+    readonly complete: (result: ThreadGoalResult) => Effect.Effect<void>;
   };
 }
 
@@ -419,11 +420,14 @@ const make = Effect.gen(function* () {
             if (receipt.result.action === "resume") {
               if (receipt.startRequestId !== undefined && Option.isSome(starts)) {
                 const reconciled = yield* starts.value.observe(thread.id, receipt.startRequestId);
-                receipt.result = {
+                const result = {
                   ...receipt.result,
                   ...reconciled,
                   observedAt: base.observedAt,
                 };
+                // An unchanged native read emits no event to advance an armed resume.
+                if (binding.intent?.receipt === receipt) yield* binding.intent.complete(result);
+                else receipt.result = result;
               }
               continue;
             }
@@ -480,17 +484,11 @@ const make = Effect.gen(function* () {
           };
           binding.receipts.set(key, receipt);
           const capturedBinding = binding;
-          const intent = {
-            done: yield* Deferred.make<void>(),
-            receipt,
-            order: binding.controlOrder,
-          };
-          binding.intent = intent;
+          const done = yield* Deferred.make<void>();
           const objective = observed.goal!.objective;
           const deferredValidation = revalidation(true);
           let afterSequence = eventMark;
           let attempts = 0;
-          let observing = false;
           const originalRequestId = receipt.startRequestId!;
           const sink = events.value;
           const historyStore = history;
@@ -498,8 +496,7 @@ const make = Effect.gen(function* () {
           const complete = Effect.fn("GoalControl.completeResume")(function* (
             result: ThreadGoalResult,
           ) {
-            observing = result.outcome === "unknown";
-            capturedBinding.uncertain = observing;
+            capturedBinding.uncertain = result.outcome === "unknown";
             // Direct and reconciled rejections spend the same bounded retry budget.
             if (result.outcome === "busy") {
               receipt.result = answer("busy", "resume_armed_session_local_until_idle", base);
@@ -507,11 +504,13 @@ const make = Effect.gen(function* () {
               return;
             }
             receipt.result = result;
-            if (!observing) {
+            if (result.outcome !== "unknown") {
               delete capturedBinding.intent;
-              yield* Deferred.succeed(intent.done, undefined);
+              yield* Deferred.succeed(done, undefined);
             }
           });
+          const intent = { done, receipt, order: binding.controlOrder, complete };
+          binding.intent = intent;
           // The replay mark is captured before the request projection. Subscribe-before-replay
           // in EventSink closes the terminal-event/registration race while history is retained.
           // Prove the finite replay complete before evaluating projected state or moving its cursor.
@@ -601,7 +600,7 @@ const make = Effect.gen(function* () {
               if (!resultWake && run.userMessageId !== `goal:${receipt.startRequestId}`)
                 return yield* dispose(capturedBinding, "owner_run_superseded");
             }
-            if (observing) {
+            if (receipt.result.outcome === "unknown") {
               const result = yield* dispatch.observe(thread.id, receipt.startRequestId!);
               return yield* complete(answer(result.outcome, result.reason, { ...base, ...result }));
             }
@@ -635,7 +634,6 @@ const make = Effect.gen(function* () {
             receipt.startRequestId =
               attempts === 1 ? originalRequestId : `${originalRequestId}:attempt:${attempts}`;
             const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-            observing = true;
             receipt.result = answer("unknown", "dispatch_readback_unresolved", base);
             capturedBinding.uncertain = true;
             const result = yield* dispatch
