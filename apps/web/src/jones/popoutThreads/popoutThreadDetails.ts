@@ -5,7 +5,7 @@ import { create } from "zustand";
 import type { PopoutSlotName } from "./popoutSlots";
 
 /**
- * Which pop-out panes show their Thread Details popover. Each slot remembers the thread it was
+ * Which pop-out panes show their Thread Details dock. Each slot remembers the thread it was
  * opened for, so a thread swapped into the slot starts closed. This is the pane's own state: the
  * main view's thread details visibility, in the right panel store, is never read or written for a
  * pop-out, so opening details beside the chat never opens or closes the main view's.

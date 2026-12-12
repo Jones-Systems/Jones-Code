@@ -407,7 +407,7 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
           if (!saved)
             throw new Error("The drop position may not have been saved. Refresh before retrying.");
           const position = expected.get(assignment.id)!;
-          expected.set(assignment.id, { ...position, orderKey: assignment.orderKey });
+          expected.set(assignment.id, { ...position, orderKeyOrAnchor: assignment.orderKey });
         }
       } catch (cause) {
         input.onPositionFailure(assignmentSaved, cause);

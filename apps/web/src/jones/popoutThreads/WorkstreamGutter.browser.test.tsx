@@ -50,25 +50,29 @@ import { setWorkstreamGutterFilter } from "./workstreamGutterFilter";
 
 // A chat that only says which thread it is, so the pane's wiring is what the tests read. The main
 // one also reports the right panel, as the real chat does, so Focus Mode can hand it the gutter.
+type ChatModule = typeof import("../../components/ChatView");
+const chatFixture = vi.hoisted(() => ({ ChatView: null as ChatModule["default"] | null }));
 vi.mock("../../components/ChatView", async () => {
   const [{ useRef, useState }, { useReportFocusRightPanel }] = await Promise.all([
     import("react"),
     import("../focusMode/FocusModeLayoutContext"),
   ]);
   let mounts = 0;
-  function ChatViewStub(props: { threadId: string; embedded?: unknown }) {
+  function ChatViewStub(props: Parameters<ChatModule["default"]>[0]) {
+    const { ChatView } = chatFixture;
     const mount = useRef(++mounts);
     const [panelOpen, setPanelOpen] = useState(false);
     const main = props.embedded === undefined;
     useReportFocusRightPanel({ enabled: main, occupied: panelOpen, maximized: false });
     return (
       <section
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
         data-testid="chat"
         data-thread-id={props.threadId}
         data-embedded={String(!main)}
         data-mount={mount.current}
       >
-        Chat of {props.threadId}
+        {ChatView && !main ? <ChatView {...props} /> : `Chat of ${props.threadId}`}
         {main ? (
           <button
             type="button"
@@ -118,6 +122,7 @@ const members = [beta, gamma, delta];
 const ref = (id: string) => scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(id));
 
 interface Options {
+  readonly realHeader?: boolean;
   readonly slots?: PopoutSlots;
   readonly assigned?: ReadonlyArray<string>;
   readonly viewport?: number;
@@ -153,6 +158,11 @@ function gutterFixture(): AsyncDisposable {
 
 async function renderGutter(options: Options = {}) {
   const fixture = gutterFixture();
+  // ChatView imports the workspace that mounts this stub. Let the mock finish registering
+  // before loading the real module for the two header journeys.
+  chatFixture.ChatView = options.realHeader
+    ? (await vi.importActual<ChatModule>("../../components/ChatView")).default
+    : null;
   const assigned = options.assigned ?? members.map((thread) => thread.id);
   const state: PersonalWorkstreamsState = {
     workstreams: [WORKSTREAM, OTHER_WORKSTREAM].map((id, index) => ({
@@ -326,14 +336,14 @@ it("opens the Workstream's own sidebar beside the live chat of its top thread", 
 
 it("gives the pane the main chat's top bar, with its own sidebar, details, open and close controls", async () => {
   using _environment = installFakeEnvironment([main, ...members, elsewhere]);
-  await using _gutter = await renderGutter();
+  await using _gutter = await renderGutter({ realHeader: true });
   await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
 
   const bar = header()!;
   expect(bar.matches("[data-chat-header]")).toBe(true);
-  // The main chat's top bar height, which the stubbed chat here does not draw.
+  // The Workstream header spans both the rail and the live thread.
   expect(Math.round(bar.getBoundingClientRect().height)).toBe(52);
-  expect(bar.querySelector("h2")?.textContent).toBe("Thread beta");
+  await expect.poll(() => bar.querySelector("h2")?.textContent).toBe("Thread beta");
   expect(bar.textContent).not.toMatch(/left|right/i);
   for (const name of [
     "Hide Workstream sidebar",
@@ -345,11 +355,25 @@ it("gives the pane the main chat's top bar, with its own sidebar, details, open 
   }
   // No Netdata strip or host status in a pane's bar.
   expect(bar.querySelector('[role="status"]')).toBeNull();
+
+  await page.viewport(1280, 800);
+  const showSidebar = page
+    .elementLocator(bar)
+    .getByRole("button", { name: "Show Workstream sidebar" });
+  await expect.element(showSidebar).toBeVisible();
+  const actions = page.elementLocator(bar).getByRole("button", { name: "Open in main" });
+  expect(showSidebar.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    actions.element().getBoundingClientRect().top,
+  );
+  await showSidebar.click();
+  await expect.poll(() => rail()).not.toBeNull();
+  const workspace = pane()!.querySelector<HTMLElement>("[data-jones-popout-workspace]")!;
+  expect(workspace.getBoundingClientRect().width).toBe(body()!.getBoundingClientRect().width);
 });
 
 it("switches only the gutter's thread when a row is picked, and the main view stays put", async () => {
   using _environment = installFakeEnvironment([main, ...members, elsewhere]);
-  await using gutter = await renderGutter();
+  await using gutter = await renderGutter({ realHeader: true });
   const { router } = gutter;
   await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
   const firstMount = paneChat()!.dataset.mount;
