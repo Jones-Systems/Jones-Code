@@ -7571,7 +7571,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     reason: string,
     remove: boolean,
+    managedTarget?: string,
   ) {
+    const release = (registered: string) =>
+      runGit("GitVcsDriver.createWorktree.unlock", cwd, [
+        "worktree",
+        "unlock",
+        "--",
+        registered,
+      ]).pipe(
+        Effect.andThen(
+          remove ? removeWorktree({ cwd, path: registered, force: true }) : Effect.void,
+        ),
+      );
+    if (managedTarget !== undefined) return yield* release(managedTarget);
     const commonDir = yield* readGitCommonDir(cwd);
     if (commonDir === null) return;
     const registrations = path.join(commonDir, "worktrees");
@@ -7590,13 +7603,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       // gitdir can be relative to the registration with worktree.useRelativePaths enabled.
       const gitdir = yield* fileSystem.readFileString(path.join(adminDir, "gitdir"));
       const registered = path.dirname(path.resolve(adminDir, gitdir.replace(/\r?\n$/, "")));
-      yield* runGit("GitVcsDriver.createWorktree.unlock", cwd, [
-        "worktree",
-        "unlock",
-        "--",
-        registered,
-      ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      yield* release(registered);
     }
   });
 
@@ -7900,7 +7907,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
         });
       }
-      const identity = `${yield* readGitCommonDir(input.cwd)}\0${targetBranch}`;
+      const commonDir = yield* readGitCommonDir(input.cwd, true);
+      const identity = `${commonDir}\0${targetBranch}`;
       const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
       // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
       let prefix = "";
@@ -7914,6 +7922,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         worktreeProjectFolder(input.cwd, path),
         `${prefix}-${Hex.encode(hash).slice(0, 16)}`,
         path,
+        commonDir,
       );
       worktreePath = managed.worktreePath;
     }
@@ -8010,12 +8019,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ...(sparsePatterns === null ? checkoutProgressOptions : {}),
       },
     );
-    const verifyCreated =
-      managed?.verifyCreated(
-        executeWorktreeList("GitVcsDriver.createWorktree.registration", input.cwd, []),
-        newRefName,
-        lockReason,
-      ) ?? Effect.void;
+    const registration = managed?.registration(
+      executeWorktreeList("GitVcsDriver.createWorktree.registration", input.cwd, []),
+      newRefName,
+      lockReason,
+    );
+    const verifyCreated = registration?.verifyCreated ?? Effect.void;
+    const releaseLock = (remove: boolean, target?: string) =>
+      lockReason ? releaseWorktreeRegistration(input.cwd, lockReason, remove, target) : Effect.void;
+    const abandon = registration
+      ? registration.release((target) => releaseLock(true, target))
+      : releaseLock(true);
+    // Only unlocking is best-effort. Lost identity must stop setup.
+    const unlock = (target?: string) =>
+      releaseLock(false, target).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("could not unlock a created worktree", { cause }),
+        ),
+      );
     const sparseCheckout =
       sparsePatterns === null
         ? Effect.void
@@ -8046,7 +8067,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               verifyCreated.pipe(
                 Effect.andThen(
                   lockReason
-                    ? releaseWorktreeRegistration(input.cwd, lockReason, true)
+                    ? abandon
                     : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true }),
                 ),
                 Effect.ignore,
@@ -8076,7 +8097,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* beforeAdd.pipe(
       Effect.andThen(checkout),
       // A failing checkout hook can leave a registered worktree behind.
-      Effect.onError(() => managed?.checkFailedAdd(verifyCreated) ?? Effect.void),
+      Effect.onError(() => registration?.checkFailedAdd ?? Effect.void),
       Effect.andThen(verifyCreated),
       Effect.andThen(sparseCheckout),
       Effect.andThen(
@@ -8096,14 +8117,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : Effect.void,
       ),
       Effect.onError((cause) =>
-        newRefName && !claimed && !managed?.uncertain()
+        newRefName && !claimed && !registration?.uncertain()
           ? // A failed hook keeps its worktree, as Git does; only a cancel abandons it.
-            (Cause.hasInterrupts(cause)
-              ? lockReason
-                ? releaseWorktreeRegistration(input.cwd, lockReason, true)
-                : Effect.void
-              : Effect.void
-            ).pipe(
+            (Cause.hasInterrupts(cause) && lockReason ? abandon : Effect.void).pipe(
               Effect.andThen(
                 deleteLocalBranch({ cwd: input.cwd, refName: newRefName, force: true }),
               ),
@@ -8113,15 +8129,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             )
           : Effect.void,
       ),
-      Effect.onExit(() =>
-        lockReason && !managed?.uncertain()
-          ? releaseWorktreeRegistration(input.cwd, lockReason, false).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("could not unlock a created worktree", { cause }),
-              ),
-            )
-          : Effect.void,
-      ),
+      Effect.onExit(() => (lockReason ? (registration?.release(unlock) ?? unlock()) : Effect.void)),
     );
 
     yield* updateWorktreeSubmodules(worktreePath, options);

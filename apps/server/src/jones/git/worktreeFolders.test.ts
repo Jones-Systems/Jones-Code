@@ -3,7 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -96,7 +98,16 @@ describe("managed worktree folders on disk", () => {
       yield* git(cwd, ["commit", "-qm", "synthetic base"]);
       return cwd;
     });
-    return { fs, path, root, config, driver, classify, git, repository };
+    const sparse = Effect.fn("worktreeFolders.test.sparse")(function* (cwd: string) {
+      yield* fs.writeFileString(
+        path.join(cwd, "t3.json"),
+        '{"worktreeSparsePatternsPath":"patterns"}',
+      );
+      yield* fs.writeFileString(path.join(cwd, "patterns"), "/*\n");
+      yield* git(cwd, ["add", "."]);
+      yield* git(cwd, ["commit", "-qm", "sparse fixture"]);
+    });
+    return { fs, path, root, config, driver, classify, git, repository, sparse };
   });
 
   it.effect.each(["ordinary", "observed"] as const)(
@@ -163,14 +174,22 @@ describe("managed worktree folders on disk", () => {
         NodeFS.symlinkSync(outside, path.join(disk, worktreeProjectFolder(cwd, path)), "junction");
 
         // Even a regression here must never ask Git to write to an actual filesystem root.
-        const refused = yield* allocateManagedWorktree(cwd, drive, "project", "branch", path).pipe(
-          Effect.flip,
-        );
+        const commonDir = path.join(cwd, ".git");
+        const refused = yield* allocateManagedWorktree(
+          cwd,
+          drive,
+          "project",
+          "branch",
+          path,
+          commonDir,
+        ).pipe(Effect.flip);
         assert.equal(refused.operation, "GitVcsDriver.createWorktree.destination");
         const slot = path.join(disk, "project");
         yield* fs.makeDirectory(slot);
         NodeFS.symlinkSync(path.join(root, "absent"), path.join(slot, "branch"), "junction");
-        yield* allocateManagedWorktree(cwd, disk, "project", "branch", path).pipe(Effect.flip);
+        yield* allocateManagedWorktree(cwd, disk, "project", "branch", path, commonDir).pipe(
+          Effect.flip,
+        );
 
         for (const worktreesDirectory of [
           disk,
@@ -232,21 +251,13 @@ describe("managed worktree folders on disk", () => {
     "retains an uncertain %s checkout without handing it to caller cleanup",
     (mode) =>
       Effect.gen(function* () {
-        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const { fs, path, root, driver, git, repository, sparse } = yield* fixture();
         const cwd = yield* repository(path.join(root, "project"));
         const disk = path.join(root, "disk");
         const alias = path.join(root, "alias");
         yield* fs.makeDirectory(disk);
         NodeFS.symlinkSync(disk, alias, "junction");
-        if (mode === "sparse") {
-          yield* fs.writeFileString(
-            path.join(cwd, "t3.json"),
-            '{"worktreeSparsePatternsPath":"patterns"}',
-          );
-          yield* fs.writeFileString(path.join(cwd, "patterns"), "/*\n");
-          yield* git(cwd, ["add", "."]);
-          yield* git(cwd, ["commit", "-qm", "sparse fixture"]);
-        }
+        if (mode === "sparse") yield* sparse(cwd);
         const hook = path.join(cwd, ".git", "hooks", "post-checkout");
         yield* fs.writeFileString(
           hook,
@@ -291,6 +302,159 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
             assert.include(error.detail, checkout);
           }
           assert.match(yield* git(cwd, ["worktree", "list", "--porcelain"]), /locked t3-create-/);
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["moved", "unchanged"] as const)(
+    "cancels a paused hook with a %s managed registration",
+    (mode) =>
+      Effect.gen(function* () {
+        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        const hook = path.join(cwd, ".git", "hooks", "post-checkout");
+        // Keep the hook alive until cancellation, with no handle on the directory being moved.
+        yield* fs.writeFileString(
+          hook,
+          `#!/usr/bin/env node
+process.chdir(${JSON.stringify(root)});
+const gate = require("node:fs").watch(__filename, () => gate.close());
+process.stderr.write("Updating files:  50% (1/1000)\\n");
+`,
+        );
+        yield* fs.chmod(hook, 0o755);
+        const started = yield* Deferred.make<void>();
+        const creation = yield* driver
+          .createWorktree(
+            { cwd, path: null, refName: "main", newRefName: "paused" },
+            {
+              progress: {
+                onCheckoutProgress: ({ total }) =>
+                  total === 1000 ? Deferred.succeed(started, undefined) : Effect.void,
+                onWorktreeClaimed: () => Effect.die("Unexpected claim"),
+              },
+            },
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        const [original] = (yield* driver.listWorktreePaths(cwd)).filter((value) => value !== cwd);
+        assert.isDefined(original);
+        const moved = path.join(root, "moved");
+        if (mode === "moved") {
+          yield* fs.rename(original, moved);
+          yield* git(cwd, ["worktree", "repair", moved]);
+          yield* fs.writeFileString(path.join(moved, "keep"), "local work");
+        }
+        const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+        const before = yield* list;
+        assert.include(before.split("\0"), `worktree ${mode === "moved" ? moved : original}`);
+        assert.match(before, /locked t3-create-/);
+        yield* Fiber.interrupt(creation);
+        assert.isFalse(yield* fs.exists(original));
+        if (mode === "moved") {
+          assert.equal(yield* list, before);
+          assert.equal(yield* fs.readFileString(path.join(moved, "keep")), "local work");
+          assert.equal(yield* git(moved, ["branch", "--show-current"]), "paused");
+        } else {
+          assert.notInclude(yield* list, original);
+          assert.equal(yield* git(cwd, ["branch", "--list", "paused"]), "");
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["ordinary", "failed-hook", "sparse", "observed"] as const)(
+    "withholds custody when the %s checkout points at another registration",
+    (mode) =>
+      Effect.gen(function* () {
+        const { fs, path, root, driver, git, repository, sparse } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        if (mode === "sparse") yield* sparse(cwd);
+        const other = path.join(root, "other");
+        yield* git(cwd, ["worktree", "add", "-b", "other", other, "main"]);
+        const pointer = yield* fs.readFileString(path.join(other, ".git"));
+        const hook = path.join(cwd, ".git", "hooks", "post-checkout");
+        yield* fs.writeFileString(
+          hook,
+          `#!/usr/bin/env node
+require("node:fs").writeFileSync(".git", ${JSON.stringify(pointer)});
+process.exitCode = ${mode === "failed-hook" ? 1 : 0};
+`,
+        );
+        yield* fs.chmod(hook, 0o755);
+        const claimed: string[] = [];
+        const outcomes: string[] = [];
+        const result = yield* driver
+          .createWorktree(
+            { cwd, path: null, refName: "main", newRefName: "retained" },
+            {
+              progress: {
+                onWorktreeClaimed: (value) => Effect.sync(() => void claimed.push(value)),
+              },
+              ...(mode === "observed"
+                ? {
+                    legacyPreparation: {
+                      beforeEffect: () => Effect.void,
+                      afterEffect: (_step, outcome) =>
+                        Effect.sync(() => void outcomes.push(outcome)),
+                    },
+                  }
+                : {}),
+            },
+          )
+          .pipe(Effect.result);
+        assert.deepEqual(claimed, []);
+        assert.equal(result._tag, "Failure");
+        const list = yield* git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+        const retained = list
+          .split("\0\0")
+          .find((row) => row.includes("branch refs/heads/retained"));
+        assert.isDefined(retained);
+        const target = retained.split("\0")[0]!.slice("worktree ".length);
+        assert.equal(yield* fs.readFileString(path.join(target, ".git")), pointer);
+        assert.equal(yield* git(other, ["branch", "--show-current"]), "other");
+        if (mode === "observed") assert.deepEqual(outcomes, ["failed_or_unknown"]);
+        else assert.match(retained, /locked t3-create-/);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["journal", "claim"] as const)(
+    "stops if the Git link changes during the %s callback",
+    (mode) =>
+      Effect.gen(function* () {
+        const { path, root, driver, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        const other = path.join(root, "other");
+        yield* git(cwd, ["worktree", "add", "-b", "other", other, "main"]);
+        const replace = (checkout: string) =>
+          Effect.sync(() =>
+            NodeFS.copyFileSync(path.join(other, ".git"), path.join(checkout, ".git")),
+          );
+        const error = yield* driver
+          .createWorktree(
+            { cwd, path: null, refName: "main", newRefName: "retained" },
+            {
+              progress: {
+                onWorktreeClaimed:
+                  mode === "claim" ? replace : () => Effect.die("Unexpected claim"),
+              },
+              ...(mode === "journal"
+                ? {
+                    legacyPreparation: {
+                      beforeEffect: () => Effect.void,
+                      afterEffect: (step) => replace(step.worktreePath),
+                    },
+                  }
+                : {}),
+            },
+          )
+          .pipe(Effect.flip);
+        const list = yield* git(cwd, ["worktree", "list", "--porcelain"]);
+        assert.include(list, "branch refs/heads/retained");
+        if (mode === "claim") {
+          assert.equal(error.operation, "GitVcsDriver.createWorktree.registration");
+          assert.match(list, /locked t3-create-/);
+        } else {
+          assert.equal(error.operation, "GitVcsDriver.createWorktree.preparationJournal");
         }
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
