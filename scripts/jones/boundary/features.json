@@ -4462,6 +4462,14 @@
       "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens."
     },
     {
+      "id": "subagent-thread-links",
+      "tests": [
+        "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx",
+        "apps/server/src/orchestration-v2/ProjectionStore.test.ts"
+      ],
+      "scope": "Inline thread links identify delegated children separately from the title. The existing link and projection fixtures cover scoped peer targets, copy and navigation, and optional delegation metadata for unloaded or archived threads."
+    },
+    {
       "id": "linked-thread-workstream-menu",
       "tests": [
         "apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx",

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { isDelegatedAppThread, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
@@ -12,6 +12,7 @@ import { unknownThreadLinkLabel } from "@t3tools/shared/threadLinksCopy";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 
 import { configuredHostedAppUrl } from "../../hostedPairing";
+import { SubagentTag, useIsRemoteChild } from "../../jones/remoteAgentLineage/SubagentTag";
 import { useThreadRefs, useThreadShell } from "../../state/entities";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -85,7 +86,9 @@ export function MarkdownThreadLink(props: {
     : null;
   const remote = useThreadShell(remoteRef);
   const resolved = target ?? (remoteRef && remote ? { ref: remoteRef, metadata: remote } : null);
+  const remoteChild = useIsRemoteChild(linked && !written ? panelRef : null, writtenRef);
   if (linked && linkedLabel !== undefined) {
+    const isSubagent = written ? isDelegatedAppThread(written) : remoteChild;
     const knownTitle = props.label ?? written?.title ?? null;
     const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;
     return (
@@ -114,10 +117,11 @@ export function MarkdownThreadLink(props: {
                 )}
               />
             }
-            aria-label={gt`Thread, ${{ title }}`}
+            aria-label={isSubagent ? gt`Subagent, ${{ title }}` : gt`Thread, ${{ title }}`}
             data-markdown-copy={formatHostedThreadLink(writtenRef, title, configuredHostedAppUrl())}
           >
             <MessagesSquareIcon />
+            {isSubagent && <SubagentTag />}
             <ContextChipLabel>{title}</ContextChipLabel>
           </ContextChip>
         }
@@ -134,8 +138,7 @@ export function MarkdownThreadLink(props: {
   return (
     <ThreadContextChip
       record={{ ...ref, title }}
-      projectId={resolved?.metadata.projectId ?? null}
-      resolved={resolved !== null}
+      metadata={resolved?.metadata ?? null}
       copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
     />
   );
