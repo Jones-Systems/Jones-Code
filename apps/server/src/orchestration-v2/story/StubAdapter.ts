@@ -1,4 +1,5 @@
 import {
+  type ModelSelection,
   type NodeId,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderThread,
@@ -10,13 +11,14 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import { CodexInlineHistoryStart } from "../../jones/provider/codex/HistoryDeliveryOutcome.ts";
 import { CodexProviderCapabilitiesV2 } from "../Adapters/CodexAdapterV2.ts";
 import type { Calls } from "./Calls.ts";
 
@@ -101,6 +103,29 @@ export const make = (input: {
           cwd: session.runtimePolicy.cwd,
         });
       }
+      // Jones: a provider process owns one runtime generation, and every native thread it
+      // binds is published through the session manager so start admission can follow it.
+      const lifecycle = session.runtimeLifecycle;
+      const runtimeGeneration =
+        lifecycle === undefined ? undefined : yield* lifecycle.reserve(session.threadId);
+      const publishBinding = (
+        providerThread: OrchestrationV2ProviderThread,
+        modelSelection: ModelSelection,
+      ): Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapter.ProviderAdapterV2Error> => {
+        const threadId = providerThread.appThreadId;
+        if (lifecycle === undefined || runtimeGeneration === undefined || threadId === null)
+          return Effect.succeed(providerThread);
+        return lifecycle.admit({ runtimeGeneration, threadId }).pipe(
+          Effect.andThen(
+            lifecycle.bind({
+              providerThread,
+              runtimeGeneration,
+              requested: ProviderAdapter.requestedRuntimeIdentity(modelSelection, driver),
+              observed: ProviderAdapter.unobservedRuntimeIdentity(),
+            }),
+          ),
+        );
+      };
       const now = yield* DateTime.now;
       const events = yield* Queue.unbounded<
         ProviderAdapter.ProviderAdapterV2Event,
@@ -179,15 +204,79 @@ export const make = (input: {
           lastError: null,
         },
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId }) => Effect.succeed(newProviderThread(threadId, now, null)),
-        resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
+        // Jones: a transfer retires the captured writer instead of unloading it. Codex releases
+        // both with the same native unsubscribe, so a story observes it as `unloadThread`.
+        ...(runtimeGeneration === undefined
+          ? {}
+          : {
+              retireThreadForTransfer: Effect.fn("Story.StubAdapter.retireThreadForTransfer")(
+                function* ({
+                  providerThread,
+                  allowProducerRetirement,
+                }: {
+                  readonly providerThread: OrchestrationV2ProviderThread;
+                  readonly allowProducerRetirement: boolean;
+                }) {
+                  const binding = ProviderAdapter.runtimeBinding(providerThread, runtimeGeneration);
+                  if (
+                    binding === undefined ||
+                    providerThread.runtimeIdentity?.runtimeGeneration !== runtimeGeneration
+                  )
+                    return yield* new ProviderAdapter.ProviderRuntimeBindingError({
+                      driver,
+                      detail: "The story writer binding changed.",
+                    });
+                  yield* calls.suspend("unloadThread", {
+                    ...threadOf(providerThread),
+                    archive: undefined,
+                  });
+                  if (
+                    allowProducerRetirement &&
+                    !capabilities.sessions.supportsMultipleProviderThreadsPerSession
+                  ) {
+                    yield* Queue.offer(events, {
+                      type: "provider_session.updated",
+                      driver,
+                      providerSession: {
+                        id: session.providerSessionId,
+                        driver,
+                        providerInstanceId: instanceId,
+                        status: "stopped",
+                        cwd: session.runtimePolicy.cwd ?? "/story",
+                        model: session.modelSelection.model,
+                        capabilities,
+                        createdAt: now,
+                        updatedAt: yield* DateTime.now,
+                        lastError: null,
+                      },
+                    });
+                    yield* Queue.end(events);
+                    return { binding, evidence: "producer_exited" as const };
+                  }
+                  return { binding, evidence: "thread_closed" as const };
+                },
+              ),
+            }),
+        ensureThread: ({ threadId, existingProviderThread, modelSelection }) => {
+          const minted = newProviderThread(threadId, now, null);
+          return publishBinding(
+            existingProviderThread === undefined
+              ? minted
+              : { ...minted, id: existingProviderThread.id },
+            modelSelection,
+          );
+        },
+        resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({
+          providerThread,
+          modelSelection,
+        }) {
           if (input.config.scriptResumeThread) {
             yield* calls.suspend("resumeThread", {
               ...threadOf(providerThread),
               nativeThreadId: providerThread.nativeThreadRef?.nativeId ?? undefined,
             });
           }
-          return providerThread;
+          return yield* publishBinding(providerThread, modelSelection ?? session.modelSelection);
         }),
         ...(input.config.supportsResumeTurn
           ? {
@@ -213,6 +302,10 @@ export const make = (input: {
             providerThreadId: turn.providerThread.id,
             raw: turn,
           });
+          // Jones: as the Codex adapter does, an accepted start dispatches and acknowledges the
+          // inline history it carries, so its context delivery is recorded.
+          const inlineHistory = yield* CodexInlineHistoryStart;
+          if (inlineHistory?.tryDispatch() === true) inlineHistory.markAcknowledged();
           rememberTurn(turn, startedAt);
         }),
         compactThread: Effect.fn("Story.StubAdapter.compactThread")(function* (turn) {
@@ -300,17 +393,26 @@ export const make = (input: {
             ...base,
             threadId: fork.targetThreadId,
             sourceProviderThreadId: fork.sourceProviderThread.id,
+            sourceNativeId: fork.sourceProviderThread.nativeThreadRef?.nativeId ?? undefined,
             sourceTurnOrdinal: fork.sourceProviderTurns?.find(
               (turn) => turn.id === fork.providerTurnId,
             )?.ordinal,
             sourceTurnOrdinals: (fork.sourceProviderTurns ?? []).map((turn) => turn.ordinal),
           });
-          return (
-            forked ??
-            newProviderThread(fork.targetThreadId, forkedAt, {
-              providerThreadId: fork.sourceProviderThread.id,
-              ...(fork.providerTurnId === undefined ? {} : { providerTurnId: fork.providerTurnId }),
-            })
+          return yield* publishBinding(
+            forked ?? {
+              ...newProviderThread(fork.targetThreadId, forkedAt, {
+                providerThreadId: fork.sourceProviderThread.id,
+                ...(fork.providerTurnId === undefined
+                  ? {}
+                  : { providerTurnId: fork.providerTurnId }),
+              }),
+              // Jones: a native fork fills the durable destination row the turn start recorded.
+              ...(fork.targetProviderThread === undefined
+                ? {}
+                : { id: fork.targetProviderThread.id }),
+            },
+            fork.modelSelection ?? session.modelSelection,
           );
         }),
       };

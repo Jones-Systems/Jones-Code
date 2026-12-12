@@ -81,7 +81,9 @@ describe("Regressions: Provider turn startup", () => {
       Story.call(Provider.openSession, { threadId: thread }),
       Story.succeed(Provider.openSession),
       held,
-      ...retryDelays.map((delay) => [Story.advance(delay), ...held]),
+      // Jones: the session retains the original native load's failed outcome, so its
+      // retries replay it without asking the provider to resume again.
+      ...retryDelays.map((delay) => Story.advance(delay)),
       Story.runs(thread, ["completed", "failed"]),
       Story.projection(thread, ({ contextHandoffs, providerThreads, turnItems }) => {
         assert.deepEqual(

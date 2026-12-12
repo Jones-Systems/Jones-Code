@@ -2758,30 +2758,34 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
-  restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
-    return Effect.void;
+// Jones: start refusal and goal continuity import this module back through the
+// workspace restore chain, so its tag is read when the layer builds, not at load.
+const layerThreadWorktreeRestoreNoop = Layer.suspend(() =>
+  Layer.succeed(ThreadWorktreeRestore, {
+    restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
+      return Effect.void;
+    }),
+    restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
+      return Effect.void;
+    }),
+    markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
+      return Effect.void;
+    }),
+    pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function () {
+      return Effect.undefined;
+    }),
+    setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function () {
+      return Effect.void;
+    }),
+    runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
+      _worktreePath: string,
+      setup: Effect.Effect<A, E, R>,
+      _options: { readonly recreated: boolean },
+    ) {
+      return yield* setup;
+    }),
   }),
-  restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
-    return Effect.void;
-  }),
-  markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
-    return Effect.void;
-  }),
-  pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function () {
-    return Effect.undefined;
-  }),
-  setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function () {
-    return Effect.void;
-  }),
-  runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
-    _worktreePath: string,
-    setup: Effect.Effect<A, E, R>,
-    _options: { readonly recreated: boolean },
-  ) {
-    return yield* setup;
-  }),
-});
+);
 
 const layerLegacyV1ThreadImporterNoop = Layer.succeed(
   LegacyV1ThreadImporter.LegacyV1ThreadImporter,

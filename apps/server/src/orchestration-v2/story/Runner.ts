@@ -112,6 +112,9 @@ const run = Effect.fn("Story.run")(function* (
           ...harnessOptions,
           databaseLayer: layerDatabase,
           runEffectWorker: false,
+          // Jones: delegated completion wakes and restart continuations reach the
+          // parent through the continuation queue, which only its worker drains.
+          runContinuationWorker: true,
           settings: {
             providerInstances: Object.fromEntries(
               adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),

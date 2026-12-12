@@ -49,7 +49,11 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
     Layer.provideMerge(threadPorts),
     Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
     Layer.provide(
-      Layer.mock(Links.PeerLinks)({ enabled: Effect.succeed(true), get: () => Effect.succeedNone }),
+      Layer.mock(Links.PeerLinks)({
+        disabled: undefined,
+        enabled: Effect.succeed(true),
+        get: () => Effect.succeedNone,
+      }),
     ),
     Layer.provide(
       Layer.mock(Peers.PeerMcpClient)({

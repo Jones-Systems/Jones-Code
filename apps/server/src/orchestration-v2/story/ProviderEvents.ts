@@ -275,8 +275,13 @@ export const ProviderEvents = {
       Effect.fn("Story.Provider.turnInterrupted")(function* (turn, ctx) {
         const { runs } = yield* projectionOf(ctx.orchestrator, turn.threadId);
         const run = runs.find((candidate) => candidate.id === turn.runId);
+        // Jones: a restart supersedes the attempt before its provider turn ends. The turn's
+        // own terminal update reports that end, as Jones adapters send it before
+        // `turn.terminal`; Jones admits no bare `turn.terminal` for a superseded attempt.
+        const superseded = run !== undefined && run.activeAttemptId !== turn.attemptId;
         return {
           events: [
+            ...(superseded ? [providerTurn(turn, "interrupted", yield* DateTime.now)] : []),
             {
               type: "turn.terminal",
               driver: turn.driver,

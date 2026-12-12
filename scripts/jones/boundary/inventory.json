@@ -4322,7 +4322,25 @@
     "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts": "jones-owned",
     "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.execution.test.ts": "jones-owned",
     "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.integration.test.ts": "jones-owned",
-    "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts": "jones-owned"
+    "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts": "jones-owned",
+    "apps/server/src/orchestration-v2/story/ProviderEvents.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/ProviderOps.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/Runner.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/story/StubAdapter.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/testkit/fixtures/index.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/testkit/fixtures/shared.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/SecretRequestRecord.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/provider-switch-and-fork.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/provider-turn-start.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/run-execution.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/regressions/steering-and-stop.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/provider-switch.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/queue-and-holds.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/restart-continuation.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/selection-restart.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/steering-completion.story.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/story/specs/thread-stop.story.ts": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5416,6 +5434,10 @@
     {
       "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
       "to": "apps/server/src/tokenAccounting/TokenAccountingService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/story/StubAdapter.ts",
+      "to": "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.ts"
     }
   ]
 }

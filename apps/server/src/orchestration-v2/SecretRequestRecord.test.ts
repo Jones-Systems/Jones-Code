@@ -122,6 +122,9 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
         runtimeMode: "full-access",
         interactionMode: "default",
       },
+      // Jones: a managed session opens only under its start admission; this fixture
+      // opens it directly, as the admitted start would.
+      revalidateStartAdmission: Effect.void,
     });
   }
   yield* projections.apply({

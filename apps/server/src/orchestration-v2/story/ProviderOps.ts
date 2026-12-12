@@ -95,6 +95,8 @@ export interface ApplyThreadTitleCallView extends CallViewBase {
 /** `threadId` is the fork's target thread. */
 export interface ForkThreadCallView extends CallViewBase {
   readonly sourceProviderThreadId: ProviderThreadId;
+  /** Jones: the source's native thread, which a fork error can prove was left unforked. */
+  readonly sourceNativeId: string | undefined;
   readonly sourceTurnOrdinal: number | undefined;
   readonly sourceTurnOrdinals: ReadonlyArray<number>;
 }
@@ -245,11 +247,16 @@ export const openSessionError =
       cause,
     });
 
+// Jones: Jones falls back to a fresh session with portable history only when the adapter
+// proves the source was unavailable before any native fork, so a story states that explicitly.
 export const forkError =
-  (cause: string) =>
+  (cause: string, options: { readonly sourceUnavailable?: boolean } = {}) =>
   (call: ForkThreadCallView): ProviderAdapter.ProviderAdapterForkThreadError =>
     new ProviderAdapter.ProviderAdapterForkThreadError({
       driver: call.driver,
       providerThreadId: call.sourceProviderThreadId,
+      ...(options.sourceUnavailable === true && call.sourceNativeId !== undefined
+        ? { unappliedSourceNativeId: call.sourceNativeId }
+        : {}),
       cause,
     });

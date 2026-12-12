@@ -211,6 +211,15 @@ export function classifyAutomaticQueueHolds(input: {
       if (active(run) && !active(trace.run)) trace.executed = sequence;
       if (run.status === "failed" && trace.run.status !== "failed") trace.failure = sequence;
       if (run.status !== "failed") trace.failure = undefined;
+      // The orchestrator reacts to a completion once its checkpoint capture commits and
+      // repeats the update. That repeat of the same execution is its current completion.
+      if (
+        run.status === "completed" &&
+        trace.completed !== undefined &&
+        trace.run.status === "completed" &&
+        sameIdentity(trace.run, run)
+      )
+        trace.completed = { sequence, id: event.id };
       trace.run = run;
     }
     if (run.status === "failed" && trace.failure === undefined) trace.failure = sequence;

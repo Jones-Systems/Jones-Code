@@ -9218,8 +9218,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       // User steers unblock a waiting `request_secret` call; background wakes and scheduled runs leave the card open.
+      // Jones: a user steer dismisses the card whether or not it carries a picker selection.
       if (
-        steerCarriesSelection &&
+        input.delegatedCompletion === undefined &&
+        input.notification === undefined &&
         input.createdBy === "user" &&
         input.scheduledTaskId === undefined
       ) {

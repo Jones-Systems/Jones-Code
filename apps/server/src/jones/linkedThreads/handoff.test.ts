@@ -151,6 +151,7 @@ function fixture(
         }),
     }),
     Layer.mock(PeerLinks.PeerLinks)({
+      disabled: undefined,
       enabled: Effect.succeed(true),
       get: () => Effect.succeedNone,
     }),
@@ -350,6 +351,7 @@ it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const
                   getById: () => Effect.succeedNone,
                 }),
                 Layer.mock(PeerLinks.PeerLinks)({
+                  disabled: undefined,
                   enabled: Effect.succeed(true),
                   get: () => Effect.succeedNone,
                 }),
@@ -776,6 +778,7 @@ it.effect("preserves production blocked-send refusal locally and through forward
               threads,
               Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
               Layer.mock(PeerLinks.PeerLinks)({
+                disabled: undefined,
                 enabled: Effect.succeed(true),
                 get: () => Effect.succeedNone,
               }),
@@ -1120,6 +1123,7 @@ it.effect("a retained linked handoff replays after its origin thread is renamed"
     Layer.mock(Orchestrator.OrchestratorMcpService)({}),
     Layer.mock(Launch.HandoffLaunch)({}),
     Layer.mock(PeerLinks.PeerLinks)({
+      disabled: undefined,
       enabled: Effect.succeed(true),
       get: () => Effect.succeedNone,
     }),
@@ -1336,6 +1340,7 @@ it.effect("S3: a handoff to an existing thread keeps one send identity across cr
             threads,
             Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(PeerLinks.PeerLinks)({
+              disabled: undefined,
               enabled: Effect.succeed(true),
               get: () => Effect.succeedNone,
             }),

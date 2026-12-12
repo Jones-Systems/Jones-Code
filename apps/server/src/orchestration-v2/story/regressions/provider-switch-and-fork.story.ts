@@ -40,13 +40,20 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         Story.when(Thread.send(child, "implement alpha")),
 
         // Native fork fails across all retries because the source session is gone; server falls back with inline history.
+        // Jones: the error proves the source was left unforked, which Jones requires before a fallback.
         ...Array.from({ length: 4 }, () => [
           Story.call(Provider.forkThread, { threadId: child }),
-          Story.fail(Provider.forkThread, Provider.forkError("native session expired")),
+          Story.fail(
+            Provider.forkThread,
+            Provider.forkError("native session expired", { sourceUnavailable: true }),
+          ),
           Story.advance("1 second"),
         ]).flat(),
         Story.call(Provider.forkThread, { threadId: child }),
-        Story.fail(Provider.forkThread, Provider.forkError("native session expired")),
+        Story.fail(
+          Provider.forkThread,
+          Provider.forkError("native session expired", { sourceUnavailable: true }),
+        ),
         Story.turnStarts(child, /REQUIREMENT_ALPHA[\s\S]*implement alpha/),
         Story.emit(Provider.turnCompleted(child)),
         Story.runs(child, ["completed"]),

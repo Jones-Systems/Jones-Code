@@ -70,6 +70,7 @@ it.effect(
       }),
       Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
       Layer.mock(PeerLinks.PeerLinks)({
+        disabled: undefined,
         enabled: Effect.succeed(true),
         get: () => Effect.succeedNone,
       }),
@@ -242,6 +243,7 @@ const forwardingServices = (options: {
     }),
     Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
     Layer.mock(PeerLinks.PeerLinks)({
+      disabled: undefined,
       enabled: Effect.succeed(true),
       get: () => Effect.succeedNone,
     }),
@@ -381,6 +383,7 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
         }),
         Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(PeerLinks.PeerLinks)({
+          disabled: undefined,
           enabled: Effect.succeed(true),
           get: () => Effect.succeedNone,
         }),
@@ -786,6 +789,7 @@ it.effect("S2: a forwarded send keeps one key across the caller's credentials", 
             }),
             Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(PeerLinks.PeerLinks)({
+              disabled: undefined,
               enabled: Effect.succeed(true),
               get: () => Effect.succeedNone,
             }),
