@@ -3,6 +3,7 @@ import { msg, T, Var, plural, part } from "gt-react";
 
 import { useClientSettings } from "../hooks/useSettings";
 import { m } from "../i18n/messages";
+import { slowRequestHosts } from "../jones/hostStatus/slowRequestHosts";
 import { type SlowRpcAckRequest, subscribeSlowRpcAckRequests } from "../rpc/requestLatencyState";
 import { toastManager } from "./ui/toast";
 
@@ -39,7 +40,9 @@ function SlowRequestDetails({ requests }: { requests: ReadonlyArray<SlowRpcAckRe
           className="min-w-0 border-border/50 border-b pb-2 last:border-b-0 last:pb-0"
           key={request.requestId}
         >
-          <div className="wrap-break-word font-medium text-foreground">{request.tag}</div>
+          <div className="wrap-break-word font-medium text-foreground">
+            {request.method} · {request.environmentLabel}
+          </div>
           <div className="mt-0.5 text-3xs opacity-75">
             <T>
               Started <Var>{formatStartedAt(request.startedAt, timestampFormat)}</Var>
@@ -72,7 +75,7 @@ export function startSlowRpcRequestToasts(): () => void {
       },
       description: describeSlowRequests(slowRequests),
       timeout: 0,
-      title: m(msg("Some requests are slow")),
+      title: `${slowRequestHosts(slowRequests)} · ${m(msg("Some requests are slow"))}`,
       type: "warning" as const,
     };
 
