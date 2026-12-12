@@ -9,32 +9,63 @@ vi.mock("../../environments/primary", () => ({
   resolvePrimaryEnvironmentHttpUrl: (path: string) => `https://environment.example.test${path}`,
 }));
 vi.mock("../../environments/primary/httpLayer", async () => {
-  const [Layer, Effect] = await Promise.all([import("effect/Layer"), import("effect/Effect")]);
+  const [Layer, Effect, { HttpClient, HttpClientResponse }] = await Promise.all([
+    import("effect/Layer"),
+    import("effect/Effect"),
+    import("effect/http"),
+  ]);
   // The production HTTP layer initializes asynchronously; an empty layer hid runSync defects.
-  return { layer: Layer.effectDiscard(Effect.yieldNow) };
+  // The browser trace exporter reads its HttpClient before creating the OTLP tracer.
+  return {
+    layer: Layer.effect(
+      HttpClient.HttpClient,
+      Effect.yieldNow.pipe(
+        Effect.as(
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response(null, { status: 204 })),
+            ),
+          ),
+        ),
+      ),
+    ),
+  };
+});
+// Recovery is independent of the upload policy, whose atom loads the whole connection graph.
+// A connected policy lets shutdown drain the recorded span instead of waiting out its deadline.
+vi.mock("../../state/browserTraceUpload", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { browserTraceUploadAtom: Atom.make({ gzip: false, sampleRoutineSpans: false }) };
 });
 vi.mock("../../env", () => ({ isElectron: false }));
 vi.mock("../../branding", () => ({ APP_VERSION: "0.0.0-test" }));
 vi.mock("effect/observability", async (importOriginal) => {
   const original = await importOriginal<typeof import("effect/observability")>();
-  return {
-    ...original,
-    OtlpExporter: {
-      ...original.OtlpExporter,
-      layerFlusher: (await import("effect/Layer")).empty,
-    },
-    OtlpTracer: { ...original.OtlpTracer, make: vi.fn() },
-  };
+  // The browser trace exporter drains through the real Flusher; only the OTLP tracer is faked.
+  return { ...original, OtlpTracer: { ...original.OtlpTracer, make: vi.fn() } };
 });
 
 describe("client tracing recovery", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.mocked(OtlpTracer.make).mockReset();
+    // The exporter keeps unsent uploads in sessionStorage and watches pagehide, which this
+    // Node test environment lacks.
+    const stored = new Map<string, string>();
+    vi.stubGlobal("window", {
+      sessionStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => void stored.set(key, value),
+        removeItem: (key: string) => void stored.delete(key),
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it.effect(

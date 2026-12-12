@@ -226,6 +226,7 @@
     "apps/server/src/preview/PortScanner.ts": "accepted-shared",
     "apps/server/src/preview/ServerBrowserPage.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/Sidebar.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/Sidebar.search.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/useComposerContextImport.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/useComposerSelection.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/useComposerStash.browser.test.tsx": "jones-tests-in-upstream",
