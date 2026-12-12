@@ -354,6 +354,18 @@ it("gives the pane the main chat's top bar, with its own sidebar, details, open 
   }
   // No Netdata strip or host status in a pane's bar.
   expect(bar.querySelector('[role="status"]')).toBeNull();
+
+  await page.viewport(1280, 800);
+  const showSidebar = page
+    .elementLocator(bar)
+    .getByRole("button", { name: "Show Workstream sidebar" });
+  await expect.element(showSidebar).toBeVisible();
+  const actions = page.elementLocator(bar).getByRole("button", { name: "Open in main" });
+  expect(showSidebar.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    actions.element().getBoundingClientRect().top,
+  );
+  await showSidebar.click();
+  await expect.poll(() => rail()).not.toBeNull();
 });
 
 it("switches only the gutter's thread when a row is picked, and the main view stays put", async () => {

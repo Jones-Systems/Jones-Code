@@ -65,7 +65,8 @@ html[data-theme-id]
     justify-self: end;
   }
 
-  [data-jones-popout-header-controls] {
+  /* The Workstream sidebar toggle also uses the header controls theme. Keep it by the title. */
+  [data-jones-popout-chat-header] + [data-jones-popout-header-controls] {
     grid-area: 2 / 3;
   }
 
