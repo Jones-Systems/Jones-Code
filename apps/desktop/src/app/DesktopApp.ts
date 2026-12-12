@@ -20,6 +20,7 @@ import {
   selectBackendPort,
 } from "../jones/backendSupervision/backendPort.ts";
 import * as CompanionConfig from "../jones/previewCompanion/CompanionConfig.ts";
+import { forwardSystemResume } from "../jones/connection/forwardSystemResume.ts";
 import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
@@ -418,6 +419,7 @@ const startup = Effect.gen(function* () {
     Effect.catchCause((cause) => fatalStartupCause("whenReady", cause)),
   );
   yield* logStartupInfo("app ready");
+  yield* forwardSystemResume;
   if (environment.platform === "linux") {
     const selectedBackend = yield* safeStorage.selectedStorageBackend;
     yield* logStartupInfo("safe storage ready", {

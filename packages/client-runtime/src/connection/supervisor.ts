@@ -44,6 +44,7 @@ import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
+import { makeResumeGate } from "../jones/connection/wakeRecovery.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
@@ -400,7 +401,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const intent = yield* Ref.make(initialIntent);
   const signals = yield* Queue.unbounded<SupervisorSignal>();
   const resetRetryState = yield* Ref.make(false);
-  const probeUnanswered = yield* Ref.make(false);
+  const probeState = yield* Ref.make<"idle" | "pending" | "replace">("idle");
   const state = yield* SubscriptionRef.make<SupervisorConnectionState>(
     !initialIntent.desired
       ? availableState(initialIntent, 0)
@@ -1180,7 +1181,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       case "NetworkChanged":
         return next.network === "offline" ? QUICK_CONNECTION_PROBE_TIMEOUT : undefined;
       case "Wakeup":
-        if (next.reason === "application-active") {
+        if (next.reason === "application-active" || next.reason === "system-resume") {
           return CONNECTION_PROBE_TIMEOUT;
         }
         // After a long suspension the data on screen is stale, so a slow
@@ -1219,17 +1220,19 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lease: ConnectedLease,
     routeKind: ConnectionRouteKind | undefined,
     longResume: boolean,
+    automatic: boolean,
   ) {
     const startedAt = yield* Clock.monotonicTimeNanos;
+    const initialFrames = automatic ? yield* lease.session.inboundFrames : undefined;
     yield* Effect.sleep(SILENT_SOCKET_CHECK_AFTER);
     const configLoaded = yield* lease.session.initialConfig.pipe(
       Effect.as(true),
       Effect.catchCause(() => Effect.succeed(false)),
     );
     if (!configLoaded) return yield* Effect.never;
-    // Frames that queued while the app was suspended have drained by now, so
-    // a later frame shows the path still works.
-    const framesBefore = yield* lease.session.inboundFrames;
+    // Mobile can have frames queued during suspension. On an automatic check
+    // count even the frames delivered during the initial grace period.
+    const framesBefore = initialFrames ?? (yield* lease.session.inboundFrames);
     const socketSilent = lease.session.inboundFrames.pipe(
       Effect.map((frames) => frames === framesBefore),
     );
@@ -1245,7 +1248,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       while ((yield* driver.checkHost(lease.prepared)) !== "answered") {
         yield* Effect.sleep(SILENT_SOCKET_RECHECK_EVERY);
       }
-      if (!answersQuickly(routeKind) && !longResume) {
+      // Even on loopback a busy host can serve HTTP ahead of a queued RPC.
+      // Allow that reply to drain, including when HTTP itself was delayed.
+      if (automatic) yield* Effect.sleep(SILENT_SOCKET_CHECK_AFTER);
+      if (automatic || (!answersQuickly(routeKind) && !longResume)) {
         const silentFor = (yield* Clock.monotonicTimeNanos) - startedAt;
         const remaining = Duration.toNanosUnsafe(REMOTE_SILENT_SOCKET_AFTER) - silentFor;
         if (remaining > 0n) yield* Effect.sleep(Duration.nanos(remaining));
@@ -1260,6 +1266,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // not torn down (the offline report is often wrong, for example for a
   // loopback server).
   const monitorConnectedLease = Effect.fnUntraced(function* (lease: ConnectedLease) {
+    const admitWake = makeResumeGate();
     // A probe answers an explicit retry here, so the retry must not also reset
     // the backoff of a later, unrelated failure.
     const takeSignal = Queue.take(signals).pipe(
@@ -1294,6 +1301,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (end !== undefined) {
         return end === "reset";
       }
+      if (next._tag === "Wakeup" && !admitWake(next.reason, yield* Clock.currentTimeMillis)) {
+        continue;
+      }
       if (
         (next._tag === "NetworkChanged" && next.network !== "offline") ||
         (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason))
@@ -1304,7 +1314,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (probeTimeout === undefined) {
         continue;
       }
-      yield* Ref.set(probeUnanswered, true);
+      yield* Ref.set(probeState, "pending");
       // Scoped to the attempt, so a monitor that ends the attempt does not wait
       // the second a dead socket takes to acknowledge the probe's interrupt.
       let probe = yield* Effect.forkScoped(lease.session.probe);
@@ -1318,8 +1328,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       let recheck = false;
       let longResume = isLongResume(next);
       let mobileResume = isMobileResume(next);
+      let systemResume = next._tag === "Wakeup" && next.reason === "system-resume";
       const startSilentSocketCheck = Effect.gen(function* () {
-        silentSocket = yield* Effect.forkChild(awaitSilentSocket(lease, routeKind, longResume));
+        silentSocket = yield* Effect.forkChild(
+          awaitSilentSocket(
+            lease,
+            routeKind,
+            longResume,
+            systemResume || next._tag === "RequestUnanswered",
+          ),
+        );
         recheck = false;
       });
       // The web and desktop foreground probe allows a busy host 15 seconds,
@@ -1401,14 +1419,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           if (recheck) yield* startSilentSocketCheck;
           continue;
         }
-        if (probeEvent._tag === "SocketSilent") {
-          // The host is reachable, so replace the socket at once, even while
-          // the network reports offline.
-          yield* stopSilentSocketCheck;
-          return true;
-        }
-        if (probeEvent._tag === "TimedOut") {
-          if (toleratesMiss) {
+        if (probeEvent._tag === "SocketSilent" || probeEvent._tag === "TimedOut") {
+          if (probeEvent._tag === "TimedOut" && toleratesMiss) {
             toleratesMiss = false;
             yield* Fiber.interrupt(probe);
             probe = yield* Effect.forkScoped(lease.session.probe);
@@ -1416,9 +1428,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             continue;
           }
           yield* stopSilentSocketCheck;
-          // A long suspension leaves the socket suspect even when the network
-          // reports offline, so it is replaced like a silent one.
-          if (longResume) return true;
+          // A fresh host answer or a long mobile suspension permits a replacement
+          // despite the network report. Neither proves the previous session stable.
+          if (probeEvent._tag === "SocketSilent" || longResume) {
+            yield* Ref.set(probeState, "replace");
+          }
           return yield* new ConnectionTransientError({
             reason: "timeout",
             ...translatableDetail(
@@ -1429,7 +1443,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (probeEvent._tag === "ProbeCompleted") {
           if (silentSocket) yield* Fiber.interrupt(silentSocket);
           if (Exit.isSuccess(probeEvent.exit)) {
-            yield* Ref.set(probeUnanswered, false);
+            yield* Ref.set(probeState, "idle");
             yield* dropReplacement;
             if (mobileResume) yield* confirmResume;
           }
@@ -1442,6 +1456,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           yield* dropReplacement;
           yield* stopSilentSocketCheck;
           return endDuringProbe === "reset";
+        }
+        if (probeEvent.signal._tag === "Wakeup") {
+          // A resume following visibility can strengthen an outstanding foreground
+          // probe without sending another one.
+          const resume = probeEvent.signal.reason === "system-resume";
+          const admitted = admitWake(probeEvent.signal.reason, yield* Clock.currentTimeMillis);
+          if (!admitted && (!resume || systemResume)) continue;
+          systemResume ||= resume;
         }
         mobileResume ||= isMobileResume(probeEvent.signal);
         const signalTimeout = probeTimeoutFor(probeEvent.signal, routeKind);
@@ -1692,7 +1714,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     return outcome;
   }, Effect.ensuring(keepOrClearLease));
 
-  const waitForRetrySignal = Effect.fnUntraced(function* (delayMs: number) {
+  const waitForRetrySignal = Effect.fnUntraced(function* (delayMs: number, firstLoss = false) {
     yield* dropReplacement;
     // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- the sleep is the retry delay (false), not a timeout around the signal loop
     return yield* Effect.raceFirst(
@@ -1702,6 +1724,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           const next = yield* Queue.take(signals);
           switch (next._tag) {
             case "Wakeup":
+              // A wake can expedite the first brief session-loss wait. Repeated
+              // foreground events must not cancel an outage's growing backoff.
+              if (next.reason === "system-resume") break;
+              if (next.reason === "application-active") {
+                if (firstLoss) return false;
+                break;
+              }
               return ConnectionWakeups.resetsRetryBackoff(next.reason);
             case "ConnectRequested":
             case "DisconnectRequested":
@@ -1721,7 +1750,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.andThen(Queue.take(signals)),
     Effect.repeat({
       while: (next) =>
-        next._tag === "BetterRouteAvailable" || next._tag === "HostOriginRouteAvailable",
+        next._tag === "BetterRouteAvailable" ||
+        next._tag === "HostOriginRouteAvailable" ||
+        (next._tag === "Wakeup" && next.reason === "system-resume"),
     }),
     Effect.map(
       (next) => next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason),
@@ -1735,7 +1766,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     let approvalWaits = 0;
     let latestFailure: ConnectionAttemptError | null = null;
     let pendingRetry = Option.none<PendingRetryTrace>();
+    let usedProbeRecovery = false;
     const resetRetryLadder = () => {
+      usedProbeRecovery = false;
       failureCount = 0;
       backoffFailures = 0;
       approvalWaits = 0;
@@ -1746,11 +1779,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     for (;;) {
       const retryRequested = yield* Ref.getAndSet(resetRetryState, false);
       if (retryRequested) {
-        failureCount = 0;
-        backoffFailures = 0;
-        approvalWaits = 0;
+        resetRetryLadder();
         latestFailure = null;
-        pendingRetry = Option.none();
       }
       const currentIntent = yield* Ref.get(intent);
       if (!currentIntent.desired) {
@@ -1799,7 +1829,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         },
       );
       replacing = false;
-      const failedProbe = yield* Ref.getAndSet(probeUnanswered, false);
+      const probe = yield* Ref.getAndSet(probeState, "idle");
       if (outcome.established) {
         // A session came up, so no earlier failure describes the connection.
         // Losing a live session is not a failed connection either, for example
@@ -1843,11 +1873,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         continue;
       }
 
-      if (failedProbe) {
-        resetRetryLadder();
-        yield* setState(connectingState(yield* Ref.get(intent), generation, 1, latestFailure));
+      // Give a previously healthy socket one immediate replacement. Flapping
+      // sessions must earn another by staying connected through the reset window.
+      if (probe !== "idle" && failureCount === 0 && !usedProbeRecovery) {
+        usedProbeRecovery = true;
+        replacing = probe === "replace";
+        pendingRetry = Option.none();
         continue;
       }
+      // An offline signal may already have been consumed by the probe. Park
+      // now instead of waiting out an online retry timer with no network.
+      if (probe !== "idle" && (yield* Ref.get(intent)).network === "offline") continue;
 
       // The first loss of a live session retries almost at once; the ladder
       // still counts it, so a host that keeps dropping sessions backs off.
@@ -1885,7 +1921,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         retryAt: (yield* Clock.currentTimeMillis) + delayMs,
         refusedRouteIds: NO_REFUSED_ROUTES,
       });
-      const applicationActivated = yield* waitForRetrySignal(delayMs);
+      const applicationActivated = yield* waitForRetrySignal(
+        delayMs,
+        firstLoss && probe === "idle",
+      );
       if (applicationActivated) {
         resetRetryLadder();
       }

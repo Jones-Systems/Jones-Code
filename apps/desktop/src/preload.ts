@@ -19,6 +19,7 @@ import { createDesktopUpdateBridge } from "./jones/updates/updateBridge.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
 import { createAttentionPanelBridge } from "./jones/attentionPanel/bridge.ts";
 import { createThreadMonitorMainBridge } from "./jones/threadMonitor/mainBridge.ts";
+import { createSystemResumeSubscription } from "./jones/connection/systemResume.ts";
 
 declare const __T3CODE_BUILD_CONNECT_CONFIG__: NonNullable<DesktopBridge["connectConfig"]> | null;
 
@@ -358,6 +359,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
   probeRemoteEditors: () => ipcRenderer.invoke(IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL, undefined),
   pasteAsText: () => ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, undefined),
+  onSystemResume: createSystemResumeSubscription(ipcRenderer),
   onMenuAction: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, action: unknown) => {
       if (typeof action !== "string") return;

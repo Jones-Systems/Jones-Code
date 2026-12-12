@@ -1,0 +1,29 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "connection-wake-recovery",
+  "jonesOwnedPaths": [
+    "apps/desktop/src/jones/connection/",
+    "apps/web/src/jones/connection/",
+    "packages/client-runtime/src/jones/connection/wakeRecovery.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/app/DesktopApp.ts",
+      "to": "apps/desktop/src/jones/connection/forwardSystemResume.ts"
+    },
+    {
+      "from": "apps/desktop/src/preload.ts",
+      "to": "apps/desktop/src/jones/connection/systemResume.ts"
+    },
+    {
+      "from": "apps/web/src/connection/platform.ts",
+      "to": "apps/web/src/jones/connection/systemResume.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/connection/supervisor.ts",
+      "to": "packages/client-runtime/src/jones/connection/wakeRecovery.ts"
+    }
+  ]
+}

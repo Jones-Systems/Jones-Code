@@ -1892,6 +1892,16 @@
       "scope": "Tracing initialization can retry after failure, and each RPC probe records its target environment. Two minimal shared-code repairs avoid duplicating upstream tracer/session ownership; session regressions reuse the existing virtual WebSocket harness. No connection policy or runtime adoption changes. Host self-probe status and bounded allowlisted HTTP evidence remain distinct from local descriptor identity and authenticated client reachability. Shared classifier and diagnosis hooks call Jones-owned helpers; existing shared tests cover those integration seams. Synthetic shared authorization, HTTP session read and RPC readiness fixtures exercise the real service owners without issuing production credentials; absent per-stage evidence remains unchecked."
     },
     {
+      "id": "connection-wake-recovery",
+      "tests": [
+        "apps/desktop/src/jones/connection/systemResume.test.ts",
+        "apps/desktop/src/app/DesktopApp.test.ts",
+        "apps/web/src/jones/connection/systemResume.test.ts",
+        "packages/client-runtime/src/connection/supervisor.test.ts"
+      ],
+      "scope": "Desktop power and browser lifecycle events probe the current lease through the existing supervisor. Guard against duplicate wakeups, brief host stalls and repeated probe failures. The shared supervisor harness supplies the connection driver, virtual clock and lease counters. Desktop startup supplies its existing power service and the bridge remains optional for older clients."
+    },
+    {
       "id": "connection-rpc-isolation",
       "tests": [
         "packages/client-runtime/src/rpc/session.test.ts",
