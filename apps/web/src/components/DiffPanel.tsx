@@ -355,7 +355,7 @@ export default function DiffPanel({
     activeThread !== null && activeThread !== undefined && activeCwd != null
       ? JSON.stringify([activeThread.environmentId, activeCwd])
       : null;
-  const gitStatusQuery = useEnvironmentQuery(
+  const gitStatusQuery = useEnvironmentSubscription(
     visible && activeThread !== null && activeThread !== undefined && activeCwd != null
       ? vcsEnvironment.status({
           environmentId: activeThread.environmentId,

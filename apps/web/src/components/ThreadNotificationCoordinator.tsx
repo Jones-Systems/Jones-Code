@@ -88,14 +88,10 @@ export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
 ): () => void {
-  const pending = new Map<
-    string,
-    {
-      environmentId: EnvironmentId;
-      threadId: ThreadId;
-      notification: Notification;
-      visitedAtMs: number;
-    }
+  // Desktop notifications by delivered key, so each closes the moment its request resolves.
+  const pending = createNotificationHandleRegistry<
+    Notification,
+    { environmentId: EnvironmentId; threadId: ThreadId; visitedAtMs: number }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
   let notificationSequence = 0;
@@ -111,24 +107,28 @@ export function startThreadNotifications(
     thread: EnvironmentThreadShell,
     notification: Notification,
   ) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
-    pending.get(tag)?.notification.close();
-    pending.set(tag, {
+    pending.retain(key, notification, {
       environmentId,
       threadId: thread.id,
-      notification,
       visitedAtMs: visitedAtMs(thread),
     });
-    setNotificationBadge(pending.size);
+    setNotificationBadge(pending.size());
   };
   // Visits are only recorded while a window is focused, so a later visit means another client read it.
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
-    const entry = pending.get(tag);
-    if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
-    entry.notification.close();
-    pending.delete(tag);
-    setNotificationBadge(pending.size);
+    const visited = visitedAtMs(thread);
+    const closed = pending.closeWhere(
+      (_key, entry) =>
+        entry.environmentId === environmentId &&
+        entry.threadId === thread.id &&
+        visited > entry.visitedAtMs,
+    );
+    if (closed > 0) setNotificationBadge(pending.size());
+  };
+  const closeResolvedNotifications = (keys: ReadonlyArray<string>) => {
+    let closed = false;
+    for (const key of keys) closed = pending.close(key) || closed;
+    if (closed) setNotificationBadge(pending.size());
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<string, Array<ToastId>>();
@@ -268,19 +268,27 @@ export function startThreadNotifications(
       Notification.permission !== "granted"
     )
       return;
+    // A request is keyed by itself, so a second request in the same run replaces nothing.
+    const deliveryKey =
+      kind === "input" && state.attention !== null
+        ? state.attention
+        : `${kind}:${environmentId}:${thread.id}`;
     const windows = isWindowsPlatform(navigator.platform);
-    const tag = threadNotificationTag(environmentId, thread.id);
+    const tag =
+      kind === "input" && state.attention !== null
+        ? notificationTag(deliveryKey)
+        : threadNotificationTag(environmentId, thread.id);
     try {
       const notification = new Notification(title, {
         body: thread.title,
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
-        // trackNotification closes the thread's previous one instead.
+        // trackNotification closes the previous one for the same delivery key instead.
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && windows,
       });
-      trackNotification(environmentId, thread, notification);
+      trackNotification(deliveryKey, environmentId, thread, notification);
       notification.addEventListener("click", () => {
         notification.close();
         if (revealThreadPopout(threadRef)) return;

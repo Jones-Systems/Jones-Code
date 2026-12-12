@@ -33,6 +33,7 @@ import {
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
   workEntryDisplayLabel,
+  timelineTurnFoldRunIdsByEntryId,
   workEntryIsVisibleInGroup,
 } from "./MessagesTimeline.logic";
 

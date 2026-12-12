@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render, fakeTimers } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";

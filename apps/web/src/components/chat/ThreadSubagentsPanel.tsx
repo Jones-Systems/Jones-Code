@@ -23,7 +23,8 @@ import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
-import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { subagentRequest } from "@t3tools/shared/jones/threadAttention";
 import {
   AuthOrchestrationOperateScope,
   type OrchestrationV2Subagent,

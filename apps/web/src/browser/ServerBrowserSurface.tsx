@@ -239,6 +239,7 @@ export function ServerBrowserSurface(props: {
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
+  const [hostUnavailable, setHostUnavailable] = useState<PreviewHostUnavailable | null>(null);
   // Persists across reconnects so an open dialog keeps its draft only for the same instance.
   const dialogIdentityRef = useRef<DialogIdentity | null>(null);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
@@ -521,6 +522,7 @@ export function ServerBrowserSurface(props: {
       !visible ||
       accessDenied ||
       hostSetup ||
+      hostUnavailable ||
       unavailable !== null ||
       !access ||
       capGeneration === 0 ||
@@ -623,6 +625,7 @@ export function ServerBrowserSurface(props: {
           clearInput();
         },
         onHostSetup: setHostSetup,
+        onHostUnavailable: setHostUnavailable,
         onUnavailable: setUnavailable,
         onUnauthorized: () => {
           const refusals = ++unauthorizedRef.current;

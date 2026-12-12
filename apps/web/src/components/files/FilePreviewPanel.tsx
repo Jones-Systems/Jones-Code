@@ -1,6 +1,6 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
+import { createWorkspacePdfSession } from "../../jones/filePreview/workspacePdfSession";
 import { DownloadIcon, CopyIcon, CheckIcon, Code2Icon, EyeIcon, Table2Icon } from "lucide-react";
+import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { useFormattingLocale } from "~/i18n/I18nProvider";

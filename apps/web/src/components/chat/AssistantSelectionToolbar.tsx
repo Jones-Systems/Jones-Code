@@ -9,6 +9,11 @@ import { useGT } from "gt-react";
 import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import {
+  resolveCitationPlacement,
+  type CitationPoint,
+  type CitationRect,
+} from "~/jones/assistantCitation/placement";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import {
   captureAssistantTextSelection,
@@ -49,6 +54,10 @@ export function AssistantSelectionToolbar({
 }) {
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
+    /** The selected lines, clipped to the timeline, that the actions sit beside. */
+    rects: CitationRect[];
+    pointer: CitationPoint | null;
+    /** The fallback above or below the selection when there is no room beside it. */
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
       "bounds" | "selection" | "anchorLeft"
@@ -58,6 +67,8 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
+  // Where the pointer released the selection; keyboard selections have none.
+  const selectionPointerRef = useRef<CitationPoint | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   const hiddenThread = use(HiddenThreadContext);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -109,13 +120,24 @@ export function AssistantSelectionToolbar({
     // an earlier position near the right edge would wrap them sooner.
     toolbar.style.left = "0px";
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
-    const position = resolveSelectionToolbarPosition({
-      ...selection.placement,
-      size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
-      viewport,
-    });
+    const size = { width: toolbar.offsetWidth, height: toolbar.offsetHeight };
+    // Jones anchors the actions beside the selected text, nearest the pointer that made it; a
+    // selection with no room beside it falls back to the column above or below it.
+    const position =
+      resolveCitationPlacement({
+        rects: selection.rects,
+        pointer: selection.pointer,
+        toolbar: size,
+        viewport,
+      }) ??
+      resolveSelectionToolbarPosition({
+        ...selection.placement,
+        size,
+        viewport,
+      });
     toolbar.style.left = `${position.x}px`;
     toolbar.style.top = `${position.y}px`;
+    toolbar.style.visibility = "visible";
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document selectionchange and keydown to track text selections in the viewport
@@ -182,6 +204,12 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
+      const rects = Array.from(captured.range.getClientRects(), (selectedRect) => ({
+        left: Math.max(selectedRect.left, viewportRect.left),
+        right: Math.min(selectedRect.right, viewportRect.right),
+        top: Math.max(selectedRect.top, viewportRect.top),
+        bottom: Math.min(selectedRect.bottom, viewportRect.bottom),
+      }));
       setSelection({
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
@@ -190,6 +218,8 @@ export function AssistantSelectionToolbar({
           messageId: MessageId.make(messageId),
           ...captured.selector,
         },
+        rects,
+        pointer: selectionPointerRef.current,
         placement: {
           bounds: viewportRect,
           selection: rect,
@@ -207,10 +237,20 @@ export function AssistantSelectionToolbar({
       onDismiss: clear,
     });
     actionsRef.current = actions;
+    const rememberPointer = (event: PointerEvent) => {
+      selectionPointerRef.current = event.isPrimary ? { x: event.clientX, y: event.clientY } : null;
+    };
+    const forgetPointer = (event: KeyboardEvent) => {
+      if (event.shiftKey) selectionPointerRef.current = null;
+    };
+    viewport.addEventListener("pointerup", rememberPointer);
+    view.document.addEventListener("keydown", forgetPointer);
     // Cite belongs to whichever visible timeline owns the selection; Tab stays foreground-only.
     if (!hiddenThread) view.document.addEventListener("keydown", handleKeyDown, true);
     view.document.addEventListener("selectionchange", actions.selectionChanged);
     return () => {
+      viewport.removeEventListener("pointerup", rememberPointer);
+      view.document.removeEventListener("keydown", forgetPointer);
       view.document.removeEventListener("keydown", handleKeyDown, true);
       view.document.removeEventListener("selectionchange", actions.selectionChanged);
       actions.dispose();
@@ -250,6 +290,7 @@ export function AssistantSelectionToolbar({
       role="toolbar"
       aria-label={gt`Selection actions`}
       className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      style={{ left: 0, top: 0, visibility: "hidden" }}
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         event.stopPropagation();

@@ -428,7 +428,9 @@ export default defineConfig(({ command, mode }) => {
       : undefined;
   return {
     run: {
-      tasks: {},
+      tasks: {
+        typecheck: typecheckTask("node ../../scripts/jones/tsrs/typecheck.ts --noEmit"),
+      },
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [

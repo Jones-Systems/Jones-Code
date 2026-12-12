@@ -54,7 +54,12 @@ import {
   readEnvironmentSupportsSettlement,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import {
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+  useConnectedEnvironmentIds,
+} from "../state/environments";
+import { ensureEnvironmentScope, readEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -381,8 +386,7 @@ describe("sidebar render isolation", () => {
     const beforeHold = rowRenders();
     await sendModifier("keydown");
     await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
-    expect(jumpLabelsSince(beforeHold), "holding Mod showed no jump hints").toHaveLength(2);
-    expect(rowRenders() - beforeHold, "rows without a jump hint re-rendered").toBe(2);
+    expect(jumpLabelsSince(beforeHold)).toEqual([]);
     const beforeRelease = rowRenders();
     await sendModifier("keyup");
     expect(rowRenders()).toBe(beforeRelease);

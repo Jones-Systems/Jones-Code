@@ -139,9 +139,21 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
   };
 
   /** Splits input longer than one `terminal.write`, queued behind input typed into the drawer. */
-  const writeToTerminal = async (terminalId: string, data: string) => {
+  const writeToTerminal = async (
+    terminalId: string,
+    data: string,
+    observation?: TerminalWriteInput["observation"],
+  ) => {
     if (!threadRef || !canWrite()) return null;
     const { environmentId, threadId } = threadRef;
+    // An observed project script write is one invocation keyed to its exact data, so it is
+    // issued once and never split.
+    if (observation !== undefined) {
+      return writeTerminal({
+        environmentId,
+        input: { threadId, terminalId, data, observation },
+      });
+    }
     const results: Array<Awaited<ReturnType<typeof writeTerminal>>> = [];
     await terminalInputWriter(JSON.stringify([environmentId, threadId, terminalId]))(
       data,

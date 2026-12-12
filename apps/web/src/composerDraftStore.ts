@@ -45,6 +45,7 @@ import {
   type PreviewAnnotationPayload,
   RuntimeMode,
   ThreadContextRecord,
+  WorkstreamContextRecord,
   ThreadGroup,
   EnvironmentContextRecord,
   type ServerProvider,
@@ -300,9 +301,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     },
     setItem: (name, text) => {
       try {
-        composerDraftBaseStorage.setItem(name, text);
-        if (composerDraftPendingWrite?.text === text)
-          composerDraftLastWrite = composerDraftPendingWrite;
+        writeComposerDraftState(name, text);
       } catch {
         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
       }
@@ -534,6 +533,9 @@ const PersistedDraftThreadState = Schema.Struct({
     Schema.Struct({ url: Schema.String, branch: Schema.String }),
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
+  newThreadWorkstreamId: Schema.optionalKey(Schema.String),
+  retained: Schema.optionalKey(Schema.Boolean),
+  pendingAutoLaunch: Schema.optionalKey(PendingAutoLaunch),
   group: Schema.optionalKey(ThreadGroup),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
@@ -641,6 +643,9 @@ export interface DraftSessionState {
   checkoutPullRequest?: DraftCheckoutPullRequest;
   /** Tracked repository paths selected for this draft. Absence uses the project's default. */
   worktreeRepositories?: ReadonlyArray<string>;
+  newThreadWorkstreamId?: string;
+  readonly retained?: boolean;
+  pendingAutoLaunch?: PendingAutoLaunch;
   /**
    * The thread group this draft joins when sent ("New thread in group"). A group draft is its
    * own draft for the project: it is never the one an ordinary New thread opens.
@@ -1081,6 +1086,7 @@ function createEmptyThreadDraft(): ComposerThreadDraftState {
     previewAnnotations: EMPTY_PREVIEW_ANNOTATIONS,
     reviewComments: EMPTY_REVIEW_COMMENTS,
     threadContexts: EMPTY_THREAD_CONTEXTS,
+    workstreamContexts: EMPTY_WORKSTREAM_CONTEXTS,
     environmentContexts: EMPTY_ENVIRONMENT_CONTEXTS,
     replyTo: null,
     modelSelectionByProvider: EMPTY_MODEL_SELECTION_BY_PROVIDER,
@@ -1992,6 +1998,10 @@ function createDraftThreadState(
     ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
+    ...(existingThread?.newThreadWorkstreamId
+      ? { newThreadWorkstreamId: existingThread.newThreadWorkstreamId }
+      : {}),
+    ...(existingThread?.retained === true ? { retained: true } : {}),
     ...(group ? { group } : {}),
     promotedTo: null,
   };
@@ -2056,6 +2066,8 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.workspaceExplicit === right.workspaceExplicit &&
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
+    left.newThreadWorkstreamId === right.newThreadWorkstreamId &&
+    left.retained === right.retained &&
     left.group?.id === right.group?.id &&
     left.group?.name === right.group?.name &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
@@ -2264,7 +2276,10 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
-        promotedTo,
+        ...(pendingAutoLaunch ? { pendingAutoLaunch } : {}),
+        promotedTo: pendingAutoLaunch
+          ? scopeThreadRef(normalizedEnvironmentId, threadId)
+          : promotedTo,
       };
     }
   }
@@ -3113,6 +3128,9 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.worktreeRepositories
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
+    ...(persistedDraftThread.pendingAutoLaunch
+      ? { pendingAutoLaunch: persistedDraftThread.pendingAutoLaunch }
+      : {}),
     ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
@@ -3235,6 +3253,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           }
           set((state) => {
             const existingThread = state.draftThreadsByThreadKey[draftId];
+            if (existingThread?.pendingAutoLaunch) return state;
             const nextDraftThread = createDraftThreadState(
               projectRef,
               options?.threadId ?? existingThread?.threadId ?? ThreadId.make(draftId),
@@ -3415,7 +3434,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ? { workspaceExplicit: true as const }
                 : {}),
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
-              ...(worktreeRepositories ? { worktreeRepositories } : {}),
+              ...(worktreeRepositories !== undefined ? { worktreeRepositories } : {}),
+              ...(existing.newThreadWorkstreamId
+                ? { newThreadWorkstreamId: existing.newThreadWorkstreamId }
+                : {}),
+              ...(existing.retained === true ? { retained: true } : {}),
               ...(existing.group ? { group: existing.group } : {}),
               promotedTo: existing.promotedTo ?? null,
             };

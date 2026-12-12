@@ -2,7 +2,6 @@ import {
   monitorMainActivity,
   subscribeMonitorNativeState,
 } from "../jones/threadMonitor/nativeState";
-import { makeReportLanes } from "@t3tools/client-runtime/jones/activity/report-lanes";
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
   EnvironmentRpcSubscriptionObserver,

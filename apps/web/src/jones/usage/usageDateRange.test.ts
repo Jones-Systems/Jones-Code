@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off -- Date-time local inputs intentionally use the viewer's zone.
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {

@@ -486,7 +486,7 @@ export function SavedBackendListRow({
           <Switch
             size="sm"
             checked={enabled}
-            disabled={isRemoving || blocked}
+            disabled={isRemoving || blocked || historicalUpdate}
             aria-label={
               enabled
                 ? gt`Switch off ${{ label: environment.label }}`
@@ -495,7 +495,15 @@ export function SavedBackendListRow({
             onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
           />
         }
-        label={blocked ? gt`Client not supported` : enabled ? gt`Switch off` : gt`Switch on`}
+        label={
+          blocked
+            ? gt`Client not supported`
+            : historicalUpdate
+              ? gt`Previously required an update; refresh host status`
+              : enabled
+                ? gt`Switch off`
+                : gt`Switch on`
+        }
       />
       <Menu>
         <MenuTrigger
@@ -512,6 +520,7 @@ export function SavedBackendListRow({
           <EllipsisIcon className="size-3.5" />
         </MenuTrigger>
         <MenuPopup align="end">
+          <DeviceDisplayNameEditor environmentId={environmentId} />
           <MenuItem onClick={() => onSetPinned(environmentId, !environment.pinned)}>
             {environment.pinned ? <PinOffIcon /> : <PinIcon />}
             {environment.pinned

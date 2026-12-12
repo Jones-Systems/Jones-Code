@@ -536,7 +536,9 @@ describe("durable compatibility hints", () => {
           expect(yield* targets.listCompatibilityHints).toEqual([]);
           expect(yield* targets.listDisabled).toEqual([environmentId]);
         }).pipe(Effect.provide(ConnectionStorage.layer));
-        expect(getConnectionCatalog).toHaveBeenCalledTimes(3);
+        // One cold read per layer, plus one per catalog update, which rereads the stored copy
+        // so it keeps other tabs' writes (setEnabled and the profile edit).
+        expect(getConnectionCatalog).toHaveBeenCalledTimes(5);
         expect(open).not.toHaveBeenCalled();
         expect(decodeCatalog(raw!).credentials[0]?.credential).toEqual(credential);
       }),

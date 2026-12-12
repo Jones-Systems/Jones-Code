@@ -377,9 +377,10 @@ export function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    action === "download" || action === "install"
+    getJonesDesktopUpdateBlockedMessage(updateState, action) ??
+    (action === "download" || action === "install"
       ? gt`Update available.`
-      : (disabledReason ?? gt`Current version of the application.`);
+      : (disabledReason ?? gt`Current version of the application.`));
 
   return (
     <>

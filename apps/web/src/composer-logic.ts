@@ -300,7 +300,11 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
   if (pullRequestTrigger) return pullRequestTrigger;
   const skillTrigger = detectComposerSkillTrigger(token, tokenStart, cursor);
   if (skillTrigger !== undefined) return skillTrigger;
-  return detectComposerPathTrigger(token, tokenStart, cursor);
+  const pathTrigger = detectComposerPathTrigger(token, tokenStart, cursor);
+  if (pathTrigger || token.startsWith("@")) return pathTrigger;
+  // A thread mention keeps its query open across one space (`@Fix the`).
+  const threadQuery = oneSpaceThreadQuery(text, cursor, isWhitespace);
+  return threadQuery ? { kind: "path", ...threadQuery } : null;
 }
 
 export function pastedPathQueryLength(
