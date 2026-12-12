@@ -29,7 +29,7 @@ import {
 import { Tooltip, TooltipTrigger, TooltipPopup } from "~/components/ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
 import { MonitorPeerStore } from "./peerStore";
-import { GROUPS, refOf } from "./store";
+import { GROUPS, refOf, sameThread } from "./store";
 import { captureMonitorAnchor, restoreMonitorAnchor, MonitorAnchoredScroll } from "./scrollAnchor";
 
 const countLabel = (value: number) =>
@@ -99,12 +99,6 @@ function age(row: ThreadMonitorRow, now: number) {
       : minutes < 1440
         ? `${Math.floor(minutes / 60)}h`
         : `${Math.floor(minutes / 1440)}d`;
-}
-function sameThread(
-  a: { environmentId: string; threadId: string },
-  b: { environmentId: string; threadId: string },
-) {
-  return a.environmentId === b.environmentId && a.threadId === b.threadId;
 }
 
 export function MonitorUI({ store }: { readonly store: MonitorPeerStore }) {
