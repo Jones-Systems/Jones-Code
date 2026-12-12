@@ -11,13 +11,7 @@ export function localVitestWorkers({
   includesMobile = false,
   invocation = globalThis as { [defaults]?: WorkerDefaults },
 } = {}): WorkerDefaults {
-  if (
-    env.CI !== undefined ||
-    env.GITHUB_ACTIONS !== undefined ||
-    env.VITEST_MAX_WORKERS !== undefined ||
-    !/(?:^|[\\/])vitest(?:\.m?js)?$/.test(argv[1] ?? "") ||
-    argv[2] !== "run"
-  ) {
+  if (!/(?:^|[\\/])vitest(?:\.m?js)?$/.test(argv[1] ?? "") || argv[2] !== "run") {
     return {};
   }
 
@@ -25,7 +19,13 @@ export function localVitestWorkers({
   // in a group, so share one decision within the CLI process. Mobile owns
   // its own config and doesn't participate, including in unfiltered root runs.
   if (invocation[defaults]) return invocation[defaults];
-  if (includesMobile) {
+  // A later config can load .env into process.env after the first decision.
+  if (
+    env.CI !== undefined ||
+    env.GITHUB_ACTIONS !== undefined ||
+    env.VITEST_MAX_WORKERS !== undefined ||
+    includesMobile
+  ) {
     invocation[defaults] = {};
     return invocation[defaults];
   }

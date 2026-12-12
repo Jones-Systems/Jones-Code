@@ -36,6 +36,19 @@ NodeTest.test("separately bundled projects share one sample, including a mobile 
   NodeAssert.deepEqual(run({ invocation: mixed }), {});
 });
 
+NodeTest.test("config environment changes cannot split the worker limit for one run", () => {
+  const load = () => NodeAssert.fail("unexpected second host probe");
+  for (const env of [{ CI: "false" }, { GITHUB_ACTIONS: "true" }, { VITEST_MAX_WORKERS: "2" }]) {
+    const local = {};
+    NodeAssert.equal(run({ invocation: local }).maxWorkers, 7);
+    NodeAssert.equal(run({ invocation: local, env, load }).maxWorkers, 7);
+
+    const optedOut = {};
+    NodeAssert.deepEqual(run({ invocation: optedOut, env, load }), {});
+    NodeAssert.deepEqual(run({ invocation: optedOut, load }), {});
+  }
+});
+
 NodeTest.test("CI, environment overrides and other commands keep their own defaults", () => {
   const load = () => NodeAssert.fail("unexpected host probe");
   for (const env of [{ CI: "" }, { GITHUB_ACTIONS: "true" }, { VITEST_MAX_WORKERS: "9" }]) {
