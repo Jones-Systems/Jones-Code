@@ -785,6 +785,7 @@ export const layerWithOptions = (
         providerSessionId: ProviderSessionId,
         instanceId: ProviderInstanceId,
         driver: ProviderAdapterV2SessionRuntime["driver"],
+        sessionScope: Scope.Closeable,
         owner: { runtime: ProviderAdapterV2SessionRuntime | undefined; active: boolean },
         dutyHandle: Effect.Success<ReturnType<typeof workspaceDuty.hold>>,
       ): ProviderRuntimeLifecycle => {
@@ -1029,7 +1030,7 @@ export const layerWithOptions = (
             for (const [id, threadId] of bindings) {
               const current = yield* readThread(threadId, id);
               if (current?.runtimeIdentity?.runtimeGeneration !== generation) continue;
-              yield* eventSink.write({
+              const [cleared] = yield* eventSink.write({
                 runtimeIdentityBoundary: {
                   expectedGeneration: generation,
                   expectedActiveProviderThreadId: current.id,
@@ -1050,6 +1051,7 @@ export const layerWithOptions = (
                   },
                 ],
               });
+              scopeClosures.recordGenerationClear(sessionScope, generation, cleared?.event);
             }
           },
         );
@@ -1179,7 +1181,7 @@ export const layerWithOptions = (
               reservations
                 .get(binding.runtimeGeneration)
                 ?.invalidated.add(binding.providerThreadId);
-              yield* eventSink.write({
+              const [cleared] = yield* eventSink.write({
                 runtimeEvidence: binding,
                 runtimeIdentityBoundary: {
                   expectedGeneration: binding.runtimeGeneration,
@@ -1204,6 +1206,11 @@ export const layerWithOptions = (
                   },
                 ],
               });
+              scopeClosures.recordGenerationClear(
+                sessionScope,
+                binding.runtimeGeneration,
+                cleared?.event,
+              );
             }).pipe(Effect.mapError(protocolError)),
           ),
         };
@@ -1974,8 +1981,11 @@ export const layerWithOptions = (
               released.push({
                 threadId,
                 providerSessionId,
+                scope: input.entry.scope,
                 providerThreadId: providerThread.id,
                 providerInstanceId: providerThread.providerInstanceId,
+                appThreadId: providerThread.appThreadId,
+                nativeThreadId: providerThread.nativeThreadRef?.nativeId,
                 driver: providerThread.driver,
                 runtimeGeneration: providerThread.runtimeIdentity?.runtimeGeneration,
                 capturedTasks: new Map(
@@ -2016,7 +2026,11 @@ export const layerWithOptions = (
         current.providerInstanceId === released.providerInstanceId &&
         current.driver === released.driver &&
         current.providerSessionId === released.providerSessionId &&
-        current.runtimeIdentity?.runtimeGeneration === released.runtimeGeneration;
+        current.appThreadId === released.appThreadId &&
+        current.nativeThreadRef?.nativeId === released.nativeThreadId &&
+        (current.runtimeIdentity?.runtimeGeneration === released.runtimeGeneration ||
+          (released.runtimeGeneration !== undefined &&
+            scopeClosures.clearedGeneration(released.scope, released.runtimeGeneration, current)));
 
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedRosterEvents = Effect.fn(
@@ -6947,6 +6961,7 @@ export const layerWithOptions = (
                                 input.providerSessionId,
                                 input.modelSelection.instanceId,
                                 adapter.driver,
+                                sessionScope,
                                 runtimeOwner,
                                 releaseWorkspaceDuty,
                               ),

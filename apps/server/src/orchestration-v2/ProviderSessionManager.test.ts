@@ -5105,6 +5105,75 @@ it.effect.each(["detach", "stream failure", "provider stop", "early close"] as c
     }),
 );
 
+it.effect.each(["abandon", "invalidate", "unrelated clear", "later revision"] as const)(
+  "settles work only for the generation cleared by its own finalizer (%s)",
+  (operation) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const opened = yield* Deferred.make<ProviderRuntimeLifecycle>();
+      let finalize: Effect.Effect<void> = Effect.void;
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const fixture = yield* openSessionWithBackgroundCommand(`native-generation-${operation}`);
+        const { threadId, providerSessionId, providerThreads, toolCalls, rosters } = fixture;
+        const lifecycle = yield* Deferred.await(opened);
+        // The fixture writes the other session last. Select the one we will bind.
+        yield* fixture.writeProviderThread(providerThreads[0]!);
+        const generation = yield* lifecycle.reserve(threadId);
+        const requested = requestedRuntimeIdentity(modelSelection, CODEX_DRIVER);
+        const bound = yield* lifecycle.bind({
+          providerThread: providerThreads[0]!,
+          runtimeGeneration: generation,
+          requested,
+          observed: unobservedRuntimeIdentity(),
+        });
+        yield* seedBackgroundRuns(threadId, bound.id);
+        const ownClear =
+          operation === "invalidate"
+            ? lifecycle.invalidate(runtimeBinding(bound, generation)!)
+            : lifecycle.abandon(generation);
+        const unrelated = operation === "unrelated clear" || operation === "later revision";
+        const revision =
+          bound.runtimeIdentity!.evidenceRevision! + (operation === "later revision" ? 2 : 1);
+        finalize = Effect.gen(function* () {
+          if (operation !== "unrelated clear") yield* ownClear;
+          if (unrelated) {
+            yield* fixture.writeProviderThread({
+              ...bound,
+              runtimeIdentity: {
+                requested,
+                observed: unobservedRuntimeIdentity(),
+                evidenceRevision: revision,
+              },
+            });
+          }
+        }).pipe(Effect.orDie);
+
+        yield* manager.close(providerSessionId);
+        const current = (yield* store.getThreadRecords(threadId, [
+          "providerThreads",
+        ])).providerThreads.find((thread) => thread.id === bound.id);
+        assert.isUndefined(current?.runtimeIdentity?.runtimeGeneration);
+        assert.equal(current?.runtimeIdentity?.evidenceRevision, revision);
+        assert.equal((yield* toolCalls).cutOff, unrelated ? "running" : "interrupted");
+        assert.equal(yield* fixture.nativeSubagentStatus, unrelated ? "running" : "interrupted");
+        assert.deepEqual(yield* rosters, [unrelated ? ["dev-server"] : [], ["dev-server"]]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: (input) =>
+              Deferred.succeed(opened, input.runtimeLifecycle!).pipe(
+                Effect.andThen(Effect.addFinalizer(() => finalize)),
+              ),
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect.each(["failed", "timed out", "rebound"] as const)(
   "holds native background work across an unconfirmed or superseded close (%s)",
   (outcome) =>

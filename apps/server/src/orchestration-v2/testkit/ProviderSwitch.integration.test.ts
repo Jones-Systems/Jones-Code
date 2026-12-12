@@ -3513,6 +3513,7 @@ describe("orchestration v2 provider switching", () => {
       const worktreePath = yield* checkpointWorkspace(key);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
+      const detached = yield* Deferred.make<void>();
       const toolCallId = TurnItemId.make(`turn-item:${key}`);
       const scenarioThreadId = ThreadId.make(`thread:${key}`);
       const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
@@ -3584,7 +3585,7 @@ describe("orchestration v2 provider switching", () => {
         yield* Deferred.await(started);
         yield* Fiber.join(toolCallRunning);
 
-        // The handoff itself is not a failure: the run completes once the session closes.
+        // The handoff completes the run even if the detach is still closing the session.
         const runSettled = yield* awaitEvent(
           (event) => event.type === "run.updated" && event.payload.status === "completed",
         );
@@ -3598,6 +3599,8 @@ describe("orchestration v2 provider switching", () => {
         });
         yield* worker.drain();
         yield* Fiber.join(runSettled);
+        // A drain cannot join the detach if the daemon already claimed it.
+        yield* Deferred.await(detached);
         yield* worker.drain();
 
         const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
@@ -3616,7 +3619,14 @@ describe("orchestration v2 provider switching", () => {
           [],
         );
       }).pipe(
-        Effect.provide(ProviderReplayHarness.layerWithRegistry({ name: key }, layerRegistry)),
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry({ name: key }, layerRegistry, {
+            onSessionDetached: ({ threadId }) =>
+              threadId === scenarioThreadId
+                ? Deferred.succeed(detached, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          }),
+        ),
       );
     }),
   );

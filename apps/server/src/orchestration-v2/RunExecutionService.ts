@@ -2463,14 +2463,20 @@ export const layer: Layer.Layer<
                   const routing = yield* Ref.get(eventRouting);
                   const rootProviderTurn = yield* Ref.get(latestRootProviderTurn);
                   const squashed = Cause.squash(cause);
-                  // An exclusive session closes when its thread detaches, and no terminal
-                  // follows. The process is gone, so a handoff settles here with no interrupt.
+                  // An exclusive session sends no terminal when its thread detaches.
+                  // The handoff can complete before the session finalizers finish.
                   if (
                     isRunExecutionIngestError(squashed) &&
                     isProviderEventStreamError(squashed.cause) &&
                     squashed.cause.detachedThreadId === input.run.threadId &&
                     (yield* workspaceHandedOff)
                   ) {
+                    // Only the session manager can confirm teardown and recheck ownership
+                    // of process-bound work. Leave those rows out of the synthetic cascade.
+                    const releaseOwnsWork = input.session.backgroundTasksEndWithProcess === true;
+                    if (releaseOwnsWork) {
+                      yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+                    }
                     const handedOff = yield* finalizeRootRun(
                       {
                         type: "turn.terminal",
@@ -2499,8 +2505,7 @@ export const layer: Layer.Layer<
                       ),
                     );
                     if (handedOff) {
-                      // Its tool calls, the handoff's own among them, died with that process.
-                      yield* endWorkLostAfterRootRun(completedAt);
+                      if (!releaseOwnsWork) yield* endWorkLostAfterRootRun(completedAt);
                       return;
                     }
                   }

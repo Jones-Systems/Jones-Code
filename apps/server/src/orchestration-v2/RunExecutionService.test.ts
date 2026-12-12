@@ -2808,6 +2808,44 @@ it.effect("settles native subagents when a workspace handoff completes the root 
   }),
 );
 
+it.effect("a workspace detach leaves process-bound work for the session closer", () =>
+  Effect.gen(function* () {
+    const key = "handoff-before-provider-close";
+    const { finalEvents } = yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      hasWorkspaceMoved: () => Effect.succeed(true),
+      backgroundTasksEndWithProcess: true,
+      events: (ids) =>
+        Stream.make(
+          backgroundTurnItemEvent(ids, "dynamic_tool", "running", 1),
+          subagentEvent(ids, "running"),
+        ).pipe(
+          Stream.concat(
+            Stream.fail(
+              new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver,
+                providerSessionId: ProviderSessionId.make(`session:${key}`),
+                raisedByT3: true,
+                detachedThreadId: ids.threadId,
+              }),
+            ),
+          ),
+        ),
+    });
+    assert.deepEqual(
+      finalEvents.flatMap((event) =>
+        event.type === "run.updated" ||
+        event.type === "subagent.updated" ||
+        event.type === "turn-item.updated"
+          ? [`${event.type}:${event.payload.status}`]
+          : [],
+      ),
+      ["run.updated:completed"],
+    );
+  }),
+);
+
 it.effect("omits interrupt results and subagent cascade for a superseded attempt", () =>
   Effect.gen(function* () {
     const { written, observed } = yield* captureRootRunTermination({
@@ -3629,6 +3667,7 @@ registerAcceptedTerminalRecoveryTests(captureRootRunTermination, rootTerminalEve
 export function captureRootRunTermination(input: {
   readonly key: string;
   readonly driver?: ProviderDriverKind;
+  readonly backgroundTasksEndWithProcess?: true;
   readonly shouldFinalizeRun: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
   readonly rejectTerminalWrite?: boolean;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
@@ -3805,6 +3844,7 @@ export function captureRootRunTermination(input: {
         providerSessionId: ProviderSessionId.make(`session:${input.key}`),
         session: {
           driver,
+          backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess,
           events: Stream.empty,
           subscribeEvents: Effect.succeed({
             events:

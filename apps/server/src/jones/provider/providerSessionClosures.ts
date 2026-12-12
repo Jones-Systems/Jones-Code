@@ -1,4 +1,10 @@
-import type { ProviderInstanceId, ProviderSessionId } from "@t3tools/contracts";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+} from "@t3tools/contracts";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,6 +33,7 @@ interface Closure {
   readonly completion: Deferred.Deferred<void>;
   readonly registration: Registration | undefined;
   started: boolean;
+  clearedGenerations?: Map<ProviderThreadId, { generation: string; revision: number }>;
 }
 
 export const matchesProviderSessionCredentials = (
@@ -123,6 +130,41 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         if (startup !== undefined) Deferred.doneUnsafe(startup, Exit.void);
       }),
     start,
+    // A finalizer can clear its own generation. Only its committed boundary write
+    // proves which generation the resulting identity revision retired.
+    recordGenerationClear(
+      scope: Scope.Closeable,
+      generation: string,
+      event: OrchestrationV2DomainEvent | undefined,
+    ) {
+      const closure = closures.get(scope);
+      if (
+        !closure?.started ||
+        Deferred.isDoneUnsafe(closure.completion) ||
+        event?.type !== "provider-thread.updated"
+      )
+        return;
+      const identity = event.payload.runtimeIdentity;
+      if (identity?.runtimeGeneration !== undefined || identity?.evidenceRevision === undefined)
+        return;
+      closure.clearedGenerations ??= new Map();
+      closure.clearedGenerations.set(event.payload.id, {
+        generation,
+        revision: identity.evidenceRevision,
+      });
+    },
+    clearedGeneration(
+      scope: Scope.Closeable,
+      generation: string,
+      current: OrchestrationV2ProviderThread,
+    ) {
+      const cleared = closures.get(scope)?.clearedGenerations?.get(current.id);
+      return (
+        current.runtimeIdentity?.runtimeGeneration === undefined &&
+        cleared?.generation === generation &&
+        cleared.revision === current.runtimeIdentity?.evidenceRevision
+      );
+    },
     // Subscriber drains can finish before close even starts. Only a timed-out
     // releaser needs to wait for the original finalizers, without starting another close.
     closedSuccessfully: Effect.fnUntraced(function* (
