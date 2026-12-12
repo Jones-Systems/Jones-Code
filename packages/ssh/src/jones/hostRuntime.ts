@@ -1,3 +1,65 @@
+// The managed binary may be the only runtime installed. Use POSIX awk before
+// selecting it, and parse one complete object so nested update.qualified.binding
+// metadata cannot select an executable or masquerade as a handoff wrapper.
+const READ_ACTIVE_VERSION = String.raw`LC_ALL=C awk '
+function advance(    status) {
+  while (line ~ /^[ \t\r]*$/) {
+    status = getline line
+    if (status < 0) exit 1
+    if (!status) { token = ""; return }
+  }
+  sub(/^[ \t\r]+/, "", line)
+  if (line ~ /^"/) {
+    if (!match(line, /^"([^"\\[:cntrl:]]|\\(["\\\/bfnrt]|u[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]))*"/)) exit 1
+  } else if (!match(line, /^([][{}:,]|true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)) exit 1
+  token = substr(line, 1, RLENGTH)
+  line = substr(line, RLENGTH + 1)
+}
+
+function member(depth,    key) {
+  if (token !~ /^"/) exit 1
+  key = token
+  advance()
+  if (token != ":") exit 1
+  advance()
+  if (depth != 0) return
+  # Launcher keys are literal. Escapes could hide a schema or duplicate.
+  if (key ~ /\\/) exit 1
+  if (key == "\"schema\"") exit 10
+  if (key == "\"activeVersion\"") {
+    if (found++) exit 11
+    if (token !~ /^"/) exit 1
+    version = substr(token, 2, length(token) - 2)
+  }
+}
+
+function value(depth,    end) {
+  if (depth > 64) exit 1
+  if (token == "{" || token == "[") {
+    end = token == "{" ? "}" : "]"
+    advance()
+    if (token != end) {
+      while (1) {
+        if (end == "}") member(depth)
+        value(depth + 1)
+        if (token == end) break
+        if (token != ",") exit 1
+        advance()
+      }
+    }
+  } else if (token == "" || token ~ /^[]}:,]$/) exit 1
+  advance()
+}
+
+BEGIN {
+  advance()
+  if (token != "{") exit 1
+  value(0)
+  if (token != "" || !found) exit 1
+  print version
+}
+'`;
+
 // Attachment must not choose the desktop's artifact version or take over the
 // host service. Read only the launcher's active version and ready sentinel.
 // `T3CODE_HOME` wins; otherwise state in both `~/.t3` and `~/.jones-code` is refused.
@@ -20,15 +82,18 @@ else
 fi
 JONES_STATE="$JONES_BASE_DIR/runtime/service-state.json"
 [ -r "$JONES_STATE" ] || jones_setup_required 'service state is missing'
-# Native service state has no schema key. Handoff wrappers may contain a
-# legacy activeVersion, which does not identify the current managed runtime.
-if grep -Eq '"schema"[[:space:]]*:' "$JONES_STATE"; then
-  jones_setup_required 'unsupported service state schema'
-fi
+# Some awk implementations stop at NUL. Make it and any read failure invalid JSON.
+JONES_VERSION=$(
+  { LC_ALL=C tr '\\000' '\\001' < "$JONES_STATE" || printf '\\001'; } | ${READ_ACTIVE_VERSION}
+) || {
+  case "$?" in
+    10) jones_setup_required 'unsupported service state schema' ;;
+    11) jones_setup_required 'active runtime version is ambiguous' ;;
+    *) jones_setup_required 'active runtime version is invalid' ;;
+  esac
+}
 # Accept a single path-safe exact version, never a desktop version or alias.
-JONES_VERSION=$(grep -oE '"activeVersion"[[:space:]]*:[[:space:]]*"[^"]*"' "$JONES_STATE" | sed -E 's/^"activeVersion"[[:space:]]*:[[:space:]]*"([^"]*)"$/\\1/' || true)
-printf '%s\\n' "$JONES_VERSION" | grep -Eq '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$' || jones_setup_required 'active runtime version is invalid'
-[ "$(printf '%s\\n' "$JONES_VERSION" | wc -l | tr -d ' ')" = 1 ] || jones_setup_required 'active runtime version is ambiguous'
+printf '%s\\n' "$JONES_VERSION" | LC_ALL=C grep -Eq '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$' || jones_setup_required 'active runtime version is invalid'
 JONES_RUNTIME_DIR="$JONES_BASE_DIR/runtime/versions/$JONES_VERSION"
 JONES_RUNTIME="$JONES_RUNTIME_DIR/t3"
 [ -x "$JONES_RUNTIME" ] || jones_setup_required 'active executable is missing'
