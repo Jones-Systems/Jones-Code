@@ -23,12 +23,12 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-12 from `3a5e6e2ed8` with the single-checkout retirement
-registration from `9a4363d1fe` using the write mode of
-`ToolCatalog.golden.test.ts`. The only addition to that main revision is
-`t3_worktree_retirement` for #970. The catalog retains the #1577
-`t3_thread_launch` schema with a string `instanceId` in `modelSelection`
-and no advertised decode-only `provider` alias.
+Generated on 2026-12-12 by the write mode of `ToolCatalog.golden.test.ts`
+from the merge of `ef1bef4c66` into `b920e74940`. The only addition to main
+is `t3_worktree_retirement` for #970. The catalog retains the #1601
+`t3_thread_send_receipt` registration and the #1577 `t3_thread_launch` schema
+with a string `instanceId` in `modelSelection` and no advertised decode-only
+`provider` alias.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

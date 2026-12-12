@@ -202,9 +202,9 @@ export const VOICE_REVIEW_MAX_HOLD_SECONDS = 30;
 /** The broker's review time for a source nobody has changed yet. */
 export const VOICE_REVIEW_DEFAULT_HOLD_SECONDS = 30;
 /**
- * The configured source's review time: how long a new prompt waits before it is released on its
- * own. Zero means no countdown; prompts then wait for review. Prompts created before a change keep
- * their own timer, so a value outside 0–30 (a broker's older fixed hold) still decodes for display.
+ * The configured source's review time: the countdown a new prompt shows during review. It never
+ * releases the prompt; a source serving it keeps prompts until someone sends them. Zero means no
+ * countdown. Older prompts keep their own timer, so a value over 30 (an older hold) still decodes.
  */
 export const VoiceReviewHoldSettings = Schema.Struct({
   source_id: Schema.String,
@@ -286,10 +286,18 @@ const DirectRouteId = TrimmedNonEmptyString.check(
   Schema.isPattern(/^(?!\.{1,2}$)[^\p{Cc}\p{Cs}]+$/u),
 );
 const DirectSequence = NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+/**
+ * Why a direct Dispatcher delivery did not succeed. Only `dispatch_outcome_unknown` may have
+ * delivered the message; the others did not. A receipt with a category this client does not
+ * know is dropped when decoded, so it never counts as an acceptance.
+ */
 const DirectFailureCategory = Schema.Literals([
   "no_dispatcher_reachable",
   "dispatcher_needs_reset",
   "dispatcher_needs_checkout",
+  "dispatcher_needs_setup",
+  "upload_failed_before_send",
+  "dispatch_rejected",
   "dispatch_outcome_unknown",
 ]);
 export const VoiceReviewDirectDeliveryReceipt = Schema.Union([

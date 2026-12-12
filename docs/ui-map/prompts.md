@@ -29,9 +29,11 @@ in Pending until someone chooses Send now, and editing, pausing and deleting sta
 available. Saves name the revision shown; a change made elsewhere is reported
 with the value now in effect, and an unconfirmed answer is never shown as saved.
 Servers from before voice review capability version 2, or brokers without the
-settings route, show review time as unavailable; their prompts keep the
-source's own countdown and its original "Releasing in" wording, because such a
-source may release a prompt when the countdown ends.
+settings route, show review time as unavailable. Until review time is read (it is
+still loading, failed or was refused, or the source predates it), whether a
+prompt sends by itself when its countdown ends is unknown: rows show a neutral
+countdown such as **2:45 left** that neither promises nor rules out an automatic
+release, and point to Send now and Pause.
 
 Pending, Queued and Sent are tabs over one item model,
 [buildPromptItems](../../apps/web/src/jones/workQueue/promptItems.ts). Sent uses

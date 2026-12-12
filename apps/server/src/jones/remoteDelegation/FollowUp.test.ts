@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -8,6 +9,7 @@ import {
   OrchestratorMcpThreadSendReceiptLookupInput,
   ProviderDriverKind,
   RunId,
+  ThreadId,
   type OrchestrationV2Subagent,
   type OrchestratorMcpThreadSendResult,
 } from "@t3tools/contracts";
@@ -15,14 +17,21 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
+import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import * as Links from "../../peer/PeerLinks.ts";
+import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as DependencyChanges from "../threadResultDependencies/DependencyChanges.ts";
 import { fixture as parentFixture } from "../taskContinuation/testkit.ts";
 import {
   envelope as legacyEnvelope,
@@ -191,6 +200,7 @@ const fixture = Effect.gen(function* () {
       }),
   };
   const threadService = {
+    getThreadShell: () => Effect.succeed(base.parent.thread),
     getThreadRecords: () =>
       Effect.suspend(() => {
         if (
@@ -205,6 +215,7 @@ const fixture = Effect.gen(function* () {
       }),
   } as unknown as Threads.ThreadManagementService["Service"];
   const linkService = {
+    enabled: Effect.succeed(true),
     get: () =>
       Effect.succeedSome({
         linkedAt: base.now,
@@ -341,6 +352,10 @@ const fixture = Effect.gen(function* () {
   return {
     service,
     store,
+    threadService,
+    commandOwner,
+    linkService,
+    peerService,
     sql,
     input,
     oldTask,
@@ -506,6 +521,217 @@ it.effect(
       );
       assert.equal(f.counts().sends, 0);
     }).pipe(Effect.provide(layer)),
+);
+
+const forwardingFixture = Effect.gen(function* () {
+  const f = yield* fixture;
+  const scope = { ...f.input.scope, registryIssued: true as const };
+  const parent = scope.thread!.threadId;
+  const at = f.input.targetCreatedAt;
+  yield* f.sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+    VALUES (${parent}, 'project:parent', 'Parent', 'codex', 'full-access', 'default', ${at}, ${at}, '{}')`;
+  const destinations: unknown[] = [];
+  let holdReceipt = false;
+  let holdChildRead = false;
+  let finishDuringContext = false;
+  const call: Peers.PeerMcpClient["Service"]["call"] = (input) =>
+    Effect.gen(function* () {
+      if (input.tool === "t3_thread_read")
+        return {
+          thread: { ...f.input.targetModes, title: "Receiver", createdAt: at },
+          recentRuns: [],
+          remoteMessagePolicy: {
+            schemaVersion: "t3.linked-message-policy/v1",
+            authenticatedOrigin: true,
+            incomingAcceptance: true,
+          },
+        } as never;
+      if (input.tool === "orchestrator_capabilities")
+        return {
+          features: {
+            threadResultRequestVersion: "t3.thread-result-request/v1",
+            remoteFollowUpReceiptVersion: FollowUp.receiptVersion,
+            remoteFollowUpSendVersion: FollowUp.receiptVersion,
+          },
+        } as never;
+      if (input.tool === "t3_thread_send_receipt_lookup" && holdReceipt) {
+        yield* Deferred.succeed(f.probeEntered, undefined);
+        yield* Deferred.await(f.releaseProbe);
+      }
+      if (input.tool === "t3_thread_request_observe")
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "No synthetic answer yet",
+        });
+      if (input.tool === "t3_thread_send") {
+        destinations.push(input.arguments.threadId);
+        if (input.arguments.expectedThreadCreatedAt === undefined)
+          return { ...f.sent, threadId: input.arguments.threadId } as never;
+        return (yield* f.network().pipe(Effect.orDie)) as never;
+      }
+      return yield* f.peerService.call(input);
+    });
+  const ports = Layer.mergeAll(
+    Layer.succeed(SqlClient.SqlClient, f.sql),
+    Layer.succeed(Threads.ThreadManagementService, {
+      ...f.threadService,
+      getThreadRecords: (id, fields, filter) =>
+        f.threadService.getThreadRecords(id, fields, filter).pipe(
+          Effect.tap(() => {
+            if (!holdChildRead || fields.length !== 1 || fields[0] !== "subagents")
+              return Effect.void;
+            holdChildRead = false;
+            return Deferred.succeed(f.probeEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(f.releaseProbe)),
+            );
+          }),
+        ),
+    }),
+    Layer.succeed(Links.PeerLinks, f.linkService),
+    Layer.succeed(FollowUp.FollowUpCommandOwner, f.commandOwner),
+    Layer.succeed(Peers.PeerMcpClient, { call }),
+    layerWorkspace,
+    DependencyChanges.layer,
+    NodeCrypto.layer,
+  );
+  const forwardingLayer = Forwarding.layer.pipe(
+    Layer.updateService(ProjectService.ProjectService, (projects) => ({
+      ...projects,
+      // Context enrichment runs after the wait check and before follow-up preparation.
+      getById: (id, options) =>
+        Effect.suspend(() => {
+          if (finishDuringContext) f.setChildFinished(true);
+          return projects.getById(id, options);
+        }),
+    })),
+    Layer.provide(ports),
+  );
+  const forwarding = yield* Forwarding.PeerForwarding.pipe(Effect.provide(forwardingLayer));
+  const other = ThreadId.make("other");
+  const send = (
+    caller: typeof f.input.scope,
+    threadId: ThreadId,
+    awaitResult = false,
+    environmentId = f.input.environmentId,
+  ) =>
+    forwarding.call(caller, OrchestratorToolkit.tools.t3_thread_send, environmentId, {
+      threadId,
+      message: "Follow up",
+      clientRequestId: "one-owner",
+      ...(awaitResult ? { awaitResult: true } : {}),
+    });
+  return {
+    ...f,
+    scope,
+    other,
+    destinations,
+    send,
+    pauseReceipt: () => {
+      holdReceipt = true;
+    },
+    pauseChildRead: () => {
+      holdChildRead = true;
+    },
+    finishAfterWaitCheck: () => {
+      f.setChildFinished(false);
+      finishDuringContext = true;
+    },
+  };
+});
+
+it.effect("a conflicting awaitResult cannot claim a follow-up key on either retry", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    const { send, scope, other, destinations } = f;
+    const original = yield* send(scope, f.sent.threadId);
+    assert.isDefined(original.taskId);
+    const conflict = yield* send(scope, other, true).pipe(Effect.flip);
+    const renewed = { ...f.renewCredential(), registryIssued: true as const };
+    const replay = yield* send(renewed, f.sent.threadId).pipe(Effect.result);
+    const retry = yield* send(renewed, other, true).pipe(Effect.flip);
+    assert.deepEqual(destinations, [f.sent.threadId]);
+    assert.equal(conflict.code, "request_conflict");
+    assert.equal(retry.code, "request_conflict");
+    assert.deepEqual(replay, Result.succeed(original));
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a follow-up paused in a receipt probe loses the key to a committed result wait", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    f.pauseReceipt();
+    const followUp = yield* f.send(f.scope, f.sent.threadId).pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    const sent = yield* f.send(f.scope, f.other, true);
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    const result = yield* Fiber.join(followUp);
+    assert.deepEqual(f.destinations, [f.other]);
+    assert.isDefined(sent.dependency);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.equal(result.failure.code, "request_conflict");
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.isEmpty(yield* f.store.pending);
+    const renewed = { ...f.renewCredential(), registryIssued: true as const };
+    const retry = yield* f.send(renewed, f.other, true);
+    assert.deepEqual(retry.dependency, sent.dependency);
+    assert.lengthOf(yield* f.sql`SELECT * FROM jones_linked_send_origins`, 1);
+    assert.lengthOf(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`, 1);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a follow-up key cannot become an ordinary result wait on another peer", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    const original = yield* f.send(f.scope, f.sent.threadId);
+    const renewed = { ...f.renewCredential(), registryIssued: true as const };
+    const conflict = yield* f
+      .send(renewed, f.other, true, EnvironmentId.make("another-peer"))
+      .pipe(Effect.result);
+    assert.deepEqual(f.destinations, [f.sent.threadId]);
+    assert.isTrue(Result.isFailure(conflict));
+    if (Result.isFailure(conflict)) assert.equal(conflict.failure.code, "request_conflict");
+    assert.deepEqual(yield* f.send(renewed, f.sent.threadId), original);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stale ordinary decision rolls back its wait if a follow-up reserved first", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    // Stable non-registry scopes read children without taking the direct-child marker lock.
+    const { scope } = f.input;
+    f.pauseChildRead();
+    const wait = yield* f.send(scope, f.other, true).pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    const original = yield* f.send(scope, f.sent.threadId);
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    const result = yield* Fiber.join(wait);
+    assert.deepEqual(f.destinations, [f.sent.threadId]);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.equal(result.failure.code, "request_conflict");
+    assert.deepEqual(yield* f.send(scope, f.sent.threadId), original);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("child completion after the wait check cannot send an untracked result request", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    f.finishAfterWaitCheck();
+    const result = yield* f.send(f.scope, f.sent.threadId, true).pipe(Effect.result);
+    assert.deepEqual(f.destinations, []);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.equal(result.failure.code, "invalid_request");
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.isEmpty(yield* f.store.pending);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("a pre-upgrade direct send receipt replays after the child finishes", () =>
