@@ -19,7 +19,7 @@ import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/Provid
 
 const driver = ProviderDriverKind.make("codex");
 const currentCheck = (): Effect.Effect<void, ProviderEventOrigin.ProviderEventOriginStaleError> =>
-  Effect.sync(() => undefined);
+  Effect.undefined;
 const owner = () => ({
   binding: {
     threadId: ThreadId.make("app-thread"),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- SHA-256 inventory digests.
+// oxlint-disable effecttsgo/node-builtin-import -- SHA-256 inventory digests.
 import * as NodeCrypto from "node:crypto";
 import {
   MessageId,

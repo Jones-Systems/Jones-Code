@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pin the producer fixture bytes with SHA-256.
+// oxlint-disable effecttsgo/node-builtin-import -- Pin the producer fixture bytes with SHA-256.
 import * as NodeCrypto from "node:crypto";
 import producerV4Raw from "./fixtures/work_queue_metadata_v4.json.fixture?raw";
 import { describe, expect, it } from "vite-plus/test";

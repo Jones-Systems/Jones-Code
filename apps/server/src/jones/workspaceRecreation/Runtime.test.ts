@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { it, expect } from "@effect/vitest";
 import { CommandId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -224,6 +225,7 @@ it.effect(
               }),
             ),
           ).pipe(
+            // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
             Effect.onExit((exit) =>
               Exit.isFailure(exit)
                 ? Deferred.fail(

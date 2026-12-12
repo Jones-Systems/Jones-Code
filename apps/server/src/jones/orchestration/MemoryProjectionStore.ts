@@ -27,6 +27,7 @@ export interface LegacyMemoryRecords {
 }
 import type {
   ProjectionStoreV2Shape,
+  ProjectionInheritedBackgroundTurnItem,
   ProjectionOperatingCountsCandidate,
   ProjectionRecoveryKind,
   ProjectionThreadPullRequests,
@@ -74,6 +75,17 @@ import {
   THREAD_HISTORY_MAX_RAW_TURNS,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "../../orchestration-v2/threadHistoryPaging.ts";
+
+// The item types the SQL store returns in full for provider-switch history.
+const PROVIDER_SWITCH_HISTORY_TYPES = [
+  "user_message",
+  "assistant_message",
+  "command_execution",
+  "error",
+  "run_interrupt_result",
+  "file_change",
+  "proposed_plan",
+] as const;
 
 const decodeRecordedLifecycleEvent = Schema.decodeSync(RecordedLifecycleEvent);
 const decodePublicDomainEvent = Schema.decodeSync(OrchestrationV2DomainEvent);
@@ -232,6 +244,38 @@ interface ProjectionReplayState {
 
   readonly providerSessionThreadIds: Map<ProviderSessionId, ReadonlySet<ThreadId>>;
   readonly providerThreadInstanceIds: Map<ProviderThreadId, ProviderInstanceId>;
+}
+
+/** Active background items of earlier ended runs on the current provider thread, as SQL reads them. */
+export function inheritedBackgroundTurnItemsOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+  input: Omit<Parameters<ProjectionStoreV2Shape["getInheritedBackgroundTurnItems"]>[0], "threadId">,
+): ReadonlyArray<ProjectionInheritedBackgroundTurnItem> {
+  const ended = new Set(
+    projection.runs
+      .filter(
+        (run) =>
+          run.ordinal < input.currentRunOrdinal &&
+          (run.status === "interrupted" || run.status === "failed" || run.status === "cancelled"),
+      )
+      .map((run) => run.id),
+  );
+  return projection.turnItems
+    .filter(
+      (item) =>
+        item.providerThreadId === input.currentProviderThreadId &&
+        (item.type === "command_execution" ||
+          item.type === "dynamic_tool" ||
+          item.type === "subagent") &&
+        (item.status === "pending" || item.status === "running" || item.status === "waiting") &&
+        item.runId !== null &&
+        ended.has(item.runId),
+    )
+    .toSorted(
+      (left, right) =>
+        left.ordinal - right.ordinal || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+    )
+    .flatMap((item) => (item.runId === null ? [] : [{ id: item.id, runId: item.runId }]));
 }
 
 export const makeMemoryLayer = (
@@ -1990,6 +2034,14 @@ export const makeMemoryLayer = (
                       message.attachments.length > 0),
                 ) || inheritsForkConversation(projection),
               turnItems: projection.turnItems.filter((item) => item.runId === runId),
+              // Match the SQL read: only completed provider-native subagents are routed.
+              routableSubagents: projection.subagents
+                .filter((task) => task.origin === "provider_native" && task.status === "completed")
+                .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+                .map(({ childThreadId, providerThreadId }) => ({
+                  childThreadId,
+                  providerThreadId,
+                })),
             })),
           ),
         getTurnStartHistory: (threadId, runIds) =>
@@ -2012,9 +2064,59 @@ export const makeMemoryLayer = (
                 ),
               ),
             ),
+        // Match the SQL reads: switch history skips item types a handoff does not carry.
+        getProviderSwitchHistory: (threadId, runIds) =>
+          service
+            .getThreadProjection(threadId)
+            .pipe(
+              Effect.map((projection) =>
+                projection.turnItems
+                  .filter(
+                    (item) =>
+                      runIds === undefined || (item.runId !== null && runIds.includes(item.runId)),
+                  )
+                  .map((item) =>
+                    (PROVIDER_SWITCH_HISTORY_TYPES as ReadonlyArray<string>).includes(item.type)
+                      ? item
+                      : { id: item.id, skipped: true as const },
+                  ),
+              ),
+            ),
+        getInheritedBackgroundTurnItems: (input) =>
+          service
+            .getThreadProjection(input.threadId)
+            .pipe(Effect.map((projection) => inheritedBackgroundTurnItemsOf(projection, input))),
+        getCheckpointRefresh: (threadId, runId) =>
+          service.getThreadProjection(threadId).pipe(
+            Effect.map((projection) => {
+              const runOrdinal = projection.runs.find((run) => run.id === runId)?.ordinal;
+              return {
+                scopes: projection.checkpointScopes
+                  .toSorted(
+                    (left, right) =>
+                      left.ordinalWithinParent - right.ordinalWithinParent ||
+                      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+                  )
+                  .map((scope) => ({
+                    id: scope.id,
+                    cwd: scope.cwd,
+                    hasCheckpointForRun:
+                      runOrdinal !== undefined &&
+                      scope.repositoryPath !== undefined &&
+                      projection.checkpoints.some(
+                        (checkpoint) =>
+                          checkpoint.scopeId === scope.id &&
+                          checkpoint.ordinalWithinScope === runOrdinal &&
+                          checkpoint.runId === runId,
+                      ),
+                  })),
+              };
+            }),
+          ),
         getRuntimeRecoveryProjection: (threadId) => service.getThreadProjection(threadId),
         getThreadSnapshot: (threadId) =>
           service.getThreadProjection(threadId).pipe(
+            // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
             Effect.flatMap((projection) =>
               Ref.get(sequence).pipe(
                 Effect.map((snapshotSequence) => ({

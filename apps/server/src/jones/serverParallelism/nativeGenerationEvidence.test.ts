@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off -- Real supervisor allocation/retirement with controlled external child, journal and OS collectors; no native processes or sleeps.
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { ComputeSupervisor } from "../serverCompute/supervisor.ts";
 import type { ComputeChild, SlotResult } from "../serverCompute/processSlot.ts";

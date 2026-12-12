@@ -1,5 +1,6 @@
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { trimMessageText } from "@t3tools/shared/model";
 import { randomHex } from "../../lib/uuid";
 import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import {
@@ -34,7 +35,7 @@ export function buildQueuedThreadCreationStartTurnInput(input: {
     createdAt: message.createdAt,
     titleText: message.text,
     ...serializeComposerMessageForServer(
-      message.text.trim(),
+      trimMessageText(message.text),
       uploadedComposerContext(message.context, message.attachments, input.attachments),
       input.inlineMessageContext === true,
     ),

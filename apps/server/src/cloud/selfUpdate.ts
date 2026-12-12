@@ -6,7 +6,6 @@ import {
   type StagedQualifiedRuntime,
 } from "../jones/cloud/qualifiedRuntime.ts";
 export { withRunningThreadContinuation } from "../jones/updateContinuity/Runtime.ts";
-// @effect-diagnostics nodeBuiltinImport:off
 // Qualified Install delegates to the Node-only launcher boundary; staging runs off-process.
 import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,

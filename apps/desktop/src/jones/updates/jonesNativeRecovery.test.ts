@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic Python definitions only; clonefile and process effects are stubbed.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Python definitions only; clonefile and process effects are stubbed.
 import * as NodeChildProcess from "node:child_process";
 import { describe, expect, it } from "vite-plus/test";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";

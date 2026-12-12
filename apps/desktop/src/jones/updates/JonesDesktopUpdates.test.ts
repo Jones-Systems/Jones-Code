@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Source-qualified synthetic desktop fixture, never launches a native app.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Source-qualified synthetic desktop fixture, never launches a native app.
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off preferSchemaOverJson:off -- Dev-only loopback fixture: a native HTTP listener, per-run token file, owned scratch directory, ISO timestamps from epoch milliseconds, and a delay timer that the injected sleep replaces in tests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Dev-only loopback fixture: a native HTTP listener, per-run token file, owned scratch directory, ISO timestamps from epoch milliseconds, and a delay timer that the injected sleep replaces in tests.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -69,6 +69,7 @@ const MUTATIONS = [
   "edit-cancel",
 ] as const;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class FixtureGuardError extends Error {
   override readonly name = "FixtureGuardError";
 }

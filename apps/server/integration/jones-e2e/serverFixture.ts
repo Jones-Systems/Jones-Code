@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ManagedPolicy from "../../src/policy/ManagedPolicy.ts";
 import * as PeerLinkRequests from "../../src/peer/PeerLinkRequests.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Test-owned loopback listeners only; no child processes or host state.
+/* oxlint-disable effecttsgo/node-builtin-import -- test-owned loopback listeners only; no child processes or host state. */
 import * as NodeHttp from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -112,6 +112,7 @@ const notCloudLinked: EnvironmentCloudLinkStateResult = {
 export const makeHome = (prefix: string) =>
   Effect.gen(function* () {
     // The native writer fence must never pick up a running desktop's protected profile.
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the fence inspects the real host environment, not Effect Config.
     if (process.env.T3CODE_DESKTOP_USER_DATA_DIR || process.env.T3CODE_JONES_TRIAL_DESCRIPTOR) {
       return yield* Effect.die("Run JE fixtures without desktop/trial environment overrides");
     }
@@ -141,7 +142,7 @@ export const startServer = (
     const database = yield* Sqlite.layerFromPath(config.dbPath).pipe(Layer.build);
     const dbLayer = Layer.succeedContext(database);
     const configLayer = Layer.succeedContext(configuration);
-    const settings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true });
+    const settings = ServerSettings.layerTest();
     const registry = ProviderAdapterRegistry.layerFromAdapters([provider]);
     const core = yield* ProviderReplayHarness.layerWithRegistry({ name: "jones-e2e" }, registry, {
       serverConfigLayer: configLayer,

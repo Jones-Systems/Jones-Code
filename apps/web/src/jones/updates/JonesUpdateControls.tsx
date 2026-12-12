@@ -85,7 +85,7 @@ const installedSourceAncestryAtom = Atom.family((key: string): AncestryAtom => {
     .atom((get) => {
       const prepared = get(environmentSession.preparedConnectionValueAtom(environmentId));
       return prepared._tag === "None" || prepared.value.environmentId !== environmentId
-        ? Effect.sync(() => undefined)
+        ? Effect.undefined
         : readInstalledSourceAncestry(prepared.value, pair).pipe(
             Effect.provide(layerRemoteHttpClient(globalThis.fetch)),
           );

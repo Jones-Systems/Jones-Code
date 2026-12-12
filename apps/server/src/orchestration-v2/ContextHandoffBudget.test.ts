@@ -37,6 +37,7 @@ import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class RestorationUnavailable extends Error {
   readonly _tag = "RestorationUnavailable";
 }
@@ -116,7 +117,11 @@ describe("handoff budget", () => {
     });
     assert.equal(projected.summaryText, "");
     assert.isUndefined(projected.history);
-    assert.isUndefined(projected.delivery);
+    assert.deepEqual(projected.delivery, {
+      nativeThreadId: "native:target",
+      status: "injected",
+      itemIds: [],
+    });
     assert.equal(decodeHandoff(projected).id, handoff.id);
     assert.deepEqual(handoff.history?.messages, messages);
   });

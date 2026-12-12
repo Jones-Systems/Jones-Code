@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { ComputeSupervisor, type JournalPort } from "./supervisor.ts";
 import type { Bootstrap, Request, ScanStatus } from "./protocol.ts";

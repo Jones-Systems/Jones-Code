@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -71,6 +72,11 @@ import {
 } from "./RecoveryStartParentStop.ts";
 import { StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
@@ -179,14 +185,15 @@ const replay = Layer.unwrap(
                 return yield* new Projections.ProjectionStoreReadError({ threadId });
               return yield* store.getThreadRecords(threadId, fields, filter);
             }),
-          getRuntimeRecoveryProjection: (threadId) =>
+          // The pre-session recovery read: upstream reads only the inherited background items.
+          getInheritedBackgroundTurnItems: (input) =>
             Effect.gen(function* () {
               const gate = yield* StartFailureGate;
-              if (gate?.boundary !== "preflight" || threadId !== childId)
-                return yield* store.getRuntimeRecoveryProjection(threadId);
+              if (gate?.boundary !== "preflight" || input.threadId !== childId)
+                return yield* store.getInheritedBackgroundTurnItems(input);
               yield* Deferred.succeed(gate.entered, undefined);
               yield* Deferred.await(gate.release);
-              return yield* new Projections.ProjectionStoreReadError({ threadId });
+              return yield* new Projections.ProjectionStoreReadError({ threadId: input.threadId });
             }),
         }),
         runEffectWorker: false,
@@ -197,7 +204,9 @@ const replay = Layer.unwrap(
   }),
 ).pipe(Layer.provide(NodeServices.layer));
 const runtime = Layer.mergeAll(
-  Recovery.layer,
+  // The replay harness builds its own recovery service without unattended admission;
+  // a fresh build keeps that memoized copy from standing in for this one.
+  Layer.fresh(Recovery.layer),
   NativeStartAdmission.layer,
   RecoveryStartDenial.layer,
 ).pipe(
@@ -205,7 +214,7 @@ const runtime = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(
       replay,
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       Layer.mergeAll(Receipts.layer, Refusals.layer, Control.layer).pipe(Layer.provide(database)),
       Layer.mock(Restart.RestartPreparation)({ assertThreadOpen: () => Effect.void }),
       Layer.mock(Goals.GoalContinuity)({

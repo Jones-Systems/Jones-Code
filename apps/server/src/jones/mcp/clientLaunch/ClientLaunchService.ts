@@ -72,6 +72,7 @@ const requireStoredAutoAdmission = (claim: Claim) =>
   decodeAutoAdmission(claim.auto_admission).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         new OrchestratorMcpFailure({
           code: "orchestration_error",
           message: "The original Auto launch admission is unavailable for this key.",
@@ -554,6 +555,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
         yield* launches.checkWorktreeBase({ projectId, workspaceStrategy }).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message:

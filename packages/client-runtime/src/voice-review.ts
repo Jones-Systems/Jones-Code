@@ -407,7 +407,7 @@ export const correctThreadRegistryAssociation = Effect.fn(
   "clientRuntime.voiceReview.correctAssociation",
 )(function* (
   input: VoiceReviewClientOptions & {
-    readonly payload: typeof ThreadRegistryAssociationPayload.Type;
+    readonly payload: ThreadRegistryAssociationPayload;
   },
 ) {
   const payload = yield* decodeThreadRegistryAssociation(input.payload).pipe(

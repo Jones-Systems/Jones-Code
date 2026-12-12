@@ -138,6 +138,11 @@ NodeTest.test(
       new URL("../../lib/cached-tests.ts", import.meta.url),
       path("scripts/lib/cached-tests.ts"),
     );
+    // cached-tests.ts loads this lazily, but bundling the fixture's Vite config still resolves it.
+    NodeFS.copyFileSync(
+      new URL("../../lib/cli-test-files.ts", import.meta.url),
+      path("scripts/lib/cli-test-files.ts"),
+    );
     write("package.json", '{"type":"module"}');
     write("pnpm-workspace.yaml", "packages: ['apps/*']\n");
     write("apps/server/package.json", '{"name":"server","type":"module"}');

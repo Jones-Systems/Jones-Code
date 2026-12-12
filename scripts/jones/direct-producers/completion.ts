@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Build callbacks use a bounded, dependency-free metadata sink outside the application runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Build callbacks use a bounded, dependency-free metadata sink outside the application runtime.
 import * as NodePath from "node:path";
 import {
   availableLineage,

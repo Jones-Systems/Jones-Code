@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Hash canonical snapshots synchronously for pure CAS and projection decisions.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Hash canonical snapshots synchronously for pure CAS and projection decisions.
 import * as NodeCrypto from "node:crypto";
 import type {
   ContinuityCounter,

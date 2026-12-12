@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
@@ -131,7 +132,9 @@ async function fixture(action) {
       await NodeAssert.strict.rejects(NodeFSP.lstat(root), { code: "ENOENT" });
     } catch (error) {
       if (primary)
-        throw new AggregateError([primary, error], "Test failed and fixture cleanup failed");
+        throw new AggregateError([primary, error], "Test failed and fixture cleanup failed", {
+          cause: error,
+        });
       throw error;
     }
   }

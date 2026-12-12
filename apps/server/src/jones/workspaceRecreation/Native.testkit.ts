@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Small real Git fixtures use unique roots and await all Git children before exact cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Small real Git fixtures use unique roots and await all Git children before exact cleanup.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -101,7 +101,9 @@ export async function acquireNativeFixture(): Promise<NativeFixture> {
     try {
       await cleanupFixture(root, identity);
     } catch (cleanup) {
-      throw new AggregateError([cause, cleanup], "Native fixture acquisition/cleanup failed");
+      throw new AggregateError([cause, cleanup], "Native fixture acquisition/cleanup failed", {
+        cause: cleanup,
+      });
     }
     throw cause;
   }

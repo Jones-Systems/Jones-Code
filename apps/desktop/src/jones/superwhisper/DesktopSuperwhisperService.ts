@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native watchers and recording identities require Node filesystem metadata.
+// oxlint-disable effecttsgo/node-builtin-import -- Native watchers and recording identities require Node filesystem metadata.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -237,7 +237,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         }
       }
       if (desired.size > 0 && timer === undefined && pollIntervalMs > 0) {
-        // @effect-diagnostics-next-line globalTimers:off -- The native watcher fallback must not keep Electron alive.
+        // oxlint-disable-next-line effecttsgo/global-timers -- The native watcher fallback must not keep Electron alive.
         timer = setInterval(requestScan, pollIntervalMs);
         timer.unref();
       } else if (desired.size === 0 && timer !== undefined) {

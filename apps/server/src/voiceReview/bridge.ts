@@ -44,9 +44,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect FileSystem OpenFlag cannot express numeric O_NOFOLLOW | O_NONBLOCK credential guards.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem OpenFlag cannot express numeric O_NOFOLLOW | O_NONBLOCK credential guards.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - native descriptors preserve guarded open, fstat, bounded read, and finally close on the same credential file.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- native descriptors preserve guarded open, fstat, bounded read, and finally close on the same credential file.
 import * as NodeFSP from "node:fs/promises";
 import {
   ignoredLegacyVoiceReviewVariables,
@@ -459,7 +459,7 @@ export const makeVoiceReviewBridge = (
   ) => {
     const receiptSignal = options?.receiptSignal;
     const controller = new AbortController();
-    // @effect-diagnostics-next-line globalTimers:off - native fetch deadline; cleared on every completion.
+    // oxlint-disable-next-line effecttsgo/global-timers -- native fetch deadline; cleared on every completion.
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const token = await readToken(trusted.reviewer_token_file);
@@ -592,7 +592,7 @@ export const makeVoiceReviewBridge = (
       const expired = new Promise<void>((resolve) => {
         expire = resolve;
       });
-      // @effect-diagnostics-next-line globalTimers:off - one overall receipt-enrichment deadline, cleared after workers finish or abort.
+      // oxlint-disable-next-line effecttsgo/global-timers -- one overall receipt-enrichment deadline, cleared after workers finish or abort.
       const timeout = setTimeout(() => {
         controller.abort();
         expire();
@@ -736,7 +736,7 @@ export const makeVoiceReviewBridge = (
   const metadataMutation = async (
     principal: EnvironmentSessionPrincipalShape,
     path: string,
-    payload: typeof ThreadRegistryAssociationPayload.Type | typeof ThreadRegistryLabelPayload.Type,
+    payload: ThreadRegistryAssociationPayload | ThreadRegistryLabelPayload,
   ) => {
     const trusted = authorize(principal, true);
     const result = decodeThreadRegistryMutationReceipt(
@@ -908,7 +908,7 @@ export const makeVoiceReviewBridge = (
     },
     correctAssociation: async (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryAssociationPayload.Type,
+      payload: ThreadRegistryAssociationPayload,
     ) =>
       metadataMutation(
         principal,
@@ -917,7 +917,7 @@ export const makeVoiceReviewBridge = (
       ),
     correctLabel: async (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryLabelPayload.Type,
+      payload: ThreadRegistryLabelPayload,
     ) =>
       metadataMutation(principal, "/v1/registry/labels", decodeThreadRegistryLabelPayload(payload)),
     diagnostics: async (principal: EnvironmentSessionPrincipalShape, id: string) => {
@@ -1113,7 +1113,7 @@ export class VoiceReview extends Context.Service<
     readonly recent: (
       principal: EnvironmentSessionPrincipalShape,
       limit: number,
-    ) => Effect.Effect<typeof VoiceReviewRecentList.Type, VoiceReviewError>;
+    ) => Effect.Effect<VoiceReviewRecentList, VoiceReviewError>;
     readonly registrySnapshot: (
       principal: EnvironmentSessionPrincipalShape,
       cursor: string | undefined,
@@ -1129,16 +1129,16 @@ export class VoiceReview extends Context.Service<
     ) => Effect.Effect<ThreadRegistryEvents, VoiceReviewError>;
     readonly correctAssociation: (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryAssociationPayload.Type,
+      payload: ThreadRegistryAssociationPayload,
     ) => Effect.Effect<ThreadRegistryMutationReceipt, VoiceReviewError>;
     readonly correctLabel: (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryLabelPayload.Type,
+      payload: ThreadRegistryLabelPayload,
     ) => Effect.Effect<ThreadRegistryMutationReceipt, VoiceReviewError>;
     readonly diagnostics: (
       principal: EnvironmentSessionPrincipalShape,
       id: string,
-    ) => Effect.Effect<typeof VoiceReviewDiagnostics.Type, VoiceReviewError>;
+    ) => Effect.Effect<VoiceReviewDiagnostics, VoiceReviewError>;
     readonly list: (
       principal: EnvironmentSessionPrincipalShape,
       scope: "pending" | "recent",

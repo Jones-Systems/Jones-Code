@@ -52,6 +52,10 @@ const SHADOW_LOCAL_ENTRY_NAMES = new Set([
   "tmp",
   ".DS_Store",
 ]);
+// Codex can create this cache in either home first. Never link its sidecars into a
+// different database or remove existing links while a writer could be using them.
+const TURN_METADATA_CACHE = /^turn_metadata_[0-9]+\.sqlite(?:-wal|-shm|-journal)?$/;
+
 // Shadow homes may create local runtime locks first; replace them with shared links because they guard shared state.
 const REPLACEABLE_SHARED_RUNTIME_ENTRIES = new Set(["mcp-oauth-locks", "thread-writer-locks"]);
 
@@ -439,7 +443,11 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
   );
   const entries = new Set<string>(KNOWN_SHARED_DIRECTORIES);
   for (const entryName of sharedEntryNames) {
-    if (!isPrivateEntryName(entryName) && !SHADOW_LOCAL_ENTRY_NAMES.has(entryName)) {
+    if (
+      !isPrivateEntryName(entryName) &&
+      !SHADOW_LOCAL_ENTRY_NAMES.has(entryName) &&
+      !TURN_METADATA_CACHE.test(entryName)
+    ) {
       entries.add(entryName);
     }
   }

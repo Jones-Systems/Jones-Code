@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owned real databases exercise durable startup rows, copied identities and immutable SQL constraints.
+// oxlint-disable effecttsgo/node-builtin-import -- Owned real databases exercise durable startup rows, copied identities and immutable SQL constraints.
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";

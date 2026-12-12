@@ -8,7 +8,7 @@ import { useEnvironmentsWithScope } from "../state/session";
 
 export type AddProjectTarget = Pick<
   EnvironmentOption,
-  "environmentId" | "label" | "displayLabel" | "machine"
+  "environmentId" | "label" | "displayLabel" | "pinned" | "machine"
 >;
 
 /**
@@ -39,7 +39,11 @@ export function useAddProjectTargets(
       environmentId: environment.environmentId,
       label: environment.label,
       displayLabel: environment.displayLabel,
+      pinned: environment.pinned,
       machine: resolveEnvironmentMachineKind(environment.serverConfig),
     }))
-    .toSorted((a, b) => a.label.localeCompare(b.label));
+    .toSorted((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
+    });
 }

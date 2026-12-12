@@ -39,6 +39,7 @@ export const knownOr = <Known extends Schema.Top, const Fallback extends string 
           Effect.fromOption(encodeKnown(value)).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- The only failure is an absent Option; there is no cause to preserve.
                 new SchemaIssue.Forbidden(
                   { message: "A decode-only fallback is never sent." },
                   value,

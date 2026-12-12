@@ -9,7 +9,7 @@ import * as Fixture from "../threadResultDependencies/testkit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as Receipts from "./RemoteSendReceiptStore.ts";
 import { canonicalJson } from "../remoteDelegation/shared.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Bind synthetic arguments to a receipt digest.
+// oxlint-disable effecttsgo/node-builtin-import -- Bind synthetic arguments to a receipt digest.
 import * as NodeCrypto from "node:crypto";
 
 // Requires root-composed Jones migration 157. All source cases are UNRUN here.

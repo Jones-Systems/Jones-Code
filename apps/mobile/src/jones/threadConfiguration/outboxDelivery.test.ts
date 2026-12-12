@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { it as effectIt } from "@effect/vitest";
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -235,11 +236,13 @@ function dispatcher(send: (method: string, payload: unknown) => Promise<unknown>
   return Effect.gen(function* () {
     const client = {
       [ORCHESTRATION_V2_WS_METHODS.launchThread]: (payload: unknown) =>
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context, effecttsgo/unknown-in-effect-catch -- Test client forwards the transport's raw failure unchanged.
         Effect.tryPromise({
           try: () => send(ORCHESTRATION_V2_WS_METHODS.launchThread, payload),
           catch: (error) => error,
         }),
       [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (payload: unknown) =>
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context, effecttsgo/unknown-in-effect-catch -- Test client forwards the transport's raw failure unchanged.
         Effect.tryPromise({
           try: () => send(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, payload),
           catch: (error) => error,

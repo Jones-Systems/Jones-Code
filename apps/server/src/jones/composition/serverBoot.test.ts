@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off -- The boot check fakes the process edges.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- The boot check fakes the process edges.
 import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
