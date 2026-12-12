@@ -706,14 +706,8 @@ const requestCodexChatGptModels = Effect.fn("requestCodexChatGptModels")(functio
   if (!input.requireFresh && models === undefined) return undefined;
   const readStamp = readCodexModelsCacheFetchedAt(input.codexHome, input.catalogFileName);
   const readValidStamp = input.requireFresh
-    ? readStamp.pipe(
-        Effect.flatMap((fetchedAtMs) =>
-          DateTime.now.pipe(
-            Effect.map((now) =>
-              fetchedAtMs <= DateTime.toEpochMillis(now) ? fetchedAtMs : Number.NaN,
-            ),
-          ),
-        ),
+    ? Effect.zipWith(readStamp, DateTime.now, (fetchedAtMs, now) =>
+        fetchedAtMs <= DateTime.toEpochMillis(now) ? fetchedAtMs : Number.NaN,
       )
     : readStamp;
   const refreshed = yield* withCodexDiscoveryDeadline(
@@ -847,23 +841,21 @@ const readCodexRateLimits = (
   client: CodexClient.CodexAppServerClient["Service"],
   deadlineMs: number,
 ) =>
-  withCodexDiscoveryDeadline(client.request("account/rateLimits/read", null), deadlineMs).pipe(
-    Effect.flatMap((response) =>
-      DateTime.now.pipe(
-        Effect.map((receivedAt): CodexRateLimitsProbe =>
-          response
-            ? {
-                snapshot: response.rateLimits,
-                rateLimitsByLimitId: response.rateLimitsByLimitId,
-                resetCredits: response.rateLimitResetCredits,
-                accountId: response.accountId,
-                ordinaryUsageAllowed: response.ordinaryUsageAllowed,
-                quotaReceivedAt: DateTime.formatIso(receivedAt),
-              }
-            : { failure: "Codex did not answer the usage request." },
-        ),
-      ),
-    ),
+  Effect.zipWith(
+    withCodexDiscoveryDeadline(client.request("account/rateLimits/read", null), deadlineMs),
+    DateTime.now,
+    (response, receivedAt): CodexRateLimitsProbe =>
+      response
+        ? {
+            snapshot: response.rateLimits,
+            rateLimitsByLimitId: response.rateLimitsByLimitId,
+            resetCredits: response.rateLimitResetCredits,
+            accountId: response.accountId,
+            ordinaryUsageAllowed: response.ordinaryUsageAllowed,
+            quotaReceivedAt: DateTime.formatIso(receivedAt),
+          }
+        : { failure: "Codex did not answer the usage request." },
+  ).pipe(
     Effect.catch((error) =>
       Effect.logDebug("Codex rate-limit read failed.", { cause: error }).pipe(
         Effect.as<CodexRateLimitsProbe>({ failure: codexRateLimitsFailureMessage(error) }),

@@ -34,7 +34,6 @@ it("composes the Jones instruction owner with compatible upstream routing", () =
     "Ordinary coding tasks need no T3 tools",
     "Required unpublished commits and dependent work use their local base",
     "`t3_environment_link`",
-    "Settings → Labs → Linked environments",
     "`t3_thread_organize`",
     "Page tools write only on user request",
     "never a pairing code in chat",

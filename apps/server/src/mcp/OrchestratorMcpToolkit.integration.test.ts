@@ -55,7 +55,6 @@ import {
   type ScheduledTaskUpsertInput,
   ThreadMetadataMcpUpdateResult,
 } from "@t3tools/contracts";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Queue from "effect/Queue";

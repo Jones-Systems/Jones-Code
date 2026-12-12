@@ -8,8 +8,6 @@ import {
   EnvironmentHttpApi,
   EnvironmentId,
   type ExecutionEnvironmentCapabilities,
-  isManagedSettingPath,
-  managedPolicyDeniedMessage,
   type ExecutionEnvironmentDescriptor,
   managedCapabilityDenial,
   MCP_PEER_LINK_SOFTWARE_ID,
@@ -99,9 +97,6 @@ export interface ResolvedPeerLink {
 /** What a link's session is called in the peer's Connections, before this environment's label. */
 export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
 
-export const LINKED_ENVIRONMENTS_OFF =
-  "Linked environments is off on this machine. Turn it on in Settings → Labs.";
-
 /**
  * Links from this environment to others. Linking signs this environment in to
  * the peer's `/mcp` as an outside agent with a pairing code from the peer, the
@@ -114,8 +109,8 @@ export class PeerLinks extends Context.Service<
     /** Why links are off here, when a managed policy switches them off; links stay unlinkable. */
     readonly disabled?: string | undefined;
     /**
-     * Jones: whether links run here, re-read per call. False while the Linked environments
-     * setting is off or a managed policy turns links off. Check it, not only `disabled`.
+     * Jones: whether links run here, as an effect for callers that gate on it. Linked
+     * environments are always on unless a managed policy turns them off (`disabled`).
      */
     readonly enabled: Effect.Effect<boolean>;
     readonly link: (input: PeerLinkCreateInput) => Effect.Effect<PeerLink, PeerLinkError>;
@@ -283,29 +278,9 @@ const make = Effect.gen(function* () {
   const mirrorSignals = yield* Effect.serviceOption(HistoryMirrorSignals.HistoryMirrorSignals);
   const signalMirror = (signal: HistoryMirrorSignals.HistoryMirrorSignal) =>
     Option.isSome(mirrorSignals) ? mirrorSignals.value.publish(signal) : Effect.void;
-  // Upstream: a managed policy capability limit turns links off here.
+  // A managed policy capability limit turns links off here.
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
-  // Jones keeps the Linked environments setting gate: links run only while it is on
-  // and no managed policy turns them off.
-  const settingEnabled = serverSettings.getSettings.pipe(
-    Effect.map((settings) => settings.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  const enabled = disabled === undefined ? settingEnabled : Effect.succeed(false);
-
-  const policy = serverSettings.managedPolicy;
-  const policyDenial: Effect.Effect<string | undefined> =
-    disabled !== undefined
-      ? Effect.succeed(disabled)
-      : policy !== undefined && isManagedSettingPath(policy, "linkedEnvironmentsEnabled")
-        ? settingEnabled.pipe(
-            Effect.map((on) =>
-              on
-                ? undefined
-                : managedPolicyDeniedMessage(policy.organization, "linked environments"),
-            ),
-          )
-        : Effect.undefined;
+  const enabled = Effect.succeed(disabled === undefined);
 
   /** A fresh name for one link's token; the row records it. */
   const newSecretName = random.randomBytes(16).pipe(
@@ -614,9 +589,6 @@ const make = Effect.gen(function* () {
     if (disabled !== undefined) {
       return yield* new PeerLinkError({ reason: "disabled", message: disabled });
     }
-    if (!(yield* enabled)) {
-      return yield* new PeerLinkError({ reason: "disabled", message: LINKED_ENVIRONMENTS_OFF });
-    }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.
@@ -757,20 +729,19 @@ const make = Effect.gen(function* () {
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
     const rows = yield* readRows;
     const now = yield* DateTime.now;
-    const denial = yield* policyDenial;
     return yield* Effect.forEach(
       rows,
       (row) =>
         toLink(row).pipe(
           Effect.flatMap((link) =>
-            denial === undefined
+            disabled === undefined
               ? statusOf(link, row.secret_name, now)
               : Effect.succeed({
                   ...link,
                   status: DateTime.isLessThanOrEqualTo(link.expiresAt, now)
                     ? ("expired" as const)
                     : ("unreachable" as const),
-                  lastError: denial,
+                  lastError: disabled,
                 }),
           ),
         ),
@@ -863,9 +834,8 @@ const make = Effect.gen(function* () {
 
   const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
     function* (environmentId, options) {
-      const denial = yield* policyDenial;
-      if (denial !== undefined) {
-        return yield* new PeerLinkError({ reason: "disabled", message: denial });
+      if (disabled !== undefined) {
+        return yield* new PeerLinkError({ reason: "disabled", message: disabled });
       }
       const notLinked = new PeerLinkError({
         reason: "unknown_link",

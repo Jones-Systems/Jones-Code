@@ -197,13 +197,6 @@ const make = Effect.gen(function* () {
           message: peerLinks.disabled,
         });
       }
-      // Jones: the Linked environments setting gates link requests as well.
-      if (!(yield* peerLinks.enabled)) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
-        });
-      }
       const unreadable = (error: unknown) =>
         new OrchestratorMcpFailure({
           code: "orchestration_error",

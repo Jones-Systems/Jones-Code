@@ -245,7 +245,6 @@ import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
 import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.ts";
 import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
-import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
@@ -6033,9 +6032,9 @@ it.effect(
               Effect.andThen(Deferred.await(finishDiscovery)),
               Effect.as([]),
             ),
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+          // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
           resolveFileManagerRevealKind: () => Effect.succeed(undefined),
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+          // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
           resolveSettledFileManagerRevealKind: () => Effect.succeed(undefined),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({

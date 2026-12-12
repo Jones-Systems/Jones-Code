@@ -149,14 +149,6 @@ const make = Effect.gen(function* () {
         message: links.disabled,
       });
     }
-    // Jones: the Linked environments setting gates thread reads over links as well.
-    if (!(yield* links.enabled)) {
-      return yield* new PeerLinkThreadReadError({
-        reason: "disabled",
-        label: null,
-        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
-      });
-    }
     const link = yield* links.get(input.environmentId).pipe(
       Effect.mapError(
         (error) =>

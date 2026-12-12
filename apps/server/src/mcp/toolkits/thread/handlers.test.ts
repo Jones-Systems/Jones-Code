@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
@@ -630,13 +632,20 @@ it("queueEntry cuts queued text at a whole grapheme", () => {
 });
 
 it("normalizeAnswerKeys unwraps a quoted key only when it uniquely matches a question id", () => {
-  expect(ThreadHandlers.normalizeAnswerKeys({ '"0"': "Allow" }, new Set(["0"]))).toEqual({ "0": "Allow" });
+  expect(ThreadHandlers.normalizeAnswerKeys({ '"0"': "Allow" }, new Set(["0"]))).toEqual({
+    "0": "Allow",
+  });
 
   const withQuotes = 'Should I update "fs_backend.py"?';
   expect(
-    ThreadHandlers.normalizeAnswerKeys({ [JSON.stringify(withQuotes)]: "Yes" }, new Set([withQuotes])),
+    ThreadHandlers.normalizeAnswerKeys(
+      { [JSON.stringify(withQuotes)]: "Yes" },
+      new Set([withQuotes]),
+    ),
   ).toEqual({ [withQuotes]: "Yes" });
-  expect(ThreadHandlers.normalizeAnswerKeys({ [`"${withQuotes}"`]: "Yes" }, new Set([withQuotes]))).toEqual({
+  expect(
+    ThreadHandlers.normalizeAnswerKeys({ [`"${withQuotes}"`]: "Yes" }, new Set([withQuotes])),
+  ).toEqual({
     [withQuotes]: "Yes",
   });
 

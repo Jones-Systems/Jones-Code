@@ -327,10 +327,10 @@ export const serveReceiver = (toolNames: ReadonlyArray<string>) =>
         McpToolAccess.toLayer(toolkit, declarations as never),
       ),
     ).pipe(
-      Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+          // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
           resolve: () => Effect.succeed(undefined),
         }),
       ),

@@ -18,7 +18,6 @@ import {
   type RunId,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
-import type { Tool } from "effect/ai";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";

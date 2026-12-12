@@ -4648,8 +4648,9 @@ const make = Effect.gen(function* () {
                   ),
                 );
               // A retry leaves the thread's group to the user. One that raced the first call
-              // only shows as a replay.
-              if (!isRetryOfAcceptedCreation && !created.replayed)
+              // only shows as a replay. Jones finds an accepted creation before dispatching, so
+              // only a fresh admission whose dispatch was not itself a replay joins the group.
+              if (freshAdmission !== undefined && creation.replayed !== true)
                 yield* SpawnGroup.groupSpawnedThread(
                   scope,
                   threadManagement,

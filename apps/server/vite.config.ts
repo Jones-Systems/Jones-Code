@@ -42,12 +42,17 @@ if (!TELEMETRY_CHANNELS.includes(telemetryChannel)) {
 }
 
 // tsdown SEA needs one chunk (sourcemaps count) and Node >=25.7, so package separately.
-// "bundle" emits the embedded CLI. "1" builds dist-exe/t3 from the bootstrap.
+// "bundle" and "compute" emit the embedded entries. "1" builds dist-exe/t3 from the bootstrap.
+// TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
+// "bootstrap" stops at bin.mjs for scripts/cli.ts to inject (linux-arm64).
 const packMode = process.env.T3CODE_PACK_EXE;
-const packBootstrap = packMode === "1";
-const packExecutable = packBootstrap || packMode === "bundle";
+const packBootstrap = packMode === "1" || packMode === "bootstrap";
+const packCompute = packMode === "compute";
+const packExecutable = packBootstrap || packCompute || packMode === "bundle";
 const cliAssetDir = process.env.T3CODE_CLI_ASSET_DIR ?? "";
 if (packExecutable && !cliAssetDir) throw new Error("Build the executable with build:exe.");
+// TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
+// No linux-arm64: --build-sea output cannot load on 16/64 KiB page kernels, so it builds natively.
 const SEA_TARGETS = {
   "darwin-arm64": { platform: "darwin", arch: "arm64" },
   "darwin-x64": { platform: "darwin", arch: "x64" },
@@ -133,15 +138,16 @@ export default mergeConfig(
       sourcemap: !packExecutable,
       // V8 keeps every loaded module's source resident.
       minify: true,
-      clean: true,
+      clean: serverBundlePackProfile.clean,
       outputOptions: {
         // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
         charset: "ascii",
         keepNames: true,
         // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
-        ...(packBootstrap ? { codeSplitting: false } : {}),
+        // The compute worker is its own SEA asset, so it stays one file without chunks.
+        ...(packBootstrap || packCompute ? { codeSplitting: false } : {}),
       },
-      ...(packBootstrap
+      ...(packMode === "1"
         ? {
             exe: {
               fileName: "t3",

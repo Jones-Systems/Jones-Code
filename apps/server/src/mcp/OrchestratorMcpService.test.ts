@@ -2850,7 +2850,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
             // The service returns `undefined` when no repository choice applies, not void.
-            // @effect-diagnostics-next-line effectSucceedWithVoid:off
+            // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
             childWorktreeRepositories: () => Effect.succeed(undefined),
           }),
         ),

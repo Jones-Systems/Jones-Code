@@ -13,7 +13,7 @@ export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
 
 - For a standalone worktree thread, honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Never make a child's checkout in the shell or put checkout setup in its prompt.
 - Asked to settle a thread, this one too: \`t3_thread_organize\`.
-- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
+- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. For an authorized sudo command needing a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument.
 - Adding or changing an MCP server for Jones Code agents: \`t3_mcp_server_update\`.
 - Provider or model unavailable: say so. Never switch unasked. Fix small review findings yourself; start no delegate for them.

@@ -611,11 +611,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               const generation = yield* lifecycle.reserve(input.threadId);
               yield* restore(
                 lifecycle.admit({ runtimeGeneration: generation, threadId: input.threadId }),
-              ).pipe(
-                Effect.onExit((exit) =>
-                  Exit.isFailure(exit) ? abandonGeneration(generation) : Effect.void,
-                ),
-              );
+              ).pipe(Effect.onError(() => abandonGeneration(generation)));
               return generation;
             }),
           );

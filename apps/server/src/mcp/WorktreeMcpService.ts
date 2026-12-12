@@ -4,7 +4,7 @@ import * as ConversationPolicy from "../jones/conversationWorkspace/Conversation
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import { resolveSource } from "../jones/conversationWorkspace/SourceBroker.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import {
