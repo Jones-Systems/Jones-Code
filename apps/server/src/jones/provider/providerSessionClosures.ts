@@ -482,7 +482,7 @@ function ownsResumedCodexFork(
   });
 }
 
-// Only the current execution supplies the outcome. A retained command
+// Only the current execution supplies the outcome. A retained tool
 // belongs to the specific turn that started it, even after a reopen.
 export function identifyReleasedExecution(
   records: ReleasedNativeTask,
@@ -537,30 +537,31 @@ export function identifyReleasedExecution(
     (!verifyResume || previousNode === undefined || matchesTerminalTurn(previousNode, turn));
   const completed = new Map<Turn["id"], Turn>();
   let prior: Turn | undefined;
-  if (child !== null && turn !== undefined) {
+  if (child !== null && task.driver === "codex" && linkedId !== null && task.startedAt !== null) {
+    // Codex reopens the task before writing its next turn. Its start already
+    // bounds earlier origins, even when there is no current turn to settle.
     for (const entry of child.providerTurns) {
       const root = roots.get(entry.nodeId);
       if (
-        entry.providerThreadId === turn.providerThreadId &&
+        entry.providerThreadId === linkedId &&
         entry.runAttemptId === null &&
         isCodexTerminal(entry.status) &&
         entry.startedAt !== null &&
         entry.completedAt !== null &&
         DateTime.isLessThanOrEqualTo(entry.startedAt, entry.completedAt) &&
-        (entry.id === turn.id
+        (entry.id === turn?.id
           ? (task.status === "completed" && sameTime(entry.completedAt, task.completedAt)) ||
             (task.status === "running" && task.completedAt === null)
-          : entry.ordinal < turn.ordinal &&
-            turn.startedAt !== null &&
-            DateTime.isLessThanOrEqualTo(entry.completedAt, turn.startedAt)) &&
+          : (turn === undefined || entry.ordinal < turn.ordinal) &&
+            DateTime.isLessThanOrEqualTo(entry.completedAt, task.startedAt)) &&
         root?.providerTurnId === entry.id &&
         matchesTerminalTurn(root, entry) &&
         isDerivedCodexTurn(task, entry, derive)
       ) {
         // Any of these terminal turns can own the preceding parent node. Only
-        // a successful turn can leave a command running past its rounded end.
+        // a successful turn can leave tools running past its rounded end.
         if (entry.status === "completed") completed.set(entry.id, entry);
-        if (entry.ordinal === turn.ordinal - 1) prior = entry;
+        if (turn !== undefined && entry.ordinal === turn.ordinal - 1) prior = entry;
       }
     }
   }
@@ -578,19 +579,18 @@ export function identifyReleasedExecution(
     (prior === undefined || !matchesTerminalTurn(previousNode, prior))
   )
     return;
-  const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
+  const retainedTools = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
   if (child !== null && completed.size > 0) {
     for (const item of child.turnItems) {
-      if (item.type !== "command_execution" || item.nodeId === null || item.providerTurnId === null)
-        continue;
+      if (item.nodeId === null || item.providerTurnId === null) continue;
       const entry = nodes.get(item.nodeId);
       const owner = completed.get(item.providerTurnId);
       if (
         entry !== undefined &&
         owner !== undefined &&
-        retainedCodexCommand(owner, entry, item, releasedAt)
+        retainedCodexTool(owner, entry, item, releasedAt, derive)
       )
-        commands.set(entry.id, item.id);
+        retainedTools.set(entry.id, item.id);
     }
   }
   // A turn without its root can be interrupted, but cannot supply an outcome.
@@ -598,7 +598,7 @@ export function identifyReleasedExecution(
   return {
     roots,
     nodes,
-    commands,
+    retainedTools,
     turn: unwritten ? undefined : turn,
     checkTerminalOrder: ambiguous ? { turn, originalParent: !verifyResume } : undefined,
     unwrittenTurnId: unwritten ? turn.id : undefined,
@@ -747,26 +747,44 @@ export const verifyReleasedExecution = Effect.fn("ProviderSessionClosures.verify
   },
 );
 
-// Codex turns use Unix seconds, while command positions use the local clock.
-// Only the exact turn's paired command may cross the rounded completion time.
-function retainedCodexCommand(
+// Codex turns use Unix seconds, while tool positions use the local clock.
+// The adapter retains commands and tools with a persistent input flag.
+function retainedCodexTool(
   turn: OrchestrationV2ProviderTurn,
   node: Node,
   item: OrchestrationV2TurnItem,
   releasedAt: DateTime.Utc,
+  derive: IdAllocatorV2Derive,
 ) {
+  if (
+    item.type !== "command_execution" &&
+    !(
+      item.type === "dynamic_tool" &&
+      item.input !== null &&
+      typeof item.input === "object" &&
+      !Array.isArray(item.input) &&
+      Reflect.get(item.input, "persistent") === true
+    )
+  )
+    return false;
   const start = node.startedAt;
+  const driver = node.nativeItemRef?.driver;
+  const nativeItemId = node.nativeItemRef?.nativeId;
   return (
     node.kind === "tool_call" &&
     node.rootNodeId === turn.nodeId &&
     node.parentNodeId === turn.nodeId &&
+    node.providerThreadId === turn.providerThreadId &&
     node.providerTurnId === turn.id &&
-    node.nativeItemRef?.driver === "codex" &&
-    node.nativeItemRef.nativeId !== null &&
+    driver === "codex" &&
+    nativeItemId != null &&
+    node.id === derive.nodeFromProviderItem({ driver, nativeItemId }) &&
+    item.id === derive.turnItemFromProviderItem({ driver, nativeItemId }) &&
+    item.threadId === node.threadId &&
     item.providerThreadId === turn.providerThreadId &&
     item.providerTurnId === turn.id &&
-    item.nativeItemRef?.driver === "codex" &&
-    item.nativeItemRef.nativeId === node.nativeItemRef.nativeId &&
+    item.nativeItemRef?.driver === driver &&
+    item.nativeItemRef.nativeId === nativeItemId &&
     start !== null &&
     sameTime(start, item.startedAt) &&
     DateTime.isLessThanOrEqualTo(start, releasedAt) &&

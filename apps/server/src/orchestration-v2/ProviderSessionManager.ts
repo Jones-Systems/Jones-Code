@@ -2347,7 +2347,7 @@ export const layerWithOptions = (
           );
           const execution = yield* verifyReleasedExecution(task, projected, eventStore.read);
           if (execution === undefined) continue;
-          const { roots, nodes, turn: currentTurn, commands } = execution;
+          const { roots, nodes, turn: currentTurn, retainedTools } = execution;
           if (child !== null) {
             // Claude creates the fork and parent node, then the task, then the
             // transcript root. An empty fork is distinct from a conflicting root.
@@ -2415,7 +2415,7 @@ export const layerWithOptions = (
                   releasedAt,
                   entry.kind === "tool_call" ? root : undefined,
                 ) &&
-                  !commands.has(entry.id))
+                  !retainedTools.has(entry.id))
               )
                 continue;
               owned.set(entry.id, entry);
@@ -2472,7 +2472,7 @@ export const layerWithOptions = (
                 releasedAt,
                 owner.kind === "tool_call" ? roots.get(owner.rootNodeId) : undefined,
               ) &&
-                commands.get(owner.id) !== work.id)
+                retainedTools.get(owner.id) !== work.id)
             )
               continue;
             events.push({

@@ -5604,43 +5604,41 @@ const makeNativePrefix = Effect.fnUntraced(function* (completedRuns = 1) {
           turnItem: { ...item, ...end, result, updatedAt: completedAt },
         });
       });
-    const command = (name: string, startedAt: DateTime.Utc) =>
+    const tool = (name: string, startedAt: DateTime.Utc, dynamicInput?: unknown) =>
       Effect.gen(function* () {
         const id = ids.derive.nodeFromProviderItem({ driver, nativeItemId: name });
         const nativeItemRef = { driver, nativeId: name, strength: "strong" } as const;
         const providerTurnId = name === "other turn" ? ProviderTurnId.make("other") : turn.id;
         const common = { nativeItemRef, providerTurnId, startedAt };
-        yield* write(childThreadId, {
-          type: "node.updated",
-          payload: {
-            ...root,
-            ...common,
-            id,
-            parentNodeId: root.id,
-            kind: "tool_call",
-          },
-        });
-        yield* write(childThreadId, {
-          type: "turn-item.updated",
-          payload: {
-            ...common,
-            id: ids.derive.turnItemFromProviderItem({ driver, nativeItemId: name }),
-            threadId: childThreadId,
-            runId: null,
-            nodeId: id,
-            providerThreadId: owner.id,
-            nativeItemRef:
-              name === "wrong item" ? { ...nativeItemRef, nativeId: "another" } : nativeItemRef,
-            parentItemId: null,
-            ordinal: 102,
-            status: "running",
-            title: name,
-            completedAt: null,
-            updatedAt: startedAt,
-            type: "command_execution",
-            input: "sleep 5",
-          },
-        });
+        const toolNode = {
+          ...root,
+          ...common,
+          id,
+          parentNodeId: root.id,
+          kind: "tool_call",
+        } as const;
+        const toolItem = {
+          ...common,
+          id: ids.derive.turnItemFromProviderItem({ driver, nativeItemId: name }),
+          threadId: childThreadId,
+          runId: null,
+          nodeId: id,
+          providerThreadId: owner.id,
+          nativeItemRef:
+            name === "wrong item" ? { ...nativeItemRef, nativeId: "another" } : nativeItemRef,
+          parentItemId: null,
+          ordinal: ordinal * 100 + 2,
+          status: "running",
+          title: name,
+          completedAt: null,
+          updatedAt: startedAt,
+          ...(dynamicInput === undefined
+            ? { type: "command_execution" as const, input: "sleep 5" }
+            : { type: "dynamic_tool" as const, toolName: "monitor", input: dynamicInput }),
+        } satisfies OrchestrationV2TurnItem;
+        yield* ingest({ type: "node.updated", driver, node: toolNode });
+        yield* ingest({ type: "turn_item.updated", driver, turnItem: toolItem });
+        return { node: toolNode, item: toolItem };
       });
     return {
       task,
@@ -5655,7 +5653,7 @@ const makeNativePrefix = Effect.fnUntraced(function* (completedRuns = 1) {
       startThrough,
       start: startThrough("root"),
       finish,
-      command,
+      tool,
     };
   };
   const parentTurnId = ProviderTurnId.make("root-provider-turn");
@@ -6078,17 +6076,16 @@ it.effect.each([
           yield* TestClock.adjust(1000);
           registration = yield* start(2);
         }
-        yield* registration.command(
-          "retained",
-          DateTime.add(yield* DateTime.now, { milliseconds: 40 }),
-        );
+        const retainedAt = DateTime.add(yield* DateTime.now, { milliseconds: 40 });
+        yield* registration.tool("retained", retainedAt);
+        yield* registration.tool("monitor", retainedAt, { persistent: true });
         let previous = registration;
         for (let index = registrationIndex + 1; index <= ordinal; index++) {
           const prior = index === ordinal && priorStatus ? priorStatus : "completed";
           const at = yield* DateTime.now;
           if (index === ordinal && priorFailed) {
-            yield* previous.command("in turn", at);
-            yield* previous.command("failed command", DateTime.add(at, { milliseconds: 40 }));
+            yield* previous.tool("in turn", at);
+            yield* previous.tool("failed command", DateTime.add(at, { milliseconds: 40 }));
           }
           yield* previous.finish(at, "item", prior === "completed" ? "prior" : null, prior);
           // At reopen only the new task and item exist. All child rows can still
@@ -6240,6 +6237,8 @@ it.effect.each([
         for (const row of [
           after.turnItems.find((i) => i.title === "retained"),
           after.nodes.find((n) => n.nativeItemRef?.nativeId === "retained"),
+          after.turnItems.find((i) => i.title === "monitor"),
+          after.nodes.find((n) => n.nativeItemRef?.nativeId === "monitor"),
         ])
           assert.equal(row?.status, refused || !registrationCompleted ? "running" : "interrupted");
         if (priorFailed) {
@@ -6327,6 +6326,9 @@ it.effect.each(["task", "reopen", "replay", "replay only", "turn", "root"] as co
         const { thread, first, child, agent, parentTurnId, now, write, read, close } =
           yield* openNativePrefix;
         yield* first.start;
+        const retainedAt = DateTime.add(now, { milliseconds: 40 });
+        yield* first.tool("command", retainedAt);
+        yield* first.tool("monitor", retainedAt, { persistent: true });
         if (cut === "replay only") {
           // The first terminal event was pruned. The old start still precedes
           // the reopen even though the only retained end comes after it.
@@ -6376,6 +6378,13 @@ it.effect.each(["task", "reopen", "replay", "replay only", "turn", "root"] as co
         assert.equal(parent.nodes.find((n) => n.id === first.node.id)?.status, "completed");
         assert.equal(after.nodes.find((n) => n.id === first.root.id)?.status, "completed");
         assert.equal(after.providerTurns.find((t) => t.id === first.turn.id)?.status, "completed");
+        for (const name of ["command", "monitor"]) {
+          assert.equal(after.turnItems.find((i) => i.title === name)?.status, expected);
+          assert.equal(
+            after.nodes.find((n) => n.nativeItemRef?.nativeId === name)?.status,
+            expected,
+          );
+        }
         if (cut === "turn" || cut === "root")
           assert.equal(
             after.providerTurns.find((t) => t.id === next.turn.id)?.status,
@@ -6384,6 +6393,144 @@ it.effect.each(["task", "reopen", "replay", "replay only", "turn", "root"] as co
         else assert.isUndefined(after.providerTurns.find((t) => t.id === next.turn.id));
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }),
+);
+
+it.effect.each(["task", "item", "active", "before root", "root", "replacement"] as const)(
+  "native prefix: Codex retains tools across a later reopen under the original parent (%s)",
+  (cut) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      let finalize = Effect.void;
+      yield* Effect.gen(function* () {
+        const { thread, first, child, agent, parentTurnId, write, read, close } =
+          yield* openNativePrefix;
+        yield* first.start;
+        yield* TestClock.adjust(1000);
+        const completedAt = yield* DateTime.now;
+        yield* TestClock.adjust(40);
+        const at = yield* DateTime.now;
+        const command = yield* first.tool("command", at);
+        const monitor = yield* first.tool("monitor", at, { persistent: true });
+        yield* first.finish(completedAt, "item", "prior answer");
+        yield* TestClock.adjust(960);
+        const next = child(
+          thread,
+          "child",
+          agent.parentNodeId,
+          parentTurnId,
+          2,
+          yield* DateTime.now,
+        );
+        if (cut === "task") yield* next.reopenTask;
+        else if (cut === "item" || cut === "replacement") yield* next.reopen;
+        else yield* next.startThrough(cut);
+        if (cut === "replacement")
+          finalize = write(first.fork.id, {
+            type: "provider-thread.updated",
+            payload: { ...first.owner, providerSessionId: ProviderSessionId.make("replacement") },
+          }).pipe(Effect.orDie);
+        yield* TestClock.adjust(100);
+        const releasedAt = yield* DateTime.now;
+        yield* close;
+        const parent = yield* read(thread.id);
+        const after = yield* read(first.fork.id);
+        const expected = cut === "replacement" ? "running" : "interrupted";
+        const task = parent.subagents.find((row) => row.id === next.task.id);
+        assert.equal(task?.status, expected);
+        assert.isNull(task?.result);
+        assert.equal(
+          parent.turnItems.find((i) => i.id === next.item.id)?.status,
+          cut === "task" ? "completed" : expected,
+        );
+        for (const row of [
+          parent.nodes.find((n) => n.id === first.node.id),
+          after.nodes.find((n) => n.id === first.root.id),
+          after.providerTurns.find((t) => t.id === first.turn.id),
+        ]) {
+          assert.equal(row?.status, "completed");
+          assert.deepEqual(row?.completedAt, completedAt);
+        }
+        for (const { node, item } of [command, monitor]) {
+          for (const row of [
+            after.nodes.find((n) => n.id === node.id),
+            after.turnItems.find((i) => i.id === item.id),
+          ]) {
+            assert.equal(row?.status, expected, item.type);
+            assert.deepEqual(row?.completedAt, cut === "replacement" ? null : releasedAt);
+          }
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: () => Effect.addFinalizer(() => finalize),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("native prefix: only exact retained pairs can cross the Codex tool cutoff", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { first, write, read, close, now } = yield* openNativePrefix;
+      yield* first.start;
+      const at = DateTime.add(now, { milliseconds: 40 });
+      const persistent = { persistent: true };
+      const childId = first.fork.id;
+      const ordinary = yield* first.tool("ordinary", now, {});
+      const monitor = yield* first.tool("monitor", at, persistent);
+      const completed = yield* first.tool("finished", at, persistent);
+      const foreign = yield* first.tool("foreign", at, persistent);
+      const stale = yield* first.tool("stale", at);
+      const unpaired = yield* first.tool("unpaired", at, persistent);
+      const reused = yield* first.tool("reused", at);
+      const invalid = [
+        yield* first.tool("nonpersistent", at, { persistent: "true" }),
+        yield* first.tool("missing flag", at, {}),
+        yield* first.tool("after release", DateTime.add(now, { milliseconds: 101 }), persistent),
+        foreign,
+        stale,
+        unpaired,
+        reused,
+      ];
+      yield* write(childId, {
+        type: "turn-item.updated",
+        payload: { ...foreign.item, providerThreadId: ProviderThreadId.make("other") },
+      });
+      yield* write(childId, {
+        type: "turn-item.updated",
+        payload: { ...stale.item, startedAt: DateTime.add(at, { milliseconds: 1 }) },
+      });
+      yield* write(childId, {
+        type: "turn-item.updated",
+        payload: { ...unpaired.item, nodeId: null },
+      });
+      const nativeItemRef = { ...reused.node.nativeItemRef, nativeId: "different" };
+      yield* write(childId, { type: "node.updated", payload: { ...reused.node, nativeItemRef } });
+      yield* write(childId, {
+        type: "turn-item.updated",
+        payload: { ...reused.item, nativeItemRef },
+      });
+      yield* first.finish(now);
+      const end = { status: "completed", completedAt: at } as const;
+      yield* write(childId, { type: "node.updated", payload: { ...completed.node, ...end } });
+      yield* write(childId, { type: "turn-item.updated", payload: { ...completed.item, ...end } });
+      yield* TestClock.adjust(100);
+      yield* close;
+      const after = yield* read(childId);
+      const check = ({ node, item }: typeof monitor, status: string) => {
+        assert.equal(after.nodes.find((row) => row.id === node.id)?.status, status, item.title);
+        assert.equal(after.turnItems.find((row) => row.id === item.id)?.status, status, item.title);
+      };
+      check(ordinary, "interrupted");
+      check(monitor, "interrupted");
+      check(completed, "completed");
+      for (const pair of invalid) check(pair, "running");
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+  }),
 );
 
 it.effect.each([
@@ -6413,7 +6560,7 @@ it.effect.each([
         ] as const;
         for (const [name, ms] of cases) {
           const startedAt = DateTime.add(completedAt, { milliseconds: ms });
-          yield* first.command(name, startedAt);
+          yield* first.tool(name, startedAt);
         }
         yield* first.finish(completedAt);
         const successorStatus =
