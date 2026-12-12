@@ -2291,6 +2291,11 @@
       ]
     },
     {
+      "id": "jones-live-event-admission",
+      "tests": ["apps/server/src/jones/orchestration/liveEventAdmission.test.ts"],
+      "commands": ["vp test run apps/server/src/jones/orchestration/liveEventAdmission.test.ts"]
+    },
+    {
       "id": "jones-v2-characterization",
       "tests": [
         "apps/server/src/jones/orchestration/historyExperiment.test.ts",

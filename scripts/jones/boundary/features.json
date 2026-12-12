@@ -4652,6 +4652,11 @@
       "tests": ["apps/server/scripts/jones/sqliteHealth.test.ts"]
     },
     {
+      "id": "live-event-admission",
+      "scope": "One projected event can advance an empty default buffer up to 9 MiB. Multiple items still share 8 MiB, explicit limits stay hard and unacknowledged events remain fully charged.",
+      "tests": ["apps/server/src/jones/orchestration/liveEventAdmission.test.ts"]
+    },
+    {
       "id": "performance-diagnostics",
       "scope": "Bounded V2 workload, characterization and diagnostic coverage.",
       "tests": [

@@ -7,5 +7,10 @@
   ],
   "hookPaths": ["apps/server/src/orchestration-v2/LiveStreamBudget.ts"],
   "tombstones": [],
-  "allowedImports": []
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/LiveStreamBudget.ts",
+      "to": "apps/server/src/jones/orchestration/liveEventAdmission.ts"
+    }
+  ]
 }
