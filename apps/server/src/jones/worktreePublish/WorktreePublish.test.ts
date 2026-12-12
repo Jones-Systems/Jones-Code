@@ -6,7 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { it } from "@effect/vitest";
+import { beforeAll, it } from "@effect/vitest";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -14,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
-import { aroundAll, aroundEach, describe, expect, vi } from "vite-plus/test";
+import { aroundEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
@@ -62,10 +62,15 @@ aroundEach(async (runTest) => {
   }
 });
 
-let template: { root: string; taskHead: string };
-aroundAll(async (runSuite) => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-wt-publish-template-"));
-  try {
+let template: { root: string; taskHead: string; database: string };
+beforeAll(() =>
+  Effect.gen(function* () {
+    const root = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-wt-publish-template-")),
+      ),
+      (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+    );
     const remote = NodePath.join(root, "remote.git");
     const repo = NodePath.join(root, "repo");
     const worktree = NodePath.join(root, "seed");
@@ -88,12 +93,22 @@ aroundAll(async (runSuite) => {
     runGit(worktree, ["commit", "-m", "feat: bump v to 2"]);
     const taskHead = runGit(worktree, ["rev-parse", "HEAD"]);
     runGit(repo, ["worktree", "remove", worktree]);
-    template = { root, taskHead };
-    await runSuite();
-  } finally {
-    NodeFS.rmSync(root, { recursive: true, force: true });
-  }
-});
+    const database = NodePath.join(root, "state-template.sqlite");
+    // Use the real schema and seed rows, then copy a standalone database without
+    // an open connection or WAL. Each case still opens the production SQLite layer.
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`VACUUM INTO ${database}`;
+    }).pipe(
+      Effect.provide(
+        Sqlite.layerFromPath(NodePath.join(root, "migration-source.sqlite")).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+    template = { root, taskHead, database };
+  }),
+);
 
 function setupRepoFixture(branchName = "feat/demo-work") {
   const scope = testFixture.getStore()!;
@@ -106,6 +121,7 @@ function setupRepoFixture(branchName = "feat/demo-work") {
   const stateDir = NodePath.join(tmpDir, "state");
   NodeFS.mkdirSync(stateDir, { recursive: true });
   const dbPath = NodePath.join(stateDir, "statev2.sqlite");
+  NodeFS.copyFileSync(template.database, dbPath);
   NodeFS.cpSync(NodePath.join(template.root, "remote.git"), remoteDir, { recursive: true });
   NodeFS.cpSync(NodePath.join(template.root, "repo"), repoDir, { recursive: true });
   runGit(repoDir, ["remote", "set-url", "origin", remoteDir]);
