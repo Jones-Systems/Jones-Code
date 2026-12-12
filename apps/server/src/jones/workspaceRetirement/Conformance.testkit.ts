@@ -3,7 +3,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeChildProcess from "node:child_process";
-import { binding, attest, contentManifest, type Attestation } from "./OutputAttestation.ts";
+import {
+  binding,
+  attest,
+  contentManifest,
+  incarnation,
+  type Attestation,
+} from "./OutputAttestation.ts";
+import type { RetirementReceipt } from "./Receipts.ts";
 import * as DateTime from "effect/DateTime";
 import { canonical, nativePlatform } from "./Filesystem.ts";
 import { participantGuard } from "./ParticipantGuard.ts";
@@ -56,6 +63,28 @@ export function completeConsumers(
     process: probe(),
   };
 }
+export async function exactIntent(
+  input: QualificationInput,
+  id = "retirement:held",
+): Promise<RetirementReceipt> {
+  return {
+    schema: "worktree-retirement/v1",
+    id,
+    cause: "owner_action",
+    state: "intent",
+    binding: input.expected,
+    incarnation: incarnation(input.expected),
+    qualification: await qualify({ ...input, exactBranch: "task" }),
+    coverage: {},
+    preservationRefs: [],
+    journal: id,
+    disposed: [],
+    reasons: [],
+    limits: [],
+    bytes: { logical: null, allocated: null, statvfs_delta: null },
+  };
+}
+
 interface ConformanceFixture {
   base: string;
   repo: string;

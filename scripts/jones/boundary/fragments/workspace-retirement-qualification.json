@@ -3,6 +3,7 @@
   "feature": "workspace-retirement-qualification",
   "jonesOwnedPaths": [
     "apps/server/src/jones/workspaceRetirement/AdministrativeInventory.ts",
+    "apps/server/src/jones/workspaceRetirement/CheckoutInventory.ts",
     "apps/server/src/jones/workspaceRetirement/Behavior.node-test.mjs",
     "apps/server/src/jones/workspaceRetirement/Behavior.test.ts",
     "apps/server/src/jones/workspaceRetirement/Behavior.testkit.ts",

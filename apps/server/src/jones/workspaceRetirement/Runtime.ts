@@ -329,8 +329,9 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       );
     });
     const services = yield* io(request.worktree, () =>
-      request.exact && nativeObservations.freshServices
-        ? nativeObservations.freshServices(request.worktree)
+      request.exact
+        ? (nativeObservations.freshServices?.(request.worktree, bound.git_dir) ??
+          Promise.resolve(unavailable("fresh service dependencies unavailable")))
         : nativeObservations.services(request.worktree),
     );
     const workloads = yield* nativeObservations.workloads(sql, bound.path);

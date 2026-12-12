@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { Binding } from "./OutputAttestation.ts";
+import { incarnation, type Binding } from "./OutputAttestation.ts";
 import type { QualificationResult } from "./Qualification.ts";
 import type { SettlementScriptState } from "./SettlementAdmission.ts";
 import { dependsOnCheckout, inside } from "./Filesystem.ts";
@@ -237,9 +237,31 @@ export const assertWritable = Effect.fn("WorkspaceRetirement.writable")(function
 ) {
   const rows = yield* sql<{
     worktree: string;
-  }>`SELECT worktree FROM jones_workspace_retirement_state WHERE state='retiring'`;
+    receipt_id: string;
+    incarnation_id: string;
+    receipt_json: string | null;
+  }>`SELECT s.worktree,s.receipt_id,s.incarnation_id,r.receipt_json
+    FROM jones_workspace_retirement_state s LEFT JOIN jones_workspace_retirement_receipts r
+    ON r.receipt_id=s.receipt_id AND r.incarnation_id=s.incarnation_id AND r.worktree=s.worktree
+    WHERE s.state='retiring'`;
   if (!rows.length) return;
   const reserved = rows.map((row) => row.worktree);
+  // The checkout can disappear before its retiring row clears. Use the
+  // original binding from this transaction, never a fresh Git lookup.
+  for (const row of rows) {
+    if (!row.receipt_id.startsWith(agentReceiptPrefix)) continue;
+    const receipt =
+      row.receipt_json === null ? null : yield* compiledMain3acaCodec8(row.receipt_json);
+    if (
+      !receipt ||
+      receipt.id !== row.receipt_id ||
+      receipt.binding.path !== row.worktree ||
+      receipt.incarnation !== row.incarnation_id ||
+      incarnation(receipt.binding) !== row.incarnation_id
+    )
+      return yield* new RetirementError({ reason: "binding_changed", target: row.worktree });
+    reserved.push(receipt.binding.git_dir);
+  }
   for (const target of typeof paths === "string" ? [paths] : paths) {
     if (yield* dependsOn(target, reserved))
       return yield* new RetirementError({ reason: "retiring", target });
@@ -254,6 +276,7 @@ export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties"
     SELECT DISTINCT c.worktree,i.identity_json FROM jones_workspace_duty_claims c
     LEFT JOIN jones_workspace_duty_identity i ON i.claim_id=c.claim_id
     WHERE c.released_at IS NULL`;
+  const roots = [bound.path, bound.git_dir];
   for (const claim of claims) {
     const identity =
       claim.identity_json === null ? null : yield* decodeDutyIdentity(claim.identity_json);
@@ -261,9 +284,11 @@ export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties"
     // pointed. Only its owner can release it, even if the spelling resolves now.
     if (
       identity?.status !== "bound" ||
-      inside(identity.binding.path, bound.path) ||
+      roots.some((root) => inside(identity.binding.path, root)) ||
       (identity.binding.dev === String(bound.dev) && identity.binding.ino === String(bound.ino)) ||
-      (yield* dependsOn(claim.worktree, [bound.path]))
+      (identity.binding.dev === String(bound.git_dir_dev) &&
+        identity.binding.ino === String(bound.git_dir_ino)) ||
+      (yield* dependsOn(claim.worktree, roots))
     )
       return yield* new RetirementError({ reason: "live_duty", target: bound.path });
   }

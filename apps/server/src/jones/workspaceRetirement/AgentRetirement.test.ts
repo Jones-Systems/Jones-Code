@@ -32,10 +32,11 @@ import * as Git from "../../vcs/GitVcsDriver.ts";
 import type { UserInputRequestRecordCommand } from "../orchestration/userInputRequestRecord.ts";
 import * as Agent from "./AgentProposal.ts";
 import { make } from "./AgentRetirement.ts";
-import { command, completeConsumers, ownedFixture } from "./Conformance.testkit.ts";
+import { command, completeConsumers, exactIntent, ownedFixture } from "./Conformance.testkit.ts";
 import { events, withProjectRegistration } from "./EventIntegration.ts";
 import * as Filesystem from "./Filesystem.ts";
 import { NativeObservations } from "./NativeObservations.ts";
+import { nativeServices } from "./NativeConsumers.ts";
 import { attest } from "./OutputAttestation.ts";
 import * as OwnerAction from "./OwnerAction.ts";
 import * as Removal from "./ReadOnlyRemoval.ts";
@@ -132,6 +133,7 @@ const setup = Effect.gen(function* () {
     attached: true,
     active: false,
     unknown: false,
+    serviceProjection: null as null | { platform: "linux" | "darwin"; text: string },
     lost: false,
     partial: false,
     calls: [] as (readonly string[])[],
@@ -139,6 +141,11 @@ const setup = Effect.gen(function* () {
     requests: new Map<string, UserInputRequestRecordCommand>(),
     answers: new Map<string, Record<string, unknown>>(),
   };
+  const serviceEvidence = async () => ({
+    ...completeConsumers().services,
+    status: state.unknown ? ("unavailable" as const) : ("complete" as const),
+    paths: state.active ? [worktree] : [],
+  });
   const services = Layer.mergeAll(
     NodeServices.layer,
     Layer.succeed(Clock.Clock, retirementClock),
@@ -148,11 +155,26 @@ const setup = Effect.gen(function* () {
     } as Config.ServerConfig["Service"]),
     Layer.succeed(NativeObservations, {
       temporaryRoots: [],
-      services: async () => ({
-        ...completeConsumers().services,
-        status: state.unknown ? ("unavailable" as const) : ("complete" as const),
-        paths: state.active ? [worktree] : [],
-      }),
+      services: serviceEvidence,
+      freshServices: async (target, admin) => {
+        const projection = state.serviceProjection;
+        if (!projection) return serviceEvidence();
+        return nativeServices(
+          target,
+          projection.platform,
+          {
+            uid: () => 501,
+            command: async (_file, args) => {
+              if (args.includes("list-units"))
+                return "fixture.service loaded inactive dead Fixture\n";
+              if (args[0] === "print" && args[1]?.split("/").length === 2)
+                return "domain = {\n\tservices = {\n\t\t0 0 fixture.one\n\t}\n}\n";
+              return projection.text;
+            },
+          },
+          admin,
+        );
+      },
       processes: async () => completeConsumers().process,
       workloads: () => Effect.succeed(completeConsumers().workloads),
     }),
@@ -330,6 +352,7 @@ const setup = Effect.gen(function* () {
     fault,
     settings,
     bound: input.expected,
+    input,
     target,
     db,
     propose,
@@ -563,6 +586,68 @@ it.effect.each([
   }),
 );
 
+it.effect.each(["directory", "file", "symlink", "after approval"] as const)(
+  "holds nested Git metadata omitted from the tracked folder listing (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const src = NodePath.join(f.worktree, "src");
+      const nested = NodePath.join(src, ".git");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(src);
+        await NodeFSP.writeFile(NodePath.join(src, "file.ts"), "tracked");
+        await command(f.worktree, ["add", "src"]);
+        await command(f.worktree, ["commit", "-m", "Tracked folder"]);
+      });
+      const approved = kind === "after approval" ? yield* f.propose() : null;
+      if (approved) yield* f.answer(approved, "Approve");
+      yield* Effect.promise(async () => {
+        if (kind === "file") await NodeFSP.writeFile(nested, "keep");
+        else if (kind === "symlink") await NodeFSP.symlink(f.repo, nested);
+        else {
+          await NodeFSP.mkdir(nested);
+          await NodeFSP.writeFile(NodePath.join(nested, "local-backup.patch"), "keep");
+        }
+      });
+      const result = approved ? yield* f.retire(approved) : yield* f.propose();
+      expect(result.state).toBe("refused");
+      expect(f.requests.size).toBe(approved ? 1 : 0);
+      expect(f.calls).toEqual([]);
+      expect(yield* Effect.promise(() => Filesystem.exists(nested))).toBe(true);
+    }),
+);
+
+it.effect.each(["empty directory", "bare markers", "external link"] as const)(
+  "accounts for checkout entries independently of Git status (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      yield* Effect.promise(async () => {
+        const directory = NodePath.join(f.worktree, "build");
+        if (kind === "empty directory") await NodeFSP.mkdir(NodePath.join(f.worktree, "unknown"));
+        else if (kind === "external link") {
+          await NodeFSP.symlink(f.repo, NodePath.join(f.worktree, "tracked-link"));
+          await command(f.worktree, ["add", "tracked-link"]);
+          await command(f.worktree, ["commit", "-m", "Keep link text"]);
+        } else {
+          await NodeFSP.mkdir(directory);
+          await NodeFSP.writeFile(NodePath.join(directory, "Head"), "saved");
+          await NodeFSP.mkdir(NodePath.join(directory, "Objects"));
+          await NodeFSP.mkdir(NodePath.join(directory, "Refs"));
+          await attest({
+            worktree: f.worktree,
+            root: directory,
+            producer: "fixture",
+            status: "succeeded",
+            participantGuard,
+          });
+        }
+      });
+      expect((yield* f.propose()).state).toBe(kind === "external link" ? "proposed" : "refused");
+      expect(f.calls).toEqual([]);
+    }),
+);
+
 it.effect.each(["backup", "nested", "link", "changed log", "last check"] as const)(
   "keeps unapproved linked Git state after consent (%s)",
   (kind) =>
@@ -751,6 +836,45 @@ it.effect.each([false, true])(
     }),
 );
 
+it.effect.each(["new file", "same size", "new root", "nested store"] as const)(
+  "rechecks physical contents after final registration (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const { f, p, root } = yield* withOutput;
+      const file =
+        kind === "same size"
+          ? NodePath.join(root, "bundle.js")
+          : NodePath.join(
+              kind === "new root"
+                ? NodePath.join(f.worktree, "cache")
+                : kind === "nested store"
+                  ? NodePath.join(f.worktree, ".git-hidden", ".git")
+                  : root,
+              "local-backup.patch",
+            );
+      const original = Filesystem.git;
+      let changed = false;
+      const spy = vi.spyOn(Filesystem, "git").mockImplementation(async (cwd, args, timeout) => {
+        const result = await original(cwd, args, timeout);
+        if (!changed && cwd === f.repo && args[0] === "worktree" && args[1] === "list") {
+          await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
+          await NodeFSP.writeFile(file, "hand-edit");
+          changed = true;
+        }
+        return result;
+      });
+      try {
+        const result = yield* f.retire(p);
+        expect(changed).toBe(true);
+        expect(f.calls).toEqual([]);
+        expect(result.state).toBe("refused");
+        expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("hand-edit");
+      } finally {
+        spy.mockRestore();
+      }
+    }),
+);
+
 it.effect("keeps a deregistered agent intent out of Settings residue removal after restart", () =>
   Effect.gen(function* () {
     const { f, p, root } = yield* withOutput;
@@ -910,6 +1034,92 @@ it.effect.each(["primary", "tracked"] as const)(
     }),
 );
 
+it.effect.each(["primary", "tracked alias", "pending"] as const)(
+  "protects a project inside the linked admin directory (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const proposal = yield* f.propose();
+      yield* f.answer(proposal, "Approve");
+      const path = NodePath.join(f.bound.git_dir, "logs");
+      const alias = NodePath.join(f.base, "admin-alias");
+      yield* Effect.promise(() => NodeFSP.symlink(path, alias));
+      if (kind === "pending") {
+        const store = yield* Receipts.Receipts.pipe(
+          Effect.provide(Receipts.layer),
+          Effect.provideService(SqlClient.SqlClient, f.db.sql),
+        );
+        yield* store.claim({
+          id: "pending",
+          kind: "project-registration",
+          owner: "other",
+          holder: "{}",
+          worktree: path,
+        });
+      } else {
+        f.db.db
+          .prepare(
+            "INSERT INTO projection_projects(workspace_root,tracked_folders_json) VALUES (?,?)",
+          )
+          .run(
+            kind === "primary" ? path : f.repo,
+            JSON.stringify(kind === "primary" ? [] : [{ path: alias, name: "Registered" }]),
+          );
+      }
+      expect((yield* f.retire(proposal)).state).toBe("refused");
+      expect(f.calls).toEqual([]);
+    }),
+);
+
+it.effect.each([
+  "checkout",
+  "admin",
+  "bridge",
+  "program",
+  "spaced program",
+  "argument",
+  "launchd",
+  "loop",
+  "unrelated",
+] as const)("checks projected inactive service dependencies before exact removal (%s)", (kind) =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const alias = NodePath.join(f.base, kind === "spaced program" ? "service folder" : "service");
+    let path = alias;
+    if (kind === "bridge") path = yield* bridgePath(f);
+    else
+      yield* Effect.promise(() =>
+        NodeFSP.symlink(
+          kind === "unrelated"
+            ? f.repo
+            : kind === "loop"
+              ? alias
+              : kind === "admin"
+                ? f.bound.git_dir
+                : f.worktree,
+          alias,
+        ),
+      );
+    const proposal = yield* f.propose();
+    yield* f.answer(proposal, "Approve");
+    const exec =
+      kind === "program" || kind === "spaced program"
+        ? `{ path=${path}/run ; argv[]=${path}/run ; }`
+        : kind === "argument"
+          ? `{ path=/bin/tool ; argv[]=/bin/tool --root=${path} ; }`
+          : "";
+    f.state.serviceProjection =
+      kind === "launchd"
+        ? { platform: "darwin", text: `service = {\n working directory = ${path}\n}\n` }
+        : {
+            platform: "linux",
+            text: `Id=fixture.service\nLoadState=loaded\nWorkingDirectory=${exec ? "" : path}\nRootDirectory=\nExecStart=${exec}\nFragmentPath=\n`,
+          };
+    expect((yield* f.retire(proposal)).state).toBe(kind === "unrelated" ? "retired" : "refused");
+    expect(f.calls).toHaveLength(kind === "unrelated" ? 1 : 0);
+  }),
+);
+
 it.effect("holds project registration across the settings effect until commit or rollback", () =>
   Effect.gen(function* () {
     const f = yield* setup;
@@ -951,7 +1161,6 @@ it.effect("the project writer excludes primary and tracked aliases during exact 
     );
     const alias = NodePath.join(f.base, "registered");
     yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
-    const sql = yield* SqlClient.SqlClient;
     const bridge = yield* bridgePath(f);
     const unrelated = NodePath.join(f.base, "unrelated");
     const loop = NodePath.join(f.base, "loop");
@@ -994,19 +1203,26 @@ it.effect("the project writer excludes primary and tracked aliases during exact 
         type: "project.meta-updated",
         payload: { projectId, trackedFolders: [{ path, name: "Tracked" }], updatedAt: at },
       });
-    yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${f.worktree},'fixture','retiring','retirement:held')`;
+    const store = yield* Receipts.Receipts.pipe(Effect.provide(Receipts.layer));
+    const intent = yield* Effect.promise(() => exactIntent(f.input));
+    yield* store.begin(intent);
+    const admin = NodePath.join(f.input.expected.git_dir, "logs");
+    const adminAlias = NodePath.join(f.base, "admin-alias");
+    yield* Effect.promise(() => NodeFSP.symlink(admin, adminAlias));
+    expect((yield* create(admin).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* create(alias + "/").pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* create(bridge).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* create(loop).pipe(Effect.result))._tag).toBe("Failure");
     expect(yield* projects.list()).toHaveLength(0);
     yield* create(f.repo);
+    expect((yield* track(adminAlias).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* track(bridge).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* track(loop).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* track(NodePath.join(alias, "nested")).pipe(Effect.result))._tag).toBe("Failure");
     expect((yield* projects.list())[0]?.trackedFolders).toEqual([]);
     yield* track(unrelated);
     expect((yield* projects.list())[0]?.trackedFolders[0]?.path).toBe(unrelated);
-    yield* sql`DELETE FROM jones_workspace_retirement_state WHERE receipt_id='retirement:held'`;
+    yield* store.finish({ ...intent, state: "not_retired" });
     yield* track(alias);
     expect((yield* projects.list())[0]?.trackedFolders[0]?.path).toBe(alias);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -1051,17 +1267,22 @@ it.effect("excludes new alias bindings and claims while an exact receipt holds t
     const alias = NodePath.join(f.base, "alias");
     yield* Effect.promise(() => NodeFSP.symlink(f.base, alias));
     const worktree = NodePath.join(alias, "checkout");
-    f.db.db
-      .prepare("INSERT INTO jones_workspace_retirement_state VALUES(?,?,'retiring',?)")
-      .run(
-        f.worktree,
-        "physical",
-        Agent.identify(scope, { ...f.target, action: "receipt" }).receiptId,
-      );
     const store = yield* Receipts.Receipts.pipe(
       Effect.provide(Receipts.layer),
       Effect.provideService(SqlClient.SqlClient, f.db.sql),
     );
+    const id = Agent.identify(scope, { ...f.target, action: "receipt" }).receiptId;
+    yield* store.begin(yield* Effect.promise(() => exactIntent(f.input, id)));
+    const registration = yield* store
+      .claim({
+        id: "registration",
+        kind: "project-registration",
+        worktree: NodePath.join(f.bound.git_dir, "logs"),
+        owner: "other",
+        holder: "{}",
+      })
+      .pipe(Effect.result);
+    expect(registration).toMatchObject({ _tag: "Failure", failure: { reason: "retiring" } });
     const claim = yield* store
       .claim({ id: "new", kind: "terminal", worktree, owner: "alias", holder: "{}" })
       .pipe(Effect.result);
@@ -1076,6 +1297,16 @@ it.effect("excludes new alias bindings and claims while an exact receipt holds t
     expect(birth).toMatchObject({ _tag: "Failure", failure: { reason: "retiring" } });
     expect(yield* store.claims(worktree)).toEqual([]);
     yield* store.writable(f.repo);
+    yield* Effect.promise(() =>
+      NodeFSP.rename(f.bound.git_dir, NodePath.join(f.base, "saved-admin")),
+    );
+    expect(yield* store.writable(f.bound.git_dir).pipe(Effect.flip)).toMatchObject({
+      reason: "retiring",
+    });
+    f.db.db.prepare("DELETE FROM jones_workspace_retirement_receipts WHERE receipt_id=?").run(id);
+    expect(yield* store.writable(f.repo).pipe(Effect.flip)).toMatchObject({
+      reason: "binding_changed",
+    });
   }),
 );
 

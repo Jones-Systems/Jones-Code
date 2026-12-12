@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Read-only Git/filesystem qualification adapter; exclusion and removal belong to J3.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import { administrativeDigest } from "./AdministrativeInventory.ts";
+import { deletionInventory, ignoredRoots } from "./CheckoutInventory.ts";
 import {
   canonical,
   dependsOnCheckout,
@@ -293,6 +293,7 @@ export interface QualificationResult {
   capturedConfig?: Record<string, string>;
   sparsePatterns?: string;
   adminDigest?: string;
+  checkoutDigest?: string;
   fingerprint?: string;
   observationMs: number;
   observationFailure?: { stage: ObservationStage; errorClass: ObservationErrorClass };
@@ -514,6 +515,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         capturedConfig: result.capturedConfig,
         sparsePatterns: result.sparsePatterns,
         adminDigest: result.adminDigest,
+        checkoutDigest: result.checkoutDigest,
         reasons: result.reasons,
         level: result.level,
         processBasis: result.consumers?.coverage.process?.processPolicy?.basisDigest,
@@ -544,9 +546,11 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     const own = registrations.find((row) => row.worktree === current.path);
     if (!own) reasons.add("identity_mismatch");
     if (own?.locked) reasons.add("locked");
-    // A registered project root is never retired, including through a symlinked spelling.
+    // Exact removal also consumes the linked administrative directory.
+    const protectedRoots =
+      input.exactBranch === undefined ? [current.path] : [current.path, current.git_dir];
     for (const root of input.projectRoots) {
-      if (await dependsOnCheckout(root, [current.path])) {
+      if (await dependsOnCheckout(root, protectedRoots)) {
         reasons.add("project_root");
         break;
       }
@@ -748,13 +752,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     if (input.nativeRecreation === "unsupported") reasons.add("native_recreation_unsupported");
     if (input.nativeRecreation === "unknown") unknown.add("native_evidence_unavailable");
     stage = "ignored_content";
-    const ignoredRaw = (
-      await g(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
-    )
-      .toString()
-      .split("\0")
-      .filter(Boolean)
-      .map((p) => NodePath.join(current.path, p.replace(/\/$/, "")));
+    const ignoredRaw = await ignoredRoots(current.path, g);
     if (ignoredRaw.length > 1000000) throw new Error("bound_exceeded");
     result.ignored = [];
     for (const root of ignoredRaw) {
@@ -822,13 +820,19 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     result.consumers.unknown.forEach((reason) => unknown.add(reason));
     stage = "identity_recheck";
     if (input.exactBranch !== undefined && !reasons.size && !unknown.size)
-      result.adminDigest = await administrativeDigest(current, result, input.attestations);
+      Object.assign(
+        result,
+        await deletionInventory(current, result, input.attestations, index, started + 60000),
+      );
     if (canonical(await binding(current.path)) !== canonical(current))
       reasons.add("identity_mismatch");
     return finish();
   } catch (cause) {
-    if (cause instanceof Error && cause.message === "unaccounted_admin_entry") {
-      reasons.add("unaccounted_admin_entry");
+    if (
+      cause instanceof Error &&
+      ["unaccounted_admin_entry", "unaccounted_checkout_entry"].includes(cause.message)
+    ) {
+      reasons.add(cause.message);
       return finish();
     }
     result.observationFailure = { stage, errorClass: errorClass(cause) };
@@ -862,6 +866,7 @@ export async function finalCheck(
       capturedConfig: r.capturedConfig,
       sparsePatterns: r.sparsePatterns,
       adminDigest: r.adminDigest,
+      checkoutDigest: r.checkoutDigest,
       processBasis: r.consumers?.coverage.process?.processPolicy?.basisDigest,
     });
   const admissible =

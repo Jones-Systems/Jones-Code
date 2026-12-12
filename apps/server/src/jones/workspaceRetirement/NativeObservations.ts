@@ -21,14 +21,14 @@ export function nativeProcesses(
 }
 
 export class NativeObservations extends Context.Reference<{
-  readonly freshServices?: (target: string) => Promise<Probe>;
+  readonly freshServices?: (target: string, admin: string) => Promise<Probe>;
   readonly services: (target: string) => Promise<Probe>;
   readonly processes: (target: string) => Promise<Probe>;
   readonly workloads: (sql: SqlClient.SqlClient, target: string) => Effect.Effect<Probe, SqlError>;
   readonly temporaryRoots: readonly string[];
 }>("jones/workspaceRetirement/NativeObservations", {
   defaultValue: () => ({
-    freshServices: nativeServices,
+    freshServices: (target, admin) => nativeServices(target, nativePlatform, undefined, admin),
     services: sharedNativeServices,
     processes: nativeProcesses,
     workloads: nativeWorkloads,

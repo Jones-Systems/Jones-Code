@@ -267,13 +267,75 @@ function projectServices(target: string, capture: ServiceCapture): Probe {
     ],
   };
 }
+
+// Keep the ordinary cached projection textual. Exact retirement checks the
+// current dependencies of the same projected fields, including links which
+// traverse a deletion root and resolve back outside it.
+async function exactServices(
+  target: string,
+  admin: string,
+  platform: NodeJS.Platform,
+  capture: ServiceCapture,
+) {
+  const probe = projectServices(target, capture);
+  if (probe.paths.length || !capture.ok) return probe;
+  const seen = new Set<string>();
+  const deadline = performance.now() + 5000;
+  try {
+    for (const projection of capture.projections) {
+      if (!projection.trim() || projection.includes("\ufffd"))
+        throw new Error("incomplete_projection");
+      for (const line of projection.split("\n")) {
+        // Directory and unit paths (and launchd's individual arguments)
+        // can contain spaces. ExecStart also carries serialized argv entries.
+        const field =
+          platform === "linux"
+            ? /^(WorkingDirectory|RootDirectory|FragmentPath)=(.*)$/u.exec(line)
+            : null;
+        const value = field ? field[2]! : line;
+        if (field && value && !value.startsWith("/")) throw new Error("unresolved_path");
+        const paths = field ? [value] : [value, ...value.split(/[\s\0"'{};=]+/u)];
+        if (platform === "linux" && line.startsWith("ExecStart=")) {
+          // The path field has a delimiter independent of argv whitespace.
+          for (const match of line.matchAll(/(?:^|[\s{;])path=([^;{}]*)/gu)) {
+            const program = match[1]!.trim();
+            if (!program.startsWith("/")) throw new Error("unresolved_path");
+            paths.push(program);
+          }
+        } else if (platform === "darwin" && value.includes("=/")) {
+          paths.push(value.slice(value.indexOf("=/") + 1));
+        }
+        for (const path of paths) {
+          if (!path.startsWith("/") || seen.has(path)) continue;
+          if (seen.size >= 10000 || performance.now() > deadline || path.includes("\\"))
+            throw new Error("unresolved_path");
+          seen.add(path);
+          if (await dependsOnCheckout(path, [target, admin])) return { ...probe, paths: [target] };
+        }
+      }
+    }
+    if (performance.now() > deadline) throw new Error("bound_exceeded");
+    return probe;
+  } catch {
+    return {
+      ...probe,
+      status: "partial" as const,
+      limits: [...probe.limits, "service_path_unresolved"],
+    };
+  }
+}
+
 const epochNow = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
 export async function nativeServices(
   target: string,
   platform: NodeJS.Platform = nativePlatform,
   io: ServiceIO = nativeIO,
+  admin?: string,
 ): Promise<Probe> {
-  return projectServices(target, await captureServices(platform, io, (io.now ?? epochNow)()));
+  const capture = await captureServices(platform, io, (io.now ?? epochNow)());
+  return admin === undefined
+    ? projectServices(target, capture)
+    : exactServices(target, admin, platform, capture);
 }
 export const SERVICE_PROJECTION_REUSE_MS = 30000;
 // One service-manager capture serves every target for a bounded window. observedAt stays the

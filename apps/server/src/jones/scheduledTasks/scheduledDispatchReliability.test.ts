@@ -27,10 +27,8 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as Fence from "../updates/UpdateAdmissionFence.ts";
-import { ownedFixture } from "../workspaceRetirement/Conformance.testkit.ts";
+import { exactIntent, ownedFixture } from "../workspaceRetirement/Conformance.testkit.ts";
 import { nativeWorkloads } from "../workspaceRetirement/NativeConsumers.ts";
-import { incarnation } from "../workspaceRetirement/OutputAttestation.ts";
-import { qualify } from "../workspaceRetirement/Qualification.ts";
 import * as Receipts from "../workspaceRetirement/Receipts.ts";
 import { DueDispatchProbe } from "./dueDispatch.ts";
 
@@ -207,7 +205,9 @@ describe("scheduled dispatch reliability", () => {
               VALUES ('queued',${task.id},'queued',0,${JSON.stringify(task)},'{}','[]')`;
             assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, [f.worktree]);
             yield* sql`DELETE FROM scheduled_task_webhook_pending WHERE delivery_id='queued'`;
-            yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${f.worktree},'fixture','retiring','retirement:held')`;
+            const store = yield* Receipts.Receipts.pipe(Effect.provide(Receipts.layer));
+            const intent = yield* Effect.promise(() => exactIntent(f.input));
+            yield* store.begin(intent);
             assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, []);
             const create = yield* upsert(service, "Conflict", every60s, bound).pipe(Effect.result);
             const enable = yield* service
@@ -228,7 +228,7 @@ describe("scheduled dispatch reliability", () => {
             assert.equal(other.enabled, true);
             assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, []);
             assert.deepEqual((yield* nativeWorkloads(sql, f.repo)).paths, [f.repo]);
-            yield* sql`DELETE FROM jones_workspace_retirement_state WHERE receipt_id='retirement:held'`;
+            yield* store.finish({ ...intent, state: "not_retired" });
             yield* service.setEnabled({ id: task.id, enabled: true });
             assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, [f.worktree]);
           }),
@@ -248,22 +248,9 @@ describe("scheduled dispatch reliability", () => {
         yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
         const sql = yield* SqlClient.SqlClient;
         const store = yield* Receipts.Receipts.pipe(Effect.provide(Receipts.layer));
-        const begin = store.begin({
-          schema: "worktree-retirement/v1",
-          id: "retirement:test",
-          cause: "owner_action",
-          state: "intent",
-          binding: f.input.expected,
-          incarnation: incarnation(f.input.expected),
-          qualification: yield* Effect.promise(() => qualify(f.input)),
-          coverage: {},
-          preservationRefs: [],
-          journal: "retirement:test",
-          disposed: [],
-          reasons: [],
-          limits: [],
-          bytes: { logical: null, allocated: null, statvfs_delta: null },
-        });
+        const begin = store.begin(
+          yield* Effect.promise(() => exactIntent(f.input, "retirement:test")),
+        );
         const started = yield* Deferred.make<void>();
         const finish = yield* Deferred.make<void>();
         const gates: Array<string | undefined> = [];

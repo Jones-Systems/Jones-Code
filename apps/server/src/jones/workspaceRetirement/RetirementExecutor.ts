@@ -7,7 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodePath from "node:path";
 import { canonical, exists, openAbsolute, git } from "./Filesystem.ts";
-import { administrativeDigest } from "./AdministrativeInventory.ts";
+import { approvedInventoryMatches } from "./CheckoutInventory.ts";
 import { binding, incarnation, type Binding } from "./OutputAttestation.ts";
 import {
   finalCheck,
@@ -175,6 +175,7 @@ const factsChanged = (
   canonical(remaining.capturedConfig) !== canonical(final.capturedConfig) ||
   remaining.sparsePatterns !== final.sparsePatterns ||
   remaining.adminDigest !== final.adminDigest ||
+  remaining.checkoutDigest !== final.checkoutDigest ||
   remaining.consumers?.coverage.process?.processPolicy?.basisDigest !==
     final.consumers?.coverage.process?.processPolicy?.basisDigest;
 // After removal the branch must still name the preserve commit wherever the receipt says it lives.
@@ -337,14 +338,11 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
               target: request.worktree,
             });
           yield* revalidate;
-          // Registration and caller checks can block. Inventory Git's other
-          // deletion target again and read the approval clock last.
+          // Recheck both deletion roots after blocking checks. Read expiry last.
           if (
-            !previous.adminDigest ||
-            previous.adminDigest !==
-              (yield* io(request.worktree, () =>
-                administrativeDigest(bound, previous, input.attestations),
-              )) ||
+            !(yield* io(request.worktree, () =>
+              approvedInventoryMatches(bound, previous, input.attestations),
+            )) ||
             !(yield* request.exact!.approvalCurrent)
           )
             return yield* new RetirementError({
