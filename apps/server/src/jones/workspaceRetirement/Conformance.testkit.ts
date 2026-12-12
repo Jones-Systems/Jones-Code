@@ -99,12 +99,10 @@ export async function acquireFixture(): Promise<ConformanceFixture> {
     throw cause;
   }
 }
-export async function fixture<T>(run: (f: ConformanceFixture) => Promise<T>) {
+export async function ownedFixture() {
   const f = await acquireFixture();
   const owner = await NodeFSP.lstat(f.base);
-  try {
-    return await run(f);
-  } finally {
+  const release = async () => {
     const current = await NodeFSP.lstat(f.base);
     if (current.isSymbolicLink() || current.dev !== owner.dev || current.ino !== owner.ino)
       throw new Error("fixture_owner_changed:" + f.base);
@@ -115,8 +113,19 @@ export async function fixture<T>(run: (f: ConformanceFixture) => Promise<T>) {
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }
+  };
+  return { ...f, release };
+}
+
+export async function fixture<T>(run: (f: ConformanceFixture) => Promise<T>) {
+  const f = await ownedFixture();
+  try {
+    return await run(f);
+  } finally {
+    await f.release();
   }
 }
+
 export async function executeRecipe(recipe: Recipe) {
   return fixture(async ({ base, repo, worktree, input }) => {
     const g = (args: string[]) => command(worktree, args);

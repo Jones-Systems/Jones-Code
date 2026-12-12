@@ -65,6 +65,7 @@ export interface RuntimeRequest {
   cause: RetirementReceipt["cause"];
   execute: boolean;
   ownerCoverage?: { fingerprint: string; paths: readonly string[] };
+  exact?: { readonly receiptId: string; readonly branch: string };
   admit: Effect.Effect<void, RetirementError>;
   revalidate: Effect.Effect<void, RetirementError>;
 }
@@ -107,8 +108,18 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
           Effect.provideService(EffectPath.Path, effectPath.value),
         );
   // A checkout removed before a restart cannot be bound; only its own interrupted receipt is settled.
-  const interrupted = yield* interruptedRetirement(request, store, registry, projections);
-  if (interrupted) return interrupted;
+  if (request.exact) {
+    if (Option.isNone(gitDriver))
+      return yield* new RetirementError({
+        target: request.worktree,
+        reason: "native_removal_unavailable",
+      });
+    yield* store.writable(request.worktree);
+    yield* request.revalidate;
+  } else {
+    const interrupted = yield* interruptedRetirement(request, store, registry, projections);
+    if (interrupted) return interrupted;
+  }
   const bound = yield* io(request.worktree, () => binding(request.worktree));
   const projectCommon = yield* io(request.worktree, async () =>
     NodeFSP.realpath(
@@ -126,7 +137,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
   let outputs: readonly Registry.OutputRecord[] = [];
   const nativeOutputs = yield* Effect.tryPromise({
     try: async () => {
-      await resolveProductions(request.worktree);
+      if (!request.exact) await resolveProductions(request.worktree);
       const records = await outputObligations(request.worktree);
       if (records.some((record) => canonical(record.binding) !== canonical(bound)))
         throw new Error("identity_mismatch");
@@ -298,7 +309,9 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       );
     });
     const services = yield* io(request.worktree, () =>
-      nativeObservations.services(request.worktree),
+      request.exact && nativeObservations.freshServices
+        ? nativeObservations.freshServices(request.worktree)
+        : nativeObservations.services(request.worktree),
     );
     const workloads = yield* nativeObservations.workloads(sql, request.worktree);
     const notApplicable = (limit: string): Probe => ({ ...observed([]), limits: [limit] });
@@ -371,7 +384,9 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
     const exactRoots = [
       ...new Set([
         ...ownerPaths,
-        ...(request.rules.worktreeKeepWhen === "tracked-changes" && untracked.length <= 10000
+        ...(!request.exact &&
+        request.rules.worktreeKeepWhen === "tracked-changes" &&
+        untracked.length <= 10000
           ? [...untracked, ...ignored].map((p) =>
               NodePath.resolve(request.worktree, p.replace(/\/$/, "")),
             )
@@ -401,6 +416,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       WHERE worktree_path IN (${request.worktree},${bound.path})`;
     return {
       worktree: request.worktree,
+      ...(request.exact ? { exactBranch: request.exact.branch } : {}),
       expected: bound,
       projectRoots: roots.map((r) => r.workspace_root),
       durableRepositories: [projectCommon],
@@ -463,6 +479,12 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       yield* scriptGate;
       const input = yield* observe;
       const qualification = yield* io(request.worktree, () => qualify(input));
+      if (
+        request.exact &&
+        qualification.level === "branch-retained" &&
+        request.rules.worktreeSettledScope === "contained"
+      )
+        return yield* new RetirementError({ target: request.worktree, reason: "retention_scope" });
       return {
         state: qualification.outcome === "retirable" ? ("proposed" as const) : ("held" as const),
         qualification,
@@ -470,10 +492,18 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
         outputs,
       };
     }
+    if (request.exact && (!request.ownerCoverage || request.ownerCoverage.paths.length))
+      return yield* new RetirementError({
+        target: request.worktree,
+        reason: "exact_proposal_required",
+      });
     if (request.ownerCoverage) {
       const baseInput = yield* observe;
       const base = yield* io(request.worktree, () => qualify(baseInput));
-      if (base.fingerprint !== request.ownerCoverage.fingerprint)
+      if (
+        base.fingerprint !== request.ownerCoverage.fingerprint ||
+        (request.exact && base.outcome !== "retirable")
+      )
         return yield* new RetirementError({ target: request.worktree, reason: "proposal_changed" });
       const allowed = new Set([
         ...(base.ignored ?? []).flatMap((r) => [r.path, ...(r.paths ?? [])]),
@@ -491,7 +521,12 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
     }
     yield* scriptGate;
     const provenance = yield* Effect.serviceOption(Provenance.Provenance);
-    if (Option.isSome(provenance) && provenance.value.production && request.threadId) {
+    if (
+      !request.exact &&
+      Option.isSome(provenance) &&
+      provenance.value.production &&
+      request.threadId
+    ) {
       // This explicit lifecycle boundary can link existing production facts. Ordinary work
       // keeps J1's unbounded-sink skip; this is never called while holding our reservation.
       const references = yield* io(request.worktree, async () => {
@@ -528,15 +563,26 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
             ),
           );
     }
-    yield* assess;
+    if (!request.exact) yield* assess;
     // Only the owner's Retire of a confirmed proposal may preserve to a branch, push and force removal.
     const preserve =
-      Option.isSome(gitDriver) && request.cause === "owner_action" && request.ownerCoverage
+      !request.exact &&
+      Option.isSome(gitDriver) &&
+      request.cause === "owner_action" &&
+      request.ownerCoverage
         ? { git: gitDriver.value, host: yield* HostProcess.Hostname }
         : undefined;
     return yield* retire({
       cause: request.cause,
       worktree: request.worktree,
+      ...(request.exact && request.ownerCoverage
+        ? {
+            exact: {
+              receiptId: request.exact.receiptId,
+              fingerprint: request.ownerCoverage.fingerprint,
+            },
+          }
+        : {}),
       projectRoot: request.projectRoot,
       maxLevel: request.rules.worktreeSettledScope,
       admit: request.admit,
@@ -622,6 +668,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       );
   // A proposal names the remote a preserve push would target; an unresolved remote stays unstated.
   const proposalRemote =
+    !request.exact &&
     !request.execute &&
     qualification?.recoverability?.verdict === "retirable_after_preserve" &&
     Option.isSome(gitDriver)
@@ -703,7 +750,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
           )),
     ],
   };
-  if (request.threadId) {
+  if (request.threadId && !request.exact) {
     const t = yield* projections.getThread(ThreadId.make(request.threadId));
     if (t.settledAt) {
       const intent = yield* store.settlement(

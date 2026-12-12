@@ -557,6 +557,7 @@
         "apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts",
         "apps/server/src/jones/workspaceLifecycle/RuntimeIntegration.test.ts",
         "apps/server/src/jones/workspaceLifecycle/WorkspaceLifecycle.test.ts",
+        "apps/server/src/jones/workspaceRetirement/AgentRetirement.test.ts",
         "apps/server/src/jones/workspaceRetirement/ClaimReconciliation.test.ts",
         "apps/server/src/jones/workspaceRetirement/OwnerAction.test.ts",
         "apps/server/src/jones/workspaceRetirement/ProjectScriptObservation.test.ts",
@@ -596,7 +597,7 @@
         "apps/server/src/jones/workspaceRetirement/TargetPresence.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts"
       ],
-      "scope": "C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
+      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
     },
     {
       "id": "workspace-retirement-qualification",

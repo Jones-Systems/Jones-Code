@@ -23,7 +23,8 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-11 from `main` at `c022065cf3` by the write mode of
+Generated on 2026-12-12 from `2413ca37d3` with the exact-checkout retirement
+registration for #970 by the write mode of
 `ToolCatalog.golden.test.ts`.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the

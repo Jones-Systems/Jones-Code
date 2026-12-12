@@ -7,7 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { processProbe, nativeProcessIO, type Probe, type ProcessProbeIO } from "./ConsumerProbe.ts";
 import { captureLinuxProcess, verifyLinuxInfrastructure } from "./LinuxInfrastructureEvidence.ts";
 import { nativePlatform } from "./Filesystem.ts";
-import { sharedNativeServices, nativeWorkloads } from "./NativeConsumers.ts";
+import { nativeServices, sharedNativeServices, nativeWorkloads } from "./NativeConsumers.ts";
 
 export function nativeProcesses(
   target: string,
@@ -22,12 +22,14 @@ export function nativeProcesses(
 }
 
 export class NativeObservations extends Context.Reference<{
+  readonly freshServices?: (target: string) => Promise<Probe>;
   readonly services: (target: string) => Promise<Probe>;
   readonly processes: (target: string) => Promise<Probe>;
   readonly workloads: (sql: SqlClient.SqlClient, target: string) => Effect.Effect<Probe, SqlError>;
   readonly temporaryRoots: readonly string[];
 }>("jones/workspaceRetirement/NativeObservations", {
   defaultValue: () => ({
+    freshServices: nativeServices,
     services: sharedNativeServices,
     processes: nativeProcesses,
     workloads: nativeWorkloads,

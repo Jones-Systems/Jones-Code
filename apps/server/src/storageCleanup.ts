@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import { retainOwnerReport } from "./jones/storageCleanup/RetirementReport.ts";
 import * as RetirementOwnerAction from "./jones/workspaceRetirement/OwnerAction.ts";
+import * as AgentRetirement from "./jones/workspaceRetirement/AgentRetirement.ts";
 import type { WorkspaceRetirementAction, WorkspaceRetirementOutcome } from "@t3tools/contracts";
 import * as RetirementGate from "./jones/workspaceRetirement/RemovalGate.ts";
 import * as RetirementRuntime from "./jones/workspaceRetirement/Runtime.ts";
@@ -336,6 +337,7 @@ export function storageCleanupPullRequestMerged(
 export class StorageCleanup extends Context.Service<
   StorageCleanup,
   {
+    readonly agentRetirement?: Effect.Success<typeof AgentRetirement.make>;
     readonly retirement: (
       input: WorkspaceRetirementAction,
     ) => Effect.Effect<StorageCleanupReport, ServerSettingsError>;
@@ -351,6 +353,7 @@ const compiledMain3acaCodec30 = Schema.is(RetirementError);
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const retirementAction = yield* RetirementOwnerAction.make;
+  const agentRetirement = yield* AgentRetirement.make;
   const scratchAdmission = yield* ScratchCleanupAdmission.make;
   const settingsService = yield* Settings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -2339,6 +2342,7 @@ const make = Effect.gen(function* () {
   });
   yield* start();
   return StorageCleanup.of({
+    agentRetirement,
     retirement: Effect.fn("StorageCleanup.retirement")((input) =>
       retirementAction(input, {
         measure: (worktreePath) =>

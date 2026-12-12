@@ -251,6 +251,12 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         ]),
       );
 
+      const retirement = tools.find((tool) => tool.name === "t3_worktree_retirement");
+      expect(retirement?.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: false,
+      });
       const handoff = tools.find((tool) => tool.name === "t3_worktree_handoff");
       expect(handoff?.annotations?.readOnlyHint).toBe(false);
       expect(handoff?.annotations?.destructiveHint).toBe(true);

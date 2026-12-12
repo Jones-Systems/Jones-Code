@@ -35,6 +35,8 @@ import {
 
 export interface QualificationInput {
   worktree: string;
+  /** A thread proposal cannot authorize a different branch or standing disposal exceptions. */
+  exactBranch?: string;
   expected: Binding;
   projectRoots: readonly string[];
   durableRepositories: readonly string[];
@@ -478,6 +480,12 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       )
         .toString()
         .replace(/\r?\n$/u, "") || null;
+    if (input.exactBranch !== undefined) {
+      if (current.path !== input.worktree || result.branch !== `refs/heads/${input.exactBranch}`)
+        reasons.add("binding_changed");
+      if (!result.branch || ["refs/heads/main", "refs/heads/master"].includes(result.branch))
+        reasons.add("protected_branch");
+    }
     stage = "tracked_status";
     const status = (
       await g([
@@ -508,6 +516,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       }
     }
     result.untrackedPaths = untracked;
+    if (input.exactBranch !== undefined && untracked.length) reasons.add("untracked");
     if (untracked.length > 10000) reasons.add("untracked_paths_bound");
     if (
       untracked.some(
@@ -671,6 +680,11 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         registered: input.registeredStores,
       });
       result.ignored.push(classified);
+      if (
+        input.exactBranch !== undefined &&
+        (classified.basis !== "attested_content" || !classified.manifestSha256)
+      )
+        reasons.add("unattested_ignored");
       if (classified.reason)
         (classified.outcome === "unknown" ? unknown : reasons).add(classified.reason);
     }

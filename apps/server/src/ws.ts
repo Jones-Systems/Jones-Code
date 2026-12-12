@@ -2479,6 +2479,15 @@ export const layerWsRpc = (
                       )
                       .pipe(
                         Effect.tap((result) =>
+                          command.type === "runtime-request.respond"
+                            ? (storageCleanup.agentRetirement?.answered(
+                                currentSession,
+                                command,
+                                result.replayed === true,
+                              ) ?? Effect.void)
+                            : Effect.void,
+                        ),
+                        Effect.tap((result) =>
                           result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                         ),
                         Effect.map((result) => ({ sequence: result.sequence })),

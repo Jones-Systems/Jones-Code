@@ -56,6 +56,7 @@ export interface RetirementRequest {
   cause: RetirementReceipt["cause"];
   projectRoot: string;
   worktree: string;
+  exact?: { readonly receiptId: string; readonly fingerprint: string };
   maxLevel: "contained" | "branch-retained";
   // Existing native admission and automatic assessment run BEFORE acquiring either reservation.
   admit: Effect.Effect<void, RetirementError>;
@@ -197,12 +198,20 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
   request: RetirementRequest,
 ) {
   const store = yield* Receipts;
-  const reconciled = yield* finishInterrupted(request);
-  if (reconciled) return reconciled;
+  if (request.exact) {
+    // A thread proposal never authorizes finishing a previous owner's operation.
+    yield* store.writable(request.worktree);
+    yield* request.admit;
+  } else {
+    const reconciled = yield* finishInterrupted(request);
+    if (reconciled) return reconciled;
+  }
   const input = yield* request.observe;
   const previous = yield* io(request.worktree, () => qualify(input));
   // Automatic runs and Propose never preserve, so they never push.
-  const offered = request.cause === "owner_action" ? request.preserve : undefined;
+  if (request.exact && previous.fingerprint !== request.exact.fingerprint)
+    return yield* new RetirementError({ reason: "proposal_changed", target: request.worktree });
+  const offered = !request.exact && request.cause === "owner_action" ? request.preserve : undefined;
   const preserve = offered && preservable(previous) ? offered : undefined;
   // A held result carries no level; HEAD's containing refs give it as they stand before preserving.
   const level = preserve
@@ -233,7 +242,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
       Effect.gen(function* () {
         yield* request.revalidate;
         const bound = input.expected,
-          id = NodeCrypto.randomUUID();
+          id = request.exact?.receiptId ?? NodeCrypto.randomUUID();
         const record: ReservationRecord = {
           schema: "workspace-reservation/v1",
           admin_id: bound.admin_id,
@@ -317,7 +326,11 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           const final = yield* io(request.worktree, () =>
             finalCheck(freshInput, previous, preserve ? "preserve" : "retirable"),
           );
-          if (final.conflict || canonical(freshInput.expected) !== canonical(bound))
+          if (
+            final.conflict ||
+            (request.exact && final.result.fingerprint !== request.exact.fingerprint) ||
+            canonical(freshInput.expected) !== canonical(bound)
+          )
             return yield* new RetirementError({
               reason: "final_check_conflict",
               target: request.worktree,
@@ -455,7 +468,12 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           const remainingInput = yield* request.observe;
           const remaining = yield* io(request.worktree, () => qualify(remainingInput));
           if (!preserve || !kept) {
-            if (remaining.outcome !== "retirable" || factsChanged(remaining, final.result, bound))
+            if (
+              remaining.outcome !== "retirable" ||
+              (request.exact &&
+                (remaining.untrackedPaths?.length || remaining.preservationTips?.length)) ||
+              factsChanged(remaining, final.result, bound)
+            )
               return yield* new RetirementError({
                 reason: "remaining_fact_changed",
                 target: request.worktree,
@@ -507,19 +525,21 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           }
           // Qualification already classified these ignored roots as discardable. Git can delete a read-only
           // tree (a Go module cache is 0555 throughout) only once its directories are writable.
-          yield* Effect.tryPromise({
-            try: () =>
-              makeRootsWritable(
-                bound,
-                journal.filter((e) => e.kind === "ignored").map((e) => e.path),
-              ),
-            catch: (cause) =>
-              new RetirementError({
-                target: request.worktree,
-                reason: "readonly_tree_unwritable",
-                cause,
-              }),
-          });
+          if (request.exact) yield* revalidate;
+          else
+            yield* Effect.tryPromise({
+              try: () =>
+                makeRootsWritable(
+                  bound,
+                  journal.filter((e) => e.kind === "ignored").map((e) => e.path),
+                ),
+              catch: (cause) =>
+                new RetirementError({
+                  target: request.worktree,
+                  reason: "readonly_tree_unwritable",
+                  cause,
+                }),
+            });
           if (preserve && kept) {
             kept.forced = true;
             yield* store.finish({ ...receipt, state: "intent" });

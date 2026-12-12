@@ -168,6 +168,14 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       expect(denied.result).toMatchObject({ code: "capability_denied" });
     }
     expect(commands).toEqual([]);
+    const ownerOnly = yield* invoke("t3_pending_request", {
+      action: "respond",
+      threadId: callerId,
+      requestId: RuntimeRequestId.make("retirement:" + "a".repeat(64)),
+      answers: { q: ["Approve"] },
+    });
+    expect(ownerOnly.result).toMatchObject({ code: "capability_denied" });
+    expect(commands).toEqual([]);
     const configuration = yield* invoke("t3_thread_configure", { threadId: peerId });
     expect(configuration.isFailure).toBe(false);
     expect(configuration.result).toMatchObject({ threadMessagesBlocked: true });
