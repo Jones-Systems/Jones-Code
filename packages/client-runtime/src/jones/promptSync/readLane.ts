@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Browser view lifecycles own these read timers outside Effect.
+// oxlint-disable effecttsgo/global-timers -- Browser view lifecycles own these read timers outside Effect.
 
 /**
  * One repeatable read shared by every view that shows it: joins reads in flight, applies results in

@@ -1,113 +1,177 @@
-// Prompts read timing against scripted, synthetic source latencies. Only the command runner is
-// replaced, so the real voice review hooks, the source probe and the Pending and Queued views run
-// as in the app. Each scenario prints its measurements before asserting them.
-import { act, fakeTimers, render as renderScreen, type Screen } from "../../../test/render";
+// Run real Prompts reads against one connected environment with scripted HTTP latency.
 import { RegistryContext } from "@effect/atom-react";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  EnvironmentNotRegisteredError,
+  EnvironmentRegistry,
+  EnvironmentSupervisor,
+  PrimaryConnectionTarget,
+  type EnvironmentPresentation,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "@t3tools/client-runtime/connection";
+import type { RpcSession } from "@t3tools/client-runtime/rpc";
+import {
+  threadRegistrySnapshotFixture,
+  threadRegistryWorkstreamsFixture,
+  voiceReviewRecentFixture,
+} from "@t3tools/client-runtime/voice-review/fixtures";
+import {
+  EnvironmentId,
+  type VoiceReviewDraft,
+  type VoiceReviewRecentList,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { FetchHttpClient } from "effect/http";
 import { AtomRegistry } from "effect/reactivity";
-import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { act, fakeTimers, render as renderScreen, type Screen } from "../../../test/render";
+import { environmentCatalog } from "../../connection/catalog";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import "../../index.css";
-import type { VoiceReviewDraft, VoiceReviewRecentList } from "@t3tools/contracts";
-import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
+import { environmentPresentations } from "../../state/presentation";
+import { UnifiedQueuePage } from "./UnifiedQueuePage";
 
 type Mode = "ok" | "hang" | "forbidden" | "unavailable";
 
-const script = vi.hoisted(() => ({
+const script = {
   latency: { list: 1_000, recent: 2_000, labels: 500 },
   registry: "ok" as Mode,
   workstreams: "ok" as Mode,
   drafts: [] as VoiceReviewDraft[],
   recent: null as VoiceReviewRecentList | null,
   calls: new Map<string, number>(),
-}));
+};
 
-vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>();
-  const { AsyncResult } = await import("effect/reactivity");
-  const Cause = await import("effect/Cause");
-  const after = <A,>(ms: number, value: () => A) =>
-    new Promise<A>((resolve) =>
-      // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, t3code/no-frame-waits-in-browser-tests -- Scripted source latency on each test's fake timers; no real time passes.
-      setTimeout(() => resolve(value()), ms),
-    );
-  const ok = (ms: number, value: () => unknown) => after(ms, () => AsyncResult.success(value()));
-  const fail = (ms: number, _tag: string) =>
-    after(ms, () => AsyncResult.failure(Cause.fail({ _tag })));
-  const labels = (mode: Mode, value: unknown) =>
-    mode === "hang"
-      ? new Promise(() => undefined)
-      : mode === "forbidden"
-        ? fail(200, "VoiceReviewForbiddenError")
-        : mode === "unavailable"
-          ? fail(200, "VoiceReviewUnavailableError")
-          : ok(script.latency.labels, () => value);
-  const answer = (label: string) => {
-    switch (label) {
-      case "web-voice-review:list":
-        return ok(script.latency.list, () => ({
-          server_now: script.drafts[0]?.server_now ?? new Date().toISOString(),
-          drafts: script.drafts,
-        }));
-      case "web-voice-review:recent":
-        return script.recent === null
-          ? fail(script.latency.recent, "VoiceReviewUnavailableError")
-          : ok(script.latency.recent, () => script.recent);
-      case "web-voice-review:registry":
-        return labels(script.registry, { threads: [], partial: false, unavailable: [] });
-      case "web-voice-review:workstreams":
-        return labels(script.workstreams, { workstreams: [] });
-      case "web-voice-review:send-options":
-      case "web-voice-review:hold-settings":
-        return ok(300, () => null);
-      default:
-        return undefined;
-    }
-  };
-  return {
-    ...actual,
-    runAtomCommand: ((registry, command, input, options) => {
-      const label = command.label ?? "";
-      const result = answer(label);
-      if (result === undefined) return actual.runAtomCommand(registry, command, input, options);
-      script.calls.set(label, (script.calls.get(label) ?? 0) + 1);
-      return result;
-    }) as typeof actual.runAtomCommand,
-  };
+const environmentId = EnvironmentId.make("prompt-timing");
+const origin = "https://prompt-timing.invalid";
+const target = new PrimaryConnectionTarget({
+  environmentId,
+  label: "Timing fixture",
+  httpBaseUrl: origin,
+  wsBaseUrl: "wss://prompt-timing.invalid",
 });
-vi.mock("../../state/environments", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../state/environments")>()),
-  useEnvironments: () => ({
-    environments: [
-      {
-        environmentId: "alpha",
-        label: "Alpha",
-        entry: { enabled: true },
-        connection: { phase: "connected" },
-        serverConfig: {
-          environment: { environmentId: "alpha", capabilities: { workQueueMetadata: true } },
-        },
-      },
-    ],
-  }),
-}));
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useBlocker: () => ({ status: "idle", reset: () => undefined, proceed: () => undefined }),
-}));
-vi.mock("../../env", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../env")>()),
-  isElectron: false,
-}));
-vi.mock("../../components/ui/sidebar", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../components/ui/sidebar")>()),
-  SidebarInset: ({ children }: { children: ReactNode }) => <main>{children}</main>,
-}));
-vi.mock("./useWorkQueueMetadata", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./useWorkQueueMetadata")>()),
-  useWorkQueueMetadata: () => async () => ({ status: "unconfigured", reason: "not_configured" }),
-}));
+const entry = { target, profile: Option.none(), enabled: true };
+const entries = new Map([[environmentId, entry]]);
+const presentation: EnvironmentPresentation = {
+  entry,
+  connection: { phase: "connected", error: null, traceId: null },
+  serverConfig: null,
+  refusedRouteIds: [],
+};
 
-import { UnifiedQueuePage } from "./UnifiedQueuePage";
+function after(ms: number, answer: () => Response): Promise<Response> {
+  return new Promise((resolve) =>
+    // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, t3code/no-frame-waits-in-browser-tests -- Scripted source latency on the test's fake clock.
+    setTimeout(() => resolve(answer()), ms),
+  );
+}
+
+function count(name: string) {
+  script.calls.set(name, (script.calls.get(name) ?? 0) + 1);
+}
+
+function labelResponse(mode: Mode, value: unknown): Promise<Response> {
+  switch (mode) {
+    case "hang":
+      return new Promise(() => undefined);
+    case "forbidden":
+      return after(200, () =>
+        Response.json({ _tag: "VoiceReviewForbiddenError" }, { status: 403 }),
+      );
+    case "unavailable":
+      return after(200, () =>
+        Response.json({ _tag: "VoiceReviewUnavailableError" }, { status: 502 }),
+      );
+    case "ok":
+      return after(script.latency.labels, () => Response.json(value));
+  }
+}
+
+const fetchPromptSource: typeof fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+  if (url.origin !== origin || method !== "GET") throw new Error("Unexpected fixture request");
+  switch (url.pathname) {
+    case "/api/voice-review/drafts":
+      count("list");
+      return after(script.latency.list, () =>
+        Response.json({
+          server_now: voiceReviewRecentFixture.server_now,
+          drafts: script.drafts,
+        }),
+      );
+    case "/api/voice-review/recent":
+      count("recent");
+      return after(script.latency.recent, () =>
+        script.recent === null
+          ? Response.json({ _tag: "VoiceReviewUnavailableError" }, { status: 502 })
+          : Response.json(script.recent),
+      );
+    case "/api/voice-review/registry/snapshot":
+      count("registry");
+      return labelResponse(script.registry, {
+        ...threadRegistrySnapshotFixture,
+        threads: [],
+        partial: false,
+        unavailable: [],
+      });
+    case "/api/voice-review/registry/workstreams":
+      count("workstreams");
+      return labelResponse(script.workstreams, {
+        ...threadRegistryWorkstreamsFixture,
+        workstreams: [],
+      });
+    case "/api/voice-review/settings":
+      return after(300, () => new Response(null, { status: 404 }));
+    default:
+      if (url.pathname.endsWith("/send-options")) {
+        return after(300, () => new Response(null, { status: 404 }));
+      }
+      throw new Error(`Unexpected fixture endpoint: ${url.pathname}`);
+  }
+};
+
+const timingFixtureContext = Effect.gen(function* () {
+  const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target,
+    state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+      ...AVAILABLE_CONNECTION_STATE,
+      phase: "connected",
+    }),
+    session: yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.none()),
+    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+      Option.some({
+        environmentId,
+        label: target.label,
+        httpBaseUrl: origin,
+        target,
+        socketUrl: target.wsBaseUrl,
+        httpAuthorization: null,
+      }),
+    ),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  });
+  type RegistryService = EnvironmentRegistry.EnvironmentRegistry["Service"];
+  const run: RegistryService["run"] = (id, effect) =>
+    id === environmentId
+      ? Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor)
+      : Effect.fail(new EnvironmentNotRegisteredError({ environmentId: id }));
+  // The connected fixture only serves commands. Catalog and presentation values are seeded below.
+  const environmentRegistry = { run } as RegistryService;
+  const http = yield* Layer.build(
+    FetchHttpClient.layer.pipe(
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchPromptSource)),
+    ),
+  );
+  return Context.add(http, EnvironmentRegistry.EnvironmentRegistry, environmentRegistry);
+});
 
 const held: VoiceReviewDraft = {
   ...voiceReviewRecentFixture.entries[1]!.draft,
@@ -131,7 +195,7 @@ const recentList = (ids: readonly string[]): VoiceReviewRecentList => ({
 
 describe("Prompts read timing (synthetic latencies)", () => {
   let root: Screen;
-  let container: HTMLDivElement;
+  let container: HTMLElement;
   // Each test is one app session: shared reads live with its own atom registry.
   let registry: AtomRegistry.AtomRegistry;
 
@@ -142,19 +206,43 @@ describe("Prompts read timing (synthetic latencies)", () => {
     script.drafts = [held];
     script.recent = recentList(["timing-sent"]);
     script.calls.clear();
-    registry = AtomRegistry.make();
-    container = document.createElement("div");
-    document.body.append(container);
-    root = await renderScreen(null, { container, router: false });
+    const seeded = { skipInitialRun: true };
+    const fixtureRegistry = AtomRegistry.make({
+      initialValues: [
+        [connectionAtomRuntime.layer, Layer.effectContext(timingFixtureContext), seeded],
+        [environmentCatalog.catalogValueAtom, { isReady: true, entries }, seeded],
+        [environmentCatalog.networkStatusValueAtom, "online", seeded],
+        [
+          environmentPresentations.presentationsAtom,
+          new Map([[environmentId, presentation]]),
+          seeded,
+        ],
+      ],
+    });
+    registry = fixtureRegistry;
+    // Hold the seeded values while the page closes and reopens during a test.
+    registry.mount(connectionAtomRuntime);
+    registry.mount(environmentCatalog.catalogValueAtom);
+    registry.mount(environmentCatalog.networkStatusValueAtom);
+    registry.mount(environmentPresentations.presentationsAtom);
+    try {
+      root = await renderScreen(null);
+      container = root.container;
+    } catch (error) {
+      fixtureRegistry.dispose();
+      throw error;
+    }
     return {
       [Symbol.asyncDispose]: async () => {
-        await act(async () => root.unmount());
-        await root[Symbol.asyncDispose]();
-        container.remove();
+        try {
+          await root[Symbol.asyncDispose]();
+        } finally {
+          fixtureRegistry.dispose();
+        }
       },
     };
   }
-  const calls = (name: string) => script.calls.get(`web-voice-review:${name}`) ?? 0;
+  const calls = (name: string) => script.calls.get(name) ?? 0;
   const pendingShown = () =>
     [...container.querySelectorAll('ul[aria-label^="Pending prompts:"] li')].some((row) =>
       row.textContent?.includes("Timing fixture"),

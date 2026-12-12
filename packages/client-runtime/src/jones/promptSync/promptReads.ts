@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off - Release follow-up reads use the lane clock's timers.
 import {
   alwaysVisible,
   browserReadLaneClock,

@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off - Tests settle promise chains with a macrotask turn.
 import type { ReadLaneClock, ReadLaneVisibility } from "./readLane.ts";
 
 /** A manual clock for read lanes: time moves only through `advance`. Test-only. */
