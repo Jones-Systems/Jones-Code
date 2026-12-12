@@ -50,15 +50,16 @@ import { setWorkstreamGutterFilter } from "./workstreamGutterFilter";
 
 // A chat that only says which thread it is, so the pane's wiring is what the tests read. The main
 // one also reports the right panel, as the real chat does, so Focus Mode can hand it the gutter.
-const chatFixture = vi.hoisted(() => ({ realHeader: false }));
-vi.mock(import("../../components/ChatView"), async (original) => {
-  const { default: ChatView } = await original();
+type ChatModule = typeof import("../../components/ChatView");
+const chatFixture = vi.hoisted(() => ({ ChatView: null as ChatModule["default"] | null }));
+vi.mock("../../components/ChatView", async () => {
   const [{ useRef, useState }, { useReportFocusRightPanel }] = await Promise.all([
     import("react"),
     import("../focusMode/FocusModeLayoutContext"),
   ]);
   let mounts = 0;
-  function ChatViewStub(props: Parameters<typeof ChatView>[0]) {
+  function ChatViewStub(props: Parameters<ChatModule["default"]>[0]) {
+    const { ChatView } = chatFixture;
     const mount = useRef(++mounts);
     const [panelOpen, setPanelOpen] = useState(false);
     const main = props.embedded === undefined;
@@ -70,7 +71,7 @@ vi.mock(import("../../components/ChatView"), async (original) => {
         data-embedded={String(!main)}
         data-mount={mount.current}
       >
-        {chatFixture.realHeader && !main ? <ChatView {...props} /> : `Chat of ${props.threadId}`}
+        {ChatView && !main ? <ChatView {...props} /> : `Chat of ${props.threadId}`}
         {main ? (
           <button
             type="button"
@@ -156,7 +157,11 @@ function gutterFixture(): AsyncDisposable {
 
 async function renderGutter(options: Options = {}) {
   const fixture = gutterFixture();
-  chatFixture.realHeader = options.realHeader ?? false;
+  // ChatView imports the workspace that mounts this stub. Let the mock finish registering
+  // before loading the real module for the two header journeys.
+  chatFixture.ChatView = options.realHeader
+    ? (await vi.importActual<ChatModule>("../../components/ChatView")).default
+    : null;
   const assigned = options.assigned ?? members.map((thread) => thread.id);
   const state: PersonalWorkstreamsState = {
     workstreams: [WORKSTREAM, OTHER_WORKSTREAM].map((id, index) => ({
