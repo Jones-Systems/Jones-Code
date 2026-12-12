@@ -435,6 +435,7 @@
     "apps/desktop/src/jones/workstreams/shellActivation.ts": "jones-owned",
     "apps/desktop/src/main.ts": "hook",
     "apps/desktop/src/preload.ts": "accepted-shared",
+    "apps/desktop/src/preview/AnnotationStyles.generated.ts": "generated",
     "apps/desktop/src/preview/AutomationResult.ts": "jones-owned",
     "apps/desktop/src/preview/CdpRelay.test.ts": "accepted-shared",
     "apps/desktop/src/preview/DesktopBrowserHost.test.ts": "jones-tests-in-upstream",
