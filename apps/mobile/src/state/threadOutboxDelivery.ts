@@ -1,8 +1,5 @@
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { trimMessageText } from "@t3tools/shared/model";
-import { changeRequestTermKind } from "../lib/changeRequestTerm";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import * as Dialog from "../components/ui/Dialog";
+import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
+import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
 import {
   type DispatcherOutboxFallbacks,
   mayRerouteDispatcherRequest,
@@ -1378,6 +1375,7 @@ export function createThreadOutboxDelivery(
       if (!readEnvironmentScope(queuedMessage.environmentId, AuthOrchestrationOperateScope)) return;
       const error = Cause.squash(preparedExit.cause);
       logThreadOutboxUploadFailure(queuedMessage, error);
+      // oxlint-disable-next-line effecttsgo/instance-of-schema -- Keeps the established class-identity check across this upstream sync.
       if (error instanceof ThreadOutboxManagerError || shouldRetryThreadOutboxDelivery(error)) {
         return yield* retryDelivery;
       }
@@ -1692,49 +1690,7 @@ export function createThreadOutboxDelivery(
         startFromOrigin: false,
       };
     }
-    launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
-    const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
-      environmentId: queuedMessage.environmentId,
-      input: buildProjectThreadStartTurnInput({
-        projectId: creation.projectId,
-        projectCwd,
-        threadId: queuedMessage.threadId,
-        commandId: queuedMessage.commandId,
-        messageId: queuedMessage.messageId,
-        createdAt: queuedMessage.createdAt,
-        titleText: queuedMessage.text,
-        ...serializeComposerMessageForServer(
-          trimMessageText(queuedMessage.text),
-          uploadedComposerContext(
-            queuedMessage.context,
-            queuedMessage.attachments,
-            prepared.attachments,
-          ),
-        ),
-        uploadedAttachments: prepared.attachments,
-        modelSelection: sendSettings.modelSelection,
-        runtimeMode: sendSettings.runtimeMode,
-        interactionMode: sendSettings.interactionMode,
-        workspaceMode: workspace.workspaceMode,
-        branch: workspace.branch,
-        worktreePath: workspace.worktreePath,
-        startFromOrigin: workspace.startFromOrigin ?? false,
-        ...(workspace.repositories === undefined
-          ? {}
-          : { worktreeRepositories: workspace.repositories }),
-        worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
-      }),
-    });
-    if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return;
-    const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
-    if (failure?.action === "retry") {
-      return yield* retryDelivery;
-    }
-    if (failure?.action === "restore") {
-      return yield* restoreQueuedMessage(persistedMessage, failure.message);
-    }
-    recordPendingThreadCreationOutcome({ kind: "delivered", message: persistedMessage });
-    const outcome = yield* completeQueuedMessageDelivery(
+    return yield* prepareAndDeliverMessage(
       persistedMessage,
       deliveryRevision,
       buildQueuedThreadCreationStartTurnInput({

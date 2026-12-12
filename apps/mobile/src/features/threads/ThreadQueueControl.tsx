@@ -187,10 +187,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const busyRef = useRef(false);
   const queuedRuns = workflow?.queuedRuns ?? [];
   // A fresh message starts its own turn. It can skip compaction, but cannot steer into a turn.
-  const canPromote = ({ run, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
+  const canPromote = ({ startsOwnTurn, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
     workflow?.canPromoteToSteer === true &&
     !stopBlocksPromotion &&
-    (run.freshContext !== true || workflow.promoteSkipsCompaction === true);
+    (!startsOwnTurn || workflow.promoteSkipsCompaction === true);
   const batch = useMobileQueuedSteerBatch({
     ...target,
     projection,
@@ -376,11 +376,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         const { run, text, attachments, context, message } = entry;
         const controls = resolveThreadQueueRowControls({
           busy: busyRunId !== null,
-          canPromoteToSteer:
-            !workspaceMissing &&
-            (workflow?.canPromoteToSteer ?? false) &&
-            !queuedRuns[index]!.stopBlocksPromotion &&
-            (!queuedRuns[index]!.startsOwnTurn || workflow?.promoteSkipsCompaction === true),
+          canPromoteToSteer: !workspaceMissing && canPromote(entry),
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,

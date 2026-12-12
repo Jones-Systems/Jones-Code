@@ -10,7 +10,10 @@ import {
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { bottomOfPinnedRunOrderKey } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  bottomOfPinnedRunOrderKey,
+  pinOrderKeyBetween,
+} from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -1228,16 +1231,16 @@ export async function pinThreads(inputThreads: ReadonlyArray<Thread>): Promise<n
     eligible.push(thread);
   }
   if (eligible.length > 0) impactHaptic();
-  let firstKey: string | null = null;
+  // Jones appends new pins to the bottom of the pinned run, keeping the selection's order.
+  let lastKey: string | null = null;
   for (const shell of appAtomRegistry.get(environmentThreadShells.threadShellsAtom)) {
     if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
+    if (lastKey === null || shell.pinOrderKey > lastKey) lastKey = shell.pinOrderKey;
   }
   const orderKeys = new Map<string, string | undefined>();
-  let cursor = firstKey;
-  for (let index = eligible.length - 1; index >= 0; index -= 1) {
-    const thread = eligible[index]!;
-    const nextKey = pinOrderKeyBetween(null, cursor);
+  let cursor = lastKey;
+  for (const thread of eligible) {
+    const nextKey = pinOrderKeyBetween(cursor, null);
     if (nextKey !== null) cursor = nextKey;
     orderKeys.set(threadKey(thread), nextKey ?? undefined);
   }

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 // Jones selection-intent and queued-creation delivery cases. They lived in the upstream
 // threadOutboxDelivery test until the e36c0a741a import dropped them; this file keeps
 // them beside the Jones builders they exercise.

@@ -1,3 +1,4 @@
+import { setMonitorAwareBackgroundThrottling } from "../jones/threadMonitor/throttle.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem.copyFile cannot request an exclusive copy.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeZlib from "node:zlib";
@@ -1130,104 +1131,47 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const ensureControlSession = Effect.fn("PreviewManager.ensureControlSession")(function* (
     wc: Electron.WebContents,
   ) {
-    return yield* SynchronizedRef.modifyEffect(
-      controlSessionsRef,
-      (
-        sessions,
-      ): Effect.Effect<
-        readonly [BrowserControlSession, ReadonlyMap<number, BrowserControlSession>],
-        PreviewManagerError
-      > => {
-        const existing = sessions.get(wc.id);
-        if (existing) return Effect.succeed([existing, sessions] as const);
-        if (wc.isDestroyed()) {
-          return Effect.fail(
-            new PreviewOperationError({
-              operation: "ensureControlSession",
-              webContentsId: wc.id,
-              cause: new Error("WebContents was destroyed"),
-            }),
-          );
-        }
-        if (wc.isDevToolsOpened()) {
-          return Effect.fail(
-            new PreviewAutomationDevToolsOpenError({
-              webContentsId: wc.id,
-            }),
-          );
-        }
-        if (wc.debugger.isAttached()) {
-          return Effect.fail(
-            new PreviewAutomationDebuggerAttachedError({
-              webContentsId: wc.id,
-            }),
-          );
-        }
-        const createControlSession = Effect.fn("PreviewManager.createControlSession")(function* () {
-          const semaphore = yield* Semaphore.make(1);
-          const scope = yield* Scope.fork(parentScope, "sequential");
-          const wcDebugger = wc.debugger;
-          const consoleReleases = yield* Queue.sliding<void>(1);
-          // Console eviction leaves strong debugger handles; release the group because we keep only text.
-          yield* Effect.forkIn(
-            Effect.forever(
-              Queue.take(consoleReleases).pipe(
-                Effect.andThen(
-                  attemptPromise({ operation: "releaseConsoleObjects", webContentsId: wc.id }, () =>
-                    wcDebugger.sendCommand("Runtime.releaseObjectGroup", {
-                      objectGroup: "console",
-                    }),
-                  ).pipe(Effect.ignore),
-                ),
-              ),
-            ),
-            scope,
-          );
-          const handleDebuggerMessage = Effect.fnUntraced(function* (method: string) {
-            if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
-              yield* Queue.offer(consoleReleases, undefined);
-            }
-          });
-          const onMessage: BrowserControlSession["onMessage"] = (_event, method) => {
-            runFork(handleDebuggerMessage(method));
-          };
-          const control: BrowserControlSession = {
-            webContentsId: wc.id,
-            debugger: wcDebugger,
-            semaphore,
-            scope,
-            onMessage,
-          };
-          // Electron emits `detach` ("target closed") when Chromium closes the debugger target,
-          // before `destroyed` flips `wc.isDestroyed()`. Drop the dead session without reattaching.
-          let dropped = false;
-          const onDetach = () => {
-            dropped = true;
-            runFork(dropDetachedControlSession(wc.id, control));
-          };
-          // The listener comes off before detach() so a detach this manager requested
-          // never looks like a dropped one. A dropped session has nothing left to
-          // detach: `wc.debugger` is shared, so detaching here would hit a successor.
-          yield* Scope.addFinalizer(
-            scope,
-            attempt({ operation: "detachControlSession", webContentsId: wc.id }, () => {
-              wcDebugger.off("message", onMessage);
-              wcDebugger.off("detach", onDetach);
-              if (!dropped && wcDebugger.isAttached()) wcDebugger.detach();
-            }).pipe(Effect.ignore),
-          );
-          const initialize = Effect.fn("PreviewManager.initializeControlSession")(function* () {
-            yield* attempt({ operation: "attachDebuggerListeners", webContentsId: wc.id }, () => {
-              wcDebugger.on("message", onMessage);
-              wcDebugger.on("detach", onDetach);
-              wcDebugger.attach("1.3");
-            });
-            // Set an opaque base before first paint or background-less dark pages retain white-on-white text.
-            yield* attemptPromise(
-              { operation: "initializeDebugger.defaultBackground", webContentsId: wc.id },
-              () =>
-                wcDebugger.sendCommand("Emulation.setDefaultBackgroundColorOverride", {
-                  color: { r: 255, g: 255, b: 255, a: 1 },
+    const existing = (yield* SynchronizedRef.get(controlSessionsRef)).get(wc.id);
+    if (existing) return existing;
+    const pending = controlInitializations.get(wc.id);
+    if (pending) return yield* Deferred.await(pending.result);
+    if (wc.isDestroyed()) {
+      return yield* new PreviewOperationError({
+        operation: "ensureControlSession",
+        webContentsId: wc.id,
+        cause: new Error("WebContents was destroyed"),
+      });
+    }
+    if (wc.isDevToolsOpened())
+      return yield* new PreviewAutomationDevToolsOpenError({ webContentsId: wc.id });
+    if (wc.debugger.isAttached())
+      return yield* new PreviewAutomationDebuggerAttachedError({ webContentsId: wc.id });
+    const scope = yield* Scope.fork(parentScope, "sequential");
+    const result = yield* Deferred.make<BrowserControlSession, PreviewManagerError>();
+    const ready = (yield* SynchronizedRef.get(controlSessionsRef)).get(wc.id);
+    const winner = controlInitializations.get(wc.id);
+    if (ready || winner) {
+      yield* Scope.close(scope, Exit.void);
+      return ready ?? (yield* Deferred.await(winner!.result));
+    }
+    const slot: { result: typeof result; scope: typeof scope; fiber?: Fiber.Fiber<void, never> } = {
+      result,
+      scope,
+    };
+    controlInitializations.set(wc.id, slot);
+    const createControlSession = Effect.fn("PreviewManager.createControlSession")(function* () {
+      const semaphore = yield* Semaphore.make(1);
+      const wcDebugger = wc.debugger;
+      controlScopeOwners.set(wc.id, scope);
+      const consoleReleases = yield* Queue.sliding<void>(1);
+      // Console eviction leaves strong debugger handles; release the group because we keep only text.
+      yield* Effect.forkIn(
+        Effect.forever(
+          Queue.take(consoleReleases).pipe(
+            Effect.andThen(
+              attemptPromise({ operation: "releaseConsoleObjects", webContentsId: wc.id }, () =>
+                wcDebugger.sendCommand("Runtime.releaseObjectGroup", {
+                  objectGroup: "console",
                 }),
               ).pipe(Effect.ignore),
             ),
@@ -1250,11 +1194,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         scope,
         onMessage,
       };
-      // Chromium can drop a session without this manager requesting detach.
+      // Electron emits `detach` ("target closed") when Chromium closes the debugger target,
+      // before `destroyed` flips `wc.isDestroyed()`. Drop the dead session without reattaching.
       let dropped = false;
       const onDetach = () => {
         dropped = true;
-        runFork(recoverDetachedControlSession(wc, control));
+        runFork(dropDetachedControlSession(wc.id, control));
       };
       yield* Scope.addFinalizer(
         scope,

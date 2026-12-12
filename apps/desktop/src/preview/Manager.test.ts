@@ -35,6 +35,9 @@ import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
+import { monitorThrottleLease } from "../jones/threadMonitor/throttle.ts";
+import { app } from "electron";
+import { shell } from "electron";
 import { ELEMENT_PICKED_CHANNEL, START_PICK_CHANNEL } from "./GuestProtocol.ts";
 
 describe("previewWindowOpenAction", () => {
@@ -662,6 +665,7 @@ describe("PreviewManager", () => {
                 attachGuest: () => () => {},
               }),
               Layer.mock(DesktopRendererHistory.DesktopRendererHistory)({}),
+              Layer.mock(ElectronDialog.ElectronDialog)({}),
               Layer.succeed(HostProcess.Platform, "linux"),
             ),
           ),
@@ -1402,10 +1406,10 @@ describe("PreviewManager", () => {
         attach,
         detach,
         sendCommand,
-        on: (event: string, listener: (event: unknown, reason?: string) => void) => {
+        on: vi.fn((event: string, listener: (event: unknown, reason?: string) => void) => {
           if (event === "detach") detachListeners.add(listener);
-        },
-        off: (event: string, listener: (event: unknown, reason?: string) => void) => {
+        }),
+        off: vi.fn((event: string, listener: (event: unknown, reason?: string) => void) => {
           if (event === "detach") detachListeners.delete(listener);
         }),
       },
@@ -1670,9 +1674,8 @@ describe("PreviewManager", () => {
           }),
         };
         const lease = monitorThrottleLease(publisher);
-        yield* Effect.acquireRelease(
-          Effect.sync(() => lease),
-          (owned) => Effect.sync(() => owned.dispose()),
+        yield* Effect.acquireRelease(Effect.succeed(lease), (owned) =>
+          Effect.sync(() => owned.dispose()),
         );
         lease.visible(true);
         const host = makeTestHostWebContents();

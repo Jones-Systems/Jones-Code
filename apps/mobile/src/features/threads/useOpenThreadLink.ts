@@ -1,10 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { useContext } from "react";
+import { use, useContext } from "react";
 
+import { OrchestratorThreadLinkContext } from "../../jones/mobileOrchestrator/directThreadNavigation";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { environmentPresentations } from "../../state/presentation";
+import { linkedThreadRouteParams } from "./linkedThreadRoute";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 /**
@@ -12,6 +14,7 @@ import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThr
  * connected to its environment, else read-only through `viaEnvironmentId`'s link to it.
  */
 export function useOpenThreadLink(viaEnvironmentId: EnvironmentId | null) {
+  const openFromOrchestrator = use(OrchestratorThreadLinkContext);
   const registry = useContext(RegistryContext);
   const openThread = useOpenLinkedThread();
   const openLinkedRead = useOpenLinkedThreadRead();

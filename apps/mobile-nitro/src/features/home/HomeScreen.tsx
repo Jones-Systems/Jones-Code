@@ -1375,21 +1375,24 @@ function ChatsContent() {
     openAppLink({ kind: "settings", screen: { name: "AddEnvironment" } });
   const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
 
-  useHardwareKeyboardCommand(THREAD_JUMP_KEYBINDING_COMMANDS, (command) => {
-    if (deletingSelection) return false;
-    let index = threadJumpIndex(command);
-    if (index < 0) return false;
-    for (const entry of items) {
-      if (entry.type !== "v2-thread") continue;
-      if (index-- === 0) {
-        if (selectionMode) cancelSelection();
-        rememberActiveThreadSearch();
-        openAppLink({
-          kind: "thread",
-          environmentId: entry.item.thread.environmentId,
-          threadId: entry.item.thread.id,
-        });
-        return true;
+  useHardwareKeyboardCommand(
+    MOBILE_THREAD_JUMP_ENABLED ? THREAD_JUMP_KEYBINDING_COMMANDS : EMPTY_HARDWARE_KEYBOARD_COMMANDS,
+    (command) => {
+      if (deletingSelection) return false;
+      let index = threadJumpIndex(command);
+      if (index < 0) return false;
+      for (const entry of items) {
+        if (entry.type !== "v2-thread") continue;
+        if (index-- === 0) {
+          if (selectionMode) cancelSelection();
+          rememberActiveThreadSearch();
+          openAppLink({
+            kind: "thread",
+            environmentId: entry.item.thread.environmentId,
+            threadId: entry.item.thread.id,
+          });
+          return true;
+        }
       }
       return false;
     },

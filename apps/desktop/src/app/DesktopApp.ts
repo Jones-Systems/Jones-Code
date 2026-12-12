@@ -298,7 +298,7 @@ export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarte
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const snapShot = yield* DesktopSnapShot.DesktopSnapShot;
   const settings = yield* desktopSettings.get;
-  if (settings.localEnvironmentEnabled && (!backendStarted || (yield* Ref.get(state.quitting)))) {
+  if ((yield* Ref.get(state.quitting)) || (settings.localEnvironmentEnabled && !backendStarted)) {
     return;
   }
 
@@ -306,6 +306,14 @@ export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarte
   const snapShotInitFiber = yield* Effect.forkScoped(snapShot.initialize, {
     startImmediately: true,
   });
+  if (yield* CompanionConfig.isBrowserOnly) {
+    if (!(yield* Ref.get(state.quitting))) {
+      yield* desktopWindow.createMainIfBackendReady;
+    }
+    return;
+  }
+
+  const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
   const startAppActivation = Fiber.join(snapShotInitFiber).pipe(
     Effect.andThen(appActivation.start),
     Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),
@@ -420,15 +428,15 @@ const startup = Effect.gen(function* () {
   // Sets canInstallUpdates, which the backend bootstrap payload reads.
   yield* updates.configure;
   yield* DesktopRemoteUpdates.listen;
-  yield* DesktopStartupRecovery.listen;
   // Resolve the saved frontend alongside the backend so the first window usually loads it.
   const frontendStarted = yield* Effect.forkScoped(
     (yield* DesktopCustomFrontend.DesktopCustomFrontend).start,
     { startImmediately: true },
   );
-  const backendStarted = yield* startLocalBackend.pipe(
-    Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
-  );
+  const backendStarted = yield* startLocalBackend(
+    installDesktopIpcHandlers(),
+    DesktopStartupRecovery.listen,
+  ).pipe(Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)));
   yield* previewPasskeys.configure;
   yield* Fiber.join(frontendStarted);
   yield* applicationMenu.configure;

@@ -102,7 +102,7 @@ vi.mock("../../../components/ui/Button", () => ({
   },
 }));
 vi.mock("../../../state/query", () => ({
-  useEnvironmentQuery: (target: {
+  useEnvironmentSubscription: (target: {
     readonly input?: { readonly omitWorkingTreeFiles?: boolean };
   }) => {
     if (target?.input?.omitWorkingTreeFiles === false && state.fullStatus !== undefined) {

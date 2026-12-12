@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import { type ClientActivityReportInput, EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
@@ -99,6 +100,7 @@ describe("mobile activity reporter", () => {
 
       yield* TestClock.adjust("25 seconds");
       expect(reports.filter((report) => report.environmentId === b)).toHaveLength(2);
+      // oxlint-disable-next-line effecttsgo/floating-effect -- The acquired release effect is owned by the test scope's finalizer.
       yield* Effect.acquireRelease(
         observeMobileBackgroundActivitySubscription({
           method: WS_METHODS.subscribeVcsStatus,
