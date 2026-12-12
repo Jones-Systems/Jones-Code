@@ -13,11 +13,7 @@ import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react
 
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import {
-  getQuickServiceTier,
-  getQuickUltrafast,
-  hasQuickAlternateEffort,
-} from "../../jones/composer/composerQuickControlOptions";
+import { hasQuickAlternateEffort } from "../../jones/composer/composerQuickControlOptions";
 import { QuickEffortLabelSlot } from "../../jones/composer/QuickEffortLabelSlot";
 import {
   Menu,
@@ -84,11 +80,7 @@ function columnControls(
   return { effort, others: controls.filter((control) => control !== effort) };
 }
 
-/**
- * What the model trigger shows after the model name: the effort word (or bars, per the
- * Appearance setting), a bolt for Fast, a workflow icon for Ultracode, and other traits such as a
- * context window.
- */
+/** The model trigger shows effort, the Ultracode workflow icon and the context window. */
 export function describeComposerEffort(
   traits: TraitsSelectionInput | null,
   effortDisplay: EffortDisplay,
@@ -143,10 +135,6 @@ export function describeComposerEffort(
               modelSelection,
               traits.reportedModelSelection,
             ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
-  const fast = display.speedLabel === "Fast" || display.speedLabel === "Ultrafast";
-  const quickUltrafast =
-    !visibility.fastModeDescriptor &&
-    getQuickUltrafast(getQuickServiceTier(visibility.selectDescriptors));
   const quickAlternateEffort = reasoning?.type === "select" && hasQuickAlternateEffort(reasoning);
   const effortLabel = word ? (
     <span data-composer-control-label className="max-w-24 truncate">
@@ -155,7 +143,6 @@ export function describeComposerEffort(
   ) : glyph ? (
     <EffortGlyph count={glyph.count} filled={glyph.filled} size={size} />
   ) : null;
-  const speedBolt = fast ? <FastBolt ultra={display.speedLabel === "Ultrafast"} /> : null;
   // Agent options such as modes live in the picker; the trigger adds only the context window.
   const contextWindow =
     visibility.contextWindowDescriptor &&
@@ -164,14 +151,7 @@ export function describeComposerEffort(
       modelSelection,
       traits.reportedModelSelection,
     );
-  if (
-    !effortLabel &&
-    !quickAlternateEffort &&
-    !speedBolt &&
-    !quickUltrafast &&
-    !display.ultracode &&
-    !contextWindow
-  )
+  if (!effortLabel && !quickAlternateEffort && !display.ultracode && !contextWindow)
     return { suffix: null, detail: display.label };
   return {
     detail: display.label,
@@ -189,11 +169,6 @@ export function describeComposerEffort(
           </QuickEffortLabelSlot>
         ) : (
           effortLabel
-        )}
-        {quickUltrafast ? (
-          <span className="inline-flex w-3.75 shrink-0 items-center">{speedBolt}</span>
-        ) : (
-          speedBolt
         )}
         {display.ultracode ? (
           <WorkflowIcon aria-hidden="true" data-composer-control-icon className="size-3" />

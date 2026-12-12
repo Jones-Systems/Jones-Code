@@ -1024,6 +1024,7 @@ for misuse in (['--inspect-database-retirement'], ['--inspect-database-retiremen
                ['--retire-database-snapshots'] + args,
                ['--inspect-database-retirement'] + args + ['--quiescent'],
                ['--inspect-install-retention', '--snapshot', selection[0]],
+               ['--inspect-install-retention', '--automatic-install-retention'],
                ['--inspect-database-retirement'] + args + ['--snapshot', selection[0]]):
     value = subprocess.run(base + misuse, capture_output=True, text=True, timeout=5)
     assert value.returncode == 2, (misuse, value)
@@ -1182,16 +1183,18 @@ NodeTest.test(
   () =>
     lineagePython(String.raw`
 enable_retire()
-before = tree()
 pair = manual / W['x'] / 'previous-pair' / 'pair.json'
 pair.rename(root / 'saved-pair')
+before = tree()
 held = propose_install_retention()
-assert held['status'] == 'held' and held['reason'] == 'Completed manual receipt lacks its recovery pair; preserved.', held
-assert install_retention_summary()['status'] == 'held'
+assert held['status'] == 'held' and W['x'] in held['reason'] and 'lacks its recovery pair' in held['reason'], held
+assert install_retention_summary() == {'status': 'held', 'reason': held['reason']}
+assert tree() == before
 (root / 'saved-pair').rename(pair)
 (manual / W['w3'] / 'previous-pair' / 'pair.json').unlink()
 stamp('w3', 5 * 10 ** 18)
-assert propose_install_retention()['status'] == 'held'
+held = propose_install_retention()
+assert held['status'] == 'held' and W['w3'] in held['reason'], held
 stamp('w3', 3 * 10 ** 18)
 durable(manifest_path, dict(manifest_for('x'), transactionId='bootstrap', generation='bootstrap'))
 assert propose_install_retention()['status'] == 'held'
@@ -1210,9 +1213,12 @@ plan = install_retention_plan()
 assert bundle_ids(plan) == [W['w3']] and plan['databaseCandidates'] == ['manual:' + W['w3']], plan
 pinned = manifest_path.parent / 'jones-updates' / 'attempt-selections' / 'attempt.json'
 durable(pinned, {'expected': manifest_for('w3')})
-(manual / W['w3'] / 'previous-pair' / 'pair.json').rename(root / 'saved-pair')
-assert propose_install_retention()['reason'] == 'Completed manual receipt lacks its recovery pair; preserved.'
-(root / 'saved-pair').rename(manual / W['w3'] / 'previous-pair' / 'pair.json')
+(manual / W['w3'] / 'previous-pair').rename(root / 'saved-pair')
+before = tree()
+held = propose_install_retention()
+assert held['status'] == 'held' and W['w3'] in held['reason'] and 'lacks its recovery pair' in held['reason'], held
+assert tree() == before
+(root / 'saved-pair').rename(manual / W['w3'] / 'previous-pair')
 pinned.unlink()
 result = apply_install_retention(install_retention_plan())
 assert result['bundles'] == [W['w3']], result
@@ -1292,30 +1298,91 @@ assert doctor['installRetention']['pending'] == {'receipts': 0, 'bundles': 0, 'd
   }),
 );
 
+async function automaticRetentionFixture(root, setup = "") {
+  const helper = NodePath.join(root, "helper.py");
+  const platformGuard =
+    "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
+  await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
+  NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
+    input: `${definitions}\n${lineageSeed}\n${setup}\nlock.close()\n`,
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  const manifestPath = NodePath.join(root, "runtime", "jones-active-install.json");
+  const calls = [];
+  const run = (args) => {
+    calls.push(args[0]);
+    return new Promise((resolve, reject) =>
+      NodeChildProcess.execFile(
+        "python3",
+        ["-B", helper, "--manifest", manifestPath, ...args],
+        { encoding: "utf8", timeout: 60000 },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      ),
+    );
+  };
+  return { manifestPath, calls, run };
+}
+
+for (const drift of ["active rollback", "new pin", "proposal mode"]) {
+  NodeTest.test(`R1: automatic database retirement holds on ${drift}`, () =>
+    fixture(async (root) => {
+      const { manifestPath, calls, run } = await automaticRetentionFixture(
+        root,
+        String.raw`
+enable_retire()
+for name in chain[:-1]: previous_of(name).rename(root / name)
+`,
+      );
+      const runtime = NodePath.dirname(manifestPath);
+      const manual = NodePath.join(runtime, "jones-manual-installs");
+      const active = JSON.parse(await NodeFSP.readFile(manifestPath, "utf8"));
+      const id = "3".repeat(64);
+      const rollback = { ...active, generation: id, transactionId: `manual-${id}` };
+      const beforeInspect = drift === "proposal mode";
+      const helper = async (args) => {
+        if (beforeInspect && args[0] === "--inspect-database-retirement") {
+          await NodeFSP.writeFile(NodePath.join(root, "userdata", "settings.json"), "{}");
+        }
+        if (args[0] === "--retire-database-snapshots") {
+          if (drift === "active rollback") {
+            await NodeFSP.writeFile(manifestPath, JSON.stringify(rollback));
+          } else if (drift === "new pin") {
+            await NodeFSP.writeFile(`${manifestPath}.superseded`, JSON.stringify(rollback));
+          }
+        }
+        return run(args);
+      };
+      const result = await runBoundedInstallRetention({ manifestPath, helper });
+      NodeAssert.strict.equal(result.status, "held", JSON.stringify(result));
+      NodeAssert.strict.ok(result.reason.includes(beforeInspect ? "no longer enabled" : id));
+      NodeAssert.strict.deepEqual(result.retiredDatabaseSnapshots, []);
+      NodeAssert.strict.deepEqual(calls, [
+        "--inspect-install-retention",
+        "--inspect-database-retirement",
+        ...(beforeInspect ? [] : ["--retire-database-snapshots"]),
+      ]);
+      await NodeAssert.strict.rejects(
+        NodeFSP.lstat(NodePath.join(runtime, "jones-database-retirement")),
+        { code: "ENOENT" },
+      );
+      for (const digit of ["1", "2", "3", "4"]) {
+        const pair = NodePath.join(manual, digit.repeat(64), "previous-pair");
+        NodeAssert.strict.deepEqual((await NodeFSP.readdir(pair)).sort(), [
+          "environment-id",
+          "pair.json",
+          "state.sqlite",
+          "state.sqlite-shm",
+          "state.sqlite-wal",
+        ]);
+      }
+    }),
+  );
+}
+
 NodeTest.test("R1: automatic bounded GC retires through the real helper, then is a no-op", () =>
   fixture(async (root) => {
-    const helper = NodePath.join(root, "helper.py");
-    const platformGuard =
-      "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
-    await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
-    NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
-      input: `${definitions}\n${lineageSeed}\nlock.close()\n`,
-      encoding: "utf8",
-      timeout: 30000,
-    });
-    const manifestPath = NodePath.join(root, "runtime", "jones-active-install.json");
-    const calls = [];
-    const run = (args) => {
-      calls.push(args[0]);
-      return new Promise((resolve, reject) =>
-        NodeChildProcess.execFile(
-          "python3",
-          ["-B", helper, "--manifest", manifestPath, ...args],
-          { encoding: "utf8", timeout: 60000 },
-          (error, stdout) => (error ? reject(error) : resolve(stdout)),
-        ),
-      );
-    };
+    const { manifestPath, calls, run } = await automaticRetentionFixture(root);
     const gc = () => runBoundedInstallRetention({ manifestPath, helper: run });
     const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
     const previous = (id) =>
