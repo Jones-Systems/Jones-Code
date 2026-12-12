@@ -550,10 +550,10 @@ the cache path do not contribute timings.
 Main pushes always run the full fresh command and supply the shard weights.
 Main never downloads test results. When the sample is absent for the current
 toolchain and runner image, the first Linux shard can spend up to two extra
-minutes replaying up to 48 short files as individual tasks. It saves at most
-4 MiB and only if every case agrees with the fresh run. The sample is reused
-until the key changes or GitHub evicts it. Manual, stacked, fork and
-unknown-scope runs stay fresh and cannot produce this sample.
+minutes replaying 16 to 22 short files as individual tasks. It skips the
+save if any case differs from the fresh run or the raw cache exceeds 4 MiB.
+The sample is reused until the key changes or GitHub evicts it. Manual,
+stacked, fork and unknown-scope runs stay fresh and cannot produce this sample.
 
 New archives require headroom within GitHub's included cache allowance. The
 [Jones PR cache capacity workflow](../../.github/workflows/jones-pr-cache-capacity.yml)
