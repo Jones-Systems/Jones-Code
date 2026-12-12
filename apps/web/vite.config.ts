@@ -124,6 +124,10 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
+// Chromium can leave hover media queries disabled after CDP touch emulation is
+// turned off. Give touch tests their own Playwright context from the start.
+const touchTestFiles = ["src/**/*.touch.browser.test.{ts,tsx}"];
+
 const browserTestProject = {
   extends: true,
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
@@ -170,7 +174,15 @@ const browserTestProject = {
       enabled: true,
       headless: true,
       provider: playwright(),
-      instances: [{ browser: "chromium" }],
+      instances: [
+        { browser: "chromium", exclude: touchTestFiles },
+        {
+          browser: "chromium",
+          name: "browser (chromium touch)",
+          include: touchTestFiles,
+          provider: playwright({ contextOptions: { hasTouch: true } }),
+        },
+      ],
       screenshotFailures: false,
       commands: {
         wordCiTrace: wordCiTraceCommand,

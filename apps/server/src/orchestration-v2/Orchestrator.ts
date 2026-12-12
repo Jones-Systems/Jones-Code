@@ -23394,6 +23394,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Remote SEND command identity differs from its authenticated capture.",
       });
     const remoteSend = sendCapture?.commandId === command.commandId ? sendCapture : undefined;
+    let remoteRejection: RemoteSendReceipts.RejectionContext | undefined;
     let originalRemoteSend: Effect.Success<ReturnType<typeof remoteSendStore.forCommit>>;
     if (remoteSend !== undefined) {
       if (
@@ -23412,6 +23413,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const target = yield* projectionStore
         .getThread(command.threadId)
         .pipe(mapDispatchError(command));
+      if (remoteSend.linkedPeer !== undefined)
+        remoteRejection = { capture: remoteSend, threadCreatedAt: target.createdAt };
       yield* RemoteSendReceipts.assertTargetBirth(remoteSend, target.createdAt).pipe(
         mapDispatchError(command),
       );
@@ -23852,6 +23855,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const guardRejection = yield* legacyGuardRejection(command, cause, rejectedAt);
           const receipt = yield* eventSink
             .commitRejectedCommand({
+              ...(remoteRejection === undefined ? {} : { remoteRejection }),
               ...(guardRejection === undefined ? {} : { legacyGuardRejection: guardRejection }),
               ...(accountLaunch?.binding === undefined
                 ? {}
@@ -24065,6 +24069,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           acceptedAt,
           ...(usageLimitClaim === undefined ? {} : { usageLimitClaim }),
+          ...(command.type === "thread.auto-settle" &&
+          command.pullRequestSettlementSequence !== undefined
+            ? { pullRequestSettlementSequence: command.pullRequestSettlementSequence }
+            : {}),
           ...(command.type === "thread.auto-settle" ||
           (command.type === "thread.settle" &&
             (command.guard !== undefined || command.expectedLatestRunId !== undefined))
@@ -25855,6 +25863,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const remoteSendReceipts: RemoteSendReceipts.RemoteSendReceiptPorts = {
     available: remoteSendStore.available,
     lookup: remoteSendStore.lookup,
+    linked: remoteSendStore.linked,
     withSendCommit: remoteSendStore.withSendCommit,
     pruneBefore: remoteSendStore.pruneBefore,
     guardPreparation: Effect.fn("Orchestrator.guardRemoteSendPreparation")(function* <A, E, R>(

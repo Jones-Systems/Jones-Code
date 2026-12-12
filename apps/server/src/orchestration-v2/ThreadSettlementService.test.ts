@@ -62,6 +62,9 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -510,6 +513,7 @@ interface HarnessOptions {
   readonly unreadablePaths?: ReadonlyArray<string>;
   readonly onExists?: (path: string) => Effect.Effect<void>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
+  readonly getThreadEventSequence?: Orchestrator.OrchestratorV2Shape["getThreadEventSequence"];
   readonly onScriptRun?: (
     input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
   ) => Effect.Effect<ProjectSetupScriptRunner.ProjectSetupScriptRunnerResult | void>;
@@ -668,6 +672,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       ...unusedCorePorts(),
+      getThreadEventSequence: options.getThreadEventSequence ?? (() => Effect.succeed(0)),
       acquireDomainEvents: PubSub.subscribe(domainEvents).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.map((subscription) =>
@@ -2190,6 +2195,209 @@ describe("ThreadSettlementServiceV2 worker", () => {
         expect(yield* settlements, state).toEqual(state === "delivered" ? [threadId] : []);
       }
     }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["goal", "delegate", "claimed", "monitor", "idle", "inactivity"] as const)(
+    "preserves work arriving between the PR check and commit at the same timestamp (%s)",
+    (kind) => {
+      const at = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+      const link = persistedLink("open", at);
+      const thread = {
+        ...appThread(kind, null),
+        createdAt: at,
+        updatedAt: at,
+        pullRequests:
+          kind === "inactivity"
+            ? []
+            : [
+                {
+                  ...link,
+                  snapshot: { ...link.snapshot!, state: "merged" as const, mergedAt: NOW },
+                },
+              ],
+      };
+      const threadId = thread.id;
+      // Exercise both an ordinary finished turn and a queued automatic wake outside the grace period.
+      const queued = kind !== "goal";
+      const event = { threadId, occurredAt: at };
+      const driver = ProviderDriverKind.make("codex");
+      const providerInstanceId = thread.providerInstanceId;
+      const work: OrchestrationV2DomainEvent =
+        kind === "delegate" || kind === "claimed"
+          ? {
+              ...event,
+              id: EventId.make("delegate"),
+              type: "subagent.updated",
+              payload: {
+                id: NodeId.make("task"),
+                threadId,
+                runId: null,
+                parentNodeId: NodeId.make("parent"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver,
+                providerInstanceId,
+                providerThreadId: null,
+                childThreadId: ThreadId.make("child"),
+                nativeTaskRef: null,
+                prompt: "Check",
+                title: null,
+                model: null,
+                startedAt: at,
+                updatedAt: at,
+                ...(kind === "delegate"
+                  ? { status: "running", completedAt: null, result: null }
+                  : {
+                      status: "completed",
+                      completedAt: at,
+                      result: "done",
+                      completionDelivery: { state: "claimed", observedByRunId: null },
+                    }),
+              },
+            }
+          : {
+              ...event,
+              id: EventId.make("provider"),
+              type: "provider-thread.updated",
+              payload: {
+                id: ProviderThreadId.make("provider"),
+                appThreadId: threadId,
+                ownerNodeId: null,
+                driver,
+                providerInstanceId,
+                providerSessionId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: at,
+                updatedAt: at,
+                ...(kind === "goal"
+                  ? { goal: { objective: "Finish the work", status: "active" } }
+                  : { pendingBackgroundTasks: [{ taskId: "monitor", kind: "monitor" }] }),
+              },
+            };
+      const runtime = ProviderReplayHarness.layerWithRegistryAndServices(
+        { name: "pr-settlement" },
+        ProviderAdapterRegistry.layerFromAdapters([]),
+        {
+          runEffectWorker: false,
+          // A provider write can commit after the thread-locked command has planned its events.
+          wrapEventSink: (sink) => ({
+            ...sink,
+            commitCommand: (input) =>
+              input.commandType === "thread.auto-settle" &&
+              (kind === "monitor" || kind === "inactivity")
+                ? sink.write({ events: [work] }).pipe(Effect.andThen(sink.commitCommand(input)))
+                : sink.commitCommand(input),
+          }),
+        },
+      );
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const runId = RunId.make("wake");
+        const messageId = MessageId.make("wake");
+        yield* sink.write({
+          events: [
+            { ...event, id: EventId.make("created"), type: "thread.created", payload: thread },
+            {
+              ...event,
+              id: EventId.make("message"),
+              type: "message.updated",
+              payload: {
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user",
+                text: "Background wake",
+                createdBy: "agent",
+                creationSource: "provider",
+                notification: {
+                  source: { kind: "background_task" },
+                  outcome: "updated",
+                  summary: "Background wake",
+                },
+                attachments: [],
+                streaming: false,
+                createdAt: at,
+                updatedAt: at,
+              },
+            },
+            {
+              ...event,
+              id: EventId.make("run"),
+              type: "run.created",
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection: thread.modelSelection,
+                providerThreadId: null,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: queued ? "queued" : "completed",
+                requestedAt: at,
+                startedAt: queued ? null : at,
+                completedAt: queued ? null : at,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sidebarAutoSettleAfterDays: kind === "inactivity" ? 1 : null,
+          },
+          projections,
+          getThreadEventSequence: orchestrator.getThreadEventSequence,
+          onDispatch: (command) =>
+            Effect.gen(function* () {
+              if (kind === "goal" || kind === "delegate" || kind === "claimed")
+                yield* sink.write({ events: [work] });
+              yield* orchestrator.dispatch(command).pipe(Effect.result);
+            }).pipe(Effect.orDie),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          // A fresh sweep must still see the blocker, even though its event is now in the snapshot.
+          yield* TestClock.adjust("1 minute");
+          yield* service.drain;
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        expect(DateTime.toEpochMillis(commands[0]!.snapshotAt)).toBe(DateTime.toEpochMillis(at));
+        const after = yield* projections.getThreadRecords(threadId, [
+          "runs",
+          "providerThreads",
+          "subagents",
+        ]);
+        if (kind !== "idle") expect([...after.providerThreads, ...after.subagents]).toHaveLength(1);
+        if (kind === "idle" || kind === "inactivity") {
+          expect(after.thread.settledOverride).toBe("settled");
+          expect(after.runs[0]?.status).toBe("cancelled");
+        } else {
+          expect(after.thread.settledOverride).toBeNull();
+          expect(after.runs[0]?.status).toBe(queued ? "queued" : "completed");
+          const stored = yield* sink
+            .readByCommandId({ commandId: commands[0]!.commandId })
+            .pipe(Stream.runCollect);
+          expect(Array.from(stored)).toEqual([]);
+        }
+      }).pipe(Effect.provide(runtime));
+    },
   );
 
   it.effect("reevaluates immediately after a pull request merge", () =>

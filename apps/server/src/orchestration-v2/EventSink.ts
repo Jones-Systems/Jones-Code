@@ -520,6 +520,7 @@ export interface EventSinkV2Shape {
     };
     readonly usageLimitClaim?: UsageLimitClaim;
     readonly automaticSettlement?: true;
+    readonly pullRequestSettlementSequence?: number;
     readonly usageLimitChoice?: true;
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
@@ -575,6 +576,7 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
   readonly commitRejectedCommand: (input: {
+    readonly remoteRejection?: RemoteSendReceipts.RejectionContext;
     readonly legacyGuardRejection?: {
       readonly rejection: DispatchGuardRejected;
       readonly events: readonly OrchestrationV2DomainEvent[];
@@ -2258,6 +2260,16 @@ const layerBase: Layer.Layer<
             );
           });
           if (input.automaticSettlement === true) {
+            if (
+              input.pullRequestSettlementSequence !== undefined &&
+              (yield* eventStore.latestSequence({ threadId: input.threadId })) !==
+                input.pullRequestSettlementSequence
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: input.events.length,
+                cause: "The thread changed before pull request settlement.",
+              });
             const hold = yield* usageRecovery.store.getOpenForThread(input.threadId);
             if (hold !== null)
               return yield* new EventSinkWriteError({
@@ -3070,6 +3082,8 @@ const layerBase: Layer.Layer<
               (yield* eventStore.latestSequence({ threadId: input.threadId })),
           };
           yield* commandReceipts.upsert(receipt);
+          if (input.remoteRejection !== undefined && legacy === undefined)
+            yield* remoteSendReceipts.recordRejection(input.remoteRejection, receipt);
           yield* captureSettlementProof(receipt, storedEvents);
           if (legacy !== undefined)
             yield* LegacyTransaction.record(legacyStorage, legacy.context, receipt, storedEvents);
