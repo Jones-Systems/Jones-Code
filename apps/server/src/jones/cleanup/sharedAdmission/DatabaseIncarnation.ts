@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This cooperative incarnation handshake observes owned files before the actual SQLite worker opens them.
+// oxlint-disable effecttsgo/node-builtin-import -- This cooperative incarnation handshake observes owned files before the actual SQLite worker opens them.
 import * as NodeFS from "node:fs";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -150,14 +150,12 @@ export const prepareOpen = Effect.fn("DatabaseIncarnation.prepareOpen")(function
         fd = NodeFS.openSync(owner.dbPath, "wx", 0o600);
         NodeFS.fsyncSync(fd);
       } catch (cause) {
-        if (
-          !(
-            typeof cause === "object" &&
-            cause !== null &&
-            "code" in cause &&
-            cause.code === "EEXIST"
-          )
-        )
+        if (!(
+          typeof cause === "object" &&
+          cause !== null &&
+          "code" in cause &&
+          cause.code === "EEXIST"
+        ))
           throw cause;
       } finally {
         if (fd !== undefined) NodeFS.closeSync(fd);
@@ -224,6 +222,7 @@ export const bindOpen = Effect.fn("DatabaseIncarnation.bindOpen")(function* (
     return result;
   }).pipe(
     Effect.mapError(storageError),
+    // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
     Effect.onExit((exit) =>
       exit._tag === "Failure"
         ? Effect.sync(() => {
@@ -268,6 +267,7 @@ export const validateCheckedOwner = Effect.fn("DatabaseIncarnation.validateCheck
         return yield* new AdmissionError({ reason: "application_sql_client_binding_mismatch" });
       yield* validateOutside(state);
     }).pipe(
+      // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
       Effect.onExit((exit) =>
         exit._tag === "Failure"
           ? Effect.sync(() => {

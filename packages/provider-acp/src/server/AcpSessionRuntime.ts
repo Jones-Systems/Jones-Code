@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- manages cgroup v2 directories and executable probes synchronously, with randomUUID cgroup names
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -1110,6 +1110,13 @@ function isAcpAuthenticationRequired(error: EffectAcpErrors.AcpError): boolean {
   return error._tag === "AcpRequestError" && error.code === -32000;
 }
 
+export const acceptsHttpMcpServers = (
+  initializeResult: EffectAcpSchema.InitializeResponse,
+  acceptsUnadvertisedHttpMcp?: boolean,
+): boolean =>
+  initializeResult.agentCapabilities?.mcpCapabilities?.http === true ||
+  acceptsUnadvertisedHttpMcp === true;
+
 export interface AcpSessionRuntimeStartResult {
   readonly sessionId: string;
   readonly initializeResult: EffectAcpSchema.InitializeResponse;
@@ -1119,6 +1126,7 @@ export interface AcpSessionRuntimeStartResult {
     | EffectAcpSchema.NewSessionResponse
     | EffectAcpSchema.ResumeSessionResponse;
   readonly modelConfigId: string | undefined;
+  readonly acceptsHttpMcpServers?: boolean;
 }
 
 export interface AcpSessionActivationOptions {
@@ -1162,6 +1170,10 @@ export class AcpSessionRuntime extends Context.Service<
     readonly getConfigOptions: Effect.Effect<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
     /** The current configuration options, then each later change. */
     readonly configOptionChanges: Stream.Stream<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
+    /** Opens another session on the running connection; the agent process stays up. */
+    readonly newSession: (
+      options?: AcpSessionActivationOptions,
+    ) => Effect.Effect<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
     readonly loadSession: (
       sessionId: string,
       options?: AcpSessionActivationOptions,
@@ -1215,6 +1227,8 @@ export class AcpSessionRuntime extends Context.Service<
     readonly terminateProcessGroup?: Effect.Effect<void, AcpProcessGroupTerminationError>;
     /** Observes the captured child even when its protocol stream closed first. */
     readonly processExitConfirmed?: Effect.Effect<boolean>;
+    /** Read in the same synchronous step as a replacement commit, before callbacks can run. */
+    readonly getTerminationError?: () => EffectAcpErrors.AcpError | undefined;
     readonly setMode: (
       modeId: string,
     ) => Effect.Effect<EffectAcpSchema.SetSessionModeResponse, EffectAcpErrors.AcpError>;
@@ -1392,6 +1406,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ? Effect.succeed(error)
       : Deferred.await(stderrDrained).pipe(
           Effect.timeout("250 millis"),
+          withWallClock,
           Effect.ignore,
           Effect.andThen(Ref.get(stderrTailRef)),
           Effect.map((tail) => {
@@ -1414,25 +1429,36 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     if (yield* Ref.get(stoppingRef)) {
       return;
     }
-    const enriched = yield* enrichProcessExitWithStderr(error);
     yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        // Make death visible before waiting for diagnostics or scheduling the adapter callback.
         const firstTermination = yield* Ref.modify(terminationErrorRef, (current) =>
           Option.isSome(current)
             ? ([false, current] as const)
-            : ([true, Option.some(enriched)] as const),
+            : ([true, Option.some(error)] as const),
         );
         if (!firstTermination) return yield* restore(Deferred.await(terminationRecorded));
         yield* Effect.gen(function* () {
+          const enriched = yield* enrichProcessExitWithStderr(error);
+          yield* Ref.set(terminationErrorRef, Option.some(enriched));
           yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
           yield* Queue.offer(eventQueue, { _tag: "ConnectionTerminated", error: enriched });
           // Release pending RPCs before the callback takes the adapter's runtime permit.
           yield* Deferred.fail(terminationFailure, enriched);
-          yield* restore(options.onTermination?.(enriched) ?? Effect.void);
+          // The native scope must reap descendants even when the adapter permit is busy.
+          // Replacement or session shutdown can still interrupt the notification.
+          if (options.onTermination) {
+            yield* Effect.forkIn(options.onTermination(enriched), parentScope);
+          }
         }).pipe(Effect.ensuring(Deferred.succeed(terminationRecorded, undefined)));
       }),
     );
   });
+
+  const retireAfterTermination = (error: EffectAcpErrors.AcpError) =>
+    recordTermination(error).pipe(
+      Effect.ensuring(closeRuntime(Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid)),
+    );
 
   const logRequest = (event: AcpSessionRequestLogEvent) =>
     options.requestLogger ? options.requestLogger(event) : Effect.void;
@@ -1553,24 +1579,24 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     );
   }
-  const containedTargetCommand =
-    linuxCgroupLease === undefined || NodePath.isAbsolute(spawnCommand.command)
-      ? spawnCommand.command
-      : yield* Effect.gen(function* () {
-          const resolved = resolveLinuxCgroupTargetCommand(
-            spawnCommand.command,
-            options.spawn.cwd ?? options.cwd,
-            commandLookupEnv,
-          );
-          if (resolved !== undefined) return resolved;
-          return yield* new EffectAcpErrors.AcpSpawnError({
-            command: options.spawn.command,
-            cause: new Error("Contained ACP command was not found on PATH"),
-          });
-        });
+  let containedTargetCommand = spawnCommand.command;
+  if (linuxCgroupLease !== undefined && !NodePath.isAbsolute(spawnCommand.command)) {
+    const resolved = resolveLinuxCgroupTargetCommand(
+      spawnCommand.command,
+      options.spawn.cwd ?? options.cwd,
+      commandLookupEnv,
+    );
+    if (resolved === undefined) {
+      return yield* new EffectAcpErrors.AcpSpawnError({
+        command: options.spawn.command,
+        cause: new Error("Contained ACP command was not found on PATH"),
+      });
+    }
+    containedTargetCommand = resolved;
+  }
   const agentScope = yield* AgentScope;
   const scopedLaunch =
-    linuxCgroupLease !== undefined || spawnCommand.shell
+    linuxCgroupLease !== undefined
       ? undefined
       : yield* agentScope.wrap({
           command: spawnCommand.command,
@@ -1579,8 +1605,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
         });
+  // A shell launch (a Windows .cmd) keeps its command line; its scope can only hold it once it runs.
   const scopedSpawnCommand =
-    scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };
+    scopedLaunch === undefined || spawnCommand.shell
+      ? spawnCommand
+      : { ...scopedLaunch, shell: false };
   // Finalizers run in reverse order: reap detached work after terminating the agent.
   const scopeUnit = scopedLaunch?.unit;
   const stopScope =
@@ -1641,6 +1670,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
   // Detached children can keep stdout open, delaying protocol termination.
   if (scopeUnit !== undefined) {
+    yield* agentScope.hold(scopeUnit, child.pid);
     yield* child.exitCode.pipe(
       Effect.matchEffect({ onFailure: () => stopScope, onSuccess: () => stopScope }),
       Effect.forkIn(runtimeScope),
@@ -1841,10 +1871,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         : {}),
       ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
       ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
-      onTermination: (error) =>
-        recordTermination(error).pipe(
-          Effect.ensuring(closeRuntime(Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid)),
-        ),
+      onTermination: retireAfterTermination,
       ...(options.onOutgoingResponseFailure
         ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
         : {}),
@@ -2115,6 +2142,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       initializeResult: current.initializeResult,
       sessionSetupResult,
       modelConfigId: nextModelConfigId,
+      acceptsHttpMcpServers: acceptsHttpMcpServers(
+        current.initializeResult,
+        options.acceptsUnadvertisedHttpMcp,
+      ),
     } satisfies AcpStartedState;
     yield* Ref.set(toolCallsRef, new Map());
     yield* Ref.set(assistantSegmentRef, { nextSegmentIndex: 0 });
@@ -2463,7 +2494,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
-    return mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true
+    return acceptsHttpMcpServers(initializeResult, options.acceptsUnadvertisedHttpMcp)
       ? selected
       : selected.filter((server) => !("type" in server) || server.type !== "http");
   };
@@ -2615,6 +2646,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       initializeResult,
       sessionSetupResult,
       modelConfigId: extractModelConfigId(sessionSetupResult),
+      acceptsHttpMcpServers: acceptsHttpMcpServers(
+        initializeResult,
+        options.acceptsUnadvertisedHttpMcp,
+      ),
     } satisfies AcpStartedState;
     return nextState;
   });
@@ -2689,15 +2724,19 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
   });
 
+  const getTerminationError = () => Option.getOrUndefined(Ref.getUnsafe(terminationErrorRef));
   const joinPrompt = (
     fiber: Fiber.Fiber<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
   ) =>
     Fiber.join(fiber).pipe(
-      Effect.catchCauseIf(
-        (cause) => options.cancelBehavior !== "wait-for-prompt" && Cause.hasInterruptsOnly(cause),
-        (_cause) =>
-          Effect.succeed({ stopReason: "cancelled" } satisfies EffectAcpSchema.PromptResponse),
-      ),
+      Effect.catchCauseIf(Cause.hasInterruptsOnly, (cause) => {
+        // Teardown can interrupt any part of the prompt fiber, including its start logger.
+        const error = getTerminationError();
+        if (error !== undefined) return Effect.fail(error);
+        return options.cancelBehavior === "wait-for-prompt"
+          ? Effect.failCause(cause)
+          : Effect.succeed({ stopReason: "cancelled" } satisfies EffectAcpSchema.PromptResponse);
+      }),
     );
 
   const cancel = Effect.gen(function* () {
@@ -2755,27 +2794,38 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     }
   });
 
-  // A detached descendant may retain protocol pipes after its root exits.
-  // The captured runtime scope owns both cgroup and process-ledger cleanup.
-  const closeExitedRuntime = closeRuntime(Exit.void).pipe(Effect.forkDetach, Effect.asVoid);
-  yield* child.exitCode.pipe(
-    Effect.matchEffect({
-      onFailure: () => closeExitedRuntime,
-      onSuccess: () => closeExitedRuntime,
-    }),
-    Effect.forkIn(runtimeScope),
-  );
-
-  return {
-    processExitConfirmed: Effect.match(child.exitCode, {
-      onSuccess: () => true,
+  // A descendant can retain the protocol pipes. Record the root exit even when
+  // the reader never sees EOF, before retiring the captured native scope.
+  const processExit = Effect.match(child.exitCode, {
+    onSuccess: (code) => new EffectAcpErrors.AcpProcessExitedError({ code, pid: child.pid }),
+    onFailure: (cause) => {
+      const { reason } = cause;
       // Node reports a signal exit through the platform error channel.
-      onFailure: ({ reason }) =>
+      const signal =
         reason.module === "ChildProcess" &&
         reason.method === "exitCode" &&
-        reason.cause instanceof Error &&
-        /^Process interrupted due to receipt of signal: 'SIG[A-Z0-9]+'$/.test(reason.cause.message),
-    }),
+        reason.cause instanceof Error
+          ? /^Process interrupted due to receipt of signal: '(SIG[A-Z0-9]+)'$/.exec(
+              reason.cause.message,
+            )?.[1]
+          : undefined;
+      return signal === undefined
+        ? new EffectAcpErrors.AcpTransportError({
+            operation: "read-process-exit-status",
+            pid: child.pid,
+            cause,
+          })
+        : new EffectAcpErrors.AcpProcessExitedError({ signal, pid: child.pid, cause });
+    },
+  });
+  yield* processExit.pipe(Effect.flatMap(retireAfterTermination), Effect.forkIn(runtimeScope));
+
+  return {
+    getTerminationError,
+    processExitConfirmed: Effect.map(
+      processExit,
+      (error) => error._tag === "AcpProcessExitedError",
+    ),
     processContainment:
       linuxCgroupLease !== undefined
         ? "cgroup-v2"
@@ -2817,6 +2867,23 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     getModeState: Ref.get(modeStateRef),
     getConfigOptions: SubscriptionRef.get(configOptionsRef),
     configOptionChanges: SubscriptionRef.changes(configOptionsRef),
+    newSession: (activationOptions) =>
+      start.pipe(
+        Effect.tap(() => cancelLateSessionLoad),
+        Effect.flatMap((started) => {
+          const requestPayload = {
+            cwd: options.cwd,
+            ...sessionSetupFields(started.initializeResult),
+            mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
+          } satisfies EffectAcpSchema.NewSessionRequest;
+          return runLoggedRequest(
+            "session/new",
+            requestPayload,
+            acp.agent.createSession(requestPayload),
+          );
+        }),
+        Effect.flatMap((response) => adoptSession(response.sessionId, response)),
+      ),
     loadSession: (sessionId, activationOptions) =>
       start.pipe(
         Effect.flatMap((started) => {
@@ -2999,12 +3066,19 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 const fiber = yield* runLoggedRequest(
                   "session/prompt",
                   requestPayload,
-                  acp.agent
-                    .prompt(requestPayload)
-                    .pipe(
-                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
-                      Effect.ensuring(Deferred.succeed(queued, undefined)),
+                  acp.agent.prompt(requestPayload).pipe(
+                    // The protocol can reject the RPC before reporting its own termination.
+                    // Only the raw protocol distinguishes stream failures from local RPC errors.
+                    Effect.tapError((error) =>
+                      (error._tag === "AcpTransportError" && error.operation !== "call-rpc") ||
+                      (error._tag === "AcpProtocolParseError" &&
+                        error.operation === "decode-wire-message")
+                        ? recordTermination(error)
+                        : Effect.void,
                     ),
+                    Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
+                    Effect.ensuring(Deferred.succeed(queued, undefined)),
+                  ),
                 ).pipe(Effect.forkIn(runtimeScope));
                 const active = { fiber, completed, queued } satisfies AcpActivePrompt;
                 yield* Ref.set(activePromptRef, Option.some(active));

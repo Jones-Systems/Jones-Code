@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native CLI fixtures capture child PIDs, watch ready barriers and compare exact filesystem identities and bytes.
-// @effect-diagnostics globalTimers:off -- The fixture creator bounds captured-PID termination/reap and clears its timers on close and finally.
-// @effect-diagnostics globalConsole:off -- Failure diagnostics preserve the original test error and report bounded native stderr or the retained fixture path.
+// oxlint-disable effecttsgo/node-builtin-import -- Native CLI fixtures capture child PIDs, watch ready barriers and compare exact filesystem identities and bytes.
+// oxlint-disable effecttsgo/global-timers -- The fixture creator bounds captured-PID termination/reap and clears its timers on close and finally.
+// oxlint-disable effecttsgo/global-console -- Failure diagnostics preserve the original test error and report bounded native stderr or the retained fixture path.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

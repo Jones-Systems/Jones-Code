@@ -34,8 +34,10 @@ import {
   databaseMigrationProgress,
   isRunningDatabaseMigrations,
 } from "@t3tools/shared/databaseMigrationLog";
+import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
+import { manageTailscaleServe } from "@t3tools/tailscale";
 
 import {
   startJonesColdBackend,
@@ -77,7 +79,10 @@ const STARTUP_FAILURE_OUTPUT_CHARS = 4_000;
 const { logWarning: logBackendProcessWarning } =
   DesktopObservability.makeComponentLogger("desktop-backend-process");
 
-type BackendProcessLayerServices = ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient;
+type BackendProcessLayerServices =
+  | ChildProcessSpawner.ChildProcessSpawner
+  | HttpClient.HttpClient
+  | NetService.NetService;
 
 type BackendProcessRunRequirements = BackendProcessLayerServices | Scope.Scope;
 
@@ -112,6 +117,10 @@ export interface DesktopBackendStartConfig extends BackendProcessContext {
   readonly preflightFailure: Option.Option<PreflightFailure>;
   /** Set for a backend without a control channel; each evaluation yields a fresh probe. */
   readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
+  readonly hostTailscaleServe?: {
+    readonly tailscaleServeEnabled: boolean;
+    readonly tailscaleServePort: number;
+  };
   readonly runningDistro?: string;
   readonly wslRuntimeId?: string;
   readonly wslT3Home?: string | null;
@@ -874,7 +883,55 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
   );
 
-  yield* probeReadiness().pipe(Effect.repeat({ while: (ready) => !ready }), Effect.forkScoped);
+  const hostServe = options.hostTailscaleServe?.tailscaleServeEnabled
+    ? options.hostTailscaleServe
+    : undefined;
+  const hostServeScope = hostServe === undefined ? undefined : yield* Scope.make("sequential");
+  const publishHostServe =
+    hostServe === undefined || hostServeScope === undefined
+      ? Effect.void
+      : Effect.gen(function* () {
+          const loopbackReady = waitForHttpReady({
+            ...readinessContext,
+            ...(options.readinessProbe === undefined
+              ? {}
+              : { readinessProbe: options.readinessProbe }),
+            httpBaseUrl: new URL(`http://127.0.0.1:${options.bootstrap.port}`),
+            timeout: Duration.seconds(10),
+          });
+          // Tailscale Serve proxies to Windows loopback, which WSL can forward after the distro IP is ready.
+          yield* loopbackReady.pipe(
+            Effect.catchTags({
+              BackendReadinessTimeoutError: () =>
+                logBackendProcessWarning(
+                  "WSL localhost forwarding is not yet reachable; waiting before enabling Tailscale HTTPS",
+                  { localPort: options.bootstrap.port, servePort: hostServe.tailscaleServePort },
+                ).pipe(Effect.andThen(loopbackReady.pipe(Effect.retry({ while: () => true })))),
+            }),
+          );
+          yield* manageTailscaleServe({
+            localPort: options.bootstrap.port,
+            servePort: hostServe.tailscaleServePort,
+          }).pipe(Scope.provide(hostServeScope));
+        });
+
+  const readinessFiber = yield* probeReadiness().pipe(
+    Effect.repeat({ while: (ready) => !ready }),
+    // A run that supervision stopped for never becoming ready has nothing to publish.
+    Effect.andThen(
+      Effect.suspend(() => (readinessRestartRequested ? Effect.void : publishHostServe)),
+    ),
+    Effect.forkScoped,
+  );
+  const stopHostServe =
+    hostServeScope === undefined
+      ? Effect.void
+      : Fiber.interrupt(readinessFiber).pipe(
+          Effect.andThen(Scope.close(hostServeScope, Exit.void)),
+        );
+  if (hostServeScope !== undefined) {
+    yield* Effect.addFinalizer(() => stopHostServe);
+  }
 
   const exit = yield* handle.exitCode.pipe(
     Effect.withSpan("desktop.backendProcess.awaitExit"),
@@ -914,6 +971,8 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     Effect.exit,
   );
   yield* options.onExitObserved?.() ?? Effect.void;
+  // Retire the host Serve route before the supervisor can start the next launch.
+  yield* stopHostServe;
   // A cancelled run may leave a survivor. Only forget after observing a real exit.
   if (tracking && Exit.isSuccess(exit)) {
     const forgetProcess = yield* Fiber.join(tracking);
@@ -953,6 +1012,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner
   | HttpClient.HttpClient
+  | NetService.NetService
   | DesktopObservability.DesktopBackendOutputLogFactory
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
@@ -968,6 +1028,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const net = yield* NetService.NetService;
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
@@ -1030,452 +1091,466 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
     });
   });
 
-  const start: Effect.Effect<void> = Effect.suspend(() =>
-    mutex.withPermits(1)(
-      Effect.gen(function* () {
-        const current = yield* SubscriptionRef.get(state);
-        // Unresolved cold custody cannot admit another writer.
-        if (retainedColdRuns.has(spec.id)) return;
-        if (Option.isSome(current.active)) {
-          if (!current.desiredRunning) {
-            yield* SubscriptionRef.update(state, (latest) => ({
-              ...latest,
-              desiredRunning: true,
-            }));
+  const startWith = (fromRestart: boolean): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      mutex.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* SubscriptionRef.get(state);
+          // A stop that ran while this restart waited for the lock wins.
+          if (fromRestart && !current.desiredRunning) return;
+          // Unresolved cold custody cannot admit another writer.
+          if (retainedColdRuns.has(spec.id)) return;
+          if (Option.isSome(current.active)) {
+            if (!current.desiredRunning) {
+              yield* SubscriptionRef.update(state, (latest) => ({
+                ...latest,
+                desiredRunning: true,
+              }));
+            }
+            return;
           }
-          return;
-        }
 
-        if (current.ready) {
-          yield* spec.onShutdown?.() ?? Effect.void;
-          yield* SubscriptionRef.update(state, (latest) =>
-            latest.ready ? { ...latest, ready: false } : latest,
-          );
-        }
-        const config = yield* spec.configResolve.pipe(
-          Effect.tapError((error) =>
-            logInstanceError("failed to generate desktop backend configuration", {
-              cause: error.message,
-            }),
-          ),
-          Effect.option,
-        );
-        if (Option.isNone(config)) {
-          if (current.desiredRunning) {
-            yield* scheduleRestart("failed to generate desktop backend configuration");
-          }
-          return;
-        }
-        const entryExists = yield* fileSystem
-          .exists(config.value.entryPath)
-          .pipe(Effect.orElseSucceed(() => false));
-
-        const resetFatalPreflightCounter =
-          !current.desiredRunning && current.preflightFailureAttempt > 0;
-        yield* cancelRestart;
-        yield* SubscriptionRef.update(state, (latest) => ({
-          ...latest,
-          desiredRunning: true,
-          ready: false,
-          config: Option.some(config.value),
-          preflightFailureAttempt: resetFatalPreflightCounter ? 0 : latest.preflightFailureAttempt,
-          // An explicit start after a stop begins a fresh restart count.
-          restartAttempt: current.desiredRunning ? latest.restartAttempt : 0,
-        }));
-
-        const preflightFailure = config.value.preflightFailure;
-        if (Option.isSome(preflightFailure)) {
-          const { reason, fatal, retryLimit } = preflightFailure.value;
-          if (!fatal && retryLimit === undefined) {
+          if (current.ready) {
+            yield* spec.onShutdown?.() ?? Effect.void;
             yield* SubscriptionRef.update(state, (latest) =>
-              latest.preflightFailureAttempt === 0
-                ? latest
-                : { ...latest, preflightFailureAttempt: 0 },
+              latest.ready ? { ...latest, ready: false } : latest,
             );
-            yield* scheduleRestart(reason);
+          }
+          const config = yield* spec.configResolve.pipe(
+            Effect.tapError((error) =>
+              logInstanceError("failed to generate desktop backend configuration", {
+                cause: error.message,
+              }),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(config)) {
+            if (current.desiredRunning) {
+              yield* scheduleRestart("failed to generate desktop backend configuration");
+            }
             return;
           }
-          const attemptLimit = retryLimit ?? MAX_PREFLIGHT_FAILURE_ATTEMPTS;
-          const attempt = yield* SubscriptionRef.modify(state, (latest) => {
-            const next = latest.preflightFailureAttempt + 1;
-            return [next, { ...latest, preflightFailureAttempt: next }] as const;
-          });
-          if (attempt > attemptLimit) {
-            yield* logInstanceError("backend preflight still failing after fallback; stopping", {
-              reason,
-              attempt,
-            });
-            yield* SubscriptionRef.update(state, (latest) => ({
-              ...latest,
-              desiredRunning: false,
-              ready: false,
-            }));
-            return;
-          }
-          if (attempt === attemptLimit) {
-            yield* logInstanceError(
-              "backend preflight failed repeatedly; surfacing and falling back",
-              { reason, attempt },
-            );
-            const shouldRestart = yield* (
-              spec.onPreflightFailed?.(preflightFailure.value) ?? Effect.succeed(false)
-            );
-            if (shouldRestart) {
+          const entryExists = yield* fileSystem
+            .exists(config.value.entryPath)
+            .pipe(Effect.orElseSucceed(() => false));
+
+          const resetFatalPreflightCounter =
+            !current.desiredRunning && current.preflightFailureAttempt > 0;
+          yield* cancelRestart;
+          yield* SubscriptionRef.update(state, (latest) => ({
+            ...latest,
+            desiredRunning: true,
+            ready: false,
+            config: Option.some(config.value),
+            preflightFailureAttempt: resetFatalPreflightCounter
+              ? 0
+              : latest.preflightFailureAttempt,
+            // An explicit start after a stop begins a fresh restart count.
+            restartAttempt: current.desiredRunning ? latest.restartAttempt : 0,
+          }));
+
+          const preflightFailure = config.value.preflightFailure;
+          if (Option.isSome(preflightFailure)) {
+            const { reason, fatal, retryLimit } = preflightFailure.value;
+            if (!fatal && retryLimit === undefined) {
+              yield* SubscriptionRef.update(state, (latest) =>
+                latest.preflightFailureAttempt === 0
+                  ? latest
+                  : { ...latest, preflightFailureAttempt: 0 },
+              );
               yield* scheduleRestart(reason);
-            } else {
+              return;
+            }
+            const attemptLimit = retryLimit ?? MAX_PREFLIGHT_FAILURE_ATTEMPTS;
+            const attempt = yield* SubscriptionRef.modify(state, (latest) => {
+              const next = latest.preflightFailureAttempt + 1;
+              return [next, { ...latest, preflightFailureAttempt: next }] as const;
+            });
+            if (attempt > attemptLimit) {
+              yield* logInstanceError("backend preflight still failing after fallback; stopping", {
+                reason,
+                attempt,
+              });
               yield* SubscriptionRef.update(state, (latest) => ({
                 ...latest,
                 desiredRunning: false,
                 ready: false,
               }));
+              return;
             }
+            if (attempt === attemptLimit) {
+              yield* logInstanceError(
+                "backend preflight failed repeatedly; surfacing and falling back",
+                { reason, attempt },
+              );
+              const shouldRestart = yield* (
+                spec.onPreflightFailed?.(preflightFailure.value) ?? Effect.succeed(false)
+              );
+              if (shouldRestart) {
+                yield* scheduleRestart(reason);
+              } else {
+                yield* SubscriptionRef.update(state, (latest) => ({
+                  ...latest,
+                  desiredRunning: false,
+                  ready: false,
+                }));
+              }
+              return;
+            }
+            yield* scheduleRestart(reason);
             return;
           }
-          yield* scheduleRestart(reason);
-          return;
-        }
-        yield* SubscriptionRef.update(state, (latest) =>
-          latest.preflightFailureAttempt === 0 ? latest : { ...latest, preflightFailureAttempt: 0 },
-        );
+          yield* SubscriptionRef.update(state, (latest) =>
+            latest.preflightFailureAttempt === 0
+              ? latest
+              : { ...latest, preflightFailureAttempt: 0 },
+          );
 
-        if (!entryExists) {
-          yield* scheduleRestart(`missing server entry at ${config.value.entryPath}`);
-          return;
-        }
+          if (!entryExists) {
+            yield* scheduleRestart(`missing server entry at ${config.value.entryPath}`);
+            return;
+          }
 
-        // Publish the scoped reservation and run fiber together; the child program
-        // remains interruptible, while setup cannot strand an unpublished reservation.
-        yield* Effect.gen(function* () {
-          const runScope = yield* Scope.fork(parentScope, "sequential");
-          const coldCustody =
-            config.value.jonesColdBackendPermit === undefined
-              ? undefined
-              : new ColdRunCustody(spec.id);
-          const admission = coldCustody ?? {};
-          const admitted = yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              // One synchronous check-and-reserve follows every asynchronous preflight.
-              if (backendRunAdmissions.has(spec.id) || retainedColdRuns.has(spec.id)) return false;
-              backendRunAdmissions.set(spec.id, admission);
-              if (coldCustody !== undefined) retainedColdRuns.set(spec.id, coldCustody);
-              return true;
-            }),
-            (acquired) =>
+          // Publish the scoped reservation and run fiber together; the child program
+          // remains interruptible, while setup cannot strand an unpublished reservation.
+          yield* Effect.gen(function* () {
+            const runScope = yield* Scope.fork(parentScope, "sequential");
+            const coldCustody =
+              config.value.jonesColdBackendPermit === undefined
+                ? undefined
+                : new ColdRunCustody(spec.id);
+            const admission = coldCustody ?? {};
+            const admitted = yield* Effect.acquireRelease(
               Effect.sync(() => {
-                if (!acquired) return;
-                if (coldCustody !== undefined) {
-                  // Registered before child acquisition: later child finalizers run first.
-                  coldCustody.scopeFinalized = true;
-                  coldCustody.reconcile();
-                } else if (backendRunAdmissions.get(spec.id) === admission) {
-                  backendRunAdmissions.delete(spec.id);
-                }
+                // One synchronous check-and-reserve follows every asynchronous preflight.
+                if (backendRunAdmissions.has(spec.id) || retainedColdRuns.has(spec.id))
+                  return false;
+                backendRunAdmissions.set(spec.id, admission);
+                if (coldCustody !== undefined) retainedColdRuns.set(spec.id, coldCustody);
+                return true;
               }),
-          ).pipe(Scope.provide(runScope));
-          if (!admitted) {
-            yield* Scope.close(runScope, Exit.void);
-            yield* SubscriptionRef.update(state, (latest) => ({
-              ...latest,
-              desiredRunning: false,
-            }));
-            return;
-          }
-          const runId = yield* SubscriptionRef.modify(state, (latest) => [
-            latest.nextRunId,
-            {
-              ...latest,
-              active: Option.some({
-                id: latest.nextRunId,
-                scope: runScope,
-                fiber: Option.none(),
-                pid: Option.none(),
-                exitObserved: false,
-                stopRequested: false,
-                ...(coldCustody === undefined ? {} : { coldCustody }),
-              } satisfies ActiveBackendRun),
-              nextRunId: latest.nextRunId + 1,
-            },
-          ]);
+              (acquired) =>
+                Effect.sync(() => {
+                  if (!acquired) return;
+                  if (coldCustody !== undefined) {
+                    // Registered before child acquisition: later child finalizers run first.
+                    coldCustody.scopeFinalized = true;
+                    coldCustody.reconcile();
+                  } else if (backendRunAdmissions.get(spec.id) === admission) {
+                    backendRunAdmissions.delete(spec.id);
+                  }
+                }),
+            ).pipe(Scope.provide(runScope));
+            if (!admitted) {
+              yield* Scope.close(runScope, Exit.void);
+              yield* SubscriptionRef.update(state, (latest) => ({
+                ...latest,
+                desiredRunning: false,
+              }));
+              return;
+            }
+            const runId = yield* SubscriptionRef.modify(state, (latest) => [
+              latest.nextRunId,
+              {
+                ...latest,
+                active: Option.some({
+                  id: latest.nextRunId,
+                  scope: runScope,
+                  fiber: Option.none(),
+                  pid: Option.none(),
+                  exitObserved: false,
+                  stopRequested: false,
+                  ...(coldCustody === undefined ? {} : { coldCustody }),
+                } satisfies ActiveBackendRun),
+                nextRunId: latest.nextRunId + 1,
+              },
+            ]);
 
-          // Timers stay on schedule while the backend runs; released with the run's scope.
-          yield* holdBackendAppNapGuard.pipe(Scope.provide(runScope));
+            // Timers stay on schedule while the backend runs; released with the run's scope.
+            yield* holdBackendAppNapGuard.pipe(Scope.provide(runScope));
 
-          const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
-            reason: string,
-            exitCode?: number,
-          ) {
-            const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
-            yield* mutex.withPermits(1)(
-              Effect.gen(function* () {
-                const nowMs = yield* Clock.currentTimeMillis;
-                const readyAt = yield* Ref.get(readySince);
-                const readySinceMs = readyAt?.runId === runId ? readyAt.atMs : undefined;
-                const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
-                  yield* SubscriptionRef.modify(
-                    state,
-                    (
-                      latest,
-                    ): readonly [
-                      {
-                        readonly isCurrentRun: boolean;
-                        readonly nextState: BackendManagerState;
-                        readonly pid: Option.Option<number>;
-                        readonly exitObserved: boolean;
-                        readonly stopRequested: boolean;
-                        readonly wasReady: boolean;
-                      },
-                      BackendManagerState,
-                    ] => {
-                      const currentRun = Option.getOrUndefined(latest.active);
-                      if (currentRun?.id !== runId) {
+            const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
+              reason: string,
+              exitCode?: number,
+            ) {
+              const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
+              yield* mutex.withPermits(1)(
+                Effect.gen(function* () {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  const readyAt = yield* Ref.get(readySince);
+                  const readySinceMs = readyAt?.runId === runId ? readyAt.atMs : undefined;
+                  const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
+                    yield* SubscriptionRef.modify(
+                      state,
+                      (
+                        latest,
+                      ): readonly [
+                        {
+                          readonly isCurrentRun: boolean;
+                          readonly nextState: BackendManagerState;
+                          readonly pid: Option.Option<number>;
+                          readonly exitObserved: boolean;
+                          readonly stopRequested: boolean;
+                          readonly wasReady: boolean;
+                        },
+                        BackendManagerState,
+                      ] => {
+                        const currentRun = Option.getOrUndefined(latest.active);
+                        if (currentRun?.id !== runId) {
+                          return [
+                            {
+                              isCurrentRun: false,
+                              nextState: latest,
+                              pid: Option.none<number>(),
+                              exitObserved: false,
+                              stopRequested: false,
+                              wasReady: false,
+                            },
+                            latest,
+                          ] as const;
+                        }
+
+                        const next = {
+                          ...latest,
+                          active: currentRun.coldCustody?.incomplete
+                            ? latest.active
+                            : Option.none<ActiveBackendRun>(),
+                          ready: false,
+                          restartAttempt: BackendSupervision.restartAttemptAfterRunEnd({
+                            restartAttempt: latest.restartAttempt,
+                            readySinceMs,
+                            nowMs,
+                          }),
+                          // Consuming cold runs are terminal, including refusal and failed closure.
+                          desiredRunning:
+                            config.value.jonesColdBackendPermit === undefined &&
+                            latest.desiredRunning,
+                        };
                         return [
                           {
-                            isCurrentRun: false,
-                            nextState: latest,
-                            pid: Option.none<number>(),
-                            exitObserved: false,
-                            stopRequested: false,
-                            wasReady: false,
+                            isCurrentRun: true,
+                            nextState: next,
+                            pid: currentRun.pid,
+                            exitObserved: currentRun.exitObserved,
+                            stopRequested: currentRun.stopRequested,
+                            wasReady: latest.ready,
                           },
-                          latest,
+                          next,
                         ] as const;
+                      },
+                    );
+
+                  if (isCurrentRun) {
+                    yield* Ref.set(migrationProgress, null);
+                    yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                    yield* desktopTelemetryPublisher.removeControlSource(spec.id);
+                    if (Option.isSome(pid)) {
+                      if (exitObserved && !stopRequested) {
+                        yield* backendOutputLog.persistFailure({
+                          details: `pid=${pid.value} ${reason}`,
+                        });
+                      } else {
+                        yield* backendOutputLog.discardSession;
                       }
-
-                      const next = {
-                        ...latest,
-                        active: currentRun.coldCustody?.incomplete
-                          ? latest.active
-                          : Option.none<ActiveBackendRun>(),
-                        ready: false,
-                        restartAttempt: BackendSupervision.restartAttemptAfterRunEnd({
-                          restartAttempt: latest.restartAttempt,
-                          readySinceMs,
-                          nowMs,
-                        }),
-                        // Consuming cold runs are terminal, including refusal and failed closure.
-                        desiredRunning:
-                          config.value.jonesColdBackendPermit === undefined &&
-                          latest.desiredRunning,
-                      };
-                      return [
-                        {
-                          isCurrentRun: true,
-                          nextState: next,
-                          pid: currentRun.pid,
-                          exitObserved: currentRun.exitObserved,
-                          stopRequested: currentRun.stopRequested,
-                          wasReady: latest.ready,
-                        },
-                        next,
-                      ] as const;
-                    },
-                  );
-
-                if (isCurrentRun) {
-                  yield* Ref.set(migrationProgress, null);
-                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-                  yield* desktopTelemetryPublisher.removeControlSource(spec.id);
-                  if (Option.isSome(pid)) {
-                    if (exitObserved && !stopRequested) {
-                      yield* backendOutputLog.persistFailure({
-                        details: `pid=${pid.value} ${reason}`,
-                      });
-                    } else {
-                      yield* backendOutputLog.discardSession;
+                    }
+                    if (wasReady) {
+                      yield* spec.onShutdown?.() ?? Effect.void;
                     }
                   }
-                  if (wasReady) {
-                    yield* spec.onShutdown?.() ?? Effect.void;
-                  }
-                }
 
-                if (isCurrentRun && nextState.desiredRunning) {
-                  if (stateDirOwned && !stopRequested) {
-                    yield* SubscriptionRef.update(state, (latest) => ({
-                      ...latest,
-                      desiredRunning: false,
-                    }));
-                    yield* (spec.onStateDirOwned?.() ?? Effect.void).pipe(Effect.ignore);
+                  if (isCurrentRun && nextState.desiredRunning) {
+                    if (stateDirOwned && !stopRequested) {
+                      yield* SubscriptionRef.update(state, (latest) => ({
+                        ...latest,
+                        desiredRunning: false,
+                      }));
+                      yield* (spec.onStateDirOwned?.() ?? Effect.void).pipe(Effect.ignore);
+                      return;
+                    }
+                    yield* scheduleRestart(reason, exitCode);
+                  }
+                }),
+              );
+            });
+
+            const program = runBackendProcess(
+              {
+                ...config.value,
+                ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
+                desktopTelemetryStream: desktopTelemetryPublisher.encoded,
+                desktopBrowserStream: desktopBrowserHost.events,
+                onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
+                onDesktopTelemetryControl: (message) =>
+                  desktopTelemetryPublisher.handleControlForSource(spec.id, message),
+                onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
+                  yield* updateActiveRun(runId, (run) => ({
+                    ...run,
+                    pid: Option.some(pid),
+                  }));
+                  yield* Ref.set(outputTail, "");
+                  yield* Ref.set(migrationProgress, null);
+                  const startedAt = yield* Clock.currentTimeMillis;
+                  yield* Ref.set(outputAt, startedAt);
+                  yield* Ref.set(migrationActivityAt, startedAt);
+                  yield* Ref.set(migrationRunning, false);
+                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                  outputDecoders = makeOutputDecoders();
+                  yield* backendOutputLog.beginSession({
+                    details: `pid=${pid} port=${config.value.bootstrap.port} cwd=${config.value.cwd}`,
+                  });
+                }),
+                onExitObserved: () =>
+                  updateActiveRun(runId, (run) => ({
+                    ...run,
+                    exitObserved: true,
+                  })),
+                onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
+                  const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
+                    const activeRun = Option.getOrUndefined(latest.active);
+                    if (activeRun?.id !== runId) {
+                      return [false, latest] as const;
+                    }
+
+                    // The restart count resets only after the run stays ready; see finalizeRun.
+                    return [true, { ...latest, ready: true }] as const;
+                  });
+                  if (!isCurrentRun) {
                     return;
                   }
-                  yield* scheduleRestart(reason, exitCode);
-                }
-              }),
-            );
-          });
+                  yield* Ref.set(readySince, { runId, atMs: yield* Clock.currentTimeMillis });
 
-          const program = runBackendProcess(
-            {
-              ...config.value,
-              ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
-              desktopTelemetryStream: desktopTelemetryPublisher.encoded,
-              desktopBrowserStream: desktopBrowserHost.events,
-              onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
-              onDesktopTelemetryControl: (message) =>
-                desktopTelemetryPublisher.handleControlForSource(spec.id, message),
-              onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
-                yield* updateActiveRun(runId, (run) => ({
-                  ...run,
-                  pid: Option.some(pid),
-                }));
-                yield* Ref.set(outputTail, "");
-                yield* Ref.set(migrationProgress, null);
-                const startedAt = yield* Clock.currentTimeMillis;
-                yield* Ref.set(outputAt, startedAt);
-                yield* Ref.set(migrationActivityAt, startedAt);
-                yield* Ref.set(migrationRunning, false);
-                yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-                outputDecoders = makeOutputDecoders();
-                yield* backendOutputLog.beginSession({
-                  details: `pid=${pid} port=${config.value.bootstrap.port} cwd=${config.value.cwd}`,
-                });
-              }),
-              onExitObserved: () =>
-                updateActiveRun(runId, (run) => ({
-                  ...run,
-                  exitObserved: true,
-                })),
-              onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
-                const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
-                  const activeRun = Option.getOrUndefined(latest.active);
-                  if (activeRun?.id !== runId) {
-                    return [false, latest] as const;
+                  yield* Ref.set(migrationProgress, null);
+                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                  yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
+                  if (
+                    config.value.runningDistro !== undefined &&
+                    config.value.wslRuntimeId !== undefined
+                  ) {
+                    yield* wslEnvironment.pruneRuntimes(
+                      config.value.runningDistro,
+                      config.value.wslRuntimeId,
+                      config.value.wslT3Home ?? null,
+                    );
                   }
-
-                  // The restart count resets only after the run stays ready; see finalizeRun.
-                  return [true, { ...latest, ready: true }] as const;
-                });
-                if (!isCurrentRun) {
-                  return;
-                }
-                yield* Ref.set(readySince, { runId, atMs: yield* Clock.currentTimeMillis });
-
-                yield* Ref.set(migrationProgress, null);
-                yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-                yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
-                if (
-                  config.value.runningDistro !== undefined &&
-                  config.value.wslRuntimeId !== undefined
-                ) {
-                  yield* wslEnvironment.pruneRuntimes(
-                    config.value.runningDistro,
-                    config.value.wslRuntimeId,
-                    config.value.wslT3Home ?? null,
-                  );
-                }
-              }),
-              onReadinessFailure: Effect.fn("desktop.backendInstance.onReadinessFailure")(
-                function* (error) {
-                  const decision = BackendSupervision.decideReadinessFailure({
-                    migrating:
-                      (yield* Ref.get(migrationProgress)) !== null ||
-                      isRunningDatabaseMigrations(yield* Ref.get(outputTail)),
-                    nowMs: yield* Clock.currentTimeMillis,
-                    lastMigrationActivityMs: yield* Ref.get(migrationActivityAt),
-                    lastOutputMs: yield* Ref.get(outputAt),
-                    readinessWindowMs: error.timeoutMs,
-                    restartAttempt: (yield* SubscriptionRef.get(state)).restartAttempt,
-                    restartLimit: STARTUP_FAILURE_RESTART_ATTEMPTS,
-                    restartable: config.value.jonesColdBackendPermit === undefined,
-                  });
-                  if (decision._tag === "AwaitMigration") {
-                    yield* logInstanceWarning("backend is still migrating its database; waiting", {
-                      error: error.message,
+                }),
+                onReadinessFailure: Effect.fn("desktop.backendInstance.onReadinessFailure")(
+                  function* (error) {
+                    const decision = BackendSupervision.decideReadinessFailure({
+                      migrating:
+                        (yield* Ref.get(migrationProgress)) !== null ||
+                        isRunningDatabaseMigrations(yield* Ref.get(outputTail)),
+                      nowMs: yield* Clock.currentTimeMillis,
+                      lastMigrationActivityMs: yield* Ref.get(migrationActivityAt),
+                      lastOutputMs: yield* Ref.get(outputAt),
+                      readinessWindowMs: error.timeoutMs,
+                      restartAttempt: (yield* SubscriptionRef.get(state)).restartAttempt,
+                      restartLimit: STARTUP_FAILURE_RESTART_ATTEMPTS,
+                      restartable: config.value.jonesColdBackendPermit === undefined,
                     });
-                    return "wait";
-                  }
-                  yield* logInstanceWarning("backend readiness check failed during bootstrap", {
-                    error: error.message,
-                    decision: decision._tag,
-                  });
-                  yield* backendOutputLog.persistFailureSnapshot({
-                    details: error.message,
-                  });
-                  yield* reportStartupFailure(decision.report);
-                  return BackendSupervision.readinessFailureAction(decision);
-                },
-              ),
-              onOutput: (streamName, chunk) =>
-                Ref.modify(outputTail, (tail) => {
-                  const output = tail + outputDecoders[streamName].decode(chunk, { stream: true });
-                  return [output, output.slice(-STARTUP_FAILURE_OUTPUT_CHARS).toWellFormed()];
-                }).pipe(
-                  Effect.flatMap((output) =>
-                    Effect.gen(function* () {
-                      const now = yield* Clock.currentTimeMillis;
-                      yield* Ref.set(outputAt, now);
-                      const latest = yield* SubscriptionRef.get(state);
-                      if (
-                        !latest.ready &&
-                        Option.isSome(latest.active) &&
-                        latest.active.value.id === runId
-                      ) {
-                        const [previous, progress] = yield* Ref.modify(
-                          migrationProgress,
-                          (previous) => {
-                            const next = databaseMigrationProgress(output, previous);
-                            return [[previous, next] as const, next];
-                          },
-                        );
-                        const running = isRunningDatabaseMigrations(output);
-                        const wasRunning = yield* Ref.getAndSet(migrationRunning, running);
-                        if (
-                          BackendSupervision.migrationActivity(
-                            { running: wasRunning, progress: previous },
-                            { running, progress },
-                          )
-                        ) {
-                          yield* Ref.set(migrationActivityAt, now);
-                        }
-                        yield* spec.onMigrationProgress?.(progress) ?? Effect.void;
-                      }
-                    }),
-                  ),
-                  Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk)),
+                    if (decision._tag === "AwaitMigration") {
+                      yield* logInstanceWarning(
+                        "backend is still migrating its database; waiting",
+                        {
+                          error: error.message,
+                        },
+                      );
+                      return "wait";
+                    }
+                    yield* logInstanceWarning("backend readiness check failed during bootstrap", {
+                      error: error.message,
+                      decision: decision._tag,
+                    });
+                    yield* backendOutputLog.persistFailureSnapshot({
+                      details: error.message,
+                    });
+                    yield* reportStartupFailure(decision.report);
+                    return BackendSupervision.readinessFailureAction(decision);
+                  },
                 ),
-            },
-            coldCustody,
-          ).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.provideService(HttpClient.HttpClient, httpClient),
-            Scope.provide(runScope),
-            // Cold scope completion must publish retained closure observations before run cleanup.
-            Effect.ensuring(
-              coldCustody === undefined
-                ? Effect.void
-                : Scope.close(runScope, Exit.void).pipe(
-                    Effect.ensuring(
-                      Effect.sync(() => {
-                        coldCustody.scopeFinalized = true;
-                        coldCustody.reconcile();
-                      }).pipe(
-                        Effect.andThen(
-                          SubscriptionRef.update(state, (latest) =>
-                            Option.getOrUndefined(latest.active)?.id === runId
-                              ? { ...latest, desiredRunning: false }
-                              : latest,
+                onOutput: (streamName, chunk) =>
+                  Ref.modify(outputTail, (tail) => {
+                    const output =
+                      tail + outputDecoders[streamName].decode(chunk, { stream: true });
+                    return [output, output.slice(-STARTUP_FAILURE_OUTPUT_CHARS).toWellFormed()];
+                  }).pipe(
+                    Effect.flatMap((output) =>
+                      Effect.gen(function* () {
+                        const now = yield* Clock.currentTimeMillis;
+                        yield* Ref.set(outputAt, now);
+                        const latest = yield* SubscriptionRef.get(state);
+                        if (
+                          !latest.ready &&
+                          Option.isSome(latest.active) &&
+                          latest.active.value.id === runId
+                        ) {
+                          const [previous, progress] = yield* Ref.modify(
+                            migrationProgress,
+                            (previous) => {
+                              const next = databaseMigrationProgress(output, previous);
+                              return [[previous, next] as const, next];
+                            },
+                          );
+                          const running = isRunningDatabaseMigrations(output);
+                          const wasRunning = yield* Ref.getAndSet(migrationRunning, running);
+                          if (
+                            BackendSupervision.migrationActivity(
+                              { running: wasRunning, progress: previous },
+                              { running, progress },
+                            )
+                          ) {
+                            yield* Ref.set(migrationActivityAt, now);
+                          }
+                          yield* spec.onMigrationProgress?.(progress) ?? Effect.void;
+                        }
+                      }),
+                    ),
+                    Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk)),
+                  ),
+              },
+              coldCustody,
+            ).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(HttpClient.HttpClient, httpClient),
+              Effect.provideService(NetService.NetService, net),
+              Scope.provide(runScope),
+              // Cold scope completion must publish retained closure observations before run cleanup.
+              Effect.ensuring(
+                coldCustody === undefined
+                  ? Effect.void
+                  : Scope.close(runScope, Exit.void).pipe(
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          coldCustody.scopeFinalized = true;
+                          coldCustody.reconcile();
+                        }).pipe(
+                          Effect.andThen(
+                            SubscriptionRef.update(state, (latest) =>
+                              Option.getOrUndefined(latest.active)?.id === runId
+                                ? { ...latest, desiredRunning: false }
+                                : latest,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-            ),
-            Effect.matchEffect({
-              onFailure: (error) => finalizeRun(error.message),
-              onSuccess: (exit) => finalizeRun(exit.reason, Option.getOrUndefined(exit.code)),
-            }),
-            Effect.ensuring(Scope.close(runScope, Exit.void).pipe(Effect.ignore)),
-          );
+              ),
+              Effect.matchEffect({
+                onFailure: (error) => finalizeRun(error.message),
+                onSuccess: (exit) => finalizeRun(exit.reason, Option.getOrUndefined(exit.code)),
+              }),
+              Effect.ensuring(Scope.close(runScope, Exit.void).pipe(Effect.ignore)),
+            );
 
-          const fiber = yield* Effect.forkIn(Effect.interruptible(program), parentScope);
-          yield* updateActiveRun(runId, (run) => ({
-            ...run,
-            fiber: Option.some(fiber),
-          }));
-        }).pipe(Effect.uninterruptible);
-      }),
-    ),
-  ).pipe(Effect.withSpan("desktop.backendInstance.start", { attributes: { id: spec.id } }));
+            const fiber = yield* Effect.forkIn(Effect.interruptible(program), parentScope);
+            yield* updateActiveRun(runId, (run) => ({
+              ...run,
+              fiber: Option.some(fiber),
+            }));
+          }).pipe(Effect.uninterruptible);
+        }),
+      ),
+    ).pipe(Effect.withSpan("desktop.backendInstance.start", { attributes: { id: spec.id } }));
+  const start = startWith(false);
 
   const scheduleRestart = Effect.fn("desktop.backendInstance.scheduleRestart")(function* (
     reason: string,
@@ -1522,7 +1597,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 ] as const;
               }),
             ),
-            Effect.flatMap((shouldRestart) => (shouldRestart ? start : Effect.void)),
+            Effect.flatMap((shouldRestart) => (shouldRestart ? startWith(true) : Effect.void)),
             Effect.catchCause((cause) =>
               logInstanceError("desktop backend restart fiber failed", {
                 cause: Cause.pretty(cause),

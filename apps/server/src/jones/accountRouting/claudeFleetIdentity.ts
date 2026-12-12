@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - matches the fleet's non-secret identity digest.
+// oxlint-disable effecttsgo/node-builtin-import -- matches the fleet's non-secret identity digest.
 import * as NodeCrypto from "node:crypto";
 
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";

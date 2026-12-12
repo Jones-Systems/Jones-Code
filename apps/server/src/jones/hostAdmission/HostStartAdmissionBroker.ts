@@ -475,6 +475,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
 
   const standardPolicy: HostStartAdmissionPolicy =
     options.policy ??
+    // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
     (yield* Effect.gen(function* () {
       const descriptor = Option.isSome(serverEnvironment)
         ? yield* serverEnvironment.value.getDescriptor.pipe(Effect.orElseSucceed(() => null))
@@ -491,6 +492,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
       return resolveHostAdmissionPolicy({
         os,
         machineKind: descriptor?.platform.machine,
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
         profileOverride: process.env.JONES_HOST_ADMISSION_PROFILE,
       });
     }));

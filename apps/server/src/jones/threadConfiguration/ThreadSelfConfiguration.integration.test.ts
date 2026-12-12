@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../orchestration/threadMetadataReads.ts";
 import * as InProcessMcp from "../../mcp/McpHttpServer.ts";
 import { withOwnerSelectionIngress } from "./ownerIngress.ts";
@@ -55,7 +56,8 @@ import { continueRestartedRun } from "../../orchestration-v2/RestartContinuation
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as Service from "./ThreadSelfConfiguration.ts";
-import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import { vi } from "vite-plus/test";
 import {
   driver,
   providerInstanceId,
@@ -196,7 +198,22 @@ function scenario<E>(
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
+      const { checkpointWorkspace } = ReplayWorkspace;
       const cwd = yield* checkpointWorkspace(name);
+      // The replay harness also allocates a fallback checkout on every build, even with cwd set.
+      // Keep the same real checkout for this scenario and its recovery runtime.
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi
+            .spyOn(ReplayWorkspace, "checkpointWorkspace")
+            .mockImplementation((fixture, files) =>
+              fixture === name && files === undefined
+                ? Effect.succeed(cwd)
+                : checkpointWorkspace(fixture, files),
+            ),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      );
       const database = yield* Layer.build(Sqlite.layerMemory);
       const sql = Context.get(database, SqlClient.SqlClient);
       const scratch =

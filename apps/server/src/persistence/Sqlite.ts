@@ -117,7 +117,8 @@ const makeLayerFromPath = <E, R>(
     // Raw paths (including schema-only CLI opens) acquire no managed authority.
     // Root provides this port only after real account infrastructure admission.
     const open = Option.isSome(infrastructure)
-      ? yield* Effect.gen(function* () {
+      ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+        yield* Effect.gen(function* () {
           const owner = yield* Effect.serviceOption(CheckedOwner.HeldRuntimeOwner);
           if (Option.isNone(owner))
             return yield* new AdmissionError({ reason: "persistence_held_owner_missing" });

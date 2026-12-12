@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Verifies actual database and WAL bytes, timestamps, and fixture cleanup around synchronous node:sqlite.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Verifies actual database and WAL bytes, timestamps, and fixture cleanup around synchronous node:sqlite.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds isolated native database fixture paths for the synchronous candidate CLI adapter.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds isolated native database fixture paths for the synchronous candidate CLI adapter.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { expect, it } from "@effect/vitest";
@@ -31,6 +31,7 @@ it("decodes exact pending arrays without sorting, deduplicating, or replacing th
 
 it("rejects malformed, sparse, and non-array pending IDs on either ledger", () => {
   const sparse = [1, 2];
+  // oxlint-disable-next-line typescript/no-array-delete -- the case needs a hole, which only delete makes.
   delete sparse[0];
   for (const values of [
     undefined,
@@ -944,6 +945,7 @@ it("candidate registration predicts the exact pending Jones migrations after rel
         pendingJones: [
           156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
           174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+          192,
         ],
       },
     });

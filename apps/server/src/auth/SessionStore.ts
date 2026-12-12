@@ -12,6 +12,7 @@ import {
   type ServerAuthSessionMethod,
 } from "@t3tools/contracts";
 import { makeSessionPresentation } from "../jones/auth/SessionPresentation.ts";
+import { makeConnectionBookkeeping } from "../jones/auth/connectionBookkeeping.ts";
 import type { JonesAuthClientPresentation } from "@t3tools/contracts/jones/authClientPresentation";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
@@ -491,7 +492,15 @@ export class SessionStore extends Context.Service<
     readonly revokeByProofKey: (
       proofKeyThumbprint: string,
     ) => Effect.Effect<number, SessionCredentialInternalError>;
-    readonly markConnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
+    /**
+     * Counts a live socket and returns without waiting for the database. Its client hints,
+     * last-connected time and presence update are written afterwards.
+     */
+    readonly markConnected: (
+      sessionId: AuthSessionId,
+      hints?: JonesAuthClientPresentation,
+    ) => Effect.Effect<void, never>;
+    /** Publishes after the bookkeeping of every connect for the session that came before it. */
     readonly markDisconnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
   }
 >()("t3/auth/SessionStore") {}
@@ -604,6 +613,7 @@ export const make = Effect.gen(function* () {
       );
   const inspectionGrants = makePeerLinkSourceReadGrants(sql);
   const presentation = yield* makeSessionPresentation;
+  const connectionBookkeeping = yield* makeConnectionBookkeeping;
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32),
   );
@@ -698,14 +708,37 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const markConnected: SessionStore["Service"]["markConnected"] = (sessionId) =>
+  const markConnected: SessionStore["Service"]["markConnected"] = (sessionId, hints = {}) =>
     Ref.modify(connectedSessionsRef, (current) => {
       const next = new Map(current);
       const wasDisconnected = !next.has(sessionId);
       next.set(sessionId, (next.get(sessionId) ?? 0) + 1);
       return [wasDisconnected, next] as const;
     }).pipe(
+      // Jones: the writes below wait for the single SQLite writer, so they must not hold the upgrade.
       Effect.flatMap((wasDisconnected) =>
+        connectionBookkeeping.start(sessionId, recordConnection(sessionId, hints, wasDisconnected)),
+      ),
+      Effect.withSpan("SessionStore.markConnected"),
+    );
+
+  const recordConnection = (
+    sessionId: AuthSessionId,
+    hints: JonesAuthClientPresentation,
+    wasDisconnected: boolean,
+  ) =>
+    (hints.surface === undefined && hints.appVersion === undefined
+      ? Effect.void
+      : recordClientConnection(sessionId, hints).pipe(
+          // Presentation only: a refusal, such as for a revoked session, leaves the hints unset.
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not record a connected client's presentation hints.").pipe(
+              Effect.annotateLogs({ sessionId, cause }),
+            ),
+          ),
+        )
+    ).pipe(
+      Effect.andThen(
         wasDisconnected
           ? DateTime.now.pipe(
               Effect.flatMap((lastConnectedAt) =>
@@ -729,7 +762,7 @@ export const make = Effect.gen(function* () {
           }),
         ),
       ),
-      Effect.withSpan("SessionStore.markConnected"),
+      Effect.withSpan("SessionStore.recordConnection"),
     );
 
   const markDisconnected: SessionStore["Service"]["markDisconnected"] = (sessionId) =>
@@ -743,6 +776,7 @@ export const make = Effect.gen(function* () {
       }
       return next;
     }).pipe(
+      Effect.andThen(connectionBookkeeping.settle(sessionId)),
       Effect.flatMap(() => loadActiveSession(sessionId)),
       Effect.flatMap((session) =>
         sql.afterCommit(
@@ -908,8 +942,8 @@ export const make = Effect.gen(function* () {
           scopes: row.value.scopes,
         } satisfies VerifiedSession;
       }
-      const [encodedPayload, signature] = token.split(".");
-      if (!encodedPayload || !signature) {
+      const [encodedPayload, signature, extra] = token.split(".");
+      if (!encodedPayload || !signature || extra !== undefined) {
         return yield* new MalformedSessionTokenError({});
       }
 
@@ -932,13 +966,6 @@ export const make = Effect.gen(function* () {
       // A peer link's session renews while it is used and its token is never
       // reissued, so the session row holds its deadline, not the token.
       const rowHoldsDeadline = claims.plk === 1;
-      if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
-        return yield* new SessionTokenExpiredError({
-          sessionId: claims.sid,
-          expiresAt: expiresAt.value,
-          observedAt,
-        });
-      }
 
       const row = yield* authSessions
         .getById({ sessionId: claims.sid })
@@ -956,10 +983,14 @@ export const make = Effect.gen(function* () {
           revokedAt: row.value.revokedAt,
         });
       }
-      if (
-        rowHoldsDeadline &&
-        row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds
-      ) {
+      if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
+        return yield* new SessionTokenExpiredError({
+          sessionId: claims.sid,
+          expiresAt: expiresAt.value,
+          observedAt,
+        });
+      }
+      if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
           expiresAt: row.value.expiresAt,
@@ -1015,8 +1046,8 @@ export const make = Effect.gen(function* () {
 
   const renew: SessionStore["Service"]["renew"] = Effect.fn("SessionStore.renew")(
     function* (token, input) {
-      const [encodedPayload, signature] = token.split(".");
-      if (!encodedPayload || !signature) {
+      const [encodedPayload, signature, extra] = token.split(".");
+      if (!encodedPayload || !signature || extra !== undefined) {
         return yield* new MalformedSessionTokenError({});
       }
       if (!(yield* signer.verify(encodedPayload, signature))) {
@@ -1134,8 +1165,8 @@ export const make = Effect.gen(function* () {
   const verifyWebSocketToken: SessionStore["Service"]["verifyWebSocketToken"] = Effect.fn(
     "SessionStore.verifyWebSocketToken",
   )(function* (token) {
-    const [encodedPayload, signature] = token.split(".");
-    if (!encodedPayload || !signature) {
+    const [encodedPayload, signature, extra] = token.split(".");
+    if (!encodedPayload || !signature || extra !== undefined) {
       return yield* new MalformedWebSocketTokenError({});
     }
 
@@ -1176,17 +1207,17 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(row)) {
       return yield* new UnknownWebSocketSessionError({ sessionId: claims.sid });
     }
+    if (row.value.revokedAt !== null) {
+      return yield* new WebSocketSessionRevokedError({
+        sessionId: claims.sid,
+        revokedAt: row.value.revokedAt,
+      });
+    }
     if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
       return yield* new WebSocketSessionExpiredError({
         sessionId: claims.sid,
         expiresAt: row.value.expiresAt,
         observedAt,
-      });
-    }
-    if (row.value.revokedAt !== null) {
-      return yield* new WebSocketSessionRevokedError({
-        sessionId: claims.sid,
-        revokedAt: row.value.revokedAt,
       });
     }
 

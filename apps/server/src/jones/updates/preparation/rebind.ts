@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // The serving process never takes a worker's word for a stage. It reads the bounded durable
 // receipt itself and checks home, database, active runtime and candidate provenance; the tree
 // hashes behind that receipt ran in the worker, and the launcher re-verifies at activation.

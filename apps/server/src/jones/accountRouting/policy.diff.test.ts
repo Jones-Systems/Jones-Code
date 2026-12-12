@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads and hashes the pinned conformance fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- reads and hashes the pinned conformance fixture.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -11,6 +11,8 @@ import {
   decodeMcpResponse,
   assertContinuity,
   assertFreshAdmission,
+  respondToSteer,
+  syntheticThreadLoads,
   selectionA,
   selectionB,
 } from "./thread-self-configure-support.mjs";
@@ -75,6 +77,88 @@ NodeTest.test(
     );
     for (const text of ['{"id":8,"result":{}}', '{"id":7,"error":{"message":"private"}}'])
       NodeAssert.throws(() => decodeMcpResponse(text, 7), /protocol response rejected/);
+  },
+);
+
+NodeTest.test("the synthetic peer records one steer on A with the app's message ID", () => {
+  const frames = [];
+  const turn = { id: "turn-a", status: "inProgress", items: [] };
+  const params = {
+    threadId: "native-a",
+    expectedTurnId: turn.id,
+    clientUserMessageId: "composer-message",
+    input: [{ type: "text", text: "NATIVE_ORDINARY_FOLLOWUP" }],
+  };
+  const steer = (overrides = {}) =>
+    respondToSteer({
+      id: 7,
+      params: { ...params, ...overrides },
+      threadId: "native-a",
+      turn,
+      itemId: "native-item",
+      write: (frame) => frames.push(frame),
+    });
+  for (const invalid of [
+    { threadId: "native-b" },
+    { expectedTurnId: "other-turn" },
+    { clientUserMessageId: undefined },
+    { input: [{ type: "text", text: "NATIVE_FRESH_B" }] },
+  ])
+    NodeAssert.throws(() => steer(invalid), /synthetic steer/);
+  NodeAssert.deepEqual(frames, []);
+
+  steer();
+  NodeAssert.throws(() => steer(), /duplicate synthetic steer/);
+  const item = {
+    type: "userMessage",
+    id: "native-item",
+    clientId: "composer-message",
+    content: params.input,
+  };
+  const event = { threadId: "native-a", turnId: "turn-a", item };
+  NodeAssert.deepEqual(frames, [
+    { id: 7, result: { turnId: "turn-a" } },
+    { method: "item/started", params: { ...event, startedAtMs: 1000 } },
+    { method: "item/completed", params: { ...event, completedAtMs: 1000 } },
+  ]);
+  NodeAssert.deepEqual(turn.items, [item]);
+});
+
+NodeTest.test(
+  "synthetic retirement lists only this peer's writers and closes the idle target once",
+  () => {
+    const frames = [];
+    let active = "native-a";
+    const loads = syntheticThreadLoads(
+      (frame) => frames.push(frame),
+      () => active,
+    );
+    loads.load("native-a");
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "active", activeFlags: [] });
+    NodeAssert.throws(() => loads.unsubscribe(1, "native-a"), /active synthetic unsubscribe/);
+    NodeAssert.deepEqual(frames, []);
+
+    active = undefined;
+    loads.list(2);
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "idle" });
+    loads.listTerminals(3, "native-a");
+    loads.load("sibling");
+    loads.list(4);
+    loads.unsubscribe(5, "unknown");
+    loads.unsubscribe(6, "native-a");
+    loads.unsubscribe(7, "native-a");
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "notLoaded" });
+    loads.list(8);
+    NodeAssert.deepEqual(frames, [
+      { id: 2, result: { data: ["native-a"], nextCursor: null } },
+      { id: 3, result: { data: [], nextCursor: null } },
+      { id: 4, result: { data: ["native-a", "sibling"], nextCursor: null } },
+      { id: 5, result: { status: "notLoaded" } },
+      { id: 6, result: { status: "unsubscribed" } },
+      { method: "thread/closed", params: { threadId: "native-a" } },
+      { id: 7, result: { status: "notLoaded" } },
+      { id: 8, result: { data: ["sibling"], nextCursor: null } },
+    ]);
   },
 );
 
@@ -198,6 +282,9 @@ NodeTest.test(
     for (const mutate of [
       (v) => {
         v.projection.runs[1].modelSelection = selectionA;
+      },
+      (v) => {
+        v.projection.runs.splice(1, 0, { id: "requeued-steer", modelSelection: selectionA });
       },
       (v) => {
         v.trace[0].instance = "A";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic qualification reads only task-captured workers.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic qualification reads only task-captured workers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import {

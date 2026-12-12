@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Executes only synthetic paired-state fixtures.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Executes only synthetic paired-state fixtures.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The raw-source consumer must read the same tracked literals as the TypeScript composer.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The raw-source consumer must read the same tracked literals as the TypeScript composer.
 import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "vite-plus/test";

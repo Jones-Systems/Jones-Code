@@ -84,8 +84,7 @@ export function DispatcherRequestNotice(props: {
   readonly title: string;
   readonly subtitle?: string | undefined;
   readonly composerVisible?: boolean | undefined;
-  readonly tile: boolean;
-  readonly notification: "sent" | "failure" | null;
+  readonly notification: "failure" | null;
   readonly text: string;
   readonly attachmentNames?: readonly string[] | undefined;
   readonly destinations?: readonly ScopedThreadRef[] | undefined;
@@ -130,8 +129,8 @@ export function DispatcherRequestNotice(props: {
           ? [
               gt`Verified routing`,
               ...destinations.map(
-                (target) =>
-                  `- ${formatThreadLink(target, gt`Open routed thread ${{ thread: target.threadId }}`)}`,
+                (target, index) =>
+                  `- ${formatThreadLink(target, destinations.length === 1 ? gt`Open Thread` : gt`Open Thread ${{ number: index + 1 }}`)}`,
               ),
             ].join("\n\n")
           : undefined,
@@ -150,57 +149,57 @@ export function DispatcherRequestNotice(props: {
           identity={props.identity}
         />
       ) : null}
-      {props.tile ? (
-        <OrchestratorRecoveryNotice
-          title={title}
-          accentRail={requestAccentRail(props.identity)}
-          heading={
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={title}
-              accessibilityHint={gt`Open the dispatcher receipt`}
-              className="min-h-11 flex-row items-center gap-2 active:opacity-70"
-              onPress={openDetails}
-            >
-              <View className="min-w-0 flex-1">
-                {props.identity ? <RequestIdentityCue identity={props.identity} /> : null}
-                <Text
-                  accessibilityLiveRegion="polite"
-                  className={
-                    props.detail
-                      ? "font-t3-medium text-danger-foreground"
-                      : props.identity
-                        ? "text-sm text-foreground-muted"
-                        : "font-t3-medium text-foreground"
-                  }
-                >
-                  {title}
-                </Text>
-              </View>
-              <SymbolView
-                name="chevron.right"
-                size={12}
-                tintColorClassName="accent-foreground-muted"
-              />
-            </Pressable>
-          }
-          text={props.text}
-          danger={props.detail !== undefined}
-          detail={props.detail}
-          actions={props.actions}
-        >
-          {destinations.map((destination) => (
-            <Button
-              key={JSON.stringify([destination.environmentId, destination.threadId])}
-              label={gt`Open routed thread ${{ thread: destination.threadId }}`}
-              size="compact"
-              tone="text"
-              onPress={() => openThread(destination)}
+      <OrchestratorRecoveryNotice
+        title={title}
+        accentRail={requestAccentRail(props.identity)}
+        heading={
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={title}
+            accessibilityHint={gt`Open the dispatcher receipt`}
+            className="min-h-11 flex-row items-center gap-2 active:opacity-70"
+            onPress={openDetails}
+          >
+            <View className="min-w-0 flex-1">
+              {props.identity ? <RequestIdentityCue identity={props.identity} /> : null}
+              <Text
+                accessibilityLiveRegion="polite"
+                className={
+                  props.detail
+                    ? "font-t3-medium text-danger-foreground"
+                    : props.identity
+                      ? "text-sm text-foreground-muted"
+                      : "font-t3-medium text-foreground"
+                }
+              >
+                {title}
+              </Text>
+            </View>
+            <SymbolView
+              name="chevron.right"
+              size={12}
+              tintColorClassName="accent-foreground-muted"
             />
-          ))}
-          {props.children}
-        </OrchestratorRecoveryNotice>
-      ) : null}
+          </Pressable>
+        }
+        text={props.text}
+        danger={props.detail !== undefined}
+        detail={props.detail}
+        actions={props.actions}
+      >
+        {props.children}
+        {destinations.map((destination, index) => (
+          <Button
+            key={JSON.stringify([destination.environmentId, destination.threadId])}
+            label={
+              destinations.length === 1 ? gt`Open Thread` : gt`Open Thread ${{ number: index + 1 }}`
+            }
+            size="compact"
+            tone="text"
+            onPress={() => openThread(destination)}
+          />
+        ))}
+      </OrchestratorRecoveryNotice>
       {open ? (
         <OrchestratorMessageSheet
           title={title}

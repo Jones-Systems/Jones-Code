@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Deterministic in-memory process fixtures use Node assertions and never inspect live processes.
 import * as NodeAssert from "node:assert/strict";
 import {
   consumerDecision,

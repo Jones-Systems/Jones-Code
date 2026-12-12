@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real owned SQLite files test the cooperative pre-open boundary and permanent revocation.
+// oxlint-disable effecttsgo/node-builtin-import -- Real owned SQLite files test the cooperative pre-open boundary and permanent revocation.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";

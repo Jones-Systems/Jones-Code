@@ -73,7 +73,7 @@ export type DispatcherIssue = "failed" | "stopped" | NonNullable<DispatcherRecov
 
 type DispatcherPresentation =
   | { readonly tile: "working"; readonly notification: null }
-  | { readonly tile: "clear"; readonly notification: "sent" | null }
+  | { readonly tile: "clear"; readonly notification: null }
   | { readonly tile: "issue"; readonly issue: DispatcherIssue; readonly notification: "failure" };
 
 export function dispatcherNoticePresentation(input: {
@@ -83,7 +83,6 @@ export function dispatcherNoticePresentation(input: {
   readonly retryUnconfirmed?: boolean;
   readonly routing: readonly (RoutingEvidence | null)[];
   readonly routingUnconfirmed?: boolean;
-  readonly confirmed: boolean;
 }): DispatcherPresentation {
   const issue = (reason: DispatcherIssue): DispatcherPresentation => ({
     tile: "issue",
@@ -105,5 +104,5 @@ export function dispatcherNoticePresentation(input: {
   if (unresolved && unresolved.kind !== "routed") return issue(unresolved.kind);
   if (input.status !== "completed") return { tile: "working", notification: null };
   if (input.routingUnconfirmed) return issue("unconfirmed");
-  return { tile: "clear", notification: input.confirmed ? "sent" : null };
+  return { tile: "clear", notification: null };
 }

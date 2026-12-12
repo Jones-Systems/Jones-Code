@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommonActions,
@@ -129,6 +130,11 @@ const mocks = vi.hoisted(() => ({
   canOperate: true,
   origin: undefined as DispatcherFixture | undefined,
   hasEarlierHistory: false,
+  loadHistory: vi.fn(),
+  modelSettings: {} as { modelSelection?: typeof thread.modelSelection },
+  quickOptions: false,
+  dispatching: {} as Record<string, boolean>,
+  window: { height: 667, width: 375, fontScale: 1 },
   cadenceStorage: new Map<string, string>(),
   savePreferences: vi.fn(),
   bindSlot: vi.fn(),
@@ -292,12 +298,18 @@ vi.mock("react-native", () => ({
   Pressable,
   StyleSheet: { create: (styles: unknown) => styles },
   View: Host,
-  useWindowDimensions: () => ({ height: 667 }),
+  useWindowDimensions: () => mocks.window,
 }));
 vi.mock("react-native-reanimated", () => ({
-  default: { View: Host },
+  default: {
+    View: ({ style, children }: { style?: { height?: number }; children?: ReactNode }) => (
+      <div style={{ height: style?.height }}>{children}</div>
+    ),
+  },
   FadeIn: { duration: () => undefined },
-  useAnimatedStyle: () => ({}),
+  useAnimatedStyle: (style: () => unknown) => style(),
+  withTiming: (height: number) => height,
+  ReduceMotion: { System: "system" },
   useReducedMotion: () => true,
 }));
 vi.mock("react-native-gesture-handler", () => ({
@@ -621,6 +633,17 @@ vi.mock("../../native/T3ComposerEditor", () => ({
     return (
       <textarea
         data-autofocus={Boolean(props.autoFocus)}
+        onInput={(event) => {
+          props.onChangeText(event.currentTarget.value);
+          props.onContentSizeChange?.({
+            height: event.currentTarget.value.split("\n").length * 24,
+            width: 100,
+          });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || props.enterBehavior === "send"))
+            props.onSubmit?.(false);
+        }}
         onFocus={props.onFocus}
         onBlur={props.onBlur}
         value={props.value}
@@ -655,7 +678,12 @@ function threadDetail() {
     data: Option.fromUndefinedOr(projection),
     status: origin ? "live" : "empty",
     error: Option.none(),
-    history: { hasMoreHistory: mocks.hasEarlierHistory, loading: false, error: null },
+    history: {
+      hasMoreHistory: mocks.hasEarlierHistory,
+      historyCursor: mocks.hasEarlierHistory ? "earlier" : null,
+      loading: false,
+      error: null,
+    },
   };
 }
 
@@ -724,7 +752,15 @@ vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: () => AsyncResult.success(readPreferences()),
   saveMobilePreferences: mocks.savePreferences,
 }));
-vi.mock("../../state/presentation", () => ({ useEnvironmentPresentation: () => ({}) }));
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  // No environment presentation is known, matching the empty presentation map used before.
+  const unknownPresentation = Atom.make(undefined);
+  return {
+    useEnvironmentPresentation: () => ({}),
+    environmentPresentations: { presentationAtom: () => unknownPresentation },
+  };
+});
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({}) }));
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => mocks.canOperate,
@@ -768,6 +804,7 @@ vi.mock("../../state/threads", () => ({
   startOpeningEnvironmentThread: vi.fn(),
   threadFamilies: {},
   threadEnvironment: {
+    loadEarlierHistory: mocks.loadHistory,
     create: mocks.create,
     respondToUserInput: mocks.respond,
     prepareTurn: mocks.prepare,
@@ -809,19 +846,47 @@ vi.mock("../../state/use-composer-drafts", () => ({
     useSyncExternalStore(subscribeDrafts, () => readDraft(key)),
   useComposerDraftResetGeneration: () => () => 0,
   useComposerDraftSelection: () => undefined,
-  useComposerDraftSettings: () => ({}),
+  useComposerDraftSettings: () => mocks.modelSettings,
+  updateComposerDraftSettings: (_key: string, settings: typeof mocks.modelSettings) => {
+    mocks.modelSettings = settings;
+  },
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
   useRemoteEnvironmentRuntime: () => ({
     connectionState: mocks.connected ? "connected" : "disconnected",
     serverConfig: mocks.connected
-      ? { providers: [], environment: { capabilities: { workstreamsPersonal: true } } }
+      ? {
+          providers: mocks.quickOptions
+            ? [
+                {
+                  instanceId: thread.modelSelection.instanceId,
+                  models: [
+                    {
+                      slug: thread.modelSelection.model,
+                      capabilities: {
+                        optionDescriptors: [
+                          {
+                            type: "select",
+                            id: "reasoningEffort",
+                            label: "Reasoning",
+                            options: [{ id: "high", label: "High" }],
+                          },
+                          { type: "boolean", id: "fastMode", label: "Speed" },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ]
+            : [],
+          environment: { capabilities: { workstreamsPersonal: true } },
+        }
       : null,
   }),
 }));
 vi.mock("../../state/use-thread-outbox", () => ({
-  dispatchingQueuedMessageIdsAtom: () => ({}),
+  dispatchingQueuedMessageIdsAtom: () => mocks.dispatching,
   useThreadOutboxMessages: () => mocks.outbox,
 }));
 vi.mock("../../state/workspace", () => ({
@@ -841,7 +906,7 @@ vi.mock("../../lib/modelOptions", () => ({
   serverConfigForCwd: (config: unknown) => config,
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "fixture-id" }));
-vi.mock("../modelOptions/QuickModelOptions", () => ({ isQuickModelOption: () => false }));
+
 vi.mock("./clarificationReplyStore", () => ({
   saveClarificationReply: mocks.saveReply,
   dismissClarificationReply: async () => {},
@@ -964,6 +1029,11 @@ beforeEach(() => {
   mocks.outbox = {};
   mocks.origin = undefined;
   mocks.hasEarlierHistory = false;
+  mocks.loadHistory.mockReset().mockResolvedValue(AsyncResult.success({ _tag: "loaded" }));
+  mocks.modelSettings = {};
+  mocks.quickOptions = false;
+  mocks.dispatching = {};
+  mocks.window = { height: 667, width: 375, fontScale: 1 };
   mocks.cadenceStorage.clear();
   mocks.dispatch.mockReset();
   mocks.goBack.mockReset();
@@ -1148,10 +1218,10 @@ describe("dispatcher preamble in the composer", () => {
 });
 
 describe("Orchestrator keyboard dismissal", () => {
-  it("shows Hide keyboard on editor focus and keeps both Send buttons disabled for an empty draft", () => {
+  it("shows Hide keyboard on editor focus and keeps the single Send arrow disabled for an empty draft", () => {
     using screen = mountScreen();
     expect(screen.hide()).toBeNull();
-    expect(screen.sends().map((send) => send.disabled)).toEqual([true, true]);
+    expect(screen.sends().map((send) => send.disabled)).toEqual([true]);
 
     act(() => screen.editor().focus());
     act(() => screen.hide()!.click());
@@ -1160,37 +1230,107 @@ describe("Orchestrator keyboard dismissal", () => {
     expect(mocks.dismiss).toHaveBeenCalledOnce();
     expect(screen.hide()).toBeNull();
     expect(screen.editor().value).toBe("");
-    expect(screen.sends().map((send) => send.disabled)).toEqual([true, true]);
+    expect(screen.sends().map((send) => send.disabled)).toEqual([true]);
     act(() => screen.sends().forEach((send) => send.click()));
     expect(mocks.storeRequest).not.toHaveBeenCalled();
   });
 
-  it.each([0, 1])(
-    "preserves a multiline draft and pasted image before Send button %i",
-    async (index) => {
-      drafts[draftKey] = { text, attachments: [image] };
-      mocks.keyboardShowing = true;
+  it("preserves a multiline draft and pasted image before using the Send arrow", async () => {
+    drafts[draftKey] = { text, attachments: [image] };
+    mocks.keyboardShowing = true;
+    using screen = mountScreen();
+
+    expect(screen.sends().map((send) => send.disabled)).toEqual([false]);
+    act(() => screen.hide()!.click());
+    expect(mocks.blur).toHaveBeenCalledOnce();
+    expect(mocks.dismiss).toHaveBeenCalledOnce();
+    mocks.keyboardShowing = false;
+    screen.render();
+    expect(screen.hide()).toBeNull();
+    expect(screen.editor().value).toBe(text);
+    expect(screen.container.textContent).toContain(image.name);
+    expect(drafts[draftKey]).toEqual({ text, attachments: [image] });
+    expect(mocks.storeRequest).not.toHaveBeenCalled();
+
+    await act(async () => screen.sends()[0]!.click());
+    expect(mocks.flushPendingInput).toHaveBeenCalledOnce();
+    expect(mocks.storeRequest).toHaveBeenCalledExactlyOnceWith(
+      draftKey,
+      text,
+      expect.objectContaining({ attachments: [image], fromOrchestrator: true }),
+    );
+  });
+
+  it("grows with native measurements, shrinks on clear and submits only on the keyboard shortcut", async () => {
+    using screen = mountScreen();
+    const editor = screen.editor();
+    const type = (value: string) =>
+      act(() => {
+        editor.value = value;
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const enter = (metaKey: boolean) =>
+      act(async () => {
+        editor.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", metaKey, bubbles: true }),
+        );
+      });
+    expect(editor.parentElement?.style.height).toBe("56px");
+    type("First\nSecond\nThird");
+    expect(editor.parentElement?.style.height).toBe("88px");
+    type("");
+    expect(editor.parentElement?.style.height).toBe("56px");
+    type(text);
+    await enter(false);
+    expect(mocks.storeRequest).not.toHaveBeenCalled();
+    await enter(true);
+    expect(mocks.storeRequest).toHaveBeenCalledExactlyOnceWith(
+      draftKey,
+      text,
+      expect.objectContaining(target),
+    );
+  });
+
+  it("sends an attachment-only draft once from the single composer action", async () => {
+    drafts[draftKey] = { text: "", attachments: [image] };
+    using screen = mountScreen();
+    expect(screen.sends()).toHaveLength(1);
+    await act(async () => {
+      screen.sends()[0]!.click();
+      screen.sends()[0]!.click();
+    });
+    expect(mocks.storeRequest).toHaveBeenCalledExactlyOnceWith(
+      draftKey,
+      "",
+      expect.objectContaining({ ...target, attachments: [image] }),
+    );
+  });
+
+  it.each([
+    [320, 1],
+    [375, 1.8],
+  ])(
+    "keeps one dispatcher action and saved options at %i points and %f scale",
+    async (width, fontScale) => {
+      mocks.window = { height: 667, width, fontScale };
+      mocks.quickOptions = true;
+      drafts[draftKey] = { text, attachments: [] };
       using screen = mountScreen();
-
-      expect(screen.sends().map((send) => send.disabled)).toEqual([false, false]);
-      act(() => screen.hide()!.click());
-      expect(mocks.blur).toHaveBeenCalledOnce();
-      expect(mocks.dismiss).toHaveBeenCalledOnce();
-      mocks.keyboardShowing = false;
-      screen.render();
-      expect(screen.hide()).toBeNull();
-      expect(screen.editor().value).toBe(text);
-      expect(screen.container.textContent).toContain(image.name);
-      expect(drafts[draftKey]).toEqual({ text, attachments: [image] });
-      expect(mocks.storeRequest).not.toHaveBeenCalled();
-
-      await act(async () => screen.sends()[index]!.click());
-      expect(mocks.flushPendingInput).toHaveBeenCalledOnce();
-      expect(mocks.storeRequest).toHaveBeenCalledExactlyOnceWith(
-        draftKey,
-        text,
-        expect.objectContaining({ attachments: [image], fromOrchestrator: true }),
-      );
+      expect(screen.container.querySelectorAll('[aria-label="Open Dispatcher"]')).toHaveLength(1);
+      expect(button(screen.container, "Reasoning, High")).toBeUndefined();
+      screen.click("Model options");
+      expect(button(screen.container, "Model options")?.getAttribute("aria-expanded")).toBe("true");
+      screen.click("Speed, Fast");
+      screen.click("Model options");
+      expect(button(screen.container, "Speed, Fast")).toBeUndefined();
+      screen.click("Model options");
+      expect(button(screen.container, "Speed, Fast")?.getAttribute("aria-pressed")).toBe("true");
+      screen.click("Model options");
+      await act(async () => screen.sends()[0]!.click());
+      expect(mocks.storeRequest.mock.lastCall?.[2].modelSelection?.options).toContainEqual({
+        id: "fastMode",
+        value: true,
+      });
     },
   );
 
@@ -1413,16 +1553,7 @@ describe("Orchestrator tab swipes", () => {
     );
     using screen = mountScreen();
 
-    const notification = button(
-      screen.container,
-      "Simulate full left swipe: Dismiss answer notification",
-    )!;
-    swipeOrchestrator(notification, -100, 0, false, () => notification.click());
-    expect(mocks.noticeDismissals).toMatchObject([
-      { kind: "answer", requestId: "answered-request" },
-    ]);
-    expectSelectedTab(screen.container, "Composer");
-
+    expect(button(screen.container, "Dismiss answer notification")).toBeUndefined();
     const dismiss = button(screen.container, "Simulate full left swipe: Dismiss answer")!;
     swipeOrchestrator(dismiss, -100, 0, false, () => dismiss.click());
     expect(mocks.dismissAnswer).toHaveBeenCalledExactlyOnceWith(mocks.answers[0]);
@@ -1649,10 +1780,10 @@ function mountNavigationScreen() {
 
 describe("direct Orchestrator thread navigation", () => {
   it.each([
-    { label: "Open dispatcher", destination: target, answer: false },
-    { label: "Open dispatcher", destination: target, answer: true },
-    { label: "Open routed thread routed", destination: routedTarget, answer: false },
-    { label: "Open routed thread routed", destination: routedTarget, answer: true },
+    { label: "Open Dispatcher", destination: target, answer: false },
+    { label: "Open Dispatcher", destination: target, answer: true },
+    { label: "Open Thread", destination: routedTarget, answer: false },
+    { label: "Open Thread", destination: routedTarget, answer: true },
   ])(
     "returns from $label to the same Composer with answer submitted $answer",
     ({ label, destination, answer }) => {
@@ -1700,7 +1831,7 @@ describe("direct Orchestrator thread navigation", () => {
 
   it("pops the scoped card on X and keeps a later Threads selection in normal history", () => {
     using screen = mountNavigationScreen();
-    screen.click("Open dispatcher");
+    screen.click("Open Dispatcher");
     screen.click("Close thread");
     expect(mocks.goBack).toHaveBeenCalledOnce();
     expect(screen.state().routes).toEqual([screen.home]);
@@ -1709,7 +1840,7 @@ describe("direct Orchestrator thread navigation", () => {
     expect(workspaceSelectionsIn(screen.state().routes, {}).threads).toMatchObject(routedTarget);
     screen.nativeBack();
     expect(screen.state().routes).toEqual([screen.home]);
-    expect(button(screen.container, "Open dispatcher")).toBeUndefined();
+    expect(button(screen.container, "Open Dispatcher")).toBeUndefined();
   });
 
   it("restores the selected Answer sheet and its scroll after opening a linked read-only thread", async () => {
@@ -1994,7 +2125,7 @@ describe("Orchestrator clarification replies", () => {
     mocks.keyboardShowing = true;
     drafts[draftKey] = { text: "Unsent Orchestrator draft", attachments: [] };
     using screen = mountScreen();
-    act(() => button(screen.container, `Delivered · Needs clarification${firstText}`)!.click());
+    act(() => button(screen.container, `Needs clarification${firstText}`)!.click());
     expect(sheet(screen.container)?.textContent).toContain(firstText);
     expect(sheet(screen.container)?.textContent).toContain(firstPrompt);
     expect(sheet(screen.container)?.textContent).not.toContain("Jones mobile routing request v1");
@@ -2011,12 +2142,10 @@ describe("Orchestrator clarification replies", () => {
   it("keeps separate replies for two cards and sends just once with the selected identities", async () => {
     showRequests(first, second);
     using screen = mountScreen();
-    act(() => button(screen.container, `Delivered · Needs clarification${firstText}`)!.click());
+    act(() => button(screen.container, `Needs clarification${firstText}`)!.click());
     typeReply(screen.container, "Preview build");
     act(() => button(sheet(screen.container)!, "Close")!.click());
-    act(() =>
-      button(screen.container, "Delivered · Needs clarificationRoute the lint request.")!.click(),
-    );
+    act(() => button(screen.container, "Needs clarificationRoute the lint request.")!.click());
     expect(sheet(screen.container)?.textContent).toContain("Which branch?");
     expect(sheet(screen.container)?.textContent).not.toContain(firstText);
     expect(reply(screen.container).value).toBe("");
@@ -2044,11 +2173,9 @@ describe("Orchestrator clarification replies", () => {
     expect(mocks.storeRequest).not.toHaveBeenCalled();
     act(() => button(sheet(screen.container)!, "Close")!.click());
     expect(sheet(screen.container)).toBeNull();
-    act(() => button(screen.container, `Delivered · Needs clarification${firstText}`)!.click());
+    act(() => button(screen.container, `Needs clarification${firstText}`)!.click());
     await act(async () => response.resolve());
-    expect(
-      button(screen.container, "Delivered · Needs clarificationRoute the lint request."),
-    ).toBeUndefined();
+    expect(button(screen.container, "Needs clarificationRoute the lint request.")).toBeUndefined();
     expect(reply(screen.container).value).toBe("Preview build");
     expect(readDraft(clarificationDraftKey(target, second.runtimeRequest.id)).text).toBe("");
   });
@@ -2080,7 +2207,7 @@ describe("Orchestrator clarification replies", () => {
     );
     drafts[recoveryKey] = { text: "Unconfirmed draft", attachments: [] };
     using screen = mountNavigationScreen();
-    act(() => button(screen.container, "Delivered · Needs clarificationRoute this.")!.click());
+    act(() => button(screen.container, "Needs clarificationRoute this.")!.click());
     expect(sheet(screen.container)?.textContent).toContain("Where?");
     expect(sheet(screen.container)?.textContent).toContain("Use the current workspace");
     expect(button(sheet(screen.container)!, "Workspace")?.disabled).toBe(false);
@@ -2095,7 +2222,7 @@ describe("Orchestrator clarification replies", () => {
     screen.nativeBack();
     expect(sheet(screen.container)?.textContent).toContain("Where?");
     act(() => button(sheet(screen.container)!, "Close")!.click());
-    expect(button(screen.container, "Open dispatcher")).toBeDefined();
+    expect(button(screen.container, "Open Dispatcher")).toBeDefined();
     act(() => button(screen.container, "Dismiss notice")!.click());
     expect(button(screen.container, "View clarification")).toBeUndefined();
     expect(mocks.saveReply).not.toHaveBeenCalled();
@@ -2190,7 +2317,7 @@ describe("Orchestrator clarification replies", () => {
       const result = Promise.withResolvers<unknown>();
       mocks.respond.mockReturnValueOnce(result.promise);
       using screen = mountScreen();
-      screen.click("Delivered · Needs clarificationResume the work.");
+      screen.click("Needs clarificationResume the work.");
       const choice = button(sheet(screen.container)!, option.label)!;
       act(() => {
         choice.click();
@@ -2210,12 +2337,8 @@ describe("Orchestrator clarification replies", () => {
 
       await act(async () => result.resolve(AsyncResult.success(undefined)));
       expect(sheet(screen.container)).toBeNull();
-      expect(
-        button(screen.container, "Delivered · Needs clarificationResume the work."),
-      ).toBeUndefined();
-      expect(
-        button(screen.container, "Delivered · Needs clarificationRoute the lint request."),
-      ).toBeDefined();
+      expect(button(screen.container, "Needs clarificationResume the work.")).toBeUndefined();
+      expect(button(screen.container, "Needs clarificationRoute the lint request.")).toBeDefined();
       expect(mocks.saveReply).not.toHaveBeenCalled();
     },
   );
@@ -2238,7 +2361,7 @@ describe("Orchestrator clarification replies", () => {
       ),
     );
     using screen = mountScreen();
-    screen.click("Delivered · Needs clarificationResume the work.");
+    screen.click("Needs clarificationResume the work.");
     await act(async () => button(sheet(screen.container)!, "Recreate the branch")!.click());
     expect(sheet(screen.container)?.querySelector('[data-tone="danger"]')?.textContent).toBe(
       "Worktree ownership changed.",
@@ -2260,7 +2383,7 @@ describe("Orchestrator clarification replies", () => {
     const checkout = showCheckout();
     mocks.respond.mockRejectedValueOnce(new Error("Connection closed before confirmation."));
     using screen = mountScreen();
-    screen.click("Delivered · Needs clarificationResume the work.");
+    screen.click("Needs clarificationResume the work.");
     await act(async () => button(sheet(screen.container)!, "Use the default branch")!.click());
     expect(sheet(screen.container)?.querySelector('[data-tone="danger"]')?.textContent).toBe(
       "Connection closed before confirmation.",
@@ -2281,9 +2404,7 @@ describe("Orchestrator clarification replies", () => {
     };
     screen.render();
     expect(sheet(screen.container)).toBeNull();
-    expect(
-      button(screen.container, "Delivered · Needs clarificationResume the work."),
-    ).toBeUndefined();
+    expect(button(screen.container, "Needs clarificationResume the work.")).toBeUndefined();
     await act(async () => result.reject(new Error("No acknowledgment.")));
     expect(sheet(screen.container)).toBeNull();
   });
@@ -2293,7 +2414,7 @@ describe("Orchestrator clarification replies", () => {
     (changed) => {
       showCheckout();
       using screen = mountScreen();
-      screen.click("Delivered · Needs clarificationResume the work.");
+      screen.click("Needs clarificationResume the work.");
       const rendered = mocks.origin!;
       if (changed === "connection") mocks.connected = false;
       if (changed === "permission") mocks.canOperate = false;
@@ -2560,6 +2681,97 @@ describe("Dispatcher failure and selection", () => {
     return { origin, run: origin.runs[0] as OrchestrationV2Run };
   }
 
+  it("keeps a scoped heading and an intact sending status while the request leaves the outbox", () => {
+    const id = MessageId.make("outbound");
+    mocks.outbox = {
+      [`${target.environmentId}:${target.threadId}`]: [
+        {
+          ...target,
+          messageId: id,
+          commandId: CommandId.make("outbound"),
+          createdAt: "2026-12-02T09:00:00Z",
+          fromOrchestrator: true,
+          issuance: { state: "unissued" },
+          text: orchestratorRequest("Check sample", "outbound"),
+          attachments: [],
+        },
+      ],
+    };
+    mocks.dispatching = { [id]: true };
+    using screen = mountScreen();
+    expect(screen.container.textContent).toMatch(/#[0-9A-F]{4} · Check sampleDispatcher · Sending/);
+    expect(screen.container.querySelectorAll('[aria-label="Open Dispatcher"]')).toHaveLength(1);
+    mocks.outbox = {};
+    screen.render();
+    expect(screen.container.textContent).not.toMatch(/Dispatcher · Sending|Dispatcher sent/);
+  });
+
+  it("does not offer to check unrelated history for a verified route", () => {
+    const { origin } = currentReceiptRun();
+    mocks.hasEarlierHistory = true;
+    mocks.recoveries = [
+      {
+        ...target,
+        messageId: origin.messages![0]!.id,
+        routingRequestId: "routing-request",
+        text: "Route a request",
+        attachmentNames: [],
+      },
+    ];
+    using screen = mountScreen();
+    expect(button(screen.container, "Open Thread")).toBeDefined();
+    expect(button(screen.container, "Check routing")).toBeUndefined();
+    expect(mocks.loadHistory).not.toHaveBeenCalled();
+  });
+
+  it("checks missing evidence once, shows progress, and explains inconclusive and failed reads without sending", async () => {
+    const { origin, run } = currentReceiptRun();
+    mocks.origin = { ...origin, messages: [], turnItems: [] };
+    mocks.hasEarlierHistory = true;
+    mocks.recoveries = [
+      {
+        ...target,
+        runId: run.id,
+        messageId: origin.messages![0]!.id,
+        routingRequestId: "routing-request",
+        text: "Route a request",
+        attachmentNames: [],
+      },
+    ];
+    const pending = Promise.withResolvers<unknown>();
+    mocks.loadHistory.mockReturnValueOnce(pending.promise);
+    using screen = mountScreen();
+    screen.click("Check routing");
+    expect(screen.container.textContent).toContain("Checking routing");
+    expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, throughEntryId: origin.messages![0]!.id },
+    });
+    await act(async () => pending.resolve(AsyncResult.success({ _tag: "loaded" })));
+    expect(screen.container.textContent).toContain("No verified destination");
+    mocks.loadHistory.mockRejectedValueOnce(new Error("History unavailable"));
+    await act(async () => button(screen.container, "Check routing")!.click());
+    expect(screen.container.textContent).toContain("Could not load the original routing history");
+    mocks.loadHistory.mockResolvedValueOnce(AsyncResult.success({ _tag: "noop" }));
+    await act(async () => button(screen.container, "Check routing")!.click());
+    expect(screen.container.textContent).toContain("Could not load the original routing history");
+    const finish = Promise.withResolvers<unknown>();
+    mocks.loadHistory.mockReturnValueOnce(finish.promise);
+    screen.click("Check routing");
+    mocks.origin = { ...origin, runs: [{ ...run, status: "completed" }] };
+    await act(async () => {
+      screen.render();
+      finish.resolve(AsyncResult.success({ _tag: "loaded" }));
+    });
+    expect(screen.container.textContent).toContain("Verified destination found");
+    expect(button(screen.container, "Open Thread")).toBeDefined();
+    expect(button(screen.container, "Check routing")).toBeUndefined();
+    screen.click("Dismiss check");
+    expect(button(screen.container, "Routing receipt")).toBeUndefined();
+    expect(mocks.dispatchPrepared).not.toHaveBeenCalled();
+    expect(mocks.storeRequest).not.toHaveBeenCalled();
+  });
+
   it("shows a synced Mini with no phone connection and opens scoped pairing", async () => {
     const mini = EnvironmentId.make("mini");
     mocks.syncedOrder = [target.environmentId, mini];
@@ -2573,7 +2785,73 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ConnectionsNew", { routeFor: mini });
   });
 
-  it("keeps out-of-order answers directly above their own scoped Dispatcher notifications", async () => {
+  it("opens the exact retained destination from one answer without exposing its launch ID", () => {
+    const destination = {
+      ...routedTarget,
+      threadId: ThreadId.make("mcp:launch:" + "a".repeat(64)),
+    };
+    mocks.recoveries = [
+      {
+        ...target,
+        messageId: MessageId.make("saved-message"),
+        routingRequestId: "saved",
+        text: "Original request",
+        attachmentNames: [],
+        terminalStatus: "completed",
+        destinations: [destination],
+      },
+    ];
+    mocks.answers = [
+      {
+        ...target,
+        kind: "answer",
+        direct: true,
+        requestId: "saved",
+        title: "Saved answer",
+        preview: "Saved answer",
+        markdown: "Saved answer",
+        answeredAt: 1,
+      },
+    ];
+    using screen = mountNavigationScreen();
+    expect(screen.container.textContent).not.toContain(destination.threadId);
+    expect(screen.container.querySelectorAll('[aria-label="Open Thread"]')).toHaveLength(1);
+    screen.click("Open Thread");
+    expect(screen.state().routes[1]?.params).toMatchObject(destination);
+  });
+
+  it("keeps an older projected receipt reachable when a newer request is working on a fresh device", () => {
+    const { origin, run } = currentReceiptRun();
+    const newer = ownerMessage(2, orchestratorRequest("Newer request", "newer"));
+    const newerRun = { ...run, id: RunId.make("newer-run"), userMessageId: newer.id };
+    mocks.origin = {
+      ...origin,
+      messages: [...origin.messages!, { ...newer, runId: newerRun.id }],
+      runs: [{ ...run, status: "completed" }, newerRun],
+    };
+    mocks.answers = [
+      {
+        ...target,
+        kind: "answer",
+        direct: true,
+        requestId: "routing-request",
+        title: "Earlier answer",
+        preview: "Earlier answer",
+        markdown: "Earlier answer",
+        answeredAt: 1,
+      },
+    ];
+    using screen = mountScreen();
+    expect(button(screen.container, "Dispatcher is working")).toBeDefined();
+    expect(button(screen.container, "Routing receipt")).toBeUndefined();
+    screen.click("Routing receipts");
+    expect(button(screen.container, "Routing receipt")?.textContent).toContain("Route a request");
+    screen.click("Hide receipts");
+    expect(button(screen.container, "Routing receipt")).toBeUndefined();
+    expect(screen.container.textContent).toContain("Earlier answer");
+  });
+
+  it("keeps out-of-order answers paired with their own scoped receipts on demand", async () => {
     const { origin, run } = currentReceiptRun();
     const requestId = "same-id";
     const secondId = "sent-second";
@@ -2639,9 +2917,12 @@ describe("Dispatcher failure and selection", () => {
     const laterRequestAnswer = makeAnswer(secondId, "Answer for the second request", 1);
     const earlierRequestAnswer = makeAnswer(requestId, "Answer for the first request", 2);
     using screen = mountScreen();
+    expect(screen.container.textContent).not.toContain("Dispatcher sent");
+    expect(button(screen.container, "Routing receipt")).toBeUndefined();
+    screen.click("Routing receipts");
     const rows = () => [
       ...screen.container.querySelectorAll<HTMLButtonElement>(
-        '[aria-label="Open the full answer"], [aria-label="Dispatcher sent"], [aria-label="Dispatcher is working"]',
+        '[aria-label="Open the full answer"], [aria-label="Routing receipt"], [aria-label="Dispatcher is working"]',
       ),
     ];
     const expectPaired = async (answer: AnswerNotice, detail: string) => {
@@ -2649,8 +2930,8 @@ describe("Dispatcher failure and selection", () => {
       const index = visible.findIndex((row) => row.textContent?.includes(answer.title));
       expect(index).toBeGreaterThanOrEqual(0);
       const dispatcher = visible[index + 1]!;
-      expect(dispatcher.getAttribute("aria-label")).toBe("Dispatcher sent");
-      expect(dispatcher.firstElementChild?.textContent).toBe(
+      expect(dispatcher.getAttribute("aria-label")).toBe("Routing receipt");
+      expect(dispatcher.firstElementChild?.firstElementChild?.textContent).toBe(
         visible[index]?.firstElementChild?.textContent,
       );
       await act(async () => dispatcher.click());
@@ -2661,7 +2942,7 @@ describe("Dispatcher failure and selection", () => {
     };
 
     expect(
-      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
+      rows().filter((row) => row.getAttribute("aria-label") === "Routing receipt"),
     ).toHaveLength(4);
     expect(button(screen.container, "Dispatcher is working")).toBeDefined();
     mocks.answers = [laterRequestAnswer];
@@ -2673,9 +2954,12 @@ describe("Dispatcher failure and selection", () => {
     await expectPaired(earlierRequestAnswer, "First request on VPS");
     await expectPaired(laterRequestAnswer, "Second request on VPS");
     expect(
-      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
+      rows().filter((row) => row.getAttribute("aria-label") === "Routing receipt"),
     ).toHaveLength(4);
     expect(button(screen.container, "Dispatcher is working")).toBeDefined();
+    screen.click("Hide receipts");
+    expect(rows()).toHaveLength(3);
+    expect(screen.container.textContent).not.toContain("Dispatcher answer");
   });
 
   it("clears an observed local working tile after normal completion and after relaunch", async () => {
@@ -2755,13 +3039,12 @@ describe("Dispatcher failure and selection", () => {
       ],
     };
     await act(async () => screen.render());
-    expect(screen.container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(1);
-    expect(screen.container.textContent).not.toMatch(/Dispatcher (?:failed|finished)/);
-    screen.click("Dismiss sent notification");
-    screen.render();
-    expect(screen.container.querySelector('[aria-label="Dispatcher sent"]')).toBeNull();
+    expect(screen.container.textContent).not.toMatch(/Dispatcher (?:failed|finished|sent)/);
+    screen.click("Routing receipts");
+    expect(screen.container.querySelectorAll('[aria-label="Routing receipt"]')).toHaveLength(1);
+    screen.click("Hide receipts");
     await act(async () => screen.render());
-    expect(screen.container.querySelector('[aria-label="Dispatcher sent"]')).toBeNull();
+    expect(button(screen.container, "Routing receipt")).toBeUndefined();
     expect(mocks.recoveries[1]?.destinations).toEqual([routedTarget]);
   });
 
@@ -2813,7 +3096,7 @@ describe("Dispatcher failure and selection", () => {
     expect(screen.container.textContent).not.toContain("Dispatcher finished");
     expect(screen.container.textContent).toContain("Target host unreachable. Held before send.");
     expect(screen.container.textContent).not.toContain("Destination unconfirmed");
-    expect(button(screen.container, "Open routed thread")).toBeUndefined();
+    expect(button(screen.container, "Open Thread")).toBeUndefined();
     expect(button(screen.container, "Start on vps instead")).toBeDefined();
 
     // Without the transport disposition, a generic failed preflight proves no outage.
@@ -2865,7 +3148,9 @@ describe("Dispatcher failure and selection", () => {
     mocks.linkedReader = true;
     using screen = mountNavigationScreen();
     const dialog = () => screen.container.querySelector('[role="dialog"]');
-    expect(button(screen.container, "Dispatcher sent")?.textContent).toContain("Route a request");
+    expect(button(screen.container, "Dispatcher sent")).toBeUndefined();
+    screen.click("Routing receipts");
+    expect(button(screen.container, "Routing receipt")?.textContent).toContain("Route a request");
     expect(dialog()).toBeNull();
 
     let finishFlush = () => {};
@@ -2875,7 +3160,7 @@ describe("Dispatcher failure and selection", () => {
           finishFlush = resolve;
         }),
     );
-    screen.click("Dispatcher sent");
+    screen.click("Routing receipt");
     expect(mocks.flushPendingInput).toHaveBeenCalled();
     expect(dialog()).toBeNull();
     mocks.dismiss.mockClear();
@@ -2905,7 +3190,6 @@ describe("Dispatcher failure and selection", () => {
   });
 
   it.each([
-    ["completed", false, "Dispatcher sent"],
     ["cancelled", true, "Cancelled before start"],
     ["cancelled", false, "Dispatcher cancelled"],
     ["interrupted", false, "Dispatcher interrupted"],
@@ -2919,9 +3203,8 @@ describe("Dispatcher failure and selection", () => {
     };
     using screen = mountScreen();
     expect(screen.container.textContent).toContain(title);
-    if (status !== "completed")
-      expect(screen.container.textContent).not.toContain("Dispatcher sent");
-    expect(button(screen.container, "Open dispatcher")).toBeDefined();
+    expect(screen.container.textContent).not.toContain("Dispatcher sent");
+    expect(button(screen.container, "Open Dispatcher")).toBeDefined();
   });
 
   it.each([false, true])(
@@ -2993,7 +3276,7 @@ describe("Dispatcher failure and selection", () => {
       ]);
       expect(screen.container.textContent).not.toContain("Dispatcher sent");
       expect(screen.container.textContent).not.toContain("Unrelated queued error");
-      expect(button(screen.container, "Open routed thread routed")).toBeDefined();
+      expect(button(screen.container, "Open Thread")).toBeDefined();
       await act(async () => button(screen.container, "Dispatcher failure")!.click());
       expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain(
         "Request ID routing",
@@ -3040,7 +3323,7 @@ describe("Dispatcher failure and selection", () => {
     using screen = mountScreen();
     expect(screen.container.textContent).toContain("Dispatcher turn failed · Voice / Jarvis");
     expect(screen.container.textContent).toContain("Route my voice request");
-    expect(button(screen.container, "Open routed thread routed")).toBeDefined();
+    expect(button(screen.container, "Open Thread")).toBeDefined();
     expect(button(screen.container, "Rotate Dispatcher")).toBeDefined();
     expect(button(screen.container, "Retry prompt")).toBeUndefined();
     screen.click("Switch model / provider");

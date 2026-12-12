@@ -62,12 +62,14 @@ export function ReviewControls({
   disabled,
   approveDisabled,
   grantSupported,
+  reserveStatusSpace = true,
   mutate,
 }: {
   item: Item;
   disabled: string | null;
   approveDisabled?: string | null | undefined;
   grantSupported: boolean;
+  reserveStatusSpace?: boolean;
   mutate: (input: Mutation) => void;
 }) {
   const [duration, setDuration] = useState("86400");
@@ -87,7 +89,7 @@ export function ReviewControls({
         ) : (
           <span className="text-xs text-muted-foreground">This request only</span>
         )}
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
           <Button
             size="compact"
             variant="outline"
@@ -128,20 +130,26 @@ export function ReviewControls({
           </Button>
         </div>
       </div>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <p
-              role="status"
-              tabIndex={statusMessage ? 0 : -1}
-              className="h-8 line-clamp-2 text-xs text-muted-foreground"
-            />
-          }
-        >
-          {statusMessage}
-        </TooltipTrigger>
-        {statusMessage ? <TooltipPopup>{statusMessage}</TooltipPopup> : null}
-      </Tooltip>
+      {statusMessage || reserveStatusSpace ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <p
+                role="status"
+                tabIndex={statusMessage ? 0 : -1}
+                className={
+                  reserveStatusSpace
+                    ? "h-8 line-clamp-2 text-xs text-muted-foreground"
+                    : "line-clamp-2 text-xs text-muted-foreground"
+                }
+              />
+            }
+          >
+            {statusMessage}
+          </TooltipTrigger>
+          {statusMessage ? <TooltipPopup>{statusMessage}</TooltipPopup> : null}
+        </Tooltip>
+      ) : null}
     </div>
   );
 }

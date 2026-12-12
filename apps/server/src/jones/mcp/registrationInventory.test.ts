@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Check the MCP tool composition without starting a server.
+// oxlint-disable effecttsgo/node-builtin-import -- Check the MCP tool composition without starting a server.
 import * as NodeFS from "node:fs";
 import { assert, describe, it } from "@effect/vitest";
 

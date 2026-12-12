@@ -33,6 +33,7 @@ interface PendingWebhookRunRow {
 }
 
 /** Without the table a delivery cannot survive a restart, so it must not be acknowledged. */
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class PendingWebhookRunsMissing extends Data.TaggedError("PendingWebhookRunsMissing") {}
 
 function pastMaxDeliveryAge(

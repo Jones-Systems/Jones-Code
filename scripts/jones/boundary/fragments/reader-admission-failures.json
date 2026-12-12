@@ -16,10 +16,6 @@
     {
       "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",
       "to": "apps/server/src/jones/orchestration/appFailureReason.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/goals/continuity/readerAdmissionStart.testkit.ts"
     }
   ]
 }

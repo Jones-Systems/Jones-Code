@@ -331,13 +331,9 @@ export function makeProviderRecoveryPublication(ports: {
                 ),
                 Effect.forkDetach({ startImmediately: true }),
               );
-              return yield* restore(Deferred.await(completion)).pipe(
-                Effect.flatMap((result) => result),
-              );
+              return yield* restore(Deferred.await(completion)).pipe(Effect.flatten);
             }
-            return yield* restore(Deferred.await(inFlight)).pipe(
-              Effect.flatMap((result) => result),
-            );
+            return yield* restore(Deferred.await(inFlight)).pipe(Effect.flatten);
           }),
         );
       const handle: CapturedRuntimeBindingPublication = { binding, complete };

@@ -137,11 +137,8 @@ const authenticatePeer = Effect.fn("WorktreePublishHttp.authenticatePeer")(funct
     };
   }
   const settings = yield* ServerSettings.ServerSettingsService;
-  const linksEnabled = yield* settings.getSettings.pipe(
-    Effect.map((current) => current.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!linksEnabled) {
+  // Linked environments are always on unless a managed policy turns them off.
+  if (settings.managedPolicy?.limits?.linkedEnvironments === false) {
     return {
       ok: false as const,
       response: jsonError(403, "denied", "Linked environments is disabled on this environment."),

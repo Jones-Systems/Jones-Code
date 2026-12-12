@@ -47,6 +47,7 @@ export type TimingRejectionCode =
   | "out-of-range";
 
 /** A capture set that cannot be trusted as one complete, unfiltered measurement. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Plain Node CLI error matched with instanceof; this module has no Effect failure channel.
 export class TimingRejection extends Error {
   readonly code: TimingRejectionCode;
 

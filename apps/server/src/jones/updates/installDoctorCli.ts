@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Hashes a bounded helper file; the fleet preflight reads private install evidence.
+// oxlint-disable effecttsgo/node-builtin-import -- Hashes a bounded helper file; the fleet preflight reads private install evidence.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -322,6 +322,7 @@ export const runInstallDoctor = Effect.fn("InstallDoctor.run")(function* (
   const report = yield* decodeReport(stdout.trim()).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         new InstallDoctorError({
           detail: `The native helper at ${helper.path} returned no install doctor report.`,
         }),
@@ -551,13 +552,12 @@ const doctor = Command.make("doctor", {
               }),
           });
           const text = yield* encodeFixture(fixture).pipe(Effect.orDie);
-          yield* fs
-            .writeFileString(exportPath, `${text}\n`, { mode: 0o600 })
-            .pipe(
-              Effect.mapError(
-                () => new InstallDoctorError({ detail: `Could not write ${exportPath}.` }),
-              ),
-            );
+          yield* fs.writeFileString(exportPath, `${text}\n`, { mode: 0o600 }).pipe(
+            Effect.mapError(
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+              () => new InstallDoctorError({ detail: `Could not write ${exportPath}.` }),
+            ),
+          );
           yield* Console.error(`Install doctor: sanitized fleet fixture written to ${exportPath}.`);
         }
         yield* Console.log(

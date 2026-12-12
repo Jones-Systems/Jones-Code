@@ -87,7 +87,7 @@ export const makeCompatibilityHintStore = Effect.fn(
     if (raw === null || raw.length > MAX_CONNECTION_COMPATIBILITY_HINTS * 17_408) return [];
     return yield* decodeHintJson(raw).pipe(
       Effect.map(decodeConnectionCompatibilityHints),
-      Effect.catch(() => Effect.succeed([])),
+      Effect.orElseSucceed(() => []),
     );
   });
   const read = hintLock
@@ -111,9 +111,7 @@ export const makeCompatibilityHintStore = Effect.fn(
                 record.environmentId === environmentId && record.routeBinding === routeBinding,
             )
           )
-            return yield* Effect.fail(
-              catalogError("saveHints", "Compatibility hint capacity exceeded."),
-            );
+            return yield* catalogError("saveHints", "Compatibility hint capacity exceeded.");
           const next = setConnectionCompatibilityHintInRecords(
             records,
             environmentId,
@@ -125,6 +123,7 @@ export const makeCompatibilityHintStore = Effect.fn(
       );
     },
     Effect.mapError((cause) =>
+      // oxlint-disable-next-line effecttsgo/instance-of-schema -- Keeps the established class-identity check across this upstream sync.
       cause instanceof ConnectionTransientError ? cause : catalogError("saveHints", cause),
     ),
   );
