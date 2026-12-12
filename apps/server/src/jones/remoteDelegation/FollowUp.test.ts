@@ -48,6 +48,9 @@ import {
   messageIdFor,
 } from "../orchestration/RemoteSendReceiptStore.ts";
 
+const hour = 60 * 60_000;
+const sweep = 2 * 60_000;
+
 // Real production mechanism + released SQLite ledger. Only the authoritative
 // core/peer ports are fakes: these do not qualify native locking or socket behavior.
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
@@ -1006,7 +1009,7 @@ it.effect.each([false, true])(
       f.bindFailure(false);
       assert.deepEqual(yield* f.service.reconcileUncertain(120_000), []);
 
-      yield* TestClock.adjust(120_000);
+      yield* TestClock.adjust(cancelled ? 72 * hour : 120_000);
       f.failNextPostBindRead();
       assert.deepEqual(yield* f.service.reconcileUncertain(120_000), [
         { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
@@ -1167,7 +1170,7 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each(["withdrawn", "pruned"] as const)(
+it.effect.each(["withdrawn", "pruned", "periodic"] as const)(
   "Stop reconciles a %s held admission without sending the follow-up again",
   (scenario) =>
     Effect.gen(function* () {
@@ -1192,19 +1195,21 @@ it.effect.each(["withdrawn", "pruned"] as const)(
           ),
         )
         .pipe(Effect.result);
+      if (scenario === "periodic") yield* TestClock.adjust(72 * hour);
       yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped");
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       assert.equal(f.counts().withdrawals, 1);
-      if (scenario === "withdrawn") {
+      if (scenario !== "pruned") {
         f.withdrawal("cancelled");
       } else {
         f.failWithdrawal();
         f.receipt(intent, "accepted");
       }
-      yield* (yield* f.make()).start;
+      if (scenario === "periodic") yield* f.service.reconcileUncertain(sweep);
+      else yield* (yield* f.make()).start;
       assert.equal(
         (yield* f.store.get(intent.commandId))?.status,
-        scenario === "withdrawn" ? "stopped" : "recorded",
+        scenario === "pruned" ? "recorded" : "stopped",
       );
       if (scenario === "pruned") {
         assert.isTrue(f.counts().stopDebt);
@@ -1476,6 +1481,7 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
+      yield* TestClock.adjust(72 * hour);
       f.receipt(intent, "accepted");
       const refreshed = yield* f.service.refresh(intent.taskId!);
       assert.equal(refreshed?.remoteChild?.runId, f.sent.runId);
@@ -1542,7 +1548,7 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect("leaves a SEND with no receipt pending and unsent on every reconciliation", () =>
+it.effect("slows unknown SENDs at 72 hours and binds late exact proof without replay", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
     const intent = (yield* f.service.prepare(f.input))!;
@@ -1563,6 +1569,86 @@ it.effect("leaves a SEND with no receipt pending and unsent on every reconciliat
     assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
     assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
     assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+    const lookups = () =>
+      f.readCalls.filter((call) => call.tool === "t3_thread_send_receipt_lookup").length;
+    const before = lookups();
+    yield* TestClock.adjust(72 * hour - sweep);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 1);
+    yield* TestClock.adjust(sweep);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 1);
+    yield* TestClock.adjust(hour - 1);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 1);
+    yield* TestClock.adjust(1);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 2);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+
+    f.receipt(intent, "accepted");
+    yield* TestClock.adjust(hour);
+    assert.deepEqual(yield* f.service.reconcileUncertain(sweep), [
+      { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+    ]);
+    assert.equal(lookups(), before + 3);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
     assert.equal(f.counts().sends, 1);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "spreads old receipt probes after restart and an outage while newer work stays prompt",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const saved = (yield* f.service.prepare(f.input))!;
+      f.bindFailure(true);
+      yield* f.service.send(saved, () => f.network()).pipe(Effect.result);
+      f.bindFailure(false);
+      const seed = Effect.fnUntraced(function* (key: string) {
+        const commandId = CommandId.make(`command:${key}`);
+        const taskId = NodeId.make(`task:${key}`);
+        const { send, request } = saved.envelope;
+        const args = { ...send.arguments, clientRequestId: key, threadId: ThreadId.make(key) };
+        yield* f.store.prepare(
+          commandId,
+          { environmentId: f.input.environmentId, arguments: args },
+          {
+            ...saved.envelope,
+            request: { ...request, commandId },
+            send: { ...send, arguments: args },
+          },
+        );
+        yield* f.store.reserved(commandId, taskId);
+        assert.isTrue(yield* f.store.beginSend(commandId, taskId));
+      });
+      for (let i = 0; i < 30; i++) yield* seed(`old-${i}`);
+      yield* TestClock.adjust(80 * hour);
+      yield* seed("young");
+      const lookups = () =>
+        f.readCalls
+          .filter((call) => call.tool === "t3_thread_send_receipt_lookup")
+          .map((call) => call.arguments.clientRequestId);
+      const restarted = yield* f.make();
+      yield* restarted.start;
+      assert.equal((yield* f.store.get(saved.commandId))?.status, "recorded");
+      assert.equal(lookups()[0], "young");
+      assert.isAtMost(lookups().length, 5);
+
+      f.readCalls.length = 0;
+      for (let i = 0; i < 30; i++) {
+        yield* TestClock.adjust(sweep);
+        yield* restarted.reconcileUncertain(sweep);
+        assert.equal(lookups().length, (i + 1) * 2);
+      }
+      assert.equal(lookups().filter((key) => key === "young").length, 30);
+      assert.equal(new Set(lookups()).size, 31);
+      f.readCalls.length = 0;
+      yield* TestClock.adjust(12 * hour);
+      yield* restarted.reconcileUncertain(sweep);
+      assert.equal(lookups()[0], "young");
+      assert.isAtMost(lookups().length, 5);
+      assert.equal(f.counts().sends, 1);
+    }).pipe(Effect.provide(layer)),
 );
