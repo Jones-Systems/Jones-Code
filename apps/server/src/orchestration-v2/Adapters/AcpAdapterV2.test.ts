@@ -54,7 +54,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
@@ -451,6 +453,9 @@ function makeMockRuntime(input: {
   readonly wrapCancel?: (
     cancel: AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"];
+  readonly wrapTermination?: (
+    onTermination: AcpAdapterV2RuntimeInput["onTermination"],
+  ) => AcpAdapterV2RuntimeInput["onTermination"];
   readonly wrapOutgoingResponse?: (
     onOutgoingResponse: NonNullable<AcpAdapterV2RuntimeInput["onOutgoingResponse"]>,
   ) => NonNullable<AcpAdapterV2RuntimeInput["onOutgoingResponse"]>;
@@ -509,6 +514,8 @@ function makeMockRuntime(input: {
             ? {}
             : { windowsProcessTreeTerminator: input.windowsProcessTreeTerminator }),
           protocolLogging,
+          onTermination:
+            input.wrapTermination?.(runtimeInput.onTermination) ?? runtimeInput.onTermination,
           spawn: {
             command: process.execPath,
             args: [input.mockAgentPath],
@@ -584,6 +591,8 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly wrapPrompt?: (
     prompt: AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"];
+  readonly wrapTermination?: Parameters<typeof makeMockRuntime>[0]["wrapTermination"];
+  readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
   readonly cancelled?: Deferred.Deferred<void>;
   readonly followAgentWorkState?: boolean;
   readonly sessionScope?: Scope.Scope;
@@ -609,6 +618,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
         childProcessSpawner,
         mockAgentPath: yield* bundledMockAgentPath,
         environment: input.environment,
+        ...(input.wrapTermination === undefined ? {} : { wrapTermination: input.wrapTermination }),
         wrapRuntime: (runtime) => {
           natives.push(runtime);
           return {
@@ -637,6 +647,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   const opened = adapter.openSession({
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-inactivity"),
+    ...(input.runtimeLifecycle === undefined ? {} : { runtimeLifecycle: input.runtimeLifecycle }),
     modelSelection,
     runtimePolicy,
   });
@@ -5722,6 +5733,67 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live.each([true, false])(
+    "replaces an exited ACP producer before its termination callback can run (lifecycle: %s)",
+    (withLifecycle) =>
+      Effect.gen(function* () {
+        const delayed = yield* Deferred.make<Effect.Effect<void>>();
+        const interrupted = yield* Deferred.make<void>();
+        const abandoned = yield* Deferred.make<string>();
+        const bound: string[] = [];
+        let generation = 0;
+        const runtimeLifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
+          reserve: () => Effect.sync(() => `producer-${++generation}`),
+          admit: () => Effect.void,
+          bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+            Effect.sync(() => {
+              bound.push(runtimeGeneration);
+              return {
+                ...providerThread,
+                runtimeIdentity: { runtimeGeneration, requested, observed },
+              };
+            }),
+          abandon: (generation) => Deferred.succeed(abandoned, generation).pipe(Effect.asVoid),
+          invalidate: () => Effect.void,
+        };
+        const harness = yield* makePromptInactivityHarness({
+          environment: (ordinal) => (ordinal === 1 ? { T3_ACP_EMIT_TOOL_CALLS: "1" } : {}),
+          runtimeMode: "approval-required",
+          ...(withLifecycle ? { runtimeLifecycle } : {}),
+          // Hold the notification until replacement interrupts it, then replay it as stale.
+          wrapTermination: (notify) => (error) =>
+            Deferred.succeed(delayed, notify(error)).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+            ),
+        }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 64));
+        yield* harness.startTurn(1);
+        yield* harness.runtime.events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+          ),
+          Stream.runHead,
+        );
+        yield* harness.natives[0]!.notify("_test/exit", { code: 19 });
+        const [failed] = yield* harness.terminals(1);
+        assert.equal(failed?.status, "failed");
+        if (withLifecycle) assert.equal(yield* Deferred.await(abandoned), "producer-1");
+        const lateTermination = yield* Deferred.await(delayed).pipe(Effect.timeout("2 seconds"));
+        yield* harness.startTurn(2);
+        assert.isTrue(yield* Deferred.isDone(interrupted));
+        const [recovered] = yield* harness.terminals(1);
+        assert.equal(recovered?.status, "completed");
+        assert.notEqual(recovered?.providerTurnId, failed?.providerTurnId);
+        yield* lateTermination;
+        yield* harness.startTurn(3);
+        const [next] = yield* harness.terminals(1);
+        assert.equal(next?.status, "completed");
+        assert.lengthOf(harness.natives, 2);
+        if (withLifecycle) assert.deepEqual([...new Set(bound)], ["producer-1", "producer-2"]);
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("fails a running prompt once when its agent process exits", () =>
     Effect.gen(function* () {
       const harness = yield* makePromptInactivityHarness({
@@ -10290,6 +10362,9 @@ it.live("retires the captured ACP scope on root exit even while the protocol pip
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const retired = yield* Deferred.make<void>();
+    const callbackPermit = yield* Semaphore.make(1);
+    yield* callbackPermit.take(1);
+    const notified = yield* Deferred.make<EffectAcpErrors.AcpError>();
     const observedSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = {
       ...spawner,
       spawn: (command) =>
@@ -10304,11 +10379,17 @@ it.live("retires the captured ACP scope on root exit even while the protocol pip
       spawn: { command: process.execPath, args: ["-e", "setTimeout(() => process.exit(23), 100)"] },
       cwd: process.cwd(),
       clientInfo: { name: "synthetic-root-exit", version: "0" },
+      onTermination: (error) =>
+        callbackPermit.withPermit(Deferred.succeed(notified, error).pipe(Effect.asVoid)),
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
     const closed = yield* Deferred.await(retired).pipe(Effect.timeoutOption("2 seconds"));
     assert.isTrue(
       Option.isSome(closed),
       "native root exit must retire its scope before parent teardown",
     );
+    yield* callbackPermit.release(1);
+    const error = yield* Deferred.await(notified).pipe(Effect.timeout("2 seconds"));
+    assert.equal(error._tag, "AcpProcessExitedError");
+    if (error._tag === "AcpProcessExitedError") assert.equal(error.code, 23);
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

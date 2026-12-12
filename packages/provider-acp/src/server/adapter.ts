@@ -9756,10 +9756,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeScope = yield* Scope.make();
           const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
-          const runtimeGeneration =
-            runtimeLifecycle === undefined || runtimeScopeFirstOpen
-              ? yield* Ref.get(runtimeCallbackGeneration)
-              : yield* advanceRuntimeCallbackGeneration;
+          const runtimeGeneration = runtimeScopeFirstOpen
+            ? yield* Ref.get(runtimeCallbackGeneration)
+            : yield* advanceRuntimeCallbackGeneration;
           yield* reserveProducer(runtimeGeneration, threadId);
           producerAtGeneration(runtimeGeneration);
           openAgentRequests = new Set();
@@ -11727,10 +11726,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       error.success._tag === "AcpRequestError" &&
                       error.success.code === -32800);
                   const failure = Cause.squash(cause);
+                  // The RPC can fail before onTermination takes this permit. Record the
+                  // dead transport before the terminal event admits another turn.
+                  const disconnected =
+                    Result.isSuccess(error) &&
+                    (error.success._tag === "AcpProcessExitedError" ||
+                      error.success._tag === "AcpInputStreamEndedError");
                   // A resumed prompt stands in for an outcome failure, which always restarts.
                   if (
                     !interrupted &&
-                    (context.outcomeResumed ||
+                    (disconnected ||
+                      context.outcomeResumed ||
                       flavor.restartRuntimeAfterPromptError?.(failure) === true)
                   ) {
                     yield* requireRuntimeRestart;

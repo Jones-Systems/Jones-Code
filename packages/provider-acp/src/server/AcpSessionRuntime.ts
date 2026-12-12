@@ -1392,6 +1392,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ? Effect.succeed(error)
       : Deferred.await(stderrDrained).pipe(
           Effect.timeout("250 millis"),
+          withWallClock,
           Effect.ignore,
           Effect.andThen(Ref.get(stderrTailRef)),
           Effect.map((tail) => {
@@ -1428,11 +1429,20 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           yield* Queue.offer(eventQueue, { _tag: "ConnectionTerminated", error: enriched });
           // Release pending RPCs before the callback takes the adapter's runtime permit.
           yield* Deferred.fail(terminationFailure, enriched);
-          yield* restore(options.onTermination?.(enriched) ?? Effect.void);
+          // The native scope must reap descendants even when the adapter permit is busy.
+          // Replacement or session shutdown can still interrupt the notification.
+          if (options.onTermination) {
+            yield* Effect.forkIn(options.onTermination(enriched), parentScope);
+          }
         }).pipe(Effect.ensuring(Deferred.succeed(terminationRecorded, undefined)));
       }),
     );
   });
+
+  const retireAfterTermination = (error: EffectAcpErrors.AcpError) =>
+    recordTermination(error).pipe(
+      Effect.ensuring(closeRuntime(Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid)),
+    );
 
   const logRequest = (event: AcpSessionRequestLogEvent) =>
     options.requestLogger ? options.requestLogger(event) : Effect.void;
@@ -1841,10 +1851,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         : {}),
       ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
       ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
-      onTermination: (error) =>
-        recordTermination(error).pipe(
-          Effect.ensuring(closeRuntime(Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid)),
-        ),
+      onTermination: retireAfterTermination,
       ...(options.onOutgoingResponseFailure
         ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
         : {}),
@@ -2755,27 +2762,37 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     }
   });
 
-  // A detached descendant may retain protocol pipes after its root exits.
-  // The captured runtime scope owns both cgroup and process-ledger cleanup.
-  const closeExitedRuntime = closeRuntime(Exit.void).pipe(Effect.forkDetach, Effect.asVoid);
-  yield* child.exitCode.pipe(
-    Effect.matchEffect({
-      onFailure: () => closeExitedRuntime,
-      onSuccess: () => closeExitedRuntime,
-    }),
-    Effect.forkIn(runtimeScope),
-  );
-
-  return {
-    processExitConfirmed: Effect.match(child.exitCode, {
-      onSuccess: () => true,
+  // A descendant can retain the protocol pipes. Record the root exit even when
+  // the reader never sees EOF, before retiring the captured native scope.
+  const processExit = Effect.match(child.exitCode, {
+    onSuccess: (code) => new EffectAcpErrors.AcpProcessExitedError({ code, pid: child.pid }),
+    onFailure: (cause) => {
+      const { reason } = cause;
       // Node reports a signal exit through the platform error channel.
-      onFailure: ({ reason }) =>
+      const signal =
         reason.module === "ChildProcess" &&
         reason.method === "exitCode" &&
-        reason.cause instanceof Error &&
-        /^Process interrupted due to receipt of signal: 'SIG[A-Z0-9]+'$/.test(reason.cause.message),
-    }),
+        reason.cause instanceof Error
+          ? /^Process interrupted due to receipt of signal: '(SIG[A-Z0-9]+)'$/.exec(
+              reason.cause.message,
+            )?.[1]
+          : undefined;
+      return signal === undefined
+        ? new EffectAcpErrors.AcpTransportError({
+            operation: "read-process-exit-status",
+            pid: child.pid,
+            cause,
+          })
+        : new EffectAcpErrors.AcpProcessExitedError({ signal, pid: child.pid, cause });
+    },
+  });
+  yield* processExit.pipe(Effect.flatMap(retireAfterTermination), Effect.forkIn(runtimeScope));
+
+  return {
+    processExitConfirmed: Effect.map(
+      processExit,
+      (error) => error._tag === "AcpProcessExitedError",
+    ),
     processContainment:
       linuxCgroupLease !== undefined
         ? "cgroup-v2"
