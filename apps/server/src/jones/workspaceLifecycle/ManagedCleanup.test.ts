@@ -71,30 +71,24 @@ const fixtureProbe = () => ({
 
 const decodeCleanupRules = Schema.decodeUnknownEffect(WorktreeCleanupRules);
 
-const startNativeOutputTiming = () => {
-  if (nativePlatform !== "darwin" || process.env.CI !== "true") return;
-  const started = performance.now();
-  let phaseStart = started;
-  return (phase: string) => {
-    const now = performance.now();
-    const elapsedMs = Math.round(now - phaseStart);
-    const totalMs = Math.round(now - started);
-    process.stdout.write(`[ManagedCleanup] ${phase} elapsedMs=${elapsedMs} totalMs=${totalMs}\n`);
-    phaseStart = performance.now();
-  };
+// The CI log timestamps each stage. No clock reading influences this test.
+const markNativeOutputStage = (stage: string) => {
+  if (nativePlatform === "darwin" && process.env.CI === "true") {
+    process.stdout.write(`[ManagedCleanup] ${stage}\n`);
+  }
 };
 
 it.effect("settlement records exact native output duties with retirement disabled", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const mark = startNativeOutputTiming();
+      markNativeOutputStage("start");
       const f = yield* fixture;
       const path = yield* Path.Path;
       let nativeRemovals = 0;
       yield* Effect.gen(function* () {
-        mark?.("fixtureAndLayers");
+        markNativeOutputStage("fixtureAndLayers");
         yield* recordLineage(f);
-        mark?.("lineage");
+        markNativeOutputStage("lineage");
         f.state.assess();
         const worktree = yield* f.fs.realPath(f.linked);
         const fixtureRoot = yield* f.fs.realPath(f.root);
@@ -119,7 +113,7 @@ it.effect("settlement records exact native output duties with retirement disable
           beginProduction(f.linked, "native-disposed", [path.join(worktree, "absent-output")]),
         );
         yield* Effect.promise(() => finishProduction(disposed, "failed"));
-        mark?.("producerSetup");
+        markNativeOutputStage("producerSetup");
         const sibling = path.join(fixtureRoot, "sibling");
         yield* f.runGit(["worktree", "add", "-b", "sibling", sibling], f.repo);
         const other = yield* Effect.promise(() =>
@@ -148,7 +142,7 @@ it.effect("settlement records exact native output duties with retirement disable
           occurredAt: yield* DateTime.now,
         }).pipe(Stream.ensuring(Deferred.succeed(finished, undefined)));
         const scripts: string[] = [];
-        mark?.("siblingAndSettlementSetup");
+        markNativeOutputStage("siblingAndSettlementSetup");
         yield* Effect.gen(function* () {
           const settlement = yield* Settlement.make;
           yield* settlement.start();
@@ -186,7 +180,7 @@ it.effect("settlement records exact native output duties with retirement disable
             ),
           ),
         );
-        mark?.("settlementThroughDrain");
+        markNativeOutputStage("settlementThroughDrain");
         expect(scripts).toEqual([f.linked]);
         const sql = yield* SqlClient.SqlClient;
         const intents = yield* sql<{
@@ -278,7 +272,7 @@ it.effect("settlement records exact native output duties with retirement disable
           state: "active",
           worktree: active.record.binding,
         };
-        mark?.("checkSettlementAndPrepareHeld");
+        markNativeOutputStage("checkSettlementAndPrepareHeld");
         const held = yield* RetirementRuntime.evaluate(request).pipe(
           Effect.provideService(LifecycleRegistry, {
             resume: () => Effect.die("A proposal must not resume a checkout"),
@@ -294,7 +288,7 @@ it.effect("settlement records exact native output duties with retirement disable
             temporaryRoots: [],
           }),
         );
-        mark?.("evaluateHeld");
+        markNativeOutputStage("evaluateHeld");
         expect(held.outcome.state).toBe("held");
         expect(held.outcome.reasonCodes).toContain("observation_failed");
         expect(held.outcome.outputObligations).toHaveLength(allocations.length + 1);
@@ -305,9 +299,9 @@ it.effect("settlement records exact native output duties with retirement disable
           ]),
         );
         yield* sql`UPDATE jones_workspace_retirement_intents SET script_state='failed',script_started_at='1970-01-01T00:00:00.000Z' WHERE thread_id=${threadId} AND script_state='completed'`;
-        mark?.("checkHeldAndPrepareGated");
+        markNativeOutputStage("checkHeldAndPrepareGated");
         const gated = yield* RetirementRuntime.evaluate(request);
-        mark?.("evaluateGated");
+        markNativeOutputStage("evaluateGated");
         expect(gated.outcome.state).toBe("held");
         expect(gated.outcome.reasonCodes).toContain("settle_script_unfinished");
         expect(gated.outcome.outputObligations).toHaveLength(allocations.length);
@@ -320,9 +314,9 @@ it.effect("settlement records exact native output duties with retirement disable
             path.basename(other.path),
           ),
         );
-        mark?.("checkGatedAndPrepareUnavailable");
+        markNativeOutputStage("checkGatedAndPrepareUnavailable");
         const unavailable = yield* RetirementRuntime.evaluate(request);
-        mark?.("evaluateUnavailable");
+        markNativeOutputStage("evaluateUnavailable");
         expect(unavailable.outcome.state).toBe("held");
         expect(unavailable.outcome.reasonCodes).toContain("native_output_observation_unavailable");
         expect(unavailable.outcome.outputObligations).toEqual([]);
@@ -338,7 +332,7 @@ it.effect("settlement records exact native output duties with retirement disable
         for (const root of roots) expect(yield* f.fs.exists(root)).toBe(true);
         expect(yield* f.fs.exists(sibling)).toBe(true);
         expect(nativeRemovals).toBe(0);
-        mark?.("finalChecks");
+        markNativeOutputStage("finalChecks");
       }).pipe(
         Effect.provideService(NativeObservations, {
           services: async () => fixtureProbe(),
