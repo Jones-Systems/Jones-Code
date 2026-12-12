@@ -2643,7 +2643,8 @@ describe("AcpAdapterV2", () => {
         const firstDefault = yield* runTurn(2, defaultPolicy, "First default request.");
         assert.equal(firstDefault.textBlockCount, 2);
         assert.include(firstDefault.prompt, "Jones Code interaction mode: Default");
-        assert.include(firstDefault.prompt, "## Jones Code collaborative browser");
+        // This session's MCP grant has no browser tools, so their instructions stay out.
+        assert.notInclude(firstDefault.prompt, "## Jones Code collaborative browser");
         assert.include(firstDefault.prompt, "Jones Code orchestration");
         assert.include(firstDefault.prompt, "<runtime_info>");
         assert.notInclude(
@@ -7649,6 +7650,7 @@ describe("AcpAdapterV2", () => {
       const firstPromptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
       const firstPromptCallbackDone = yield* Deferred.make<void>();
       const replacementPromptText = yield* Deferred.make<string>();
+      let prompts = 0;
       const instanceId = ProviderInstanceId.make("acp-test-late-prompt-rollback");
       const adapter = yield* makeAcpAdapterV2({
         instanceId,
@@ -7663,26 +7665,24 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            wrapRuntime: (runtime, runtimeOrdinal) =>
-              runtimeOrdinal === 1
-                ? {
-                    ...runtime,
-                    handleSessionUpdate: (handler) =>
-                      Effect.sync(() => {
-                        firstSessionUpdate = handler;
-                      }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
-                    prompt: () => Deferred.await(firstPromptGate),
-                  }
-                : {
-                    ...runtime,
-                    prompt: (payload, options) =>
-                      Deferred.succeed(
-                        replacementPromptText,
-                        payload.prompt
-                          .flatMap((block) => (block.type === "text" ? [block.text] : []))
-                          .join("\n"),
-                      ).pipe(Effect.andThen(runtime.prompt(payload, options))),
-                  },
+            // Rollback opens a fresh native session, on this runtime or a replacement one. Only
+            // the first prompt is held; every later prompt is the post-rollback one.
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  firstSessionUpdate ??= handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+              prompt: (payload, options) =>
+                prompts++ === 0
+                  ? Deferred.await(firstPromptGate)
+                  : Deferred.succeed(
+                      replacementPromptText,
+                      payload.prompt
+                        .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                        .join("\n"),
+                    ).pipe(Effect.andThen(runtime.prompt(payload, options))),
+            }),
           }),
         },
         selfInvocation,

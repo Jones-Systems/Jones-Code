@@ -843,7 +843,8 @@ describe("providerMaintenanceRunner", () => {
             },
           });
           const result = yield* updater.updateProvider(CODEX_DRIVER);
-          assert.deepStrictEqual(fresh, [false, true, true]);
+          // Cached advisory, fresh plan, post-drain ownership recheck, post-update verification.
+          assert.deepStrictEqual(fresh, [false, true, true, true]);
           // The instance's own bun answers the installable latest version before the update
           // and again after its cached answer is invalidated; neither probe uses the ambient bun.
           const latestProbe = {
@@ -939,7 +940,8 @@ describe("providerMaintenanceRunner", () => {
       });
 
       yield* updater.updateProvider(CODEX_DRIVER);
-      assert.deepStrictEqual(fresh, [false, true, true]);
+      // Cached advisory, fresh plan, post-drain ownership recheck, post-update verification.
+      assert.deepStrictEqual(fresh, [false, true, true, true]);
       assert.deepStrictEqual(calls, [
         { command: "/opt/homebrew/bin/brew", args: ["upgrade", "--cask", "codex"] },
       ]);
@@ -1181,12 +1183,14 @@ describe("providerMaintenanceRunner", () => {
         },
       ]);
       // The runner reads each sibling's capabilities when it looks for the instances that
-      // share the installation, before and after the command.
+      // share the installation, before and after the command. After the drain it rechecks the
+      // updated instance's ownership once before running the command.
       assert.deepStrictEqual(capabilityReads, [
         personalInstanceId,
         workInstanceId,
         personalInstanceId,
         workInstanceId,
+        personalInstanceId,
         personalInstanceId,
       ]);
       assert.deepStrictEqual(refreshedInstanceIds, [personalInstanceId, workInstanceId]);
@@ -1838,7 +1842,9 @@ describe("providerMaintenanceRunner", () => {
         const child = children[0]!;
         assert.include(child.command, "C:\\instance-a\\.bun\\bin\\bun.cmd");
         assert.notInclude(child.command, "instance-b");
-        assert.deepStrictEqual(child.env, instanceEnv);
+        // The child receives the effective environment explicitly: ambient values the instance
+        // does not override, then the instance's own.
+        assert.deepStrictEqual(child.env, { ...ambientEnv, ...instanceEnv });
         assert.strictEqual(child.extendEnv, true);
         assert.deepStrictEqual({ ...ambientEnv, ...child.env }, resolutionEnvironments[0]);
       }).pipe(

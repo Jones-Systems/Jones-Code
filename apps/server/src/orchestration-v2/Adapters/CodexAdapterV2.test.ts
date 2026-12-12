@@ -8614,9 +8614,54 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             makeCodexReplayTranscript({ scenario, entries }),
           )).replaceAll(yield* encodeStringJson("/workspace"), yield* encodeStringJson(cwd)),
         );
-        const driver = yield* CodexReplay.makeReplayDriver(
-          withCodexSetup(localTranscript, "Capacity retry"),
-        );
+        const setupTranscript = withCodexSetup(localTranscript, "Capacity retry");
+        const sampleRequestId =
+          Math.max(
+            ...setupTranscript.entries.flatMap((entry) =>
+              entry.type === "expect_outbound" &&
+              Predicate.isObject(entry.frame) &&
+              typeof entry.frame.id === "number"
+                ? [entry.frame.id]
+                : [],
+            ),
+          ) + 1;
+        // The orchestrated run reads server settings, where next-prompt suggestions default on,
+        // so the recovered root turn is sampled once after it completes.
+        const driver = yield* CodexReplay.makeReplayDriver({
+          ...setupTranscript,
+          entries: [
+            ...setupTranscript.entries,
+            {
+              type: "expect_outbound",
+              label: "thread/sample",
+              frame: {
+                id: sampleRequestId,
+                method: "thread/sample",
+                params: {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId(1),
+                  prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
+                  effort: "low",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/sample",
+              frame: {
+                id: sampleRequestId,
+                result: {
+                  sourceTurnId: nativeTurnId(1),
+                  responseId: "resp-capacity-recover",
+                  text: "",
+                  inputTokens: 1,
+                  cachedInputTokens: 0,
+                  outputTokens: 0,
+                },
+              },
+            },
+          ],
+        });
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -10591,7 +10636,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               transcript: localTranscript,
               driver: replayDriver,
             }),
-            { runEffectWorker: false },
+            // The shared stop transcript has no next-prompt sample; that has its own test.
+            { runEffectWorker: false, settings: { promptSuggestionsEnabled: false } },
           ),
         ),
       );
@@ -24456,7 +24502,8 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   transcript: localTranscript,
                   driver: replayDriver,
                 }),
-                { runEffectWorker: false },
+                // The shared stop transcript has no next-prompt sample; that has its own test.
+                { runEffectWorker: false, settings: { promptSuggestionsEnabled: false } },
               ),
             ),
           );

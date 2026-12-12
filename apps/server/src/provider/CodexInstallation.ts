@@ -477,11 +477,14 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     return null;
   });
   // A failed or timed-out check can be temporary, so it is retried instead of cached until restart.
+  // Jones: the next resolve retries at once, so a transient spawn failure never replaces a working
+  // local executable with a managed install.
   const localProbeCache = makeLocalBinaryProbeCache({
     probePath: localProbePath,
     fs,
     path,
     shouldRetry: (version) => version === null,
+    retryAfterMs: 0,
   });
   const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* () {

@@ -15876,7 +15876,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           });
           let existing = yield* Ref.get(queryContext);
-          if (existing !== null && existing.nativeThreadId === nativeThreadId) {
+          if (
+            existing !== null &&
+            (existing.nativeThreadId === nativeThreadId ||
+              // Jones: a warm query that adopted another session id at init still answers for
+              // the required session, so it must prove that session or be retired.
+              (nativeSessionProof !== undefined &&
+                resolveAdoptedNativeThreadId(nativeThreadId) === existing.nativeThreadId))
+          ) {
             if (nativeSessionProof !== undefined) {
               const action = claudeNativeSessionWarmQueryAction(
                 nativeSessionProof.requirement,

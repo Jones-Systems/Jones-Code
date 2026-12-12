@@ -4204,7 +4204,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.isUndefined(harness.getOpenedOptions()?.sessionId);
           assert.isAtLeast(admissions, 4);
           assert.lengthOf(observations, 0, "requested resume is not SDK observation");
-          assert.deepEqual(harness.offeredMessages[0]?.message.content, []);
+          // Resume sends the fixed continuation text, so the SDK keeps tool search on.
+          assert.deepEqual(harness.offeredMessages[0]?.message.content, [
+            { type: "text", text: "Continue from where you left off." },
+          ]);
           if (mode === "output before init") {
             yield* Queue.offer(
               harness.sdkMessages,
