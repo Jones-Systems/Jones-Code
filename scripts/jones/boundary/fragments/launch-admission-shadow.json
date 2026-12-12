@@ -2,7 +2,20 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "launch-admission-shadow",
   "jonesOwnedPaths": ["apps/server/src/jones/launchAdmission/"],
-  "hookPaths": [],
+  "hookPaths": ["apps/server/src/resourceTelemetry/HostResources.ts"],
   "tombstones": [],
-  "allowedImports": []
+  "allowedImports": [
+    {
+      "from": "apps/server/src/resourceTelemetry/HostResources.ts",
+      "to": "apps/server/src/jones/launchAdmission/PressureReading.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/launchAdmission/PressureReading.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/launchAdmission/observeAdmission.ts"
+    }
+  ]
 }
