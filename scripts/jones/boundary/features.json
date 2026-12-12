@@ -4935,7 +4935,7 @@
         "apps/web/src/jones/desktopKeepAlive/selection.test.ts",
         "apps/web/src/state/threads.test.ts"
       ],
-      "scope": "Each desktop renderer keeps up to three local thread details warm across backends. Shell ordering leaves selections stable, stopping streams count until drained and explicit subscribers retain independent access."
+      "scope": "The desktop keep-alive tracks all running threads on each local backend. Unchanged running IDs and shell reordering reuse the same membership without revisiting detail mounts."
     },
     {
       "id": "open-stream-loading-gates",

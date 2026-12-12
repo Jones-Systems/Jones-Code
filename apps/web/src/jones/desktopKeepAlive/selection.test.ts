@@ -60,45 +60,81 @@ function setup() {
   return { registry, environments, shells, stateAtom, keepAlive, release, open };
 }
 
-it("shares three stable slots across local backends without limiting a separate view", () => {
+it("keeps all 60 local streams mounted across shell edits and reordering", () => {
   const h = setup();
-  const rows = Array.from({ length: 18 }, (_, index) => running(String(index)));
+  const rows = Array.from({ length: 59 }, (_, index) => running(String(index)));
+  const primary = rows.map((row) => `local:${row.id}`).toSorted();
   h.registry.set(h.shells(wsl), [running("0")]);
   expect(h.open()).toEqual(["wsl:0"]);
   h.registry.set(h.shells(local), rows);
-  expect(h.open()).toEqual(["local:0", "local:1", "wsl:0"]);
+  expect(h.open()).toEqual([...primary, "wsl:0"]);
   const kept = h.registry.get(h.keepAlive);
 
   const foreground = h.stateAtom(local, ThreadId.make("8"));
   const closeView = h.registry.mount(foreground);
-  h.registry.set(h.shells(local), rows.toReversed());
-  h.registry.set(h.environments, [wsl, local]);
+  h.registry.set(h.shells(local), [
+    { id: ThreadId.make("idle"), status: "idle" },
+    ...rows.map((row) => ({ ...row, status: "starting" as const })),
+  ]);
   expect(h.registry.get(h.keepAlive)).toBe(kept);
-  expect(h.open()).toEqual(["local:0", "local:1", "local:8", "wsl:0"]);
+  h.registry.set(h.shells(local), rows.toReversed());
+  expect(h.registry.get(h.keepAlive)).toBe(kept);
+  expect(h.open()).toEqual([...primary, "wsl:0"]);
 
   h.registry.set(h.environments, [local]);
-  expect(h.open()).toEqual(["local:0", "local:1", "local:17", "local:8"]);
+  expect(h.open()).toEqual(primary);
   h.release();
   expect(h.open()).toEqual(["local:8"]);
   closeView();
   expect(h.open()).toEqual([]);
 });
 
-it("counts a draining stop and refills its slot without another shell update", () => {
+it("mounts a previously visited thread when another client starts it after three others", () => {
+  const h = setup();
+  const projection = makeThreadProjectionFixture();
+  const id = projection.thread.id;
+  const detail = h.stateAtom(local, id);
+  const idle = AsyncResult.success<EnvironmentThreadState>({
+    ...EMPTY_ENVIRONMENT_THREAD_STATE,
+    status: "live",
+    data: Option.some(projection),
+  });
+  const closeView = h.registry.mount(detail);
+  h.registry.set(detail, idle);
+  closeView();
+  expect(h.open()).toEqual([]);
+
+  const others = ["a", "b", "c"].map(running);
+  h.registry.set(h.shells(local), others);
+  expect(h.open()).toEqual(["local:a", "local:b", "local:c"]);
+  h.registry.set(h.shells(local), [...others, { id, status: "preparing" }]);
+  expect(h.open()).toEqual(["local:a", "local:b", "local:c", `local:${id}`]);
+
+  // The resumed stream can emit its retained idle detail before the first replay event.
+  h.registry.set(detail, idle);
+  h.registry.set(h.shells(local), [
+    ...others,
+    running(id),
+    { id: ThreadId.make("e"), status: "queued" },
+  ]);
+  expect(h.open()).toEqual(["local:a", "local:b", "local:c", "local:e", `local:${id}`]);
+});
+
+it("admits a replacement while the stopped detail is still synchronizing", () => {
   const h = setup();
   const projection = makeThreadProjectionFixture();
   const stopping = projection.thread.id;
   const detail = h.stateAtom(local, stopping);
-  const others = ["b", "c", "d", "e"].map(running);
+  const others = ["b", "c"].map(running);
   h.registry.set(h.shells(local), [running(stopping), ...others]);
   expect(h.open()).toEqual(["local:b", "local:c", `local:${stopping}`]);
-  h.registry.set(h.shells(local), others);
+  h.registry.set(h.shells(local), [...others, running("d")]);
   const settled = { ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) };
   h.registry.set(
     detail,
     AsyncResult.success<EnvironmentThreadState>({ ...settled, status: "synchronizing" }),
   );
-  expect(h.open()).toEqual(["local:b", "local:c", `local:${stopping}`]);
+  expect(h.open()).toEqual(["local:b", "local:c", "local:d", `local:${stopping}`]);
   h.registry.set(
     detail,
     AsyncResult.success<EnvironmentThreadState>({ ...settled, status: "live" }),
@@ -106,7 +142,7 @@ it("counts a draining stop and refills its slot without another shell update", (
   expect(h.open()).toEqual(["local:b", "local:c", "local:d"]);
 });
 
-it("allows a shell approval to mount its own detail even when every slot is taken", () => {
+it("allows a shell approval to mount its own detail independently of running threads", () => {
   const h = setup();
   const source = makeThreadFixture().source;
   const waiting: OrchestrationV2ThreadShell = {

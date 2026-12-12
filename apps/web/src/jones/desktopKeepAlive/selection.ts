@@ -1,44 +1,31 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 
-export type KeptThreads = ReadonlyMap<EnvironmentId, ReadonlySet<ThreadId>>;
+type ShellRow = Pick<OrchestrationV2ThreadShell, "id" | "status">;
 
-// All local backends share the renderer. Views and other explicit subscribers mount separately.
-const MAX_KEPT_THREADS = 3;
+/** One selector per environment. Only a change in membership needs to revisit detail mounts. */
+export function createRunningThreadSelector(isRunning: (status: ShellRow["status"]) => boolean) {
+  // Reuse the ID buffer across shell edits. Never mutate a set an atom already returned.
+  const ordered: ThreadId[] = [];
+  let members: ReadonlySet<ThreadId> = new Set();
 
-export function selectDesktopKeepAlives(
-  running: ReadonlyMap<EnvironmentId, ReadonlyArray<ThreadId>>,
-  previous: KeptThreads | undefined,
-  needsDrain: (environmentId: EnvironmentId, threadId: ThreadId) => boolean,
-): KeptThreads {
-  const next = new Map<EnvironmentId, Set<ThreadId>>();
-  let available = MAX_KEPT_THREADS;
-  let changed = previous?.size !== running.size;
-
-  // Reserve existing slots across all environments before admitting any new work.
-  // A shell stop can precede the final detail events, so drains still occupy slots.
-  for (const [environmentId, candidates] of running) {
-    const prior = previous?.get(environmentId);
-    const kept = new Set<ThreadId>();
-    for (const threadId of prior ?? []) {
-      if (candidates.includes(threadId) || needsDrain(environmentId, threadId)) {
-        kept.add(threadId);
-        available--;
+  return (threads: ReadonlyArray<ShellRow>) => {
+    let count = 0;
+    let changed = false;
+    for (const thread of threads) {
+      if (!isRunning(thread.status)) continue;
+      if (ordered[count] !== thread.id) {
+        ordered[count] = thread.id;
+        changed = true;
       }
+      count++;
     }
-    if (prior?.size !== kept.size) changed = true;
-    next.set(environmentId, kept);
-  }
+    if (!changed && count === ordered.length) return members;
+    ordered.length = count;
 
-  for (const [environmentId, candidates] of running) {
-    if (available === 0) break;
-    const kept = next.get(environmentId)!;
-    for (const threadId of candidates) {
-      if (kept.has(threadId)) continue;
-      kept.add(threadId);
-      changed = true;
-      available--;
-      if (available === 0) break;
+    const next = new Set(ordered);
+    if (next.size !== members.size || ordered.some((id) => !members.has(id))) {
+      members = next;
     }
-  }
-  return previous && !changed ? previous : next;
+    return members;
+  };
 }
