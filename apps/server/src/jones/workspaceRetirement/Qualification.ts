@@ -8,6 +8,7 @@ import {
   git,
   inside,
   openAbsolute,
+  physicalPath,
   readBounded,
   sha256,
   snapshot,
@@ -291,6 +292,94 @@ export interface QualificationResult {
   details?: ReasonDetail[];
   lineageObservation?: Awaited<ReturnType<typeof completionLineage>>;
 }
+function parseRegistrations(bytes: Buffer) {
+  return bytes
+    .toString()
+    .split("\0\0")
+    .filter(Boolean)
+    .map((block) =>
+      Object.fromEntries(
+        block
+          .split("\0")
+          .filter(Boolean)
+          .map((field) => {
+            const index = field.indexOf(" ");
+            return index < 0 ? [field, true] : [field.slice(0, index), field.slice(index + 1)];
+          }),
+      ),
+    );
+}
+
+// A porcelain path alone does not establish which admin entry Git will remove.
+// Refuse alternative spellings and relative links when exact reciprocity is unproved.
+async function exactRegistration(
+  bound: Binding,
+  branch: string,
+  head: string,
+  registrations: ReturnType<typeof parseRegistrations>,
+) {
+  const matching = [];
+  for (const row of registrations) {
+    if (typeof row.worktree !== "string") return false;
+    if (row.branch === branch || (await physicalPath(row.worktree)) === bound.path)
+      matching.push(row);
+  }
+  const [own] = matching;
+  if (
+    matching.length !== 1 ||
+    own?.worktree !== bound.path ||
+    own.branch !== branch ||
+    own.HEAD !== head ||
+    Object.hasOwn(own, "locked") ||
+    Object.hasOwn(own, "prunable") ||
+    Object.hasOwn(own, "detached") ||
+    bound.git_dir !== NodePath.join(bound.git_common_dir, "worktrees", bound.admin_id)
+  )
+    return false;
+  const link = NodePath.join(bound.path, ".git");
+  return (
+    (await readBounded(link, 65536)).equals(Buffer.from("gitdir: " + bound.git_dir + "\n")) &&
+    (await readBounded(NodePath.join(bound.git_dir, "gitdir"), 65536)).equals(
+      Buffer.from(link + "\n"),
+    )
+  );
+}
+
+export async function registrationMatches(
+  projectRoot: string,
+  bound: Binding,
+  qualification: QualificationResult,
+  expected: "present" | "absent",
+) {
+  const common = await git(projectRoot, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ]);
+  if ((await NodeFSP.realpath(common.toString().replace(/\n$/u, ""))) !== bound.git_common_dir)
+    return false;
+  const registrations = parseRegistrations(
+    await git(projectRoot, ["worktree", "list", "--porcelain", "-z"]),
+  );
+  const { branch, head } = qualification;
+  if (!branch || !head) return false;
+  if (expected === "absent") {
+    if ((await exists(bound.git_dir)) || (await exists(bound.path))) return false;
+    for (const row of registrations)
+      if (
+        typeof row.worktree !== "string" ||
+        row.branch === branch ||
+        (await physicalPath(row.worktree)) === bound.path
+      )
+        return false;
+    return true;
+  }
+  return (
+    canonical(await binding(bound.path)) === canonical(bound) &&
+    (await exactRegistration(bound, branch, head, registrations))
+  );
+}
+
 export async function qualify(input: QualificationInput): Promise<QualificationResult> {
   const started = performance.now(),
     reasons = new Set<string>(),
@@ -443,21 +532,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       return finish();
     }
     stage = "registration";
-    const registrations = (await g(["worktree", "list", "--porcelain", "-z"]))
-      .toString()
-      .split("\0\0")
-      .filter(Boolean)
-      .map((block) =>
-        Object.fromEntries(
-          block
-            .split("\0")
-            .filter(Boolean)
-            .map((field) => {
-              const index = field.indexOf(" ");
-              return index < 0 ? [field, true] : [field.slice(0, index), field.slice(index + 1)];
-            }),
-        ),
-      );
+    const registrations = parseRegistrations(await g(["worktree", "list", "--porcelain", "-z"]));
     const own = registrations.find((row) => row.worktree === current.path);
     if (!own) reasons.add("identity_mismatch");
     if (own?.locked) reasons.add("locked");
@@ -481,7 +556,11 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         .toString()
         .replace(/\r?\n$/u, "") || null;
     if (input.exactBranch !== undefined) {
-      if (current.path !== input.worktree || result.branch !== `refs/heads/${input.exactBranch}`)
+      if (
+        current.path !== input.worktree ||
+        result.branch !== `refs/heads/${input.exactBranch}` ||
+        !(await exactRegistration(current, result.branch, result.head, registrations))
+      )
         reasons.add("binding_changed");
       if (!result.branch || ["refs/heads/main", "refs/heads/master"].includes(result.branch))
         reasons.add("protected_branch");

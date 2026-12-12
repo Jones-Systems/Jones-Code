@@ -26,6 +26,19 @@ export function canonical(value: unknown): string {
 }
 export const inside = (path: string, root: string) =>
   path === root || path.startsWith(root + NodePath.sep);
+// Only a genuinely absent component may be projected from its existing parent.
+// A dangling link, loop, unreadable ancestor or noncanonical input is uncertain.
+export async function physicalPath(path: string): Promise<string> {
+  if (!NodePath.isAbsolute(path) || NodePath.normalize(path) !== path || path.includes("\ufffd"))
+    throw new Error("identity_mismatch");
+  let existing = path;
+  while (!(await exists(existing))) {
+    const parent = NodePath.dirname(existing);
+    if (parent === existing) throw new Error("identity_mismatch");
+    existing = parent;
+  }
+  return NodePath.join(await NodeFSP.realpath(existing), NodePath.relative(existing, path));
+}
 export const snapshot = (s: NodeFS.BigIntStats) =>
   [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":");
 /**

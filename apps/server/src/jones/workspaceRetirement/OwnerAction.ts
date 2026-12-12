@@ -213,7 +213,6 @@ export const make = Effect.gen(function* () {
               .measure(item.worktreePath)
               .pipe(Effect.orElseSucceed(() => null));
           const revalidate = Effect.gen(function* () {
-            if (options?.exact) yield* options.exact.revalidate;
             const fresh = yield* projections.getThread(item.threadId);
             if (
               (options?.exact &&
@@ -228,6 +227,7 @@ export const make = Effect.gen(function* () {
                 target: item.worktreePath,
                 reason: "binding_changed",
               });
+            if (options?.exact) yield* options.exact.revalidate;
           }).pipe(
             Effect.mapError((cause) =>
               compiledMain3acaCodec20(cause)

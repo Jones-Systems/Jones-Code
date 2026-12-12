@@ -9,7 +9,7 @@ import type { RecordedEvent } from "../../orchestration-v2/RecordedTypes.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { RetirementError, settlementClaimId } from "./Receipts.ts";
+import { assertWritable, RetirementError, settlementClaimId } from "./Receipts.ts";
 import { dutyIdentity } from "./DutyIdentity.ts";
 import { unresolvedOwner } from "./NativeDutyOwner.ts";
 
@@ -51,12 +51,7 @@ export const events = Effect.fn("WorkspaceRetirement.admitRecordedEvents")(funct
       ...new Set([prior?.worktreePath, nextPath].filter((p): p is string => typeof p === "string")),
     ];
     // Binding changes, queue delivery, restore and owner metadata writes all conflict in this same transaction.
-    for (const worktree of paths) {
-      const retiring =
-        yield* sql`SELECT 1 FROM jones_workspace_retirement_state WHERE worktree=${worktree} AND state='retiring'`;
-      if (retiring.length)
-        return yield* new RetirementError({ reason: "retiring", target: worktree });
-    }
+    for (const worktree of paths) yield* assertWritable(sql, worktree);
     if (event.type === "thread.created" || Object.hasOwn(payload, "worktreePath"))
       batchPaths.set(event.threadId, nextPath ?? null);
     if (

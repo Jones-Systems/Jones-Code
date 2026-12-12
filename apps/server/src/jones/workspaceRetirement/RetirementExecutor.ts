@@ -11,11 +11,13 @@ import { binding, incarnation, type Binding } from "./OutputAttestation.ts";
 import {
   finalCheck,
   qualify,
+  registrationMatches,
   storeAnchored,
   type QualificationInput,
   type QualificationResult,
 } from "./Qualification.ts";
 import {
+  agentReceiptPrefix,
   Receipts,
   RetirementError,
   RetirementReservationOwner,
@@ -318,6 +320,19 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
             }),
         });
         const revalidate = verifyReservation.pipe(Effect.andThen(request.revalidate));
+        const beforeExactEffect = Effect.gen(function* () {
+          if (
+            !(yield* io(request.worktree, () =>
+              registrationMatches(request.projectRoot, bound, receipt.qualification, "present"),
+            ))
+          )
+            return yield* new RetirementError({
+              reason: "binding_changed",
+              target: request.worktree,
+            });
+          // Read the approval clock last, after the journal and all blocking observations.
+          yield* revalidate;
+        });
         const execution = Effect.gen(function* () {
           yield* store.begin(receipt);
           began = true;
@@ -434,6 +449,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
               });
           }
           for (const ref of receipt.preservationRefs) {
+            if (request.exact) yield* beforeExactEffect;
             effected = true;
             yield* io(request.worktree, () =>
               git(request.projectRoot, [
@@ -525,7 +541,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           }
           // Qualification already classified these ignored roots as discardable. Git can delete a read-only
           // tree (a Go module cache is 0555 throughout) only once its directories are writable.
-          if (request.exact) yield* revalidate;
+          if (request.exact) yield* beforeExactEffect;
           else
             yield* Effect.tryPromise({
               try: () =>
@@ -574,10 +590,12 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           if (preserve && kept)
             kept.readback = yield* preserveReadback(preserve.git, request.projectRoot, kept);
           if (readback !== "retired") {
-            // Only a clean git refusal proves the checkout was left alone; anything else may be half removed.
+            // A nonzero exit can leave both registration and root intact after deleting
+            // descendants. An exact approval has no authority to retry that operation.
             const interrupted =
               removed._tag === "Failure" && removed.failure.reason !== REMOVAL_REFUSED;
             receipt.state =
+              !request.exact &&
               readback === "present" &&
               removed._tag === "Failure" &&
               !interrupted &&
@@ -647,7 +665,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           ),
           Effect.ensuring(
             Effect.suspend(() =>
-              !began || terminal
+              !began || (terminal && !(request.exact && receipt.state === "partial"))
                 ? io(request.worktree, () => releaseReservation(bound, record)).pipe(Effect.orDie)
                 : Effect.void,
             ),
@@ -665,7 +683,7 @@ type InterruptedRequest = Pick<
   readonly finishResidue?: boolean;
 };
 // Records are keyed by the canonical checkout path; a request may name it by another spelling.
-const findInterrupted = Effect.fn("WorkspaceRetirement.findInterrupted")(function* (
+export const findInterrupted = Effect.fn("WorkspaceRetirement.findInterrupted")(function* (
   worktree: string,
 ) {
   const store = yield* Receipts;
@@ -747,8 +765,9 @@ const reconcileInterrupted = Effect.fn("WorkspaceRetirement.reconcileInterrupted
   const store = yield* Receipts;
   const stale = yield* findInterrupted(request.worktree);
   if (!stale) return null;
-  // Only an executor that never wrote a terminal state is reconciled; partial receipts keep holding.
-  if (stale.state !== "intent")
+  // An agent intent cannot be replayed by Settings or a sweep. The journal names
+  // roots only and cannot prove that every approved descendant is still intact.
+  if (stale.receipt.id.startsWith(agentReceiptPrefix) || stale.state !== "intent")
     return yield* new RetirementError({ target: request.worktree, reason: "retiring" });
   const receipt = stale.receipt,
     bound = receipt.binding;
@@ -904,6 +923,11 @@ async function removalReadback(
     const present = await exists(receipt.binding.path),
       registered = listed.includes("worktree " + receipt.binding.path);
     if (present || registered) return present && registered ? "present" : "unknown";
+    if (
+      receipt.id.startsWith(agentReceiptPrefix) &&
+      !(await registrationMatches(projectRoot, receipt.binding, receipt.qualification, "absent"))
+    )
+      return "unknown";
     if (!(await receiptRefsRead(projectRoot, receipt))) return "unknown";
     // No restore input is read from the removed admin directory.
     await NodeFSP.stat(receipt.binding.git_common_dir);

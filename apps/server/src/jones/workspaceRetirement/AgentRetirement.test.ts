@@ -12,12 +12,13 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as TestClock from "effect/testing/TestClock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as Config from "../../config.ts";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
@@ -31,8 +32,15 @@ import type { UserInputRequestRecordCommand } from "../orchestration/userInputRe
 import * as Agent from "./AgentProposal.ts";
 import { make } from "./AgentRetirement.ts";
 import { command, completeConsumers, ownedFixture } from "./Conformance.testkit.ts";
+import { events } from "./EventIntegration.ts";
+import * as Filesystem from "./Filesystem.ts";
 import { NativeObservations } from "./NativeObservations.ts";
 import { attest } from "./OutputAttestation.ts";
+import * as OwnerAction from "./OwnerAction.ts";
+import * as Removal from "./ReadOnlyRemoval.ts";
+import * as Receipts from "./Receipts.ts";
+import { finishInterrupted } from "./RetirementExecutor.ts";
+import { readReservation } from "./Reservation.ts";
 import { participantGuard } from "./ParticipantGuard.ts";
 import { fixtureSql } from "./Retirement.testkit.ts";
 
@@ -65,8 +73,23 @@ const setup = Effect.gen(function* () {
     Effect.promise(ownedFixture),
     (f) => Effect.promise(f.release),
   );
+  const fault = { interrupt: false, expireAfterJournal: false, expired: false };
+  const clock = yield* Clock.Clock;
+  const retirementTime = () =>
+    clock.currentTimeMillisUnsafe() + (fault.expired ? Agent.lifetimeMs : 0);
+  const retirementClock = {
+    ...clock,
+    currentTimeMillisUnsafe: retirementTime,
+    currentTimeMillis: Effect.sync(retirementTime),
+  };
   const db = yield* Effect.acquireRelease(
-    Effect.promise(() => fixtureSql(":memory:")),
+    Effect.promise(() =>
+      fixtureSql(":memory:", async (query, values) => {
+        if (!query.startsWith("UPDATE jones_workspace_retirement_receipts SET state=")) return;
+        if (fault.interrupt && values[0] !== "intent") throw new Error("lost terminal write");
+        if (fault.expireAfterJournal && values[0] === "intent") fault.expired = true;
+      }),
+    ),
     (fixture) => Effect.sync(() => fixture.close()),
   );
   db.db.exec(`
@@ -99,6 +122,12 @@ const setup = Effect.gen(function* () {
   };
   const state = {
     callerPath: repo,
+    runId: "run",
+    messageId: "prompt",
+    source: "web",
+    scheduled: false,
+    otherPath: null as string | null,
+    removal: "normal" as "normal" | "deregister" | "missing child" | "redirect",
     attached: true,
     active: false,
     unknown: false,
@@ -111,6 +140,7 @@ const setup = Effect.gen(function* () {
   };
   const services = Layer.mergeAll(
     NodeServices.layer,
+    Layer.succeed(Clock.Clock, retirementClock),
     Layer.succeed(SqlClient.SqlClient, db.sql),
     Layer.succeed(Config.ServerConfig, {
       worktreesDir: NodePath.dirname(base),
@@ -138,15 +168,34 @@ const setup = Effect.gen(function* () {
       getThread: () => Effect.succeed(thread as never),
       getThreadShell: () => Effect.succeed(thread as never),
       getCheckpointContext: () => Effect.succeed({ runs: [], checkpoints: [] } as never),
-      getThreadWorktreePaths: () => Effect.succeed([{ threadId, worktreePath: worktree }]),
+      getThreadWorktreePaths: () =>
+        Effect.succeed([
+          { threadId, worktreePath: worktree },
+          ...(state.otherPath
+            ? [{ threadId: ThreadId.make("other"), worktreePath: state.otherPath }]
+            : []),
+        ]),
+      getRunMessage: (_, runId) =>
+        Effect.succeed({
+          id: runId === state.runId ? state.messageId : "prompt",
+          runId,
+          threadId: caller,
+          nodeId: "root-" + runId,
+          role: "user",
+          createdBy: "user",
+          creationSource: runId === state.runId ? state.source : "web",
+          ...(runId === state.runId && state.scheduled ? { scheduledTaskId: "scheduled" } : {}),
+        } as never),
       getThreadRecords: () =>
         Effect.succeed({
           thread: { ...thread, id: caller, projectId, worktreePath: state.callerPath },
           runs: [
             {
-              id: "run",
+              id: state.runId,
+              threadId: caller,
+              userMessageId: state.messageId,
               status: "running",
-              rootNodeId: "root",
+              rootNodeId: "root-" + state.runId,
               providerInstanceId,
               providerThreadId: "provider",
             },
@@ -162,6 +211,8 @@ const setup = Effect.gen(function* () {
                 item: {
                   type: "user_input_request",
                   requestId: id,
+                  runId: issued.runId,
+                  threadId: caller,
                   id,
                   responseMode: "message",
                   questions: [issued.question],
@@ -206,9 +257,29 @@ const setup = Effect.gen(function* () {
           state.calls.push(args);
           if (args.join("|") !== ["worktree", "remove", "--", worktree].join("|"))
             throw new Error("unexpected git action");
+          if (state.removal === "missing child")
+            yield* Effect.promise(() =>
+              NodeFSP.rename(
+                NodePath.join(worktree, "build", "bundle.js"),
+                NodePath.join(base, "saved-child"),
+              ),
+            );
+          if (state.removal === "deregister")
+            yield* Effect.promise(() =>
+              NodeFSP.rename(input.expected.git_dir, NodePath.join(base, "admin")),
+            );
+          if (["missing child", "deregister"].includes(state.removal))
+            return { exitCode: 1, stderr: "synthetic refusal" } as never;
           // Move the fixture and its registration out of view. No cleanup command is run.
           yield* Effect.promise(() => NodeFSP.rename(worktree, NodePath.join(base, "saved")));
-          if (!state.partial)
+          if (state.removal === "redirect")
+            yield* Effect.promise(() =>
+              NodeFSP.writeFile(
+                NodePath.join(input.expected.git_dir, "gitdir"),
+                NodePath.join(base, "saved", ".git") + "\n",
+              ),
+            );
+          else if (!state.partial)
             yield* Effect.promise(() =>
               NodeFSP.rename(input.expected.git_dir, NodePath.join(base, "admin")),
             );
@@ -218,18 +289,21 @@ const setup = Effect.gen(function* () {
         }),
     }),
   );
+  const settings = yield* OwnerAction.make.pipe(Effect.provide(services));
   const start = make.pipe(Effect.provide(services));
   const service = yield* start;
   const target = { threadId, worktreePath: worktree, clientRequestId: "id" };
   const propose = () => service.request(scope, { ...target, action: "propose" });
   const receipt = (instance = service) => instance.request(scope, { ...target, action: "receipt" });
   const retire = (proposal: Agent.Output, instance = service) =>
-    instance.request(scope, {
-      ...target,
-      action: "retire",
-      proposalId: proposal.proposalId!,
-      expectedFingerprint: proposal.fingerprint!,
-    });
+    instance
+      .request(scope, {
+        ...target,
+        action: "retire",
+        proposalId: proposal.proposalId!,
+        expectedFingerprint: proposal.fingerprint!,
+      })
+      .pipe(Effect.provideService(Clock.Clock, retirementClock));
   const answer = (p: Agent.Output, answer: string, session = owner, replayed = false) => {
     const question = state.requests.get(p.requestId)!.question;
     const answers = { [question.id]: answer };
@@ -249,6 +323,9 @@ const setup = Effect.gen(function* () {
   return {
     ...state,
     state,
+    fault,
+    settings,
+    bound: input.expected,
     target,
     db,
     propose,
@@ -546,28 +623,33 @@ it.effect("keeps the exact branch and reads back the recovery ref for an orphane
   }),
 );
 
+const withOutput = Effect.gen(function* () {
+  const f = yield* setup;
+  const root = NodePath.join(f.worktree, "build");
+  yield* Effect.promise(async () => {
+    await NodeFSP.mkdir(root);
+    await NodeFSP.writeFile(NodePath.join(root, "bundle.js"), "generated");
+    await attest({
+      worktree: f.worktree,
+      root,
+      producer: "fixture",
+      status: "succeeded",
+      participantGuard,
+    });
+  });
+  const p = yield* f.propose();
+  expect(p.state).toBe("proposed");
+  expect(p.risk).toContain(root);
+  yield* f.answer(p, "Approve");
+  return { f, p, root };
+});
+
 it.effect.each([false, true])(
   "binds the ignored output manifest and rechecks it before removal (changed=%s)",
   (changed) =>
     Effect.gen(function* () {
-      const f = yield* setup;
-      const root = NodePath.join(f.worktree, "build");
+      const { f, p, root } = yield* withOutput;
       const output = NodePath.join(root, "bundle.js");
-      yield* Effect.promise(async () => {
-        await NodeFSP.mkdir(root);
-        await NodeFSP.writeFile(output, "generated");
-        await attest({
-          worktree: f.worktree,
-          root,
-          producer: "fixture",
-          status: "succeeded",
-          participantGuard,
-        });
-      });
-      const p = yield* f.propose();
-      expect(p.state).toBe("proposed");
-      expect(p.risk).toContain(root);
-      yield* f.answer(p, "Approve");
       if (changed) yield* Effect.promise(() => NodeFSP.writeFile(output, "changed"));
       const result = yield* f.retire(p);
       expect(result.state).toBe(changed ? "refused" : "retired");
@@ -580,6 +662,284 @@ it.effect.each([false, true])(
         });
       expect(f.calls).toHaveLength(changed ? 0 : 1);
     }),
+);
+
+it.effect("keeps a deregistered agent intent out of Settings residue removal after restart", () =>
+  Effect.gen(function* () {
+    const { f, p, root } = yield* withOutput;
+    f.fault.interrupt = true;
+    f.state.removal = "deregister";
+    expect((yield* f.retire(p)).state).toBe("unknown");
+    f.fault.interrupt = false;
+    const changed = NodePath.join(root, "new.txt");
+    yield* Effect.promise(() => NodeFSP.writeFile(changed, "new work"));
+    const id = Agent.identify(scope, { ...f.target, action: "receipt" }).receiptId;
+    const chmod = vi
+      .spyOn(Removal, "makeRootsWritable")
+      .mockResolvedValue({ changed: 0, skipped: [] });
+    const remove = vi.spyOn(Removal, "removeTree").mockResolvedValue({ removed: 0 });
+    try {
+      const request = { threadId, worktreePath: f.worktree };
+      const proposal = yield* f.settings({ ...request, action: "propose" });
+      const result = yield* f.settings({
+        ...request,
+        action: "retire",
+        expectedFingerprint: id,
+        coveredPaths: [],
+      });
+      expect(chmod).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      expect(proposal.entries[0]?.retirement?.fingerprint).toBeNull();
+      expect(result.entries[0]?.retirement?.state).toBe("held");
+      expect(yield* Effect.promise(() => NodeFSP.readFile(changed, "utf8"))).toBe("new work");
+      expect(yield* Effect.promise(() => readReservation(f.bound))).toMatchObject({ receipt: id });
+      expect((yield* f.receipt(yield* f.start)).state).toBe("unknown");
+    } finally {
+      chmod.mockRestore();
+      remove.mockRestore();
+    }
+  }),
+);
+
+it.effect.each([false, true])(
+  "retains exclusion after a nonzero exit loses an ignored child (restart=%s)",
+  (restart) =>
+    Effect.gen(function* () {
+      const { f, p } = yield* withOutput;
+      f.fault.interrupt = restart;
+      f.state.removal = "missing child";
+      const result = yield* f.retire(p);
+      expect(f.calls).toHaveLength(1);
+      if (restart) {
+        f.fault.interrupt = false;
+        const recovered = yield* finishInterrupted({
+          projectRoot: f.repo,
+          worktree: f.worktree,
+          admit: Effect.void,
+          finalizeOutputs: () => Effect.die("unexpected finalization"),
+        }).pipe(
+          Effect.provide(Receipts.layer),
+          Effect.provideService(SqlClient.SqlClient, f.db.sql),
+          Effect.result,
+        );
+        expect(recovered).toMatchObject({ _tag: "Failure", failure: { reason: "retiring" } });
+      }
+      expect(result.state).toBe("unknown");
+      expect((yield* f.receipt(yield* f.start)).state).toBe("unknown");
+      expect(
+        f.db.db.prepare("SELECT state FROM jones_workspace_retirement_state").get()?.state,
+      ).toBe("retiring");
+      expect(yield* Effect.promise(() => readReservation(f.bound))).toMatchObject({
+        receipt: Agent.identify(scope, { ...f.target, action: "receipt" }).receiptId,
+      });
+      const settings = yield* f.settings({ threadId, worktreePath: f.worktree, action: "propose" });
+      expect(settings.entries[0]?.retirement).toMatchObject({
+        state: "held",
+        fingerprint: null,
+        reasonCodes: ["earlier_retirement_unresolved"],
+      });
+      f.target.clientRequestId = "different";
+      expect((yield* f.propose()).state).toBe("unknown");
+      expect(f.calls).toHaveLength(1);
+    }),
+);
+
+it.effect.each(["thread", "claim", "unresolved thread", "unresolved claim"] as const)(
+  "refuses a parent symlink or unverifiable path for another %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const p = yield* f.propose();
+      yield* f.answer(p, "Approve");
+      const alias = NodePath.join(f.base, "alias");
+      yield* Effect.promise(() =>
+        NodeFSP.symlink(kind.startsWith("unresolved") ? alias : f.base, alias),
+      );
+      const path = NodePath.join(alias, "checkout");
+      if (kind.endsWith("claim"))
+        f.db.db
+          .prepare(
+            "INSERT INTO jones_workspace_duty_claims VALUES ('alias',?,NULL,'terminal','owner','{}','now',NULL)",
+          )
+          .run(path);
+      else f.state.otherPath = path;
+      expect((yield* f.retire(p)).state).toBe("refused");
+      expect(f.calls).toEqual([]);
+    }),
+);
+
+it.effect("excludes new alias bindings and claims while an exact receipt holds the checkout", () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const alias = NodePath.join(f.base, "alias");
+    yield* Effect.promise(() => NodeFSP.symlink(f.base, alias));
+    const worktree = NodePath.join(alias, "checkout");
+    f.db.db
+      .prepare("INSERT INTO jones_workspace_retirement_state VALUES(?,?,'retiring',?)")
+      .run(
+        f.worktree,
+        "physical",
+        Agent.identify(scope, { ...f.target, action: "receipt" }).receiptId,
+      );
+    const store = yield* Receipts.Receipts.pipe(
+      Effect.provide(Receipts.layer),
+      Effect.provideService(SqlClient.SqlClient, f.db.sql),
+    );
+    const claim = yield* store
+      .claim({ id: "new", kind: "terminal", worktree, owner: "alias", holder: "{}" })
+      .pipe(Effect.result);
+    expect(claim).toMatchObject({ _tag: "Failure", failure: { reason: "retiring" } });
+    const birth = yield* events(f.db.sql, [
+      {
+        type: "thread.created",
+        threadId: ThreadId.make("new"),
+        payload: { worktreePath: worktree },
+      } as never,
+    ]).pipe(Effect.result);
+    expect(birth).toMatchObject({ _tag: "Failure", failure: { reason: "retiring" } });
+    expect(yield* store.claims(worktree)).toEqual([]);
+    yield* store.writable(f.repo);
+  }),
+);
+
+it.effect.each(["scheduled", "mcp", "server"] as const)("rejects %s initiating prompts", (source) =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    if (source === "scheduled") f.state.scheduled = true;
+    else f.state.source = source;
+    expect((yield* f.propose()).state).toBe("refused");
+    expect(f.requests.size).toBe(0);
+  }),
+);
+
+it.effect.each([
+  "scheduled",
+  "new user",
+  "other answer",
+  "changed origin",
+  "owner answer",
+] as const)("binds approval to the interactive run or its exact queued answer (%s)", (kind) =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const p = yield* f.propose();
+    yield* f.answer(p, "Approve");
+    if (kind !== "changed origin") {
+      f.state.runId = "later";
+      f.state.messageId = kind.endsWith("answer")
+        ? "async-answer:" + (kind === "owner answer" ? p.requestId : "other")
+        : "later";
+      f.state.source = kind.endsWith("answer") ? "server" : "web";
+    }
+    f.state.scheduled = kind === "scheduled" || kind === "changed origin";
+    const legitimate = kind === "owner answer";
+    expect((yield* f.propose()).state).toBe(legitimate ? "approved" : "refused");
+    expect((yield* f.receipt()).state).toBe(legitimate ? "approved" : "refused");
+    expect((yield* f.retire(p)).state).toBe(legitimate ? "retired" : "refused");
+    expect(f.calls).toHaveLength(legitimate ? 1 : 0);
+  }),
+);
+
+it.effect("rechecks the proposing prompt when the owner answers a pending question", () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const p = yield* f.propose();
+    f.state.scheduled = true;
+    expect((yield* f.propose()).state).toBe("refused");
+    yield* f.answer(p, "Approve");
+    f.state.scheduled = false;
+    expect((yield* f.retire(p)).state).toBe("refused");
+    expect(f.calls).toEqual([]);
+  }),
+);
+
+it.effect.each(["duplicate", "redirected backlink", "redirect after removal"] as const)(
+  "requires a unique reciprocal registration and original admin absence (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const p = yield* f.propose();
+      yield* f.answer(p, "Approve");
+      const admin = f.bound.git_dir;
+      if (kind === "redirect after removal") f.state.removal = "redirect";
+      else
+        yield* Effect.promise(async () => {
+          const duplicate = NodePath.join(NodePath.dirname(admin), "conflict");
+          await NodeFSP.cp(admin, duplicate, { recursive: true });
+          if (kind === "duplicate")
+            await NodeFSP.writeFile(NodePath.join(duplicate, "HEAD"), "ref: refs/heads/main\n");
+          else
+            await NodeFSP.writeFile(
+              NodePath.join(admin, "gitdir"),
+              NodePath.join(f.base, "other", ".git") + "\n",
+            );
+        });
+      const result = yield* f.retire(p);
+      const invoked = kind === "redirect after removal";
+      expect(result.state).toBe(invoked ? "unknown" : "refused");
+      expect(f.calls).toHaveLength(invoked ? 1 : 0);
+      if (invoked) expect((yield* f.receipt(yield* f.start)).state).toBe("unknown");
+    }),
+);
+
+it.effect("checks expiry after the durable restore plan and before the first recovery ref", () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const git = (...args: string[]) => Effect.promise(() => command(f.worktree, args));
+    const head = yield* git("rev-parse", "HEAD");
+    const tip = yield* git(
+      "commit-tree",
+      yield* git("rev-parse", "HEAD^{tree}"),
+      "-p",
+      head,
+      "-m",
+      "orphan",
+    );
+    yield* git("update-ref", "HEAD", tip);
+    yield* git("update-ref", "HEAD", head);
+    const p = yield* f.propose();
+    expect(p.risk).toContain("Create 1 recovery");
+    yield* f.answer(p, "Approve");
+    f.fault.expireAfterJournal = true;
+    const result = yield* f.retire(p);
+    expect(f.fault.expired).toBe(true);
+    expect(yield* git("for-each-ref", "--format=%(refname)", "refs/retired-worktrees/")).toBe("");
+    expect(result.state).toBe("refused");
+    expect(f.calls).toEqual([]);
+  }),
+);
+
+it.effect("stops at expiry between recovery refs and keeps the first effect excluded", () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const git = (...args: string[]) => Effect.promise(() => command(f.worktree, args));
+    const head = yield* git("rev-parse", "HEAD");
+    const tree = yield* git("rev-parse", "HEAD^{tree}");
+    for (const name of ["one", "two"]) {
+      const tip = yield* git("commit-tree", tree, "-p", head, "-m", name);
+      yield* git("update-ref", "HEAD", tip);
+    }
+    yield* git("update-ref", "HEAD", head);
+    const p = yield* f.propose();
+    expect(p.risk).toContain("Create 2 recovery");
+    yield* f.answer(p, "Approve");
+    const original = Filesystem.git;
+    const calls = vi.spyOn(Filesystem, "git").mockImplementation(async (cwd, args, timeout) => {
+      const result = await original(cwd, args, timeout);
+      if (args[0] === "update-ref") f.fault.expired = true;
+      return result;
+    });
+    try {
+      expect((yield* f.retire(p)).state).toBe("unknown");
+      expect(
+        (yield* git("for-each-ref", "--format=%(refname)", "refs/retired-worktrees/")).split("\n"),
+      ).toEqual([expect.stringMatching(/\/0$/u)]);
+      expect(f.calls).toEqual([]);
+      expect((yield* f.receipt(yield* f.start)).state).toBe("unknown");
+      expect(yield* Effect.promise(() => readReservation(f.bound))).not.toBeNull();
+    } finally {
+      calls.mockRestore();
+    }
+  }),
 );
 
 it("requires one unambiguous approval for the exact question", () => {

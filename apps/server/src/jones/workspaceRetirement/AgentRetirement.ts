@@ -1,4 +1,12 @@
-import { CommandId, NodeId, RuntimeRequestId, TurnItemId, type ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  NodeId,
+  RuntimeRequestId,
+  TurnItemId,
+  type OrchestrationV2ConversationMessage,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -12,12 +20,36 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import * as Agent from "./AgentProposal.ts";
-import { canonical, inside, sha256 } from "./Filesystem.ts";
+import { canonical, inside, physicalPath, sha256 } from "./Filesystem.ts";
 import * as OwnerAction from "./OwnerAction.ts";
 import type { QualificationResult } from "./Qualification.ts";
 import * as Receipts from "./Receipts.ts";
 
+interface Origin {
+  readonly runId: RunId;
+  readonly rootNodeId: NodeId;
+  readonly messageId: string;
+  readonly source: "web" | "mobile";
+}
+
+function userMessage(message: OrchestrationV2ConversationMessage | undefined, caller: ThreadId) {
+  return (
+    message?.threadId === caller &&
+    message.role === "user" &&
+    message.createdBy === "user" &&
+    message.scheduledTaskId === undefined &&
+    !message.id.startsWith("scheduled-task-message:") &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
+    !message.notification &&
+    !message.idleCompaction &&
+    !message.delegatedCompletion &&
+    !message.workflowScript
+  );
+}
+
 interface Pending {
+  readonly origin: Origin;
   readonly caller: ThreadId;
   readonly target: string;
   readonly proposal: Agent.Proposal;
@@ -37,9 +69,25 @@ export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const pending = new Map<RuntimeRequestId, Pending>();
 
+  const originMatches = Effect.fn("AgentRetirement.originMatches")(function* (
+    caller: ThreadId,
+    origin: Origin,
+  ) {
+    const message = yield* projections.getRunMessage(caller, origin.runId);
+    return (
+      message !== undefined &&
+      userMessage(message, caller) &&
+      message.id === origin.messageId &&
+      message.runId === origin.runId &&
+      message.nodeId === origin.rootNodeId &&
+      message.creationSource === origin.source
+    );
+  });
+
   const inspect = Effect.fn("AgentRetirement.inspect")(function* (
     scope: McpThreadInvocationScope,
     input: Agent.Input,
+    live?: Pending,
   ) {
     const callerId = scope.thread.threadId;
     const hold = (reason: string) =>
@@ -48,9 +96,10 @@ export const make = Effect.gen(function* () {
     const caller = yield* projections.getThreadRecords(callerId, ["runs", "providerThreads"], {
       runStatuses: ["starting", "running", "waiting"],
     });
-    const run = caller.runs.findLast((r) => ["starting", "running", "waiting"].includes(r.status));
+    const run = caller.runs.length === 1 ? caller.runs[0] : undefined;
     const provider = caller.providerThreads.find((p) => p.id === run?.providerThreadId);
     if (
+      caller.thread.id !== callerId ||
       caller.thread.deletedAt !== null ||
       caller.thread.archivedAt !== null ||
       caller.thread.linkOrigin ||
@@ -58,6 +107,8 @@ export const make = Effect.gen(function* () {
       caller.thread.handoff ||
       caller.thread.delegatedFrom ||
       !run?.rootNodeId ||
+      run.threadId !== callerId ||
+      !["starting", "running", "waiting"].includes(run.status) ||
       !provider?.providerSessionId ||
       run.providerInstanceId !== scope.thread.providerInstanceId ||
       provider.providerInstanceId !== scope.thread.providerInstanceId ||
@@ -69,6 +120,40 @@ export const make = Effect.gen(function* () {
       }))
     )
       return yield* hold("caller_unavailable");
+    const prompt = yield* projections.getRunMessage(callerId, run.id);
+    if (
+      !prompt ||
+      !userMessage(prompt, callerId) ||
+      prompt.id !== run.userMessageId ||
+      prompt.runId !== run.id ||
+      prompt.nodeId !== run.rootNodeId
+    )
+      return yield* hold("caller_unavailable");
+    let origin: Origin;
+    if (live) {
+      origin = live.origin;
+      // A message-mode response either steers the proposing run or starts one
+      // server-authored turn named for this exact answered request.
+      if (
+        !(yield* originMatches(callerId, origin)) ||
+        (run.id === origin.runId
+          ? prompt.id !== origin.messageId ||
+            run.rootNodeId !== origin.rootNodeId ||
+            prompt.creationSource !== origin.source
+          : prompt.creationSource !== "server" ||
+            prompt.id !== "async-answer:" + Agent.identify(scope, input).requestId)
+      )
+        return yield* hold("caller_unavailable");
+    } else {
+      if (prompt.creationSource !== "web" && prompt.creationSource !== "mobile")
+        return yield* hold("caller_unavailable");
+      origin = {
+        runId: run.id,
+        rootNodeId: run.rootNodeId,
+        messageId: prompt.id,
+        source: prompt.creationSource,
+      };
+    }
     const thread = yield* projections.getThreadShell(input.threadId);
     if (
       !thread ||
@@ -109,19 +194,24 @@ export const make = Effect.gen(function* () {
     )
       return yield* hold("protected_checkout");
     const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
-    if (
-      bindings.some(
-        (other) => other.threadId !== thread.id && inside(other.worktreePath, targetPath),
-      )
-    )
-      return yield* hold("shared_checkout");
+    for (const other of bindings) {
+      if (other.threadId === thread.id) continue;
+      const physical = yield* Effect.tryPromise({
+        try: () => physicalPath(other.worktreePath),
+        catch: () => hold("binding_changed"),
+      });
+      if (inside(other.worktreePath, targetPath) || inside(physical, targetPath))
+        return yield* hold("shared_checkout");
+    }
     return {
+      origin,
       runId: run.id,
       rootNodeId: run.rootNodeId,
       branch: thread.branch,
       revision: sha256(
         canonical([
           scope.thread.providerInstanceId,
+          origin,
           callerPath,
           thread.projectId,
           root,
@@ -147,8 +237,13 @@ export const make = Effect.gen(function* () {
     const entry = pending.get(command.requestId);
     if (!entry || entry.caller !== command.threadId || replayed || entry.status !== "pending")
       return;
+    const validOrigin = yield* originMatches(entry.caller, entry.origin).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    if (entry.status !== "pending") return;
     const now = yield* Clock.currentTimeMillis;
     entry.status =
+      validOrigin &&
       Agent.current(entry.proposal, now) &&
       Agent.approves(session, command, entry.proposal.question.id, now)
         ? "approved"
@@ -195,19 +290,21 @@ export const make = Effect.gen(function* () {
     for (const [key, entry] of pending)
       if (!Agent.current(entry.proposal, clock)) pending.delete(key);
 
-    const evaluate = Effect.fn("AgentRetirement.evaluate")(function* (approved?: Agent.Proposal) {
+    const evaluate = Effect.fn("AgentRetirement.evaluate")(function* (entry?: Pending) {
+      const approved = entry?.proposal;
       const interrupted = yield* store
         .interrupted(input.worktreePath)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (interrupted !== null) return unknown("earlier_retirement_unresolved");
-      const observed = yield* inspect(scope, input);
+      const observed = yield* inspect(scope, input, entry);
       if (approved && approved.revision !== observed.revision) return refuse("binding_changed");
       const revalidate = Effect.gen(function* () {
-        const current = yield* inspect(scope, input);
+        const current = yield* inspect(scope, input, entry);
         const now = yield* Clock.currentTimeMillis;
         if (
           observed.revision !== current.revision ||
           observed.runId !== current.runId ||
+          observed.rootNodeId !== current.rootNodeId ||
           (approved && !Agent.current(approved, now))
         )
           return yield* new Receipts.RetirementError({
@@ -300,12 +397,20 @@ export const make = Effect.gen(function* () {
         accepted.request?.status !== "pending" ||
         accepted.item?.type !== "user_input_request" ||
         accepted.item.id !== TurnItemId.make(requestId) ||
+        accepted.item.runId !== observed.runId ||
+        accepted.item.threadId !== caller ||
         accepted.item.responseMode !== "message" ||
         accepted.request.nodeId !== NodeId.make(requestId) ||
         canonical(accepted.item.questions) !== canonical([proposal.question])
       )
         return unknown("proposal_unverified");
-      pending.set(requestId, { caller, target, proposal, status: "pending" });
+      pending.set(requestId, {
+        caller,
+        target,
+        proposal,
+        origin: observed.origin,
+        status: "pending",
+      });
       return describe(proposal, "proposed");
     });
     const describe = (p: Agent.Proposal, state: "proposed" | "approved"): Agent.Output => ({
@@ -344,6 +449,19 @@ export const make = Effect.gen(function* () {
         if (input.action !== "propose") return refuse("exact_proposal_required");
         return yield* evaluate();
       }
+      // Pending questions and unspent approvals are scoped to their interactive
+      // origin too. A durable outcome above remains readable after the run ends.
+      if (
+        input.action !== "retire" &&
+        (entry.status === "pending" || entry.status === "approved")
+      ) {
+        const current = yield* inspect(scope, input, entry);
+        if (
+          current.revision !== entry.proposal.revision ||
+          !Agent.current(entry.proposal, yield* Clock.currentTimeMillis)
+        )
+          return refuse("binding_changed");
+      }
       if (entry.result)
         return input.action === "receipt" || entry.result.state === "unknown"
           ? entry.result
@@ -354,6 +472,8 @@ export const make = Effect.gen(function* () {
       if (
         item?.type !== "user_input_request" ||
         item.id !== TurnItemId.make(requestId) ||
+        item.runId !== entry.origin.runId ||
+        item.threadId !== caller ||
         item.responseMode !== "message" ||
         card?.nodeId !== NodeId.make(requestId) ||
         canonical(item.questions) !== canonical([p.question]) ||
@@ -373,7 +493,7 @@ export const make = Effect.gen(function* () {
         return refuse("proposal_changed");
       // No yield between checking approval and burning it, including on failed revalidation.
       entry.status = "consumed";
-      entry.result = yield* evaluate(p).pipe(
+      entry.result = yield* evaluate(entry).pipe(
         Effect.catchTags({ RetirementError: (error) => Effect.succeed(refuse(error.reason)) }),
         Effect.catchCause(() => Effect.succeed(unknown("execution_unresolved"))),
       );

@@ -22,7 +22,13 @@ import * as Schema from "effect/Schema";
 import { canonical, exists, git, inside, readBounded } from "./Filesystem.ts";
 import { binding } from "./OutputAttestation.ts";
 import { outputObligations, resolveProductions } from "./ProducerFinalizer.ts";
-import { Receipts, layer, RetirementError, type RetirementReceipt } from "./Receipts.ts";
+import {
+  checkExactDuties,
+  Receipts,
+  layer,
+  RetirementError,
+  type RetirementReceipt,
+} from "./Receipts.ts";
 import { coveredClasses } from "./IgnoredClassifier.ts";
 import { qualify, type QualificationInput } from "./Qualification.ts";
 import type { Probe } from "./ConsumerProbe.ts";
@@ -245,6 +251,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
   const spellings = [...new Set([request.worktree, bound.path])];
   const within = (path: string) => spellings.some((spelling) => inside(path, spelling));
   const observe = Effect.gen(function* () {
+    if (request.exact) yield* checkExactDuties(sql, bound);
     const claims = [
       ...new Map(
         (yield* Effect.forEach(spellings, (spelling) => store.claims(spelling)))
@@ -587,7 +594,10 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       maxLevel: request.rules.worktreeSettledScope,
       admit: request.admit,
       observe,
-      revalidate: scriptGate.pipe(Effect.andThen(request.revalidate)),
+      revalidate: scriptGate.pipe(
+        Effect.andThen(request.exact ? checkExactDuties(sql, bound) : Effect.void),
+        Effect.andThen(request.revalidate),
+      ),
       ...(Option.isSome(gitDriver)
         ? {
             remove: nativeWorktreeRemoval(gitDriver.value, {

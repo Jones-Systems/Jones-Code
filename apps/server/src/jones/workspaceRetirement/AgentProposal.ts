@@ -12,7 +12,7 @@ import { isRemoteAdmissionOwner } from "../remoteAdmissionIntegration/owner.ts";
 import { canonical, sha256 } from "./Filesystem.ts";
 import { incarnation } from "./OutputAttestation.ts";
 import type { QualificationResult } from "./Qualification.ts";
-import type { RetirementReceipt } from "./Receipts.ts";
+import { agentReceiptPrefix as prefix, type RetirementReceipt } from "./Receipts.ts";
 
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 export const Input = Schema.Struct({
@@ -50,7 +50,6 @@ export const Output = Schema.Struct({
 });
 export type Output = typeof Output.Type;
 
-const prefix = "retirement:";
 export const isRetirementQuestion = (id: RuntimeRequestId) => id.startsWith(prefix);
 
 export function identify(scope: McpThreadInvocationScope, input: Input) {
