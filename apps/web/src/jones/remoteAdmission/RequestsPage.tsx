@@ -12,6 +12,7 @@ import { actionableAdmissions, admissionBindingKey, requestBlockedReason } from 
 import { useAdmission } from "./useAdmission";
 import { ownerLoadMessage } from "./availability";
 import { UnavailableControl } from "./UnavailableControl";
+import { WorktreePublishSection } from "../worktreePublish/WorktreePublishSection";
 
 export function RequestsPage({ search }: { search?: RequestsSearch | undefined }) {
   const { environments, isReady } = useEnvironments();
@@ -74,10 +75,15 @@ export function EnvironmentRequests({
   readonly search?: RequestsSearch | undefined;
 }) {
   const controller = useReviewController(environmentId);
-  return controller ? (
-    <ReviewPage environmentId={environmentId} label={label} search={search} />
-  ) : (
-    <LegacyEnvironmentRequests environmentId={environmentId} label={label} search={search} />
+  return (
+    <div className="space-y-4">
+      <WorktreePublishSection environmentId={environmentId} label={label} />
+      {controller ? (
+        <ReviewPage environmentId={environmentId} label={label} search={search} />
+      ) : (
+        <LegacyEnvironmentRequests environmentId={environmentId} label={label} search={search} />
+      )}
+    </div>
   );
 }
 

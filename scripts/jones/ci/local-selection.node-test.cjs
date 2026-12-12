@@ -6,6 +6,7 @@ const {
   TEST_FILE,
   ciNotes,
   requiresFullQualification,
+  selectionInputs,
   splitTests,
 } = require("./local-selection.cjs");
 
@@ -14,7 +15,7 @@ const SHARED_KEYS = ["typecheck", "build", "test_web", "test_server", "rust", "r
 
 // The decision scripts/check-changed.ts makes, as it makes it.
 function localSelection(files) {
-  const { affected, outputs } = decide(files, packages, requiresFullQualification(files));
+  const { affected, outputs } = decide(...selectionInputs(files, packages));
   const selected = new Set(affected);
   return {
     ...Object.fromEntries(SHARED_KEYS.map((key) => [key, outputs[key]])),
@@ -42,6 +43,9 @@ const CHANGED_FILE_SETS = {
   "progress reporter": ["scripts/jones/ci-test-progress-reporter.ts"],
   "check-changed itself": ["scripts/check-changed.ts"],
   "other jones script": ["scripts/jones/boundary/inventory.json"],
+  "shared task-cache helper": ["scripts/jones/tsrs/task-cache.ts"],
+  "undeclared workspace read": ["apps/desktop/src/jones/installPlan/coordinator.ts"],
+  "undeclared path read": ["apps/web/public/.well-known/assetlinks.json"],
   "mixed docs and ci script": [
     "docs/operations/development.md",
     "scripts/jones/ci/check-results.cjs",
@@ -58,14 +62,19 @@ test("local selection equals CI select() for shared keys and split jobs", () => 
   }
 });
 
-test("only Jones CI selection scripts add full qualification beyond the upstream selector", () => {
+test("only Jones CI selection scripts and shared Vite helpers add full qualification", () => {
+  const full = select(null, packages);
   for (const file of [
     "scripts/jones/ci/linux-changes.cjs",
     "scripts/jones/ci/local-selection.cjs",
     "scripts/jones/server-shard-weights/select.ts",
     "scripts/jones/ci-test-progress-reporter.ts",
+    "scripts/jones/laptop-test-guard.ts",
+    "scripts/jones/tsrs/task-cache.ts",
+    "infra/task-cache/src/remoteCache.ts",
   ]) {
     assert.equal(requiresFullQualification([file]), true, file);
+    assert.deepEqual(select([file], packages), full, file);
     assert.deepEqual(
       localSelection([file]),
       Object.fromEntries(
@@ -77,7 +86,10 @@ test("only Jones CI selection scripts add full qualification beyond the upstream
   for (const file of [
     "scripts/jones/boundary/inventory.json",
     "scripts/jones/ci-test-progress-reporter.test.ts",
+    "scripts/jones/test-scratch/laptop-test-guard.node-test.mjs",
     "scripts/check-changed.ts",
+    "scripts/jones/tsrs/typecheck.ts",
+    "infra/task-cache/src/Cache.ts",
     "apps/web/src/main.tsx",
     "docs/operations/development.md",
   ]) {
@@ -106,12 +118,15 @@ test("routes directly runnable CI tests and leaves fixture suites with their dec
     "scripts/jones/ci/selection.node-test.cjs",
     "scripts/jones/worktree-setup/setup.node-test.mjs",
     "native/process-placement/build.test.mjs",
-    ".github\\scripts\\thread-transfer-report.test.cjs",
+    ".github/scripts/thread-transfer-report.test.cjs",
   ];
   const vitestTests = ["apps/desktop/src/jones/updates/installRetention.test.ts"];
   assert.deepEqual(
     splitTests([
-      ...nodeTests,
+      ...nodeTests.slice(0, -1),
+      // A Windows path names the same test as its slash form; it is reported once, with slashes.
+      ".github\\scripts\\thread-transfer-report.test.cjs",
+      ".github/scripts/thread-transfer-report.test.cjs",
       ...vitestTests,
       "scripts/jones/native-enrollment/sea-fixture.node-test.mjs",
       "scripts/jones/updates/install-retention.node-test.mjs",

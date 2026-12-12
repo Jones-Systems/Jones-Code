@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
+import {
+  revisionedQuery,
+  workingTreeStatusRevision,
+} from "@t3tools/client-runtime/state/revisionedQuery";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 import { msg, useMessages } from "gt-react-native";
@@ -8,14 +12,16 @@ import { deriveThreadCheckpointSummaries } from "@t3tools/client-runtime/state/t
 import type { EnvironmentId, ReviewDiffPreviewSource, ThreadId } from "@t3tools/contracts";
 
 import { useCheckpointDiff } from "../../state/queries";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { lastReviewGitSectionsAtom, reviewEnvironment } from "../../state/review";
-import { lastReviewTurnDiffsAtom, reviewTurnDiffText } from "../../state/reviewTurnDiffs";
+import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";
+import { lastReviewTurnDiffsAtom } from "../../state/reviewTurnDiffs";
 import { environmentSession } from "../../state/session";
 import { useSelectedThreadProjection } from "../../state/use-thread-detail";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useThreadSelection } from "../../state/use-thread-selection";
+import { vcsEnvironment } from "../../state/vcs";
 import {
   buildReviewSectionItems,
   getReadyReviewCheckpoints,
@@ -69,7 +75,21 @@ export function useReviewSections(input: {
           input: { cwd: selectedThreadCwd, sourceKind },
         })
       : null;
-  const workingTreePreview = useEnvironmentQuery(diffPreviewQuery("working-tree"));
+  const gitStatus = useEnvironmentSubscription(
+    enabled && environmentId !== undefined && selectedThreadCwd !== null
+      ? vcsEnvironment.status({ environmentId, input: { cwd: selectedThreadCwd } })
+      : null,
+  );
+  const workingTreeQuery = diffPreviewQuery("working-tree");
+  const statusRevision = workingTreeStatusRevision(gitStatus.data);
+  const workingTreePreview = useEnvironmentQuery(
+    workingTreeQuery &&
+      revisionedQuery(
+        workingTreeQuery,
+        null,
+        statusRevision === undefined ? {} : { detail: statusRevision },
+      ),
+  );
   const branchPreview = useEnvironmentQuery(diffPreviewQuery("branch-range"));
   const lastGitSections = useAtomValue(
     environmentId !== undefined && selectedThreadCwd !== null

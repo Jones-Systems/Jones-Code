@@ -14,6 +14,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
+import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const isProviderSetupError = Schema.is(ProviderSetupError);
@@ -25,6 +26,9 @@ export class ProviderAdapterRegistryLookupError extends Schema.TaggedError<Provi
   },
 ) {
   override get message(): string {
+    if (this.instanceId === "grok") {
+      return "The legacy Grok Build ACP integration was retired. Choose another provider to continue.";
+    }
     return `No orchestration provider adapter is registered for ${this.instanceId}.`;
   }
 }
@@ -41,10 +45,14 @@ export const ProviderAdapterRegistryV2Error = Schema.Union([
 ]);
 export type ProviderAdapterRegistryV2Error = typeof ProviderAdapterRegistryV2Error.Type;
 
+type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapterV2["Service"] & {
+  readonly credentialBinding?: ProviderAuthController["credentialBinding"];
+};
+
 export interface ProviderAdapterRegistryV2Shape {
   readonly get: (
     instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], ProviderAdapterRegistryV2Error>;
+  ) => Effect.Effect<RegisteredProviderAdapter, ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
@@ -79,6 +87,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
               return new ProviderAdapterRegistryLookupError({ instanceId });
             const adapter = instance.orchestrationAdapter;
             const auth = instance.auth;
+            const binding = auth?.credentialBinding;
             const refuseBroken = Effect.fnUntraced(function* (snapshot: ServerProvider) {
               return snapshot.version
                 ? brokenRuntimeError({
@@ -95,6 +104,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
             });
             return Effect.succeed({
               ...adapter,
+              credentialBinding: binding,
               openSession: (input) => {
                 const open = Effect.gen(function* () {
                   if (!adapter.checksVersionAtHandshake) {
@@ -104,7 +114,6 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                     if (refused) return yield* refused;
                   }
                   if (!auth) return yield* adapter.openSession(input);
-                  const binding = auth.credentialBinding;
                   const related = binding
                     ? (yield* instances.listInstances).filter(
                         (instance) =>
@@ -146,7 +155,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   ),
                 );
               },
-            } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+            } satisfies RegisteredProviderAdapter);
           }),
         );
       }),

@@ -1,21 +1,29 @@
 import type {
   PersonalThreadRef,
   PersonalWorkstreamsGrouping,
+  PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import {
+  getPersonalThreadRoutedUnseen,
+  personalThreadKey,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as Schema from "effect/Schema";
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   readLocalStorageValue,
   subscribeLocalStorageKey,
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
+import { orderPersonalWorkstreamThreads } from "./personalPresentation";
 import {
+  isInPersonalThreadWindow,
   personalThreadLimitKey,
   personalThreadExpandedKey,
+  projectPersonalThreadWindow,
   readPersonalThreadWindow,
-  windowPersonalThreads,
-  type PersonalThreadLimit,
+  type PersonalThreadWindow,
+  type RetainedPersonalThreadPeek,
 } from "./personalThreadWindow";
 
 export const personalGroupCollapsedKey = (id: string | null) =>
@@ -36,21 +44,26 @@ export function setPersonalGroupsCollapsed(ids: readonly string[], collapsed: bo
   }
 }
 
-export function usePersonalSidebarActiveThreads<T extends PersonalThreadRef>(
-  grouping: PersonalWorkstreamsGrouping<T>,
+export function usePersonalSidebarActiveThreads(
+  state: PersonalWorkstreamsState,
+  grouping: PersonalWorkstreamsGrouping<EnvironmentThreadShell>,
   currentThread: PersonalThreadRef | null,
-): { visible: readonly T[]; traversal: readonly T[] } {
+  activeThread: PersonalThreadRef | null = currentThread,
+) {
+  const unassigned = orderPersonalWorkstreamThreads(grouping.ungrouped);
   const groups = [
-    { id: null, threads: grouping.ungrouped },
-    ...grouping.groups.map((group) => ({ id: group.workstream.id, threads: group.threads })),
+    { id: null, threads: unassigned },
+    ...grouping.groups.map((group) => ({
+      id: group.workstream.id,
+      threads: orderPersonalWorkstreamThreads(group.threads),
+    })),
   ];
   const keys = [
     personalNamedGroupsHiddenKey,
     ...groups.flatMap((group) => [
       personalGroupCollapsedKey(group.id),
-      ...(group.id === null
-        ? []
-        : [personalThreadLimitKey(group.id), personalThreadExpandedKey(group.id)]),
+      personalThreadLimitKey(group.id),
+      personalThreadExpandedKey(group.id),
     ]),
   ];
   const subscribe = (onChange: () => void) => {
@@ -67,33 +80,82 @@ export function usePersonalSidebarActiveThreads<T extends PersonalThreadRef>(
           false,
           Schema.Boolean,
         ),
-        ...(group.id === null ? { limit: 5, expanded: true } : readPersonalThreadWindow(group.id)),
+        ...readPersonalThreadWindow(group.id),
       })),
     }),
   );
   const { hidden, windows } = JSON.parse(snapshot) as {
     hidden: boolean;
-    windows: Array<{
-      collapsed: boolean;
-      limit: PersonalThreadLimit;
-      expanded: boolean;
-    }>;
+    windows: PersonalThreadWindow[];
   };
   const currentKey = currentThread === null ? null : personalThreadKey(currentThread);
-  // Hiding the named groups removes their rows like collapsing each of them, without writing their state.
-  const visibleGroups = groups.map((group, index) =>
-    windows[index]!.collapsed || (hidden && group.id !== null)
+  const activeKey = activeThread && personalThreadKey(activeThread);
+  const activeGroupId = activeKey ? grouping.workstreamIdByThreadKey.get(activeKey) : undefined;
+  const activeGroupIndex = groups.findIndex((group) => group.id === activeGroupId);
+  const activeArrival = activeThread && getPersonalThreadRoutedUnseen(state, activeThread);
+  const [peek, setPeek] = useState<
+    (RetainedPersonalThreadPeek & { dismissedRevision?: number }) | null
+  >(null);
+  let activePeek =
+    peek?.threadKey === activeKey && peek.workstreamId === activeGroupId ? peek : null;
+  if (activeKey && activeGroupId && activeGroupIndex >= 0 && !hidden) {
+    const activeIndex = groups[activeGroupIndex]!.threads.findIndex(
+      (thread) => personalThreadKey(thread) === activeKey,
+    );
+    if (
+      activeIndex >= 0 &&
+      activeArrival?.workstreamId === activeGroupId &&
+      !isInPersonalThreadWindow(activeIndex, windows[activeGroupIndex]!) &&
+      (activePeek === null || activePeek.dismissedRevision !== undefined) &&
+      activeArrival.revision !== activePeek?.dismissedRevision
+    ) {
+      activePeek = { threadKey: activeKey, workstreamId: activeGroupId };
+    }
+  }
+  if (activePeek !== peek) setPeek(activePeek);
+  const retainedPeek = activePeek?.dismissedRevision === undefined ? activePeek : null;
+
+  const visibleGroups = groups.map(({ id, threads }, index) =>
+    hidden && id !== null
       ? []
-      : windowPersonalThreads(group.threads, windows[index]!.limit, windows[index]!.expanded),
+      : projectPersonalThreadWindow(
+          threads,
+          windows[index]!,
+          id === null
+            ? undefined
+            : {
+                state,
+                retainedThreadKey:
+                  retainedPeek?.workstreamId === id ? retainedPeek.threadKey : null,
+              },
+        ).visibleThreads,
   );
   return {
+    unassigned,
+    groups,
+    retainedPeek,
+    clearRetainedPeek(ids: readonly string[]) {
+      if (!activeKey || !activeGroupId || !ids.includes(activeGroupId)) return;
+      setPeek(
+        activeArrival === null
+          ? null
+          : {
+              threadKey: activeKey,
+              workstreamId: activeGroupId,
+              dismissedRevision: activeArrival.revision,
+            },
+      );
+    },
     visible: visibleGroups.flat(),
     traversal: groups.flatMap((group, index) => {
       const visible = visibleGroups[index]!;
-      if (visible.length === group.threads.length || currentKey === null) return visible;
-      const anchor = group.threads
-        .slice(visible.length)
-        .find((thread) => personalThreadKey(thread) === currentKey);
+      if (
+        visible.length === group.threads.length ||
+        currentKey === null ||
+        visible.some((thread) => personalThreadKey(thread) === currentKey)
+      )
+        return visible;
+      const anchor = group.threads.find((thread) => personalThreadKey(thread) === currentKey);
       return anchor ? [...visible, anchor] : visible;
     }),
   };

@@ -21,9 +21,8 @@ import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import ChatMarkdown from "../ChatMarkdown";
-import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipTrigger } from "../ui/tooltip";
+import { SubagentHoverTooltip } from "../../jones/remoteAgentLineage/SubagentHoverTooltip";
 import { AgentElapsed } from "./AgentElapsed";
 import { findRevealRef } from "./markdownFindContext";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
@@ -63,7 +62,7 @@ export function WorkflowOpeningBlock(props: {
     );
   return (
     <section
-      aria-label={gt("Workflow started: {title}", { title: headline.title })}
+      aria-label={gt`Workflow started: ${{ title: headline.title }}`}
       className="flex min-w-0 flex-col gap-3 px-1 py-0.5"
       data-workflow-opening
     >
@@ -89,7 +88,7 @@ export function WorkflowOpeningBlock(props: {
         ) : null}
       </header>
       {phases.map((phase) => (
-        <section key={phase.index} aria-label={gt("{title} phase", { title: phase.title })}>
+        <section key={phase.index} aria-label={gt`${{ title: phase.title }} phase`}>
           <h4 className="flex items-baseline gap-2 px-2 pb-0.5 text-2xs font-medium text-muted-foreground">
             <span className="min-w-0 truncate" data-thread-find-text="true">
               {phase.title}
@@ -132,80 +131,82 @@ function WorkflowMemberRow(props: {
     .trim();
   const className =
     "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
+  const content = (
+    <>
+      <EnvironmentSubagentAvatar
+        environmentId={props.environmentId}
+        providerInstanceId={props.providerInstanceId}
+        driver={props.driver}
+        status={member.status}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-medium text-foreground">{member.title}</span>
+        {detail ? (
+          <span
+            className={cn(
+              "block truncate text-2xs leading-relaxed",
+              failed ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {detail}
+          </span>
+        ) : null}
+      </span>
+      {member.startedAt ? (
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <AgentElapsed agent={member} />
+        </span>
+      ) : null}
+      {threadId !== null ? (
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
+        />
+      ) : null}
+    </>
+  );
   return (
     <li>
-      <Tooltip>
-        <TooltipTrigger
-          delay={200}
-          render={
-            threadId === null ? (
-              <div aria-description={member.status} className={className} />
-            ) : (
-              <button
-                type="button"
-                aria-label={gt("Open {title}", { title: member.title })}
-                aria-description={member.status}
-                {...trigger((intent) => props.onOpenThread(threadId, intent))}
-                className={cn(
-                  className,
-                  "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-                )}
-              />
-            )
-          }
-        >
-          <EnvironmentSubagentAvatar
-            environmentId={props.environmentId}
-            providerInstanceId={props.providerInstanceId}
-            driver={props.driver}
-            status={member.status}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-medium text-foreground">
-              {member.title}
-            </span>
-            {detail ? (
-              <span
-                className={cn(
-                  "block truncate text-2xs leading-relaxed",
-                  failed ? "text-destructive" : "text-muted-foreground",
-                )}
-              >
-                {detail}
-              </span>
-            ) : null}
-          </span>
-          {member.startedAt ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              <AgentElapsed agent={member} />
-            </span>
-          ) : null}
-          {threadId !== null ? (
-            <ChevronRightIcon
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
-            />
-          ) : null}
-        </TooltipTrigger>
-        <ThreadHoverCardPopup>
-          <SubagentTooltipContent
-            title={member.title}
-            model={member.model}
-            providerInstanceId={props.providerInstanceId}
-            origin="provider_native"
-            modelSelection={workflowMemberModelSelection(member, props.providerInstanceId)}
-            provider={props.providers.find(
-              (provider) => provider.instanceId === props.providerInstanceId,
-            )}
-            providers={props.providers}
-            driver={props.driver}
-            elapsed={<AgentElapsed agent={member} />}
-            status={member.status}
-            result={member.result ?? member.error}
-            progress={member.progress}
-          />
-        </ThreadHoverCardPopup>
-      </Tooltip>
+      <SubagentHoverTooltip
+        triggerKey={threadId === null ? "static" : "interactive"}
+        trigger={
+          threadId === null ? (
+            <div aria-description={member.status} className={className}>
+              {content}
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label={gt`Open ${{ title: member.title }}`}
+              aria-description={member.status}
+              {...trigger((intent) => props.onOpenThread(threadId, intent))}
+              className={cn(
+                className,
+                "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              )}
+            >
+              {content}
+            </button>
+          )
+        }
+      >
+        <SubagentTooltipContent
+          title={member.title}
+          model={member.model}
+          providerInstanceId={props.providerInstanceId}
+          origin="provider_native"
+          modelSelection={workflowMemberModelSelection(member, props.providerInstanceId)}
+          provider={props.providers.find(
+            (provider) => provider.instanceId === props.providerInstanceId,
+          )}
+          providers={props.providers}
+          driver={props.driver}
+          elapsed={<AgentElapsed agent={member} />}
+          status={member.status}
+          result={member.result ?? member.error}
+          progress={member.progress}
+        />
+      </SubagentHoverTooltip>
     </li>
   );
 }
@@ -243,7 +244,7 @@ function WorkflowScript(props: { readonly script: string }) {
             data-scroll-anchor-ignore
             onClick={() => setExpanded((value) => !value)}
           >
-            {expanded ? gt("Show less") : gt("Show full script")}
+            {expanded ? gt`Show less` : gt`Show full script`}
           </Button>
         </div>
       ) : null}

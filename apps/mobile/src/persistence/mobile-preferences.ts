@@ -6,22 +6,26 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
+import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
+import {
+  PullRequestListControls,
+  PullRequestSavedView,
+} from "@t3tools/client-runtime/pull-request-list";
 import {
   HostPressureDismissal,
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  DispatcherFailoverOrder,
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
   IssueListState,
-  PullRequestInvolvement,
-  PullRequestListFilters,
-  PullRequestListState,
   type ProviderInstanceId,
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
+import { migrateDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
@@ -29,6 +33,27 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
+import {
+  readOrchestratorHides,
+  type DurableOrchestratorHide,
+} from "../jones/mobileOrchestrator/hiddenItems";
+import {
+  readClarificationReplies,
+  type ClarificationReply,
+} from "../jones/mobileOrchestrator/clarificationReply";
+import {
+  readDispatcherNoticeDismissals,
+  type DispatcherNoticeDismissal,
+} from "../jones/mobileOrchestrator/dispatcherNoticePresentation";
+import {
+  readDispatcherRecoveries,
+  type DispatcherRecovery,
+} from "../jones/mobileOrchestrator/dispatcherFailure";
+import { readAnswerRecords, type AnswerRecord } from "../jones/mobileOrchestrator/answerNotices";
+import {
+  readManualThreadOverride,
+  type ManualThreadOverride,
+} from "../jones/mobileOrchestrator/manualThreadOverride";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -37,23 +62,7 @@ const PREFERENCES_KEY = "t3code.preferences";
 const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-export const PullRequestListControls = Schema.Struct({
-  state: PullRequestListState,
-  involvement: PullRequestInvolvement,
-  filters: PullRequestListFilters,
-  projectId: Schema.optional(Schema.String),
-  projectEnvironmentId: Schema.optional(Schema.String),
-  sort: Schema.Literals(["updated", "created", "oldest"]),
-});
-export type PullRequestListControls = typeof PullRequestListControls.Type;
-
-export const PullRequestSavedView = Schema.Struct({
-  ...SavedViewIdentity.fields,
-  environmentId: Schema.NullOr(Schema.String),
-  controls: PullRequestListControls,
-  query: Schema.String,
-});
-export type PullRequestSavedView = typeof PullRequestSavedView.Type;
+export { PullRequestListControls, PullRequestSavedView };
 const isPullRequestSavedView = Schema.is(PullRequestSavedView);
 
 export const IssueSavedView = Schema.Struct({
@@ -194,11 +203,19 @@ export interface Preferences {
     readonly model: string;
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
+  readonly dispatcherFailoverOrder?: DispatcherFailoverOrder;
+  readonly manualThreadOverride?: ManualThreadOverride | undefined;
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
+  readonly mobileOrchestratorReplies?: readonly ClarificationReply[];
+  readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
+  readonly mobileOrchestratorHides?: readonly DurableOrchestratorHide[];
+  readonly mobileOrchestratorAnswers?: readonly AnswerRecord[];
+  readonly mobileOrchestratorNoticeDismissals?: readonly DispatcherNoticeDismissal[];
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListFilters?: ThreadListFilters;
+  readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
@@ -228,7 +245,7 @@ const isMobilePreferencesSaveError = Schema.is(MobilePreferencesSaveError);
 interface PreferencesFallback {
   readonly payload: string;
   readonly updatedAt: number;
-  readonly preferences: Preferences;
+  readonly preferences: StoredPreferences;
 }
 
 export class MobilePreferencesStore extends Context.Service<
@@ -247,7 +264,10 @@ export class MobilePreferencesStore extends Context.Service<
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 
-function sanitizePreferences(parsed: Preferences): Preferences {
+type StoredPreferences = Preferences & { readonly failoverEnvironmentIds?: unknown };
+const isDispatcherFailoverOrder = Schema.is(DispatcherFailoverOrder);
+
+function sanitizePreferences(parsed: StoredPreferences): Preferences {
   const preferences: {
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
@@ -291,11 +311,19 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     lastThreadProject?: typeof ThreadProject.Type;
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
+    dispatcherFailoverOrder?: DispatcherFailoverOrder;
+    manualThreadOverride?: ManualThreadOverride;
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
+    mobileOrchestratorReplies?: Preferences["mobileOrchestratorReplies"];
+    mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
+    mobileOrchestratorHides?: Preferences["mobileOrchestratorHides"];
+    mobileOrchestratorAnswers?: Preferences["mobileOrchestratorAnswers"];
+    mobileOrchestratorNoticeDismissals?: Preferences["mobileOrchestratorNoticeDismissals"];
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListFilters?: ThreadListFilters;
+    threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
@@ -479,6 +507,15 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.modelPickerFavoritesOnly === "boolean") {
     preferences.modelPickerFavoritesOnly = parsed.modelPickerFavoritesOnly;
   }
+  if (isDispatcherFailoverOrder(parsed.dispatcherFailoverOrder)) {
+    preferences.dispatcherFailoverOrder = parsed.dispatcherFailoverOrder;
+  } else if (Array.isArray(parsed.failoverEnvironmentIds)) {
+    preferences.dispatcherFailoverOrder = migrateDispatcherFailoverOrder(
+      parsed.failoverEnvironmentIds,
+    );
+  }
+  const manualThreadOverride = readManualThreadOverride(parsed.manualThreadOverride);
+  if (manualThreadOverride) preferences.manualThreadOverride = manualThreadOverride;
   const orchestratorTarget = parsed.mobileOrchestratorTarget;
   if (
     typeof orchestratorTarget?.environmentId === "string" &&
@@ -488,6 +525,20 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.mobileOrchestratorTarget = orchestratorTarget;
   }
+  const replies = readClarificationReplies(parsed.mobileOrchestratorReplies);
+  if (replies !== undefined) preferences.mobileOrchestratorReplies = replies;
+  const recoveries = readDispatcherRecoveries(parsed.mobileDispatcherRecoveries);
+  if (recoveries !== undefined) preferences.mobileDispatcherRecoveries = recoveries;
+  const orchestratorHides = readOrchestratorHides(parsed.mobileOrchestratorHides);
+  if (orchestratorHides !== undefined) preferences.mobileOrchestratorHides = orchestratorHides;
+  const orchestratorAnswers = readAnswerRecords(parsed.mobileOrchestratorAnswers);
+  if (orchestratorAnswers !== undefined)
+    preferences.mobileOrchestratorAnswers = orchestratorAnswers;
+  const noticeDismissals = readDispatcherNoticeDismissals(
+    parsed.mobileOrchestratorNoticeDismissals,
+  );
+  if (noticeDismissals !== undefined)
+    preferences.mobileOrchestratorNoticeDismissals = noticeDismissals;
   if (typeof parsed.threadListSettledShelfExpanded === "boolean") {
     preferences.threadListSettledShelfExpanded = parsed.threadListSettledShelfExpanded;
   }
@@ -499,6 +550,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
+  }
+  if (Array.isArray(parsed.threadSearchHistory)) {
+    preferences.threadSearchHistory = readSearchQueryHistory(parsed.threadSearchHistory);
   }
   if (isPullRequestListPreferences(parsed.pullRequestListFilters)) {
     preferences.pullRequestListFilters = parsed.pullRequestListFilters;
@@ -521,7 +575,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   const lock = yield* Semaphore.make(1);
   const lastUpdatedAt = yield* Ref.make(0);
 
-  const parsePayload = (raw: string | null): Preferences | null => {
+  const parsePayload = (raw: string | null): StoredPreferences | null => {
     if (raw === null || !raw.trim()) return null;
     let parsed: unknown;
     try {
@@ -534,7 +588,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       return null;
     }
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Preferences)
+      ? (parsed as StoredPreferences)
       : null;
   };
 
@@ -639,7 +693,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       (storedPreferences === null ||
         (Option.isSome(storedJson) && fallback.updatedAt > storedJson.value.updatedAt));
 
-    let parsed: Preferences | null = null;
+    let parsed: StoredPreferences | null = null;
     if (fallbackIsNewer) {
       parsed = fallback.preferences;
       yield* Ref.update(lastUpdatedAt, (last) => Math.max(last, fallback.updatedAt));
@@ -678,7 +732,22 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       }
     }
 
-    return parsed === null ? {} : sanitizePreferences(parsed);
+    if (parsed === null) return {};
+    const preferences = sanitizePreferences(parsed);
+    if (Array.isArray(parsed.failoverEnvironmentIds) && preferences.dispatcherFailoverOrder) {
+      const { failoverEnvironmentIds: _legacy, ...stored } = parsed;
+      const payload = yield* encode(PREFERENCES_KEY, {
+        ...stored,
+        dispatcherFailoverOrder: preferences.dispatcherFailoverOrder,
+      });
+      // A migration write failure must not make the cached order unavailable.
+      yield* saveJson(payload).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not migrate dispatcher failover preferences.", cause),
+        ),
+      );
+    }
+    return preferences;
   });
 
   const load = lock

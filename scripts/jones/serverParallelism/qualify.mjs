@@ -5,8 +5,24 @@ import * as NodePath from "node:path";
 import { runNativeQualification } from "../../../apps/server/src/jones/serverParallelism/nativeQualification.ts";
 import { minimalWorkerEnvironment } from "../../../apps/server/src/jones/serverCompute/workerCommand.ts";
 import { qualificationDecision, requiredNativePredicates } from "./qualificationResult.mjs";
-import { baselineUsable } from "./calibration.mjs";
+import { baselineLimits, baselineUsable, nativeBaselineOptions } from "./calibration.mjs";
 import { runnerMacHelper, startMacResourceSampler } from "./macos-resource-sampler.mjs";
+
+function formatFailure(cause, ancestors = new Set()) {
+  const message = String(cause);
+  if (!(cause instanceof Error)) return message;
+  if (ancestors.has(cause)) return `${message} [circular cause]`;
+  ancestors.add(cause);
+  const details =
+    cause instanceof AggregateError
+      ? cause.errors.map((error) => `- ${formatFailure(error, ancestors)}`)
+      : [];
+  if (cause.cause !== undefined)
+    details.push(`Caused by: ${formatFailure(cause.cause, ancestors)}`);
+  ancestors.delete(cause);
+  return [message, ...details.map((detail) => `  ${detail.replaceAll("\n", "\n  ")}`)].join("\n");
+}
+
 const [manifestPath, output, profile, baselinePath] = process.argv.slice(2);
 if (
   !manifestPath ||
@@ -81,15 +97,8 @@ try {
     onShutdown: () => {
       cleanupProved = true;
     },
-    ...(usable
-      ? {
-          baselineWriterP99Ms: baseline.writer.p99,
-          baselineWriterP95Ms: baseline.writer.p95,
-          baselineLoopP99Ms: baseline.loop.p99,
-          // Matched residency: the per-key LRU baseline at the candidate's total cap.
-          baselineChurn: baseline.cappedChurnWindows,
-        }
-      : {}),
+    // The same limits A/A calibration scores against (matched-residency churn).
+    ...(usable ? nativeBaselineOptions(baselineLimits(baseline)) : {}),
   });
   const resourceObserver = await retireSampler();
   const predicates = resourceObserver
@@ -141,7 +150,7 @@ try {
         scratch,
         cleanupProved,
         ...(resourceObserver ? { resourceObserver } : {}),
-        error: String(cause),
+        error: formatFailure(cause),
       },
       null,
       2,

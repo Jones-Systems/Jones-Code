@@ -1,3 +1,8 @@
+import * as Dispatcher from "./jones/dispatcher/DispatcherSlotService.ts";
+import * as AttentionRegistration from "./jones/attentionInbox/registration.ts";
+import * as IngressProvenance from "./jones/ingressProvenance/IngressProvenanceService.ts";
+import * as ThreadAttachmentForwarding from "./jones/mcp/ThreadAttachmentForwarding.ts";
+import * as LinkedAttachmentSend from "./jones/mcp/LinkedAttachmentSend.ts";
 import * as SearchGitProbe from "./jones/workspace/SearchGitProbe.ts";
 import * as RepoFreshness from "./jones/git/RepoFreshness.ts";
 import * as CoreFollowUpOwner from "./jones/orchestration/FollowUpCommandOwnerLayer.ts";
@@ -23,6 +28,8 @@ import { importedHistoryHttpApiLayer } from "./jones/importedHistory/http.ts";
 import * as DeviceDirectGrants from "./jones/device/DeviceDirectGrants.ts";
 import * as JonesHttp from "./jones/http/registration.ts";
 import * as JonesUpdates from "./jones/updates/service.ts";
+import * as InstallDiagnostics from "./jones/updates/diagnostics.ts";
+import * as ProviderAutoUpdater from "./jones/provider/providerAutoUpdater.ts";
 import { jonesUpdatesHttpApiLayer } from "./jones/updates/http.ts";
 import * as JonesSourceRelation from "./jones/updates/sourceRelation.ts";
 import * as UpdateAdmissionFence from "./jones/updates/UpdateAdmissionFence.ts";
@@ -82,6 +89,7 @@ import * as WorkstreamFleet from "./jones/workstreams/personal/fleetWorker.ts";
 import * as WorkstreamAutoRoute from "./jones/workstreams/autoRoute/WorkstreamAutoRoute.ts";
 import * as PersonalHttp from "./jones/workstreams/personal/http.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as SpawnWorker from "./process/SpawnWorker.ts";
 import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
@@ -97,6 +105,8 @@ import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
+import * as AccountRoutingControl from "./jones/accountRouting/AccountRoutingControlService.ts";
+import * as RoutingPolicy from "./jones/accountRouting/routingPolicyStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
@@ -139,9 +149,16 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as HistoryMirrorRegistration from "./jones/historyMirror/registration.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
+import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
+import * as McpGateway from "./mcp/McpGateway.ts";
+import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
+import * as McpServerIcons from "./mcp/McpServerIcons.ts";
+import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
+import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
@@ -182,6 +199,8 @@ import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as ServerCompute from "./jones/serverCompute/ServerCompute.ts";
 import { makePoolObservers } from "./jones/serverParallelism/metrics.ts";
+import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
+import * as SlotPoolRuntime from "./jones/slotPool/runtime.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
@@ -285,6 +304,7 @@ import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
@@ -299,7 +319,12 @@ import {
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
+import { withRuntimeProcessStartTime } from "./jones/hostService/runtimeProcessIdentity.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
+import {
+  releaseDisabledDesktopServe,
+  superviseDesktopServe,
+} from "./jones/desktopServe/desktopServe.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -425,8 +450,10 @@ const layerRelayClient = Layer.unwrap(
   }),
 ).pipe(Layer.provide(ManagedPolicy.layer));
 
-// NodeServices and NodeHttpServer each output Node's own spawner, so each is followed by this one.
+// NodeServices and NodeHttpServer each output Node's own spawner and file system, so each is
+// followed by these.
 const layerSpawner = SpawnWorker.layerServer.pipe(Layer.provide(NodeServices.layer));
+const layerFileSystem = AsarSafeFileSystem.layer.pipe(Layer.provide(NodeServices.layer));
 
 const layerHttpServer = Layer.unwrap(
   Effect.gen(function* () {
@@ -463,7 +490,7 @@ const layerHttpServer = Layer.unwrap(
         // `threshold` when context takeover is disabled).
         websocket: { perMessageDeflate: true },
       },
-    ).pipe(Layer.merge(layerSpawner));
+    ).pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
   }),
 ).pipe(
   Layer.provide(ManagedPolicy.layer),
@@ -473,7 +500,9 @@ const layerHttpServer = Layer.unwrap(
 
 const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(ProcessLauncher.layerServer),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerSpawner)),
+  Layer.provideMerge(
+    Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerSpawner, layerFileSystem),
+  ),
 );
 
 const layerThreadResultDependencies = ThreadResultMcpDependencies.layer;
@@ -542,6 +571,10 @@ const layerGit = Layer.empty.pipe(
   Layer.provideMerge(GitVcsDriver.layer),
 );
 
+const layerRepoFreshness = RepoFreshness.layer.pipe(
+  Layer.provide(Layer.merge(ProjectStore.layer, GitVcsDriver.layer)),
+);
+
 const layerGitWorkflow = GitWorkflowService.layer.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(layerGit),
@@ -581,6 +614,7 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(layerGitWorkflow),
+      Layer.provide(layerRepoFreshness),
       // The orchestration runtime also consumes the broadcaster (run
       // finalization), so the policy cannot read the store from the runtime's
       // output.
@@ -654,7 +688,7 @@ const layerWorkspace = Layer.mergeAll(
   layerWorkspaceEntries,
   layerWorkspaceFileSystem,
   WorkspaceFolders.layer.pipe(
-    Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
+    Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
   ),
 );
 
@@ -712,6 +746,11 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
+const layerHostStartAdmission = HostStartAdmissionBroker.layer.pipe(
+  Layer.provide(layerServerEnvironment),
+  Layer.provide(ProcessRunner.layer),
+);
+
 const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -727,6 +766,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provideMerge(layerHostStartAdmission),
   Layer.provide(layerStartAdmission),
   Layer.provide(
     WorkflowForge.layer.pipe(
@@ -880,7 +920,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(MilestoneHub.layer, layerTaskFolders, LayoutCommandApprovalWrites.layer),
   ),
-  Layer.provideMerge(RepoFreshness.layer),
+  Layer.provideMerge(layerRepoFreshness),
   Layer.provideMerge(
     RuntimeLayer.layerEventInfrastructure.pipe(Layer.provide(DependencyChanges.layer)),
   ),
@@ -971,6 +1011,10 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 );
 
 const layerRuntimeDependencies = PersonalWorkstreams.layer.pipe(
+  Layer.merge(Dispatcher.layer),
+  Layer.merge(AttentionRegistration.layer),
+  Layer.provideMerge(AccountRoutingControl.layer),
+  Layer.provideMerge(RoutingPolicy.layer),
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(JonesHttp.tokenAccountingLayer),
@@ -1045,8 +1089,20 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer,
     speechStreamRouteLayer,
   ).pipe(Layer.provide(WorkstreamFleet.workerLayer)),
+  McpGatewayHttp.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ProjectionStoreV2.layer,
+        McpSignInNotices.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink, IdAllocator.layer),
+          ),
+        ),
+      ),
+    ),
+  ),
   JonesHttp.remoteAdmissionResumeLayer.pipe(
-    Layer.provideMerge(McpHttpServer.layer),
+    Layer.provideMerge(McpHttpServer.layer.pipe(Layer.provide(ThreadAttachmentForwarding.layer))),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
@@ -1061,6 +1117,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  SlotPoolRuntime.layerWorker,
   Layer.effectDiscard(ThreadMove.ThreadHandoff.pipe(Effect.flatMap((move) => move.start_()))),
 )
   .pipe(
@@ -1104,14 +1161,17 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(PreviewBrowser.layer),
   )
   .pipe(
+    Layer.provide(InstallDiagnostics.layer),
     Layer.provide(ThreadHandoff.layer.pipe(Layer.provide(HandoffLaunch.layer))),
     // Links to other environments, shared by Settings (WebSocket) and agents (/mcp).
     Layer.provide(
       Layer.mergeAll(
-        PeerForwarding.layer,
+        PeerForwarding.layer.pipe(Layer.provide(LinkedAttachmentSend.layer)),
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
         OriginRegistration.workerLayer,
+        // Jones: read-only thread-history mirrors of linked environments.
+        HistoryMirrorRegistration.layer,
       ).pipe(
         Layer.provideMerge(OriginRegistration.servicesLayer),
         // Forwarded follow-ups reserve in the orchestrator's own command transaction; the same
@@ -1119,6 +1179,7 @@ const layerMakeRoutes = Layer.mergeAll(
         Layer.provide(CoreFollowUpOwner.layer),
         Layer.provideMerge(PeerMcpClient.layer),
         Layer.provideMerge(PeerLinks.layer),
+        Layer.provideMerge(HistoryMirrorRegistration.signalsLayer),
       ),
     ),
     Layer.provide(LinkedThreads.layer),
@@ -1134,6 +1195,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(PreviewAutomationBroker.layer),
     Layer.provide(FleetUpdates.layer.pipe(Layer.provide(JonesSourceRelation.layer))),
     Layer.provide(layerJonesUpdates),
+    Layer.provide(ProviderAutoUpdater.layer.pipe(Layer.provide(layerServerSettings))),
     Layer.provide(Layer.merge(layerServerSelfUpdate, ProviderMaintenanceRunner.layer)),
     Layer.provide(layerCommandReadiness),
     Layer.provide(ServerHttp.layerBrowserApiCors),
@@ -1143,6 +1205,8 @@ const layerMakeRoutes = Layer.mergeAll(
         Layer.provide(layerProjectCloneTracker),
         // Jones: routes queue-dispatched threads to a clearly matching Workstream.
         Layer.provide(WorkstreamAutoRoute.layer),
+        // Jones: records queue-dispatch provenance before the command runs.
+        Layer.provide(IngressProvenance.layer),
       ),
     ),
   );
@@ -1206,13 +1270,12 @@ const layerMakeServer = Layer.unwrap(
           serviceManaged: launcher.managed,
           managedPolicy: yield* ManagedPolicy.loadedPolicy(yield* ManagedPolicy.ManagedPolicy),
         });
-        yield* ownership
-          .publish(state)
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to persist server runtime state", { cause }),
-            ),
-          );
+        yield* withRuntimeProcessStartTime(state).pipe(
+          Effect.flatMap(ownership.publish),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to persist server runtime state", { cause }),
+          ),
+        );
       }),
     );
     const tailscaleServeRootHolder = (target: { readonly host: string; readonly port: number }) =>
@@ -1231,6 +1294,16 @@ const layerMakeServer = Layer.unwrap(
 
               const localPort = address.port;
               const localHost = loopbackUrlHostForAddress(address);
+              if (config.mode === "desktop" && config.desktopBootstrapSecret !== undefined) {
+                yield* superviseDesktopServe({
+                  stateDir: config.stateDir,
+                  bootstrapSecret: config.desktopBootstrapSecret,
+                  localPort,
+                  localHost,
+                  servePort: config.tailscaleServePort,
+                });
+                return null;
+              }
               const route = {
                 localPort,
                 urlHost: localHost,
@@ -1358,7 +1431,22 @@ const layerMakeServer = Layer.unwrap(
             ),
           ),
         ).pipe(Layer.provide(NetService.layer))
-      : Layer.empty;
+      : config.mode === "desktop" && config.desktopBootstrapSecret !== undefined
+        ? Layer.effectDiscard(
+            awaitActivation.pipe(
+              Effect.andThen(
+                releaseDisabledDesktopServe({
+                  stateDir: config.stateDir,
+                  bootstrapSecret: config.desktopBootstrapSecret,
+                }),
+              ),
+              Effect.catch((cause) =>
+                Effect.logWarning("Failed to disable Tailscale Serve", { cause }),
+              ),
+              Effect.forkScoped,
+            ),
+          )
+        : Layer.empty;
     const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
       Effect.gen(function* () {
         const cloudLink = yield* CloudLink.CloudLink;
@@ -1463,34 +1551,18 @@ const layerMakeServer = Layer.unwrap(
                   ),
                 )
               : null;
+            const startConfirmedManagedTunnel = cloudLink
+              .startManagedTunnelIfOriginConfirmed(localOrigin)
+              .pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Failed to start the confirmed T3 Connect tunnel", {
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              );
             // Publish-only links must not expose the host through old managed configs.
             const startedConfirmed =
-              desiredCliLinkMode === "publish_only"
-                ? false
-                : yield* cloudLink.startManagedTunnelIfOriginConfirmed(localOrigin).pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("Failed to start the confirmed T3 Connect tunnel", {
-                        cause,
-                      }).pipe(Effect.as(false)),
-                    ),
-                  );
-            const startStoredManagedTunnel = cloudLink
-              .startManagedTunnelIfOriginConfirmed(localOrigin, {
-                requireConfirmedOrigin: false,
-              })
-              .pipe(
-                Effect.tap((started) =>
-                  started
-                    ? Effect.logWarning(
-                        "T3 Connect started the stored tunnel without relay confirmation",
-                      )
-                    : Effect.void,
-                ),
-                Effect.catch((cause) =>
-                  Effect.logWarning("Failed to start the stored T3 Connect tunnel", { cause }),
-                ),
-                Effect.asVoid,
-              );
+              desiredCliLinkMode === "publish_only" ? false : yield* startConfirmedManagedTunnel;
             const registerManagedTunnel = retryManagedTunnelRegistration(
               cloudLink.registerManagedTunnelRecovery(localOrigin, {
                 retryRuntimeFailures: true,
@@ -1498,7 +1570,9 @@ const layerMakeServer = Layer.unwrap(
               (error) =>
                 CloudLink.shouldRetryCloudLink(error) &&
                 error._tag !== "CloudLinkEndpointUnavailableError",
-              startedConfirmed ? Effect.void : startStoredManagedTunnel,
+              // Keeps retrying past the window; a connector starts meanwhile only for its confirmed
+              // origin, never for an unconfirmed one.
+              startedConfirmed ? Effect.void : Effect.asVoid(startConfirmedManagedTunnel),
             ).pipe(
               Effect.tap((result) =>
                 result.status === "ready"
@@ -1526,7 +1600,7 @@ const layerMakeServer = Layer.unwrap(
                 ? { status: "not_linked" as const }
                 : yield* registerManagedTunnel;
             if (registration.status === "unavailable" && !startedConfirmed) {
-              yield* startStoredManagedTunnel;
+              yield* startConfirmedManagedTunnel;
             }
             const startupAction = managedTunnelStartupAction({ wantsCliLink, registration });
             if (startupAction.action === "request_recovery") {
@@ -1603,39 +1677,51 @@ const layerMakeServer = Layer.unwrap(
       HeapSnapshot.layer,
     );
 
-    return layerServerApplication.pipe(
-      Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-      Layer.provideMerge(layerRuntimeServices),
-      Layer.provide(layerUpdateAdmission),
-      Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
-      Layer.provide(DependencyChanges.layer),
-      Layer.provideMerge(
-        McpSessionRegistry.layer.pipe(
-          Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+    return layerServerApplication
+      .pipe(
+        Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+        Layer.provideMerge(layerRuntimeServices),
+        // One gateway for the sessions that route through it and the /mcp/up route that serves them.
+        Layer.provideMerge(
+          McpGateway.layer.pipe(
+            Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+          ),
         ),
-      ),
-      Layer.provide(layerActivation),
-      Layer.provideMerge(
-        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
-      ),
-      Layer.provideMerge(layerHttpServer),
-      Layer.provide(DatabaseMigrationProgress.layer),
-      Layer.provide(layerApplicationObservability),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provide(VcsProcess.layer),
-      Layer.provide(ProcessRunner.layer),
-      Layer.provideMerge(ProcessPlacementRuntime.layer),
-      Layer.provideMerge(Layer.merge(layerPlatformServices, FeatureFlags.layer)),
-      Layer.provide(NetService.layer),
-      Layer.provide(Layer.succeed(HeldRuntimeOwner, { token: ownership.heldRuntimeOwner })),
-      Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
-    );
+        Layer.provideMerge(AgentMcpServers.layer),
+        Layer.provideMerge(McpServerIcons.layer),
+        Layer.provide(layerUpdateAdmission),
+        Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
+        Layer.provide(DependencyChanges.layer),
+        Layer.provideMerge(
+          McpSessionRegistry.layer.pipe(
+            Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+          ),
+        ),
+        Layer.provide(layerActivation),
+        Layer.provideMerge(
+          RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
+        ),
+        Layer.provideMerge(layerHttpServer),
+      )
+      .pipe(
+        Layer.provide(DatabaseMigrationProgress.layer),
+        Layer.provide(layerApplicationObservability),
+        Layer.provideMerge(FetchHttpClient.layer),
+        Layer.provide(VcsProcess.layer),
+        Layer.provide(ProcessRunner.layer),
+        Layer.provideMerge(ProcessPlacementRuntime.layer),
+        Layer.provideMerge(Layer.merge(layerPlatformServices, FeatureFlags.layer)),
+        Layer.provide(NetService.layer),
+        Layer.provide(Layer.succeed(HeldRuntimeOwner, { token: ownership.heldRuntimeOwner })),
+        Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+      );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 
-export const runServer = Layer.launch(
+// Jones: exported so the boot check can build the composition root without launching it.
+export const serverLayer = layerMakeServer.pipe(
   // For the layers above whose spawner requirement is not met by one of them.
-  layerMakeServer.pipe(
-    Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
-  ),
+  Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
 );
+
+export const runServer = Layer.launch(serverLayer);

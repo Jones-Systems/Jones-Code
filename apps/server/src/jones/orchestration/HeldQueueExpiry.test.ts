@@ -26,10 +26,17 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   DEFAULT_HELD_QUEUE_EXPIRY_HOURS,
   heldQueueExpiryMs,
-  isHumanTypedHeldMessage,
   sweepHeldQueue,
-  type HeldQueuedRunRow,
 } from "./HeldQueueExpiry.ts";
+import {
+  HeldQueueExpiryCancel,
+  heldQueueExpiryCommandId,
+  HeldQueueExpiryStale,
+  isHumanTypedHeldMessage,
+  staleHeldQueueExpiry,
+  type HeldQueuedRunRow,
+  type HeldQueueExpiryPrecondition,
+} from "./HeldQueueExpiryPrecondition.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeQueueHoldStore } from "./QueueHoldStore.ts";
 
@@ -108,10 +115,12 @@ const fixture = Effect.gen(function* () {
         current.messages.find((candidate) => candidate.id === `message:${text}`)!,
       ),
     );
+  let writes = 0;
   const put = (next: OrchestrationV2Run) =>
     Effect.gen(function* () {
+      writes += 1;
       yield* store.apply({
-        id: EventId.make(`fixture:${next.id}:${String(next.queueHeld)}`),
+        id: EventId.make(`fixture:${next.id}:${String(next.queueHeld)}:${writes}`),
         type: "run.updated",
         threadId,
         runId: next.id,
@@ -201,6 +210,7 @@ describe("held queue expiry", () => {
           ),
         );
         assert.equal(result.failed, 0);
+        assert.equal(result.kept, 0);
         const legacyId = (yield* f.run("legacy")).id;
         const legacy = result.cancelled.find((entry) => entry.runId === legacyId);
         assert.isNull(legacy?.reason);
@@ -235,7 +245,7 @@ describe("held queue expiry", () => {
         );
 
         const again = yield* sweepHeldQueue({ expiryMs });
-        assert.deepEqual(again, { cancelled: [], failed: 0 });
+        assert.deepEqual(again, { cancelled: [], kept: 0, failed: 0 });
 
         // Human words wait however long they are held.
         yield* TestClock.adjust("1000 hours");
@@ -285,6 +295,211 @@ describe("held queue expiry", () => {
       const cohort = (yield* f.run("active")).delegatedCompletion;
       assert.equal(cohort?.disposition, "disposed");
       assert.isNull(cohort?.delivery);
+    }).pipe(Effect.provide(testLayer)),
+  );
+});
+
+type Fixture = Effect.Success<typeof fixture>;
+
+/**
+ * Sweeps with `race` committed after the sweep has read the held queue and before its first
+ * cancel is dispatched, as a person's resume or a new hold can land in production.
+ */
+const sweepRacing = <E>(f: Fixture, race: Effect.Effect<unknown, E>) => {
+  let raced = false;
+  return sweepHeldQueue({ expiryMs }).pipe(
+    Effect.provideService(Orchestrator.OrchestratorV2, {
+      ...f.orchestrator,
+      dispatch: (command, checkout) =>
+        command.type !== "queued-run.cancel" || raced
+          ? f.orchestrator.dispatch(command, checkout)
+          : Effect.suspend(() => {
+              raced = true;
+              return race;
+            }).pipe(Effect.orDie, Effect.andThen(f.orchestrator.dispatch(command, checkout))),
+    }),
+  );
+};
+
+const resume = (f: Fixture) =>
+  f.orchestrator.dispatch({
+    type: "queue.resume",
+    commandId: CommandId.make("resume"),
+    threadId: f.threadId,
+  });
+
+const recordedHold = (f: Fixture, run: OrchestrationV2Run) =>
+  f.holds.get([run.id]).pipe(Effect.map((holds) => holds.get(run.id)));
+
+describe("held queue expiry races", () => {
+  it.effect("a resume after the sweep reads the queue keeps the run queued and released", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.holdNew("peer-old", "peer");
+      yield* TestClock.adjust("25 hours");
+
+      const result = yield* sweepRacing(f, resume(f));
+
+      assert.deepEqual(result, { cancelled: [], kept: 1, failed: 0 });
+      const resumed = yield* f.run("peer-old");
+      assert.equal(resumed.status, "queued");
+      assert.isFalse(resumed.queueHeld);
+      assert.isUndefined(yield* recordedHold(f, resumed));
+      assert.equal((yield* f.run("active")).status, "starting");
+
+      // The kept run left no rejected receipt: held and expired again, the same command cancels it.
+      yield* f.putRestartHold(resumed);
+      yield* TestClock.adjust("25 hours");
+      const later = yield* sweepHeldQueue({ expiryMs });
+      assert.deepEqual(
+        later.cancelled.map((entry) => entry.runId),
+        [resumed.id],
+      );
+      assert.equal((yield* f.run("peer-old")).status, "cancelled");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("a hold replaced after the sweep reads the queue does not expire on the old one", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.holdNew("peer-old", "peer");
+      yield* TestClock.adjust("25 hours");
+      const held = yield* f.run("peer-old");
+      const renewedAt = yield* DateTime.now;
+
+      // Stop replaces the restart hold; the run row itself does not change.
+      const result = yield* sweepRacing(
+        f,
+        f.holds.record([
+          { runId: held.id, threadId: f.threadId, reason: "stop", heldAt: renewedAt },
+        ]),
+      );
+
+      assert.deepEqual(result, { cancelled: [], kept: 1, failed: 0 });
+      const kept = yield* f.run("peer-old");
+      assert.deepEqual(kept, held);
+      assert.deepEqual(yield* recordedHold(f, kept), { reason: "stop", heldAt: renewedAt });
+
+      // The new hold expires on its own time.
+      yield* TestClock.adjust("23 hours");
+      assert.deepEqual(yield* sweepHeldQueue({ expiryMs }), { cancelled: [], kept: 0, failed: 0 });
+      yield* TestClock.adjust("1 hour");
+      const later = yield* sweepHeldQueue({ expiryMs });
+      assert.deepEqual(
+        later.cancelled.map((entry) => [entry.runId, entry.reason, entry.heldHours]),
+        [[held.id, "stop", 24]],
+      );
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("a run resumed and held again after the sweep reads the queue is not cancelled", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.holdNew("peer-old", "peer");
+      yield* TestClock.adjust("25 hours");
+      const held = yield* f.run("peer-old");
+
+      const result = yield* sweepRacing(
+        f,
+        Effect.gen(function* () {
+          yield* resume(f);
+          yield* f.putRestartHold(yield* f.run("peer-old"));
+        }),
+      );
+
+      assert.deepEqual(result, { cancelled: [], kept: 1, failed: 0 });
+      const kept = yield* f.run("peer-old");
+      assert.equal(kept.status, "queued");
+      assert.isTrue(kept.queueHeld);
+      assert.deepEqual(yield* recordedHold(f, kept), {
+        reason: "restart",
+        heldAt: yield* DateTime.now,
+      });
+      assert.equal(held.id, kept.id);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("a hold still expired when its cancel commits is cancelled as before", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.holdNew("peer-old", "peer");
+      yield* f.holdNew("peer-other", "peer");
+      yield* TestClock.adjust("25 hours");
+      const other = yield* f.run("peer-other");
+
+      // An unrelated write to another held run does not save this one.
+      const result = yield* sweepRacing(f, f.putRestartHold(other));
+
+      const expired = yield* f.run("peer-old");
+      assert.deepEqual(
+        result.cancelled.map((entry) => entry.runId),
+        [expired.id],
+      );
+      assert.equal(result.kept, 1);
+      assert.equal(result.failed, 0);
+      assert.equal(expired.status, "cancelled");
+      assert.isUndefined(yield* recordedHold(f, expired));
+      assert.equal((yield* f.run("peer-other")).status, "queued");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("an expiry cancel commits only with the exact expired automatic hold it names", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.holdNew("peer-old", "peer");
+      yield* f.holdNew("human-old", "user");
+      yield* TestClock.adjust("25 hours");
+      const peer = yield* f.run("peer-old");
+      const human = yield* f.run("human-old");
+      const precondition = (run: OrchestrationV2Run) =>
+        Effect.gen(function* () {
+          const value: HeldQueueExpiryPrecondition = {
+            commandId: heldQueueExpiryCommandId(run.id),
+            threadId: f.threadId,
+            runId: run.id,
+            hold: yield* recordedHold(f, run),
+            expiryMs,
+          };
+          return value;
+        });
+      const rejection = (run: OrchestrationV2Run, named?: HeldQueueExpiryPrecondition) => {
+        const dispatch = f.orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: heldQueueExpiryCommandId(run.id),
+          threadId: f.threadId,
+          runId: run.id,
+        });
+        return (
+          named === undefined
+            ? dispatch
+            : dispatch.pipe(Effect.provideService(HeldQueueExpiryCancel, named))
+        ).pipe(Effect.flip, Effect.map(staleHeldQueueExpiry));
+      };
+
+      // No precondition, or one for another run, cannot prove the hold.
+      assert.instanceOf(yield* rejection(peer), HeldQueueExpiryStale);
+      assert.instanceOf(yield* rejection(peer, yield* precondition(human)), HeldQueueExpiryStale);
+      // Typed words never expire, and a hold younger than the named expiry stays.
+      assert.instanceOf(yield* rejection(human, yield* precondition(human)), HeldQueueExpiryStale);
+      assert.instanceOf(
+        yield* rejection(peer, { ...(yield* precondition(peer)), expiryMs: 48 * HOUR_MS }),
+        HeldQueueExpiryStale,
+      );
+      for (const run of [yield* f.run("peer-old"), yield* f.run("human-old")]) {
+        assert.equal(run.status, "queued");
+        assert.isTrue(run.queueHeld);
+      }
+
+      // The exact hold, still expired, cancels.
+      yield* f.orchestrator
+        .dispatch({
+          type: "queued-run.cancel",
+          commandId: heldQueueExpiryCommandId(peer.id),
+          threadId: f.threadId,
+          runId: peer.id,
+        })
+        .pipe(Effect.provideService(HeldQueueExpiryCancel, yield* precondition(peer)));
+      assert.equal((yield* f.run("peer-old")).status, "cancelled");
     }).pipe(Effect.provide(testLayer)),
   );
 });

@@ -5,10 +5,21 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 const missing = (cause: unknown) => (cause as NodeJS.ErrnoException)?.code === "ENOENT";
-const blocked = () =>
-  new Error(
-    "state-dir-owned: Another server may own this home. Stop that server, then retry Install; no state was restored.",
-  );
+/**
+ * Another server holds the state directory. Callers that can wait for it to leave match this class
+ * instead of its message.
+ */
+export class StateDirOwnedError extends Error {
+  readonly code = "state-dir-owned";
+  constructor() {
+    super(
+      "state-dir-owned: Another server may own this home. Stop that server, then retry Install; no state was restored.",
+    );
+    this.name = "StateDirOwnedError";
+  }
+}
+
+const blocked = () => new StateDirOwnedError();
 
 /** Hold the same exclusive transaction as serverOwnership.ts; never unlink its lock file. */
 export function acquireStoppedServerOwnership(baseDir: string): () => void {

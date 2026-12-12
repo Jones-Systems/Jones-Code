@@ -1,0 +1,60 @@
+/*
+ * While the inline right panel sits in the right gutter, the workspace spans into that gutter and
+ * the panel is pinned to the gutter's width. Opening or closing must not move the chat column, and
+ * the workspace's track changes in the same frame as the panel's presence, so the panel's own
+ * width transition (which would widen the chat for its duration) is switched off, and the panel's
+ * width is fixed, so its drag handle has nothing to resize.
+ */
+[data-focus-core][data-focus-right-panel="gutter"] [data-preview-panel-mode="inline"] {
+  transition: none !important;
+}
+
+[data-focus-core][data-focus-right-panel="gutter"]
+  [data-preview-panel-mode="inline"]
+  > [role="separator"] {
+  display: none;
+}
+
+/* Measure the available header track (after controls clearance) for tight Focus Mode layouts. */
+[data-focus-mode="active"] [data-chat-header] > div:has(> nav) {
+  container-type: inline-size;
+}
+
+/* Compact the breadcrumb gaps and status fallback to give the active title more room. */
+[data-focus-mode="active"] [data-chat-header] > div:has(> [role="status"]) {
+  column-gap: 0.5rem;
+
+  > nav ol {
+    column-gap: 0.25rem;
+  }
+
+  > [role="status"] {
+    flex: 1 1 0;
+    min-inline-size: 1.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/*
+ * Only when the Focus Mode header's available width is tight, let the active thread title keep its
+ * natural width before the project crumb does — without forcing short titles (such as "New thread")
+ * wider than their own text or shrinking the project name when there is plenty of space.
+ */
+@container (inline-size < 20rem) {
+  [data-focus-mode="active"] [data-chat-header] > div:has(> nav) > nav ol {
+    > li:not([aria-current="page"]):not([aria-hidden="true"]) {
+      flex-shrink: 1000;
+    }
+
+    > li:first-child:not([aria-current="page"]) {
+      min-inline-size: 0.875rem;
+    }
+
+    > [aria-current="page"] {
+      flex: 1 1 auto;
+      min-inline-size: 0;
+    }
+  }
+}

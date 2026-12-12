@@ -1,0 +1,255 @@
+import { useAtomValue } from "@effect/atom-react";
+import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
+import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  AuthOrchestrationReadScope,
+  DISPATCHER_SLOT_VERSION,
+  DISPATCHER_FAILOVER_SYNC_VERSION,
+  type EnvironmentId,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+import {
+  dispatcherHostReadiness,
+  observeDispatcherSlot,
+  sameDispatcherFailoverOrder,
+  startDispatcherFailoverReconciliation,
+  syncDispatcherFailoverOrder,
+} from "@t3tools/shared/dispatcherFailoverOrder";
+import { useEffect, useEffectEvent, useMemo } from "react";
+import { AppState, type AppStateStatus } from "react-native";
+
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentCatalog } from "../../connection/catalog";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import type { Preferences } from "../../persistence/mobile-preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { environmentServerConfigsAtom } from "../../state/server";
+import { useEnvironmentsWithScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
+import type { WorkspaceEnvironment } from "../../state/workspaceModel";
+import {
+  dispatcherHostOrder,
+  resolveDispatcherHost,
+  type DispatcherHost,
+} from "./dispatcherFailover";
+
+const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+  label: "mobile:dispatcher-slot",
+  tag: "jones.dispatcher.subscribe",
+  idleTtlMs: 0,
+});
+export const bindDispatcher = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "mobile:bind-dispatcher",
+  tag: "jones.dispatcher.bind",
+});
+export const rotateDispatcher = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "mobile:rotate-dispatcher",
+  tag: "jones.dispatcher.rotate",
+});
+
+const getFailoverOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "mobile:get-dispatcher-failover-order",
+  tag: "jones.dispatcher.getFailoverOrder",
+});
+const setFailoverOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "mobile:set-dispatcher-failover-order",
+  tag: "jones.dispatcher.setFailoverOrder",
+});
+const quiet = { reportFailure: false, reportDefect: false } as const;
+
+const dispatcherSlotsEnabledAtom = Atom.make((get) => {
+  const saved = get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(saved) && saved.value.manualThreadOverride === undefined;
+});
+
+export function dispatcherSlotsEnabled() {
+  return appAtomRegistry.get(dispatcherSlotsEnabledAtom);
+}
+
+const dispatcherSlotObservationAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    get(dispatcherSlotsEnabledAtom)
+      ? observeDispatcherSlot(get(subscribe({ environmentId, input: {} })))
+      : undefined,
+  ).pipe(Atom.setIdleTTL(0)),
+);
+
+export const observedDispatcherSlotAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => get(dispatcherSlotObservationAtom(environmentId))?.slot).pipe(
+    Atom.setIdleTTL(0),
+  ),
+);
+
+export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
+  return appAtomRegistry.get(observedDispatcherSlotAtom(environmentId));
+}
+
+/** Restarts a failed slot subscription; a live subscription is left alone. */
+export function retryDispatcherSlot(environmentId: EnvironmentId) {
+  if (!dispatcherSlotsEnabled()) return;
+  const atom = subscribe({ environmentId, input: {} });
+  if (observeDispatcherSlot(appAtomRegistry.get(atom)).failed) appAtomRegistry.refresh(atom);
+}
+
+/** Wakes reconciliation when the app returns to the foreground. */
+export function subscribeDispatcherForeground(
+  wake: () => void,
+  appState: {
+    readonly addEventListener: (
+      type: "change",
+      listener: (state: AppStateStatus) => void,
+    ) => { readonly remove: () => void };
+  } = AppState,
+): () => void {
+  const subscription = appState.addEventListener("change", (state) => {
+    if (state === "active") wake();
+  });
+  return () => subscription.remove();
+}
+
+export function useDispatcherSlots(
+  environments: readonly WorkspaceEnvironment[],
+  permitted: ReadonlySet<EnvironmentId>,
+  preferences: Preferences | undefined,
+) {
+  const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
+  const slotsEnabled = preferences !== undefined && preferences.manualThreadOverride === undefined;
+  const hostsAtom = useMemo(
+    () =>
+      Atom.make((get) => {
+        const configs = get(environmentServerConfigsAtom);
+        return environments.map(({ environmentId, connectionState, isEnabled }) => {
+          const config = configs.get(environmentId);
+          const supported =
+            config &&
+            config.environment.capabilities.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION;
+          const connected = isEnabled && connectionState === "connected";
+          const observation =
+            slotsEnabled && connected && supported && readable.has(environmentId)
+              ? get(dispatcherSlotObservationAtom(environmentId))
+              : undefined;
+          const slot = observation?.slot;
+          const canRead = readable.has(environmentId);
+          const canOperate = permitted.has(environmentId);
+          const syncGeneration =
+            slotsEnabled &&
+            connected &&
+            canRead &&
+            config?.environment.capabilities.dispatcherFailoverSyncVersion ===
+              DISPATCHER_FAILOVER_SYNC_VERSION
+              ? get(environmentCatalog.sessionGenerationAtom(environmentId))
+              : undefined;
+          const legacyReady =
+            supported === false &&
+            preferences?.mobileOrchestratorTarget?.environmentId === environmentId &&
+            connected &&
+            canRead &&
+            canOperate;
+          return {
+            environmentId,
+            supported,
+            reachable: connected && canRead && canOperate,
+            slot,
+            readiness: legacyReady
+              ? "ready"
+              : dispatcherHostReadiness({
+                  isEnabled,
+                  connected,
+                  canRead,
+                  canOperate,
+                  supported,
+                  slot,
+                  subscriptionFailed: observation?.failed,
+                }),
+            canOperate,
+            syncGeneration,
+          } satisfies DispatcherHost & {
+            canOperate: boolean;
+            syncGeneration: typeof syncGeneration;
+          };
+        });
+      }),
+    [
+      environments,
+      permitted,
+      readable,
+      slotsEnabled,
+      preferences?.mobileOrchestratorTarget?.environmentId,
+    ],
+  );
+  const hosts = useAtomValue(hostsAtom);
+  const peers = hosts.filter(({ syncGeneration }) => syncGeneration !== undefined);
+  const peersKey = JSON.stringify(
+    peers.map(({ environmentId, syncGeneration, canOperate }) => [
+      environmentId,
+      syncGeneration,
+      canOperate,
+    ]),
+  );
+  const cacheKey =
+    preferences === undefined
+      ? undefined
+      : JSON.stringify(preferences.dispatcherFailoverOrder ?? null);
+  const readOrder = useAtomCommand(getFailoverOrder, quiet);
+  const writeOrder = useAtomCommand(setFailoverOrder, quiet);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const sync = useEffectEvent((signal: AbortSignal) =>
+    syncDispatcherFailoverOrder(
+      peers.map(({ environmentId, canOperate }) => ({
+        read: async () => {
+          if (signal.aborted || !dispatcherSlotsEnabled()) return;
+          const result = await readOrder({ environmentId, input: {} }, { signal });
+          return result._tag === "Success" ? result.value : undefined;
+        },
+        ...(canOperate
+          ? {
+              write: async (input) => {
+                if (signal.aborted || !dispatcherSlotsEnabled()) return;
+                const result = await writeOrder({ environmentId, input }, { signal });
+                return result._tag === "Success" ? result.value : undefined;
+              },
+            }
+          : {}),
+      })),
+      async (update) => {
+        if (signal.aborted || !dispatcherSlotsEnabled()) return;
+        const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+        const current =
+          AsyncResult.getOrElse(preferences, () => null)?.dispatcherFailoverOrder ?? null;
+        if (sameDispatcherFailoverOrder(current, update(current))) return current;
+        const result = await savePreferences({
+          optimistic: false,
+          transform: (stored) => {
+            if (stored.manualThreadOverride || signal.aborted) return {};
+            const next = update(stored.dispatcherFailoverOrder ?? null);
+            return next ? { dispatcherFailoverOrder: next } : {};
+          },
+        });
+        return result._tag === "Success" && !result.value.manualThreadOverride
+          ? (result.value.dispatcherFailoverOrder ?? null)
+          : undefined;
+      },
+      signal,
+    ),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the durable cache on connection generation, local edits and foregrounding, retrying transient peer failures.
+  useEffect(() => {
+    if (cacheKey === undefined || peersKey === "[]") return;
+    return startDispatcherFailoverReconciliation(
+      (signal) => sync(signal),
+      (wake) => subscribeDispatcherForeground(wake),
+    );
+  }, [peersKey, cacheKey]);
+
+  const legacy = preferences?.mobileOrchestratorTarget;
+  const order = dispatcherHostOrder(
+    preferences?.dispatcherFailoverOrder?.environmentIds,
+    legacy?.environmentId,
+    environments.map(({ environmentId }) => environmentId),
+  );
+  return {
+    hosts,
+    order,
+    ...resolveDispatcherHost(hosts, order, legacy),
+  };
+}

@@ -90,7 +90,7 @@ async function fixture() {
     [version, "b"],
   ] as const) {
     const runtime = NodePath.join(root, "runtime", "versions", current);
-    await NodeFSP.mkdir(runtime, { recursive: true });
+    await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
     await NodeFSP.writeFile(NodePath.join(runtime, "t3"), `#!/bin/sh\necho ${source}\n`, {
       mode: 0o700,
     });
@@ -125,7 +125,7 @@ async function fixture() {
     binding: await currentQualifiedRuntimeBinding(root, baseline),
     receipt: candidate!,
   };
-  await NodeFSP.mkdir(NodePath.join(root, "runtime", "staged-updates"));
+  await NodeFSP.mkdir(NodePath.join(root, "runtime", "staged-updates"), { mode: 0o700 });
   await NodeFSP.writeFile(
     NodePath.join(root, "runtime", "staged-updates", `${selection.stagedHandle}.json`),
     JSON.stringify(selection),

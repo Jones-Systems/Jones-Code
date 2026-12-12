@@ -1,3 +1,5 @@
+import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
+import { THREAD_HISTORY_MIRROR_VERSION } from "./jones/historyMirror.ts";
 import { ThreadMonitorGuardedSettleCapability } from "./jones/guardedThreadSettlement.ts";
 import { LinkedThreadsCapability } from "./jones/linkedThreadsCapability.ts";
 import { QueuedSteerBatchCapability } from "./jones/queuedSteerBatch.ts";
@@ -121,6 +123,17 @@ export const NativeBootstrapCreationCapability = nativeBootstrapCapabilityStruct
 export type NativeBootstrapCreationCapability = typeof NativeBootstrapCreationCapability.Type;
 
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
+  /** Destructive batch holds: `guardHold.*` RPCs and the agent tool to propose them. */
+  supportsDestructiveGuardHolds: Schema.optionalKey(Schema.Boolean),
+  /** The server-authoritative `attentionInbox.*` RPCs. */
+  supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
+  /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
+  supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
+  /** A future slot version decodes as absent, so clients enable v1 RPCs only on an exact match. */
+  dispatcherSlotVersion: ForwardCompatibleOptional(Schema.Literal(DISPATCHER_SLOT_VERSION)),
+  dispatcherFailoverSyncVersion: ForwardCompatibleOptional(
+    Schema.Literal(DISPATCHER_FAILOVER_SYNC_VERSION),
+  ),
   workstreamsPersonal: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   /** Bearer HTTP list/assign for personal Workstreams; a later version stays decodable. */
@@ -140,7 +153,15 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadCorpus: Schema.optionalKey(ThreadCorpusCapability),
   threadAttention: Schema.optionalKey(ThreadAttentionCapability),
   linkedThreads: Schema.optionalKey(LinkedThreadsCapability),
+  workspaceInspectionVersion: Schema.optionalKey(Schema.String),
+  workspaceFetchVersion: Schema.optionalKey(Schema.String),
+  /** Peer-link thread-history mirror routes (sync, inventory, reader tickets, query). */
+  threadHistoryMirrorVersion: ForwardCompatibleOptional(
+    Schema.Literal(THREAD_HISTORY_MIRROR_VERSION),
+  ),
+  worktreePublishVersion: Schema.optionalKey(Schema.String),
   repoFreshness: Schema.optionalKey(Schema.Boolean),
+  repoFreshnessHealth: Schema.optionalKey(Schema.Boolean),
   nativeBootstrapCreation: Schema.optionalKey(NativeBootstrapCreationCapability),
   currentRuntimeStop: Schema.optionalKey(
     Schema.Struct({
@@ -208,6 +229,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   providerWorkspaceSnapshotsOnDemand: Schema.optionalKey(Schema.Boolean),
   /** Honors `modelCatalogOnly`; older servers drop the field and probe every provider. */
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
+  /** Supports usage-aware native account selection on fresh launches. */
+  accountAutoRouting: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Boolean),
   /** An enrolled adapter can explicitly read one configured, canonically validated saved report. */
   savedTokenAccounting: Schema.optionalKey(Schema.Boolean),
@@ -215,7 +238,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPinning: Schema.optionalKey(Schema.Boolean),
   threadPinReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
+  threadActiveReorderExpectedPosition: Schema.optionalKey(Schema.Boolean),
   workMode: Schema.optionalKey(Schema.Boolean),
+  providerAutoUpdate: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),
@@ -249,6 +274,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  threadWorkspaceMoves: Schema.optionalKey(Schema.Boolean),
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */

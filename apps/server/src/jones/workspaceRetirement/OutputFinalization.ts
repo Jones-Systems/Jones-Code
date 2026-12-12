@@ -24,6 +24,13 @@ export const forgetWorktreeOutputs = Effect.fn("WorkspaceRetirement.forgetWorktr
     for (const root of roots)
       for (const record of yield* registry.outputs(root))
         if (
+          // A new checkout may have reused this path since the interrupted removal.
+          (record.worktree === null ||
+            (roots.includes(record.worktree.path) &&
+              record.worktree.dev === settled.binding.dev &&
+              record.worktree.ino === settled.binding.ino &&
+              record.worktree.git_dir === settled.binding.git_dir &&
+              record.worktree.git_common_dir === settled.binding.git_common_dir)) &&
           roots.some((spelling) => inside(record.path, spelling)) &&
           record.state === "active" &&
           record.class !== "evidence"

@@ -30,7 +30,7 @@ import {
   readBoundedJson,
   type PreparationSweep,
 } from "./protocol.ts";
-import { compactReleasedJobs } from "./releasedLedger.ts";
+import { checkPreparationHistory, compactReleasedJobs } from "./releasedLedger.ts";
 
 const ATTEMPT = /^stage-[a-zA-Z0-9]+$/;
 const HANDLE = /^[a-f0-9]{64}$/;
@@ -237,106 +237,218 @@ function boundedOutput(file: string, args: ReadonlyArray<string>, stdin?: string
   });
 }
 
-/** `hdiutil info` on macOS and `/proc/self/mountinfo` on Linux; anything unreadable is unknown. */
-export const hostMountInventory =
-  (platform: NodeJS.Platform): MountInventory =>
-  async () => {
-    try {
-      if (platform === "darwin") {
-        const plist = await boundedOutput("/usr/bin/hdiutil", ["info", "-plist"]);
-        if (plist === undefined) return undefined;
-        const json = await boundedOutput(
-          "/usr/bin/plutil",
-          ["-convert", "json", "-o", "-", "-"],
-          plist,
-        );
-        if (json === undefined) return undefined;
-        const images = (JSON.parse(json) as { images?: unknown }).images;
-        if (!Array.isArray(images)) return undefined;
-        const mounts: string[] = [];
-        for (const image of images as Array<{ "system-entities"?: unknown }>) {
-          const entities = image?.["system-entities"];
-          if (!Array.isArray(entities)) return undefined;
-          for (const entity of entities as Array<{ "mount-point"?: unknown }>) {
-            const mount = entity?.["mount-point"];
-            if (mount === undefined) continue;
-            if (typeof mount !== "string") return undefined;
-            mounts.push(mount);
-          }
-        }
-        return mounts;
-      }
-      if (platform === "linux") {
-        const text = await NodeFSP.readFile("/proc/self/mountinfo", "utf8");
-        return text
-          .split("\n")
-          .filter((line) => line.length > 0)
-          .map((line) =>
-            (line.split(" ")[4] ?? "").replace(/\\([0-7]{3})/g, (_, octal: string) =>
-              String.fromCharCode(Number.parseInt(octal, 8)),
-            ),
-          );
-      }
-    } catch {
-      // Unknown inventory keeps every candidate.
-    }
-    return undefined;
-  };
+const absolute = (path: unknown): path is string =>
+  typeof path === "string" &&
+  path.length <= 4096 &&
+  !/[\0\uFFFD]/u.test(path) &&
+  NodePath.isAbsolute(path) &&
+  NodePath.resolve(path) === path;
 
-/**
- * Reclaims empty DMG mount owners and extraction scratch under `runtime/` once detach is proved:
- * the directory and its `volume` share the runtime device (neither is a mount point), hold no
- * entries, and no attachment in the host inventory names them. Anything else is retained.
- * Callers hold the preparation and qualified-runtime locks, which every producer also holds.
- */
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** A malformed or truncated row makes the entire absence proof unusable. */
+export function decodeMountInventory(
+  platform: "linux" | "darwin",
+  text: string,
+): readonly string[] | undefined {
+  if (
+    !text ||
+    Buffer.byteLength(text) > INVENTORY_LIMIT ||
+    text.includes("\uFFFD") ||
+    text.includes("\0")
+  )
+    return undefined;
+  const mounts: string[] = [];
+  if (platform === "darwin") {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+    if (!record(raw) || !Array.isArray(raw.images) || raw.images.length > 1024) return undefined;
+    const devices = new Set<string>();
+    for (const image of raw.images) {
+      if (!record(image) || !absolute(image["image-path"])) return undefined;
+      const entries = image["system-entities"];
+      if (!Array.isArray(entries) || entries.length === 0) return undefined;
+      const start = mounts.length;
+      for (const entry of entries) {
+        if (!record(entry)) return undefined;
+        const device = entry["dev-entry"];
+        if (
+          typeof device !== "string" ||
+          !/^\/dev\/disk[0-9]+(?:s[0-9]+)*$/.test(device) ||
+          devices.has(device) ||
+          devices.size >= 8192
+        )
+          return undefined;
+        devices.add(device);
+        const mount = entry["mount-point"];
+        if (mount === undefined) continue;
+        if (!absolute(mount)) return undefined;
+        mounts.push(mount);
+      }
+      // A device may still be attached after unmount. No path proves it disjoint.
+      if (mounts.length === start) return undefined;
+    }
+  } else {
+    if (!text.endsWith("\n")) return undefined;
+    const ids = new Set<string>();
+    const decode = (field: string) =>
+      field.replace(/\\(040|011|012|134)/g, (_, octal: string) =>
+        String.fromCharCode(Number.parseInt(octal, 8)),
+      );
+    for (const line of text.slice(0, -1).split("\n")) {
+      const fields = line.split(" ");
+      const split = fields.indexOf("-");
+      const [id, parent, device, root, point, options] = fields;
+      if (
+        !id ||
+        !parent ||
+        !device ||
+        !root ||
+        !point ||
+        !options ||
+        fields.some((field) => !field) ||
+        split < 6 ||
+        fields.length !== split + 4 ||
+        !/^[1-9]\d*$/.test(id) ||
+        ids.has(id) ||
+        !/^\d+$/.test(parent) ||
+        !/^\d+:\d+$/.test(device) ||
+        !/^(ro|rw)(,|$)/.test(options) ||
+        /\\(?!040|011|012|134)/.test(root + " " + point) ||
+        !absolute(decode(root)) ||
+        !absolute(decode(point))
+      )
+        return undefined;
+      ids.add(id);
+      mounts.push(decode(point));
+    }
+    if (!mounts.includes("/")) return undefined;
+  }
+  return mounts;
+}
+
+function hostMountInventory(platform: NodeJS.Platform): MountInventory {
+  return async () => {
+    if (platform === "darwin") {
+      const plist = await boundedOutput("/usr/bin/hdiutil", ["info", "-plist"]);
+      if (!plist || plist.includes("\uFFFD")) return undefined;
+      const json = await boundedOutput(
+        "/usr/bin/plutil",
+        ["-convert", "json", "-o", "-", "-"],
+        plist,
+      );
+      return json === undefined ? undefined : decodeMountInventory(platform, json);
+    }
+    if (platform !== "linux") return undefined;
+    const file = await NodeFSP.open("/proc/self/mountinfo", "r");
+    try {
+      const bytes = Buffer.alloc(INVENTORY_LIMIT + 1);
+      let size = 0;
+      while (size <= INVENTORY_LIMIT) {
+        const { bytesRead } = await file.read(bytes, size, bytes.length - size, null);
+        if (bytesRead === 0) return decodeMountInventory(platform, bytes.toString("utf8", 0, size));
+        size += bytesRead;
+      }
+      return undefined;
+    } finally {
+      await file.close();
+    }
+  };
+}
+
+/** Neither absence from the inventory nor an empty directory alone proves detach. */
 async function reclaimDetachedScratch(runtime: string, inventory: MountInventory) {
   let removed = 0;
-  let retained = 0;
   const candidates = (await names(runtime)).filter(
     (name) => DMG_MOUNT.test(name) || EXTRACT.test(name),
   );
-  if (candidates.length === 0) return { removed, retained };
+  if (candidates.length === 0) return { removed, retained: 0 };
+  const keep = () => ({ removed, retained: candidates.length - removed });
   const parent = await NodeFSP.lstat(runtime);
-  const attached = await inventory();
-  if (attached === undefined) return { removed, retained: candidates.length };
-  const mounts = await Promise.all(
-    attached.map((mount) => NodeFSP.realpath(mount).catch(() => NodePath.resolve(mount))),
-  );
-  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  const plainDirectory = async (path: string) => {
+  const uid = process.getuid?.();
+  const plain = async (path: string) => {
     const stat = await NodeFSP.lstat(path);
-    return (
-      stat.isDirectory() &&
-      !stat.isSymbolicLink() &&
-      stat.dev === parent.dev &&
-      (uid === undefined || stat.uid === uid)
-    );
+    if (
+      !stat.isDirectory() ||
+      stat.dev !== parent.dev ||
+      uid === undefined ||
+      stat.uid !== uid ||
+      (stat.mode & 0o022) !== 0 ||
+      (await NodeFSP.realpath(path)) !== path
+    )
+      return undefined;
+    return stat.ino;
   };
+  if ((await plain(runtime)) === undefined) return keep();
+  // An orphan effect or partial launch is invisible to the normal launch-file scan.
+  // Do not infer detach from that absence.
+  const lifecycle = new Set(await names(NodePath.join(runtime, "jones-preparation", "lifecycle")));
+  for (const name of lifecycle) {
+    const id = name.slice(0, 36);
+    if (
+      !isPreparationJobId(id) ||
+      !lifecycle.has(id + ".json") ||
+      (name !== id + ".json" && name !== id + ".effects.json")
+    )
+      return keep();
+  }
+  const attached = await inventory();
+  if (attached === undefined) return keep();
+  const mounts = new Set<string>();
+  for (const path of attached) {
+    if (!absolute(path)) return keep();
+    mounts.add(path);
+    // An unresolvable alias cannot prove disjointness.
+    mounts.add(await NodeFSP.realpath(path));
+  }
+  // A recovery replay keeps its original mount path, even after a successful detach.
+  const recovery = NodePath.join(runtime, "jones-preparation-recovery");
+  const proofs = await NodeFSP.lstat(recovery).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code !== "ENOENT") throw cause;
+  });
+  if (proofs) {
+    if ((await plain(recovery)) === undefined) return keep();
+    for (const name of await NodeFSP.readdir(recovery)) {
+      const proof = await readBoundedJson(NodePath.join(recovery, name), 1024 * 1024);
+      if (!record(proof) || !record(proof.input) || !absolute(proof.input.mountPath)) return keep();
+      mounts.add(proof.input.mountPath);
+    }
+  }
   for (const name of candidates) {
     const owner = NodePath.join(runtime, name);
     try {
-      const volume = NodePath.join(owner, "volume");
-      const entries = await NodeFSP.readdir(owner);
-      const hasVolume = DMG_MOUNT.test(name) && entries.length === 1 && entries[0] === "volume";
-      if (
-        mounts.some((mount) => mount === owner || mount.startsWith(owner + NodePath.sep)) ||
-        !(await plainDirectory(owner)) ||
-        (entries.length > 0 && !hasVolume) ||
-        (hasVolume &&
-          (!(await plainDirectory(volume)) || (await NodeFSP.readdir(volume)).length > 0))
-      ) {
-        retained += 1;
+      if ([...mounts].some((mount) => mount === owner || mount.startsWith(owner + NodePath.sep)))
         continue;
+      const inode = await plain(owner);
+      if (inode === undefined) continue;
+      const entries = await NodeFSP.readdir(owner);
+      if (entries.length) {
+        if (!DMG_MOUNT.test(name) || entries.length !== 1 || entries[0] !== "volume") continue;
+        const volume = NodePath.join(owner, "volume");
+        const child = await plain(volume);
+        if (
+          child === undefined ||
+          (await NodeFSP.readdir(volume)).length ||
+          (await plain(owner)) !== inode ||
+          (await plain(volume)) !== child
+        )
+          continue;
+        await NodeFSP.rmdir(volume);
       }
-      // rmdir never removes content, and a live mount point refuses it.
-      if (hasVolume) await NodeFSP.rmdir(volume);
+      // rmdir never removes content and refuses a live mount point.
+      if ((await plain(owner)) !== inode) continue;
       await NodeFSP.rmdir(owner);
-      removed += 1;
+      removed++;
     } catch {
-      retained += 1;
+      // An unreadable, changed or occupied directory is retained.
     }
   }
-  return { removed, retained };
+  return keep();
 }
 
 /**
@@ -370,6 +482,7 @@ export async function sweepPreparationLeftovers(input: {
     }
   };
 
+  await checkPreparationHistory(baseDir);
   const jobs = preparationJobsDirectory(baseDir);
   for (const name of await names(jobs)) {
     if (name === input.keepJob) continue;
@@ -428,7 +541,8 @@ export async function sweepPreparationLeftovers(input: {
   // Counts describe scratch; compaction moves evidence, so only its failures are reported.
   failed += compaction.failed;
   // A descendant can outlive both locks and still write shared download/runtime scratch.
-  if (unresolved) return { removed, retained, failed, removedJobIds, retainedJobIds };
+  if (unresolved || compaction.failed)
+    return { removed, retained, failed, removedJobIds, retainedJobIds };
 
   const storage = await sweepStageStorage(baseDir, input.keepJob);
   removed += storage.removed;
@@ -468,9 +582,11 @@ export async function sweepPreparationLeftovers(input: {
     const scratch = await withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", () =>
       reclaimDetachedScratch(
         NodePath.join(baseDir, "runtime"),
-        input.mountInventory ??
-          // oxlint-disable-next-line t3code/no-global-process-runtime -- The worker runs outside any Effect runtime.
-          hostMountInventory(process.platform),
+        compaction.retained || [...remainingJobs].some((name) => name !== input.keepJob)
+          ? async () => undefined
+          : (input.mountInventory ??
+              // oxlint-disable-next-line t3code/no-global-process-runtime -- The worker runs outside any Effect runtime.
+              hostMountInventory(process.platform)),
       ),
     );
     removed += scratch.removed;

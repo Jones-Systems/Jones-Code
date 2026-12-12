@@ -1,42 +1,58 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   NAVIGATION_TAB_ORDER,
-  navigationCustomizationAvailable,
-  moveNavigationTab,
-  overflowNavigationTabs,
+  effectiveHiddenNavigationTabs,
   enabledNavigationTabs,
-  sharedSlotAbsentee,
-  toggleNavigationTabVisibility,
-  resolveSelectedNavigationTab,
+  isPinnedNavigationTab,
+  moveNavigationTab,
+  resolveHiddenNavigationTabs,
   resolveNavigationTabOrder,
-  selectedNavigationTab,
+  toggleNavigationTabVisibility,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
 
 describe("navigation tab order", () => {
-  it("enables customization only above four registered sections, excluding Settings", () => {
-    expect(navigationCustomizationAvailable()).toBe(false);
-    expect(navigationCustomizationAvailable(3)).toBe(false);
-    expect(navigationCustomizationAvailable(4)).toBe(false);
-    expect(navigationCustomizationAvailable(5)).toBe(true);
-    expect(navigationCustomizationAvailable(6)).toBe(true);
+  it("keeps the other shared entry available when its remembered holder is hidden", () => {
+    // The pinned Orchestrator keeps its place in the bar, so it counts toward the four visible tabs.
+    const hidden = effectiveHiddenNavigationTabs(
+      ["usage", "pullRequests"],
+      "threads",
+      "pullRequests",
+    );
+    expect(visibleNavigationTabs(undefined, hidden)).toEqual(["threads", "issues", "orchestrator"]);
+    const activeHidden = effectiveHiddenNavigationTabs(["issues"], "issues", "issues");
+    expect(visibleNavigationTabs(undefined, activeHidden)).toEqual([
+      "threads",
+      "pullRequests",
+      "orchestrator",
+      "usage",
+    ]);
+    expect(
+      visibleNavigationTabs(
+        undefined,
+        effectiveHiddenNavigationTabs(["issues", "pullRequests"], "threads", "issues"),
+      ),
+    ).toEqual(["threads", "orchestrator", "usage"]);
+    expect(
+      visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
+    ).toEqual(["threads", "issues", "orchestrator", "usage"]);
   });
 
-  it("fills missing sections and drops removed placeholders, duplicates, and Settings", () => {
+  it("places the Orchestrator before Usage in older saved orders and keeps a saved position", () => {
     expect(
       resolveNavigationTabOrder(["usage", "home", "inbox", "settings", "usage", null]),
     ).toEqual(["orchestrator", "usage", "threads", "pullRequests", "issues"]);
+    expect(resolveNavigationTabOrder(["orchestrator", "usage"])).toEqual([
+      "orchestrator",
+      "usage",
+      "threads",
+      "pullRequests",
+      "issues",
+    ]);
     expect(resolveNavigationTabOrder()).toEqual(NAVIGATION_TAB_ORDER);
   });
 
-  it("gives the shared slot to the open list, or else the one opened last", () => {
-    expect(sharedSlotAbsentee("issues", "pullRequests")).toBe("pullRequests");
-    expect(sharedSlotAbsentee("pullRequests", "issues")).toBe("issues");
-    expect(sharedSlotAbsentee("threads", "issues")).toBe("pullRequests");
-    expect(sharedSlotAbsentee("usage", undefined)).toBe("issues");
-  });
-
-  it("moves a section without changing the relative order of the others", () => {
+  it("moves any section, the Orchestrator included, without changing the others' order", () => {
     for (const tab of NAVIGATION_TAB_ORDER) {
       for (let position = 0; position < NAVIGATION_TAB_ORDER.length; position++) {
         const order = moveNavigationTab(NAVIGATION_TAB_ORDER, tab, position);
@@ -48,39 +64,23 @@ describe("navigation tab order", () => {
     }
   });
 
-  it("shows every real section without overflow and keeps Settings selected during editing", () => {
-    // Pull requests and issues share a place, so the bar is always given one of them as hidden.
-    const absent = ["issues"];
-    expect(visibleNavigationTabs(undefined, absent)).toEqual(
-      NAVIGATION_TAB_ORDER.filter((tab) => tab !== "issues"),
-    );
-    expect(overflowNavigationTabs(undefined, absent)).toEqual([]);
-    expect(selectedNavigationTab(undefined, "threads", true)).toBe("settings");
-    expect(selectedNavigationTab(undefined, "usage", false, absent)).toBe("usage");
-    expect(selectedNavigationTab(undefined, "usage", false, absent, 2)).toBe("settings");
-  });
-
-  it("removes hidden sections from navigation and restores their saved positions", () => {
-    const order = moveNavigationTab(undefined, "usage", 0);
-    const hidden = toggleNavigationTabVisibility([], "usage");
-    expect(enabledNavigationTabs(order, hidden)).toEqual([
+  it("keeps the Orchestrator pinned while other sections can be hidden", () => {
+    expect(isPinnedNavigationTab("orchestrator")).toBe(true);
+    expect(isPinnedNavigationTab("usage")).toBe(false);
+    expect(resolveHiddenNavigationTabs(["orchestrator", "usage"])).toEqual(["usage"]);
+    expect(toggleNavigationTabVisibility([], "orchestrator")).toEqual([]);
+    expect(toggleNavigationTabVisibility(["orchestrator"], "orchestrator")).toEqual([]);
+    expect(toggleNavigationTabVisibility([], "usage")).toEqual(["usage"]);
+    expect(enabledNavigationTabs(undefined, ["orchestrator"])).toEqual(NAVIGATION_TAB_ORDER);
+    expect(enabledNavigationTabs(moveNavigationTab(undefined, "usage", 0), ["usage"])).toEqual([
       "threads",
       "pullRequests",
       "issues",
       "orchestrator",
     ]);
-    expect(toggleNavigationTabVisibility(hidden, "usage")).toEqual([]);
-    expect(visibleNavigationTabs(order, [], 5)).toEqual(order);
-    expect(enabledNavigationTabs(undefined, ["home", "inbox", "settings"])).toEqual(
-      NAVIGATION_TAB_ORDER,
-    );
-  });
-
-  it("falls back when the selected section is hidden, including when all are hidden", () => {
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("pullRequests");
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
-    expect(
-      resolveSelectedNavigationTab(undefined, NAVIGATION_TAB_ORDER, "threads"),
-    ).toBeUndefined();
+    expect(effectiveHiddenNavigationTabs(["orchestrator", "usage"], "threads", "issues")).toEqual([
+      "usage",
+      "pullRequests",
+    ]);
   });
 });

@@ -1,0 +1,58 @@
+{
+  "schema": "jones.server-boot-manifest/v1",
+  "compositionRoot": "apps/server/src/server.ts",
+  "workers": [
+    {
+      "id": "destructive-guard-sweep",
+      "startedIn": "apps/server/src/jones/destructiveGuardHold/GuardHoldService.ts"
+    },
+    {
+      "id": "held-queue-expiry",
+      "startedIn": "apps/server/src/jones/orchestration/HeldQueueExpiry.ts"
+    },
+    {
+      "id": "history-mirror",
+      "startedIn": "apps/server/src/jones/historyMirror/HistoryMirror.ts"
+    },
+    {
+      "id": "provider-auto-updater",
+      "startedIn": "apps/server/src/jones/provider/providerAutoUpdater.ts"
+    },
+    {
+      "id": "remote-admission-origin",
+      "startedIn": "apps/server/src/jones/remoteAdmissionOrigin/registration.ts"
+    },
+    {
+      "id": "remote-admission-resume",
+      "startedIn": "apps/server/src/jones/remoteAdmissionIntegration/registration.ts"
+    },
+    {
+      "id": "remote-delegation-follower",
+      "startedIn": "apps/server/src/jones/remoteDelegation/Runtime.ts"
+    },
+    {
+      "id": "settlement-origin-retention",
+      "startedIn": "apps/server/src/jones/settlementOrigins/SettlementOrigins.ts"
+    },
+    {
+      "id": "slot-pool-reconciler",
+      "startedIn": "apps/server/src/jones/slotPool/SlotPoolReconciler.ts"
+    },
+    {
+      "id": "thread-result-dependencies",
+      "startedIn": "apps/server/src/jones/threadResultDependencies/DependencyReactor.ts"
+    },
+    {
+      "id": "work-mode",
+      "startedIn": "apps/server/src/jones/workMode/WorkMode.ts"
+    },
+    {
+      "id": "workstream-fleet",
+      "startedIn": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
+    },
+    {
+      "id": "worktree-publish-reconcile",
+      "startedIn": "apps/server/src/jones/worktreePublish/registration.ts"
+    }
+  ]
+}

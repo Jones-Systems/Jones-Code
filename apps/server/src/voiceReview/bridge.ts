@@ -1,6 +1,8 @@
 import {
+  acknowledgesVoiceReviewAction,
   VoiceReviewRecentList,
   VoiceReviewRecentEntry,
+  VoiceReviewDirectDeliveryReceipt,
   VoiceReviewQueueDeliveryLinks,
   VoiceReviewDiagnostics,
   ThreadRegistrySnapshot,
@@ -35,6 +37,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
@@ -95,18 +98,30 @@ const isVoiceReviewForbiddenError = Schema.is(VoiceReviewForbiddenError);
 const decodeDeliveryLinks = Schema.decodeUnknownSync(VoiceReviewQueueDeliveryLinks);
 const CommandDelivery = Schema.Struct({
   id: Schema.String,
-  queue_request_id: Schema.NullOr(Schema.String),
-  payload_hash: Schema.String,
+  queue_request_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  payload_hash: Schema.optionalKey(Schema.String),
   queue_payload_sha256: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   ),
-  destination: Schema.Struct({
-    backend: Schema.String,
-    instance: Schema.String,
-    thread_id: Schema.NullOr(Schema.String),
-    project_id: Schema.NullOr(Schema.String),
-  }),
-});
+  destination: Schema.optionalKey(
+    Schema.Struct({
+      backend: Schema.String,
+      instance: Schema.String,
+      thread_id: Schema.NullOr(Schema.String),
+      project_id: Schema.NullOr(Schema.String),
+    }),
+  ),
+  direct_delivery_receipt: Schema.optionalKey(Schema.Unknown),
+}).check(
+  Schema.makeFilter(
+    (delivery) =>
+      (delivery.queue_request_id == null && "direct_delivery_receipt" in delivery) ||
+      (delivery.queue_request_id !== undefined &&
+        delivery.payload_hash !== undefined &&
+        delivery.destination !== undefined),
+  ),
+);
+const decodeDirectDeliveryReceipt = Schema.decodeUnknownOption(VoiceReviewDirectDeliveryReceipt);
 const decodeCommand = Schema.decodeUnknownSync(
   Schema.Struct({
     id: Schema.String,
@@ -115,18 +130,59 @@ const decodeCommand = Schema.decodeUnknownSync(
   }),
 );
 
-/** The broker no longer keeps this subject's text. A recent entry also reports its text state. */
-const isPastTextRetention = (
-  subject: {
-    readonly draft: Pick<VoiceReviewDraft, "state" | "expires_at">;
-    readonly text_state?: VoiceReviewRecentEntry["text_state"];
-  },
+type RetentionSubject = {
+  readonly draft: Pick<VoiceReviewDraft, "state" | "server_now" | "expires_at">;
+  readonly text_state?: VoiceReviewRecentEntry["text_state"];
+};
+
+function parseBrokerTimestamp(timestamp: string): number {
+  const local = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/.exec(
+    timestamp,
+  )?.[1];
+  if (local === undefined) return NaN;
+  // Validate the calendar and time before applying the offset. Date.parse can roll invalid days forward.
+  const calendar = Date.parse(`${local}Z`);
+  if (
+    !Number.isFinite(calendar) ||
+    DateTime.formatIso(DateTime.makeUnsafe(calendar)).slice(0, 19) !== local
+  )
+    return NaN;
+  return Date.parse(timestamp);
+}
+
+/** The wire timestamps are tolerant strings. Retention requires a usable broker clock. */
+const textRetentionState = (
+  { draft, text_state = "available" }: RetentionSubject,
   brokerNow: number,
-): boolean =>
-  subject.draft.state === "deleted" ||
-  subject.draft.state === "expired" ||
-  brokerNow >= Date.parse(subject.draft.expires_at) ||
-  (subject.text_state !== undefined && subject.text_state !== "available");
+): VoiceReviewRecentEntry["text_state"] => {
+  if (draft.state === "deleted" || draft.state === "expired") return draft.state;
+  if (text_state !== "available") return text_state;
+  const expiresAt = parseBrokerTimestamp(draft.expires_at);
+  const draftNow = parseBrokerTimestamp(draft.server_now);
+  if (!Number.isFinite(brokerNow) || !Number.isFinite(draftNow) || !Number.isFinite(expiresAt))
+    return "unavailable";
+  return Math.max(brokerNow, draftNow) >= expiresAt ? "expired" : "available";
+};
+
+const isPastTextRetention = (subject: RetentionSubject, brokerNow: number): boolean =>
+  textRetentionState(subject, brokerNow) !== "available";
+
+const projectDraftText = (draft: VoiceReviewDraft, brokerNow: number): VoiceReviewDraft =>
+  isPastTextRetention({ draft }, brokerNow) ? { ...draft, text: null } : draft;
+
+const projectRecentText = (entry: VoiceReviewRecentEntry, brokerNow: number) => {
+  const textState = textRetentionState(entry, brokerNow);
+  if (textState === "available" && entry.text !== null) return entry;
+  const { direct_delivery_receipts: _withheldReceipts, ...retained } = entry;
+  return {
+    ...retained,
+    text: null,
+    original_source_text: null,
+    text_origin: null,
+    text_state: textState === "available" ? ("unavailable" as const) : textState,
+    draft: { ...entry.draft, text: null },
+  };
+};
 
 /**
  * Whether queue delivery links are withheld once text retention ends. This is the policy the link
@@ -336,11 +392,14 @@ const decodeThreadRegistryAssociationPayload = Schema.decodeSync(ThreadRegistryA
 const decodeThreadRegistryLabelPayload = Schema.decodeSync(ThreadRegistryLabelPayload);
 const decodeVoiceReviewDiagnostics = Schema.decodeUnknownSync(VoiceReviewDiagnostics);
 
+const monotonicMilliseconds = (clock: Clock.Clock) => () =>
+  Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n);
+
 export const makeVoiceReviewBridge = (
   config: VoiceReviewConfig | null,
   fetcher: typeof fetch = globalThis.fetch,
   native?: VoiceReviewNativeReadPort,
-  now: () => number = () => Clock.Clock.defaultValue().currentTimeMillisUnsafe(),
+  now = monotonicMilliseconds(Clock.Clock.defaultValue()),
 ) => {
   const authorize = (principal: EnvironmentSessionPrincipalShape, mutation: boolean) => {
     if (config === null) throw new VoiceReviewNotConfiguredError({});
@@ -358,6 +417,7 @@ export const makeVoiceReviewBridge = (
     options?: {
       readonly receiptSignal?: AbortSignal;
       readonly allowMissingRoute?: boolean;
+      readonly reportForbidden?: boolean;
       readonly maxResponseBytes?: number;
     },
   ) => {
@@ -393,7 +453,7 @@ export const makeVoiceReviewBridge = (
           throw new VoiceReviewNotFoundError({});
         }
         await response.body?.cancel();
-        if (receiptSignal !== undefined && response.status === 403)
+        if (response.status === 403 && (receiptSignal !== undefined || options?.reportForbidden))
           throw new VoiceReviewForbiddenError({});
         if (response.status === 404) throw new VoiceReviewNotFoundError({});
         if (response.status === 409 || response.status === 422 || response.status === 400) {
@@ -410,8 +470,8 @@ export const makeVoiceReviewBridge = (
       if (
         isVoiceReviewNotFoundError(error) ||
         isVoiceReviewConflictError(error) ||
-        (receiptSignal !== undefined &&
-          (isVoiceReviewForbiddenError(error) || error instanceof SyntaxError))
+        isVoiceReviewForbiddenError(error) ||
+        (receiptSignal !== undefined && error instanceof SyntaxError)
       )
         throw error;
       throw new VoiceReviewUnavailableError({});
@@ -433,8 +493,15 @@ export const makeVoiceReviewBridge = (
       if (entry.command_id !== null) advertisedCommands.add(entry.command_id);
       if (entry.draft.command_id !== null) advertisedCommands.add(entry.draft.command_id);
     }
-    const projected = entries.map((entry) => {
-      const { command_id: id, queue_delivery_links: embedded, draft } = entry;
+    const projected = entries.map((original): VoiceReviewRecentEntry => {
+      const { command_id: id, queue_delivery_links: embedded, draft } = original;
+      const { direct_delivery_receipts: direct, ...base } = original;
+      const bound =
+        draft.state === "released" && id !== null && id === draft.command_id && id === draft.id;
+      const entry =
+        direct && bound && !withholdsLinksAfterRetention(original, brokerNow)
+          ? { ...base, direct_delivery_receipts: direct }
+          : base;
       const annotated = { ...entry, queue_delivery_omission: "none" as const };
       if (embedded !== undefined) {
         if (embedded?.status !== "ready") return annotated;
@@ -444,7 +511,7 @@ export const makeVoiceReviewBridge = (
             queue_delivery_links: null,
             queue_delivery_omission: "text_retention" as const,
           };
-        if (draft.state !== "released" || id === null || id !== draft.command_id || id !== draft.id)
+        if (!bound)
           return { ...annotated, queue_delivery_links: unavailableLinks("invalid_receipt") };
         return annotated;
       }
@@ -465,6 +532,7 @@ export const makeVoiceReviewBridge = (
     });
 
     const links = new Map<string, VoiceReviewQueueDeliveryLinks>();
+    const directReceipts = new Map<string, readonly VoiceReviewDirectDeliveryReceipt[]>();
     const commands = Array.from(
       new Set(
         projected.flatMap((entry) =>
@@ -532,33 +600,48 @@ export const makeVoiceReviewBridge = (
               continue;
             }
             const command = decodeCommand(raw);
-            if (command.id !== id || command.source_id !== trusted.source_id) {
+            if (
+              command.id !== id ||
+              command.source_id !== trusted.source_id ||
+              new Set(command.deliveries.map((delivery) => delivery.id)).size !==
+                command.deliveries.length
+            ) {
               links.set(id, unavailableLinks("invalid_receipt"));
               continue;
             }
-            // Only explicit queue relations and submitted-byte digests can match; envelope hashes are not queue digests.
-            // Count unlinked siblings without exposing broker text or results.
-            const deliveries = command.deliveries.flatMap((delivery) =>
-              delivery.queue_request_id === null || delivery.queue_payload_sha256 == null
-                ? []
-                : [
+            const receipts: VoiceReviewDirectDeliveryReceipt[] = [];
+            let unlinked = 0;
+            const deliveries = command.deliveries.flatMap((delivery) => {
+              if (delivery.queue_request_id != null) {
+                if (delivery.queue_payload_sha256 != null && delivery.destination)
+                  return [
                     {
                       delivery_id: delivery.id,
                       queue_request_id: delivery.queue_request_id,
                       payload_sha256: delivery.queue_payload_sha256,
                       destination: delivery.destination,
                     },
-                  ],
-            );
+                  ];
+              } else {
+                const receipt = decodeDirectDeliveryReceipt(delivery.direct_delivery_receipt);
+                if (Option.isSome(receipt)) {
+                  receipts.push(receipt.value);
+                  return [];
+                }
+              }
+              unlinked++;
+              return [];
+            });
             links.set(
               id,
               decodeDeliveryLinks({
                 status: "ready",
                 reason: null,
                 deliveries,
-                unlinked_delivery_count: command.deliveries.length - deliveries.length,
+                unlinked_delivery_count: unlinked,
               }),
             );
+            if (receipts.length > 0) directReceipts.set(id, receipts);
           } catch {
             links.set(id, unavailableLinks("invalid_receipt"));
           }
@@ -574,21 +657,38 @@ export const makeVoiceReviewBridge = (
         clearTimeout(timeout);
       }
     }
-    return projected.map((entry) =>
-      entry.queue_delivery_links !== undefined || entry.command_id === null
-        ? entry
-        : {
-            ...entry,
-            queue_delivery_links: links.get(entry.command_id) ?? unavailableLinks("limit"),
-          },
-    );
+    return projected.map((entry) => {
+      const { command_id: id, draft } = entry;
+      if (entry.queue_delivery_links !== undefined || id === null) return entry;
+      const direct =
+        id === draft.id && id === draft.command_id && draft.state === "released"
+          ? directReceipts.get(id)
+          : undefined;
+      return {
+        ...entry,
+        queue_delivery_links: links.get(id) ?? unavailableLinks("limit"),
+        ...(direct &&
+          entry.direct_delivery_receipts === undefined && { direct_delivery_receipts: direct }),
+      };
+    });
   };
-  const get = async (principal: EnvironmentSessionPrincipalShape, id: string, mutation = false) => {
+  const brokerTimeAtReturn = (serverNow: string, startedAt: number) =>
+    parseBrokerTimestamp(serverNow) + Math.max(0, now() - startedAt);
+  const readDraft = async (
+    principal: EnvironmentSessionPrincipalShape,
+    id: string,
+    mutation = false,
+  ) => {
     const trusted = authorize(principal, mutation);
     const draft = decodeVoiceReviewDraft(await request(trusted, draftPath(id)));
     if (draft.id !== id || draft.source_id !== trusted.source_id)
       throw new VoiceReviewNotFoundError({});
     return draft;
+  };
+  const get = async (principal: EnvironmentSessionPrincipalShape, id: string) => {
+    const startedAt = now();
+    const draft = await readDraft(principal, id);
+    return projectDraftText(draft, brokerTimeAtReturn(draft.server_now, startedAt));
   };
   const checkedLimit = (limit: number) => {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)
@@ -626,6 +726,8 @@ export const makeVoiceReviewBridge = (
         await request(
           trusted,
           `/v1/prompt-review/recent?source_id=${encodeURIComponent(trusted.source_id)}&limit=${checkedLimit(limit)}`,
+          undefined,
+          { reportForbidden: true },
         ),
       );
       const readable = brokerList.entries.flatMap((raw) => {
@@ -643,43 +745,43 @@ export const makeVoiceReviewBridge = (
                 ? brokerList.unavailable
                 : [...brokerList.unavailable, "entries"],
             };
-      const brokerTime = Date.parse(result.server_now);
       const elapsed = now() - startedAt;
       const deadline =
         now() + Math.max(0, Math.min(RECEIPT_LOOKUP_BUDGET_MS, RECENT_READ_TOTAL_MS - elapsed));
+      const entries = result.entries.filter((entry) => entry.draft.source_id === trusted.source_id);
+      const observedAt = brokerTimeAtReturn(result.server_now, startedAt);
+      const entryClock = (entry: VoiceReviewRecentEntry, listClock: number) =>
+        Math.max(listClock, brokerTimeAtReturn(entry.draft.server_now, startedAt));
+      const enriched = await enrichRecent(
+        trusted,
+        entries.map((entry) => projectRecentText(entry, entryClock(entry, observedAt))),
+        observedAt,
+        deadline,
+      );
+      const returningAt = brokerTimeAtReturn(result.server_now, startedAt);
       return {
         ...result,
-        entries: await enrichRecent(
-          trusted,
-          result.entries
-            .filter((entry) => entry.draft.source_id === trusted.source_id)
-            .map((entry) => {
-              const expiresAt = Date.parse(entry.draft.expires_at);
-              let textState = entry.text_state;
-              if (entry.draft.state === "deleted" || entry.draft.state === "expired") {
-                textState = entry.draft.state;
-              } else if (textState === "available" && brokerTime >= expiresAt) {
-                textState = "expired";
-              } else if (
-                textState === "available" &&
-                entry.queue_delivery_links?.status === "ready" &&
-                (entry.text === null || !(brokerTime < expiresAt))
-              ) {
-                textState = "unavailable";
-              }
-              if (textState === "available") return entry;
-              return {
-                ...entry,
-                text: null,
-                original_source_text: null,
-                text_origin: null,
-                text_state: textState,
-                draft: { ...entry.draft, text: null },
-              };
-            }),
-          brokerTime,
-          deadline,
-        ),
+        entries: enriched.map((entry, index) => {
+          const brokerNow = entryClock(entry, returningAt);
+          const projected = projectRecentText(entry, brokerNow);
+          if (!withholdsLinksAfterRetention(projected, brokerNow)) return projected;
+          // A lookup may have outlasted retention. Use the same omission and link shape
+          // the original entry would have received had retention already ended.
+          const originalLinks = entries[index]?.queue_delivery_links;
+          if (originalLinks?.status === "ready")
+            return {
+              ...projected,
+              queue_delivery_links: null,
+              queue_delivery_omission: "text_retention" as const,
+            };
+          if (originalLinks === undefined && entry.command_id !== null)
+            return {
+              ...projected,
+              queue_delivery_links: unavailableLinks("source_unavailable"),
+              queue_delivery_omission: "text_retention" as const,
+            };
+          return projected;
+        }),
       };
     },
     registrySnapshot: async (
@@ -777,7 +879,8 @@ export const makeVoiceReviewBridge = (
       metadataMutation(principal, "/v1/registry/labels", decodeThreadRegistryLabelPayload(payload)),
     diagnostics: async (principal: EnvironmentSessionPrincipalShape, id: string) => {
       const trusted = authorize(principal, false);
-      const draft = await get(principal, id);
+      const startedAt = now();
+      const draft = await readDraft(principal, id);
       let raw: unknown;
       try {
         raw = await request(trusted, `${draftPath(id)}/diagnostics`, undefined, {
@@ -794,7 +897,7 @@ export const makeVoiceReviewBridge = (
       // The retention fact, not the link policy: manifest text stays withheld under either answer.
       const projected = projectDiagnosticsJobs(
         result.jobs,
-        isPastTextRetention({ draft }, Date.parse(draft.server_now)),
+        isPastTextRetention({ draft }, brokerTimeAtReturn(draft.server_now, startedAt)),
       );
       const unavailable = [...result.unavailable];
       for (const token of projected.unavailable)
@@ -812,6 +915,7 @@ export const makeVoiceReviewBridge = (
       limit: number,
     ) => {
       const trusted = authorize(principal, false);
+      const startedAt = now();
       const list = decodeBrokerDraftList(
         await request(
           trusted,
@@ -824,7 +928,17 @@ export const makeVoiceReviewBridge = (
       });
       return {
         server_now: list.server_now,
-        drafts: drafts.filter((draft) => draft.source_id === trusted.source_id),
+        drafts: drafts
+          .filter((draft) => draft.source_id === trusted.source_id)
+          .map((draft) =>
+            projectDraftText(
+              draft,
+              Math.max(
+                brokerTimeAtReturn(list.server_now, startedAt),
+                brokerTimeAtReturn(draft.server_now, startedAt),
+              ),
+            ),
+          ),
         omitted_draft_count: list.drafts.length - drafts.length,
       };
     },
@@ -842,22 +956,29 @@ export const makeVoiceReviewBridge = (
           : action === "edit-cancel"
             ? decodeVoiceReviewEditCancelPayload(payload)
             : decodeVoiceReviewRevisionPayload(payload);
-      await get(principal, id, true);
+      await readDraft(principal, id, true);
+      const startedAt = now();
       const result = decodeVoiceReviewMutationResult(
         await request(trusted, `${draftPath(id)}/${action}`, validated),
       );
       if (
         result.draft.id !== id ||
         result.draft.source_id !== trusted.source_id ||
-        (action !== "edit-begin" && result.edit_handle !== null)
+        !acknowledgesVoiceReviewAction(action, validated.expected_revision, result)
       )
         throw new VoiceReviewUnavailableError({});
-      return result;
+      return {
+        ...result,
+        draft: projectDraftText(
+          result.draft,
+          brokerTimeAtReturn(result.draft.server_now, startedAt),
+        ),
+      };
     },
     sendOptions: async (principal: EnvironmentSessionPrincipalShape, id: string) => {
       const trusted = authorize(principal, true);
       if (id === "." || id === "..") throw new VoiceReviewNotFoundError({});
-      await get(principal, id, true);
+      await readDraft(principal, id, true);
       const result = await request(trusted, `${draftPath(id)}/send-options`, undefined, {
         allowMissingRoute: true,
       });
@@ -871,8 +992,9 @@ export const makeVoiceReviewBridge = (
       const trusted = authorize(principal, true);
       if (id === "." || id === "..") throw new VoiceReviewNotFoundError({});
       const validated = decodeVoiceReviewSendReviewedPayload(payload);
-      await get(principal, id, true);
+      await readDraft(principal, id, true);
       // After a lost response, the owner observes this draft before any new attempt.
+      const startedAt = now();
       const result = decodeVoiceReviewSendReviewedResult(
         await request(trusted, `${draftPath(id)}/send-reviewed`, validated),
       );
@@ -885,7 +1007,13 @@ export const makeVoiceReviewBridge = (
       ) {
         throw new VoiceReviewUnavailableError({});
       }
-      return result;
+      return {
+        ...result,
+        draft: projectDraftText(
+          result.draft,
+          brokerTimeAtReturn(result.draft.server_now, startedAt),
+        ),
+      };
     },
   };
 };
@@ -962,8 +1090,7 @@ export class VoiceReview extends Context.Service<
 const isReviewError = Schema.is(VoiceReviewError);
 const make = Effect.gen(function* () {
   const { config, fetcher, binding, compositionFactory } = yield* VoiceReviewDependencies;
-  const clock = yield* Clock.Clock;
-  const now = () => clock.currentTimeMillisUnsafe();
+  const now = monotonicMilliseconds(yield* Clock.Clock);
   const bridge = makeVoiceReviewBridge(config, fetcher, undefined, now);
   const call = <A>(run: () => Promise<A>) =>
     Effect.tryPromise({

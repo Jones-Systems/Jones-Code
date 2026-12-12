@@ -813,21 +813,92 @@ describe("legacy failed-operation predicates", () => {
     ["advanced-state", "trial-evidence-present"],
     ["resume-dispatched.json", "trial-evidence-present"],
     [".resume-dispatched.123.partial", "trial-evidence-present"],
+    ["advanced-state-retained.json", "trial-evidence-present"],
+    ["trial-ended.json", "trial-evidence-present"],
   ])("refuses retained %s evidence without changing it", async (name, reason) => {
     const f = await settlementFixture();
     const directory = NodePath.join(f.baseDir, "runtime", "db-backup", operationId);
     await NodeFSP.mkdir(directory, { recursive: true });
     const file = NodePath.join(directory, name);
     await NodeFSP.writeFile(file, "retained evidence");
-    expect(
-      await evaluateLegacyUpdateSettlement({
-        baseDir: f.baseDir,
-        operationId,
-        current: f.failed,
-        active: f.qualified.binding,
-      }),
-    ).toEqual({ result: "refused", reason });
+    for (const failed of [f.failed, { ...f.failed, reason: "state-dir-owned" }])
+      expect(
+        await evaluateLegacyUpdateSettlement({
+          baseDir: f.baseDir,
+          operationId,
+          current: failed,
+          active: f.qualified.binding,
+        }),
+      ).toEqual({ result: "refused", reason });
     expect(await NodeFSP.readFile(file, "utf8")).toBe("retained evidence");
+  });
+
+  it("never settles a hold that another writer's state or a rollback owns", async () => {
+    const f = await settlementFixture();
+    for (const reason of ["intervening-writer", "rollback-interrupted", "candidate-start-failed"])
+      expect(
+        await evaluateLegacyUpdateSettlement({
+          baseDir: f.baseDir,
+          operationId,
+          current: { ...f.failed, reason },
+          active: f.qualified.binding,
+        }),
+      ).toEqual({ result: "refused", reason: "insufficient-evidence" });
+  });
+
+  it("settles a trial another server refused, retaining nothing else, and admits the next operation", async () => {
+    const f = await fixture();
+    await reserveUpdateOperation(f.baseDir, operationId, operationBinding(f.qualified));
+    // The launcher recorded the refusal and kept the snapshot it took before the trial child started.
+    const refused: ServiceUpdateRecord = {
+      id: operationId,
+      fromVersion: f.pending.fromVersion,
+      targetVersion: f.pending.targetVersion,
+      status: "failed",
+      reason: "state-dir-owned",
+      qualified: f.qualified,
+    };
+    const generation = NodePath.join(f.baseDir, "runtime", "db-backup", operationId);
+    await NodeFSP.mkdir(generation, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(generation, "database"), "snapshot");
+    await archiveUpdateOperation(f.baseDir, refused);
+    // Without settlement the failure blocks every later Install.
+    await expect(assertNoUnreconciledUpdateOperations(f.baseDir, refused)).rejects.toBeInstanceOf(
+      FailedOperationUnsettledError,
+    );
+    const evaluated = await evaluateLegacyUpdateSettlement({
+      baseDir: f.baseDir,
+      operationId,
+      current: refused,
+      active: f.qualified.binding,
+    });
+    expect(evaluated).toMatchObject({ result: "settle", binding: operationBinding(f.qualified) });
+    const digests = await writeFailedUpdateOperation(f.baseDir, f.pending);
+    await publishUpdateOperationSettlement(f.baseDir, {
+      schema: 1,
+      operationId,
+      basis: "legacy-reconciled",
+      status: "failed",
+      settlement: "no-effect",
+      ...digests,
+      evidence: {
+        phaseAtFailure: "accepted",
+        nativeReason: "launcher-restarted",
+        candidateStarted: false,
+        activeVersion: f.qualified.binding.activeVersion,
+        activeSourceSha: f.qualified.binding.activeSourceSha,
+        recoveryPayload: "removed",
+        restorePending: false,
+        cause: "state-dir-owned: Another server held this home at trial start.",
+        writerLauncherVersion: f.qualified.binding.activeVersion,
+        recordedAt: "2026-10-23T04:00:00.000Z",
+      },
+    });
+    await assertNoUnreconciledUpdateOperations(f.baseDir, refused);
+    expect(await reconcileUpdateOperation(f.baseDir, operationId, refused)).toMatchObject({
+      state: "blocked",
+      settlement: { basis: "legacy-reconciled" },
+    });
   });
 });
 

@@ -23,7 +23,11 @@ import { Argument, Command, Flag } from "effect/cli";
 import { sendDesktopAppControlRequest } from "../../cli/app.ts";
 import { projectLocationFlags } from "../../cli/config.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
-import { InstallRecoveryError, runHostRecovery } from "./installRecoveryClient.ts";
+import {
+  InstallRecoveryError,
+  runHostRecovery,
+  runInstallInspect,
+} from "./installRecoveryClient.ts";
 
 const common = { ...projectLocationFlags, json: Flag.Boolean("json") };
 const environmentId = Flag.String("environment-id").pipe(Flag.withSchema(EnvironmentId));
@@ -49,6 +53,35 @@ const status = Command.make("status", common).pipe(
     runHostRecovery(flags, { type: "status" }).pipe(
       Effect.flatMap((result) => print(flags.json, result)),
     ),
+  ),
+);
+
+const inspect = Command.make("inspect", {
+  ...common,
+  json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
+  device: Flag.String("device").pipe(Flag.optional),
+  operationId: Flag.String("operation-id").pipe(Flag.withSchema(JonesOperationId), Flag.optional),
+  planId: Flag.String("plan-id").pipe(Flag.withSchema(JonesOperationId), Flag.optional),
+  offline: Flag.Boolean("offline").pipe(Flag.withDefault(false)),
+}).pipe(
+  Command.withDescription("Read update diagnostics for this host or a linked device."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const report = yield* runInstallInspect(flags, {
+        ...Option.match(flags.device, { onNone: () => ({}), onSome: (device) => ({ device }) }),
+        ...Option.match(flags.operationId, {
+          onNone: () => ({}),
+          onSome: (operationId) => ({ operationId }),
+        }),
+        ...Option.match(flags.planId, { onNone: () => ({}), onSome: (planId) => ({ planId }) }),
+      });
+      if (flags.json) return yield* print(true, report);
+
+      const { formatHostInstallDiagnostics } = yield* Effect.promise(
+        () => import("./diagnostics.ts"),
+      );
+      yield* Console.log(formatHostInstallDiagnostics(report));
+    }),
   ),
 );
 
@@ -261,6 +294,7 @@ export const installRecoveryCommand = Command.make("updates").pipe(
   Command.withDescription("Inspect Jones Code updates and act on exact recovery evidence."),
   Command.withSubcommands([
     status,
+    inspect,
     ...operations,
     stop,
     recoverCleanup,

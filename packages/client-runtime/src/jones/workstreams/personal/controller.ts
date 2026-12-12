@@ -14,9 +14,13 @@ import {
   type PutResult,
   type AssignResult,
   type AssignPersonalWorkstreamInput,
+  type AcknowledgeRoutedPersonalWorkstreamArrival,
+  type AcknowledgeRoutedPersonalWorkstreamInput,
+  type AcknowledgeRoutedPersonalWorkstreamResult,
   type PersonalWorkstreamFleet,
   type PersonalWorkstreamFleetAction,
   type PersonalWorkstreamOperationResult,
+  type PersonalWorkstreamRoutedArrival,
   type RequestPersonalWorkstreamOperation,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
 import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
@@ -24,6 +28,8 @@ import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
 import * as DateTime from "effect/DateTime";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import type {
+  PersonalEnvironmentRoutedArrival,
+  PersonalRoutedArrivalRef,
   PersonalThreadRef,
   PersonalWorkstreamsState,
   PersonalWorkstreamsGrouping,
@@ -40,6 +46,41 @@ import type {
 
 export const personalThreadKey = (t: PersonalThreadRef): string =>
   JSON.stringify([t.environmentId, t.id]);
+
+export function getPersonalThreadRoutedUnseen(
+  state: PersonalWorkstreamsState,
+  thread: PersonalThreadRef,
+): PersonalWorkstreamRoutedArrival | null {
+  return state.routedUnseenByThreadKey?.get(personalThreadKey(thread)) ?? null;
+}
+
+export function isPersonalThreadRoutedUnseen(
+  state: PersonalWorkstreamsState,
+  thread: PersonalThreadRef,
+): boolean {
+  return getPersonalThreadRoutedUnseen(state, thread) !== null;
+}
+
+export function getPersonalWorkstreamRoutedUnseenArrivals(
+  state: PersonalWorkstreamsState,
+  workstreamId: string,
+): readonly PersonalEnvironmentRoutedArrival[] {
+  const arrivals: PersonalEnvironmentRoutedArrival[] = [];
+  for (const [key, arrival] of state.routedUnseenByThreadKey ?? []) {
+    if (arrival.workstreamId === workstreamId) {
+      arrivals.push({ ...arrival, environmentId: JSON.parse(key)[0] as EnvironmentId });
+    }
+  }
+  return arrivals;
+}
+
+const routedArrivalKey = ({
+  threadId,
+  workstreamId,
+  revision,
+}: AcknowledgeRoutedPersonalWorkstreamArrival) =>
+  JSON.stringify([threadId, workstreamId, revision]);
+
 /** Only a laptop receipt or snapshot can move a close into the Closed Workstreams UI. */
 export function acceptedPersonalWorkstreamClose(state: PersonalWorkstreamsState, id: string) {
   return state.fleet?.operations.find(
@@ -127,6 +168,10 @@ export interface PersonalWorkstreamsTransport {
     expected?: PersonalWorkstream,
   ): Promise<PersonalPutResult>;
   assign(connection: PersonalConnection, input: PersonalAssignInput): Promise<PersonalAssignResult>;
+  acknowledgeRouted?(
+    connection: PersonalConnection,
+    input: AcknowledgeRoutedPersonalWorkstreamInput,
+  ): Promise<AcknowledgeRoutedPersonalWorkstreamResult>;
   request?(
     connection: PersonalConnection,
     input: RequestPersonalWorkstreamOperation,
@@ -153,6 +198,10 @@ interface FleetObservation {
   readonly reply: PersonalWorkstreamOperationResult;
   readonly replacesRequestId?: string;
 }
+interface RoutedAcknowledgment {
+  readonly result: Promise<boolean>;
+  confirmedAt?: number;
+}
 interface Entry {
   connection: PersonalConnection;
   snapshot?: PersonalWorkstreamsSnapshot;
@@ -161,8 +210,11 @@ interface Entry {
   sequence: number;
   observations: Map<string, { sequence: number; reply: PersonalPutResult | PersonalAssignResult }>;
   fleetReplies: Map<string, FleetObservation>;
+  routedAcknowledgments: Map<string, RoutedAcknowledgment>;
   stop?: () => void;
-  failed: boolean;
+  repairFailures: Map<string, PersonalWorkstream>;
+  subscriptionFailed: boolean;
+  readonly failed: boolean;
 }
 interface AssignmentLaneResult {
   readonly result: PersonalResult<void>;
@@ -180,6 +232,7 @@ const empty = (): PersonalWorkstreamsState => ({
   assignmentsByThreadKey: new Map(),
   pendingThreadKeys: new Set(),
   autoAssignedThreadKeys: new Set(),
+  routedUnseenByThreadKey: new Map(),
   canCreate: false,
 });
 const compareString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -249,6 +302,7 @@ export function createPersonalWorkstreamsController(options: {
   readonly now?: () => string;
   readonly randomUUID?: () => string;
 }): PersonalWorkstreamsController & {
+  acknowledgeRouted: NonNullable<PersonalWorkstreamsController["acknowledgeRouted"]>;
   setEnvironments(connections: readonly PersonalConnection[]): void;
   loadCache(snapshot: PersonalWorkstreamsSnapshot): void;
   dispose(): void;
@@ -266,8 +320,6 @@ export function createPersonalWorkstreamsController(options: {
   >();
   const lanes = new Map<string, Promise<AssignmentLaneResult>>();
   const repairInFlight = new Set<string>();
-  // A failed candidate is retried only after a connection/permission change.
-  const repairFailures = new Set<string>();
   let activeRepairs = 0;
   let actionId = 0;
   let disposed = false;
@@ -281,6 +333,77 @@ export function createPersonalWorkstreamsController(options: {
     e.connection.capable &&
     e.connection.writable &&
     e.confirmed;
+  const supportsRoutedUnseen = (e: Entry) => e.confirmed && e.snapshot?.routedUnseen !== undefined;
+  const reconcileRoutedAcknowledgments = (e: Entry) => {
+    if (!e.routedAcknowledgments.size || !supportsRoutedUnseen(e)) return;
+    const remaining = new Set(e.snapshot?.routedUnseen?.map(routedArrivalKey));
+    for (const [key, acknowledgment] of e.routedAcknowledgments) {
+      if (
+        acknowledgment.confirmedAt !== undefined &&
+        acknowledgment.confirmedAt <= e.sequence &&
+        !remaining.has(key)
+      )
+        e.routedAcknowledgments.delete(key);
+    }
+  };
+  const acknowledgeRouted = async (arrivals: readonly PersonalRoutedArrivalRef[]) => {
+    const send = options.transport.acknowledgeRouted;
+    if (!send || arrivals.length === 0) return { accepted: false };
+    const groups = new Map<
+      EnvironmentId,
+      Map<string, AcknowledgeRoutedPersonalWorkstreamArrival>
+    >();
+    for (const { environmentId, threadId, workstreamId, revision } of arrivals) {
+      const group = groups.get(environmentId) ?? new Map();
+      const arrival = { threadId, workstreamId, revision };
+      group.set(routedArrivalKey(arrival), arrival);
+      groups.set(environmentId, group);
+    }
+    const results: Array<Promise<boolean> | boolean> = [];
+    let changed = false;
+    for (const [environmentId, group] of groups) {
+      const e = entries.get(environmentId);
+      if (!e || !writable(e) || !supportsRoutedUnseen(e)) {
+        results.push(false);
+        continue;
+      }
+      const batch: AcknowledgeRoutedPersonalWorkstreamArrival[] = [];
+      const keys: string[] = [];
+      for (const [key, arrival] of group) {
+        const existing = e.routedAcknowledgments.get(key);
+        if (existing) results.push(existing.result);
+        else {
+          keys.push(key);
+          batch.push(arrival);
+        }
+      }
+      const [first, ...rest] = batch;
+      if (!first) continue;
+      const result: Promise<boolean> = Promise.resolve()
+        .then(() => (current(e) ? send(e.connection, { arrivals: [first, ...rest] }) : null))
+        .then(
+          (receipt) => {
+            if (!receipt || !current(e)) return false;
+            acknowledgment.confirmedAt = receipt.sequence;
+            reconcileRoutedAcknowledgments(e);
+            return true;
+          },
+          () => {
+            if (current(e)) {
+              for (const key of keys) e.routedAcknowledgments.delete(key);
+              publish();
+            }
+            return false;
+          },
+        );
+      const acknowledgment: RoutedAcknowledgment = { result };
+      for (const key of keys) e.routedAcknowledgments.set(key, acknowledgment);
+      results.push(result);
+      changed = true;
+    }
+    if (changed) publish();
+    return { accepted: (await Promise.all(results)).every(Boolean) };
+  };
   const fleetMode = () => observedFleets.size > 0 || designating !== undefined;
   const observeFleet = (entry: Entry, snapshot: PersonalWorkstreamsSnapshot) => {
     if (!snapshot.fleet) return;
@@ -442,6 +565,25 @@ export function createPersonalWorkstreamsController(options: {
           )
             autoAssigned.add(key);
         }
+    const routedUnseen = new Map<string, PersonalWorkstreamRoutedArrival>();
+    for (const e of entries.values()) {
+      if (!supportsRoutedUnseen(e)) continue;
+      for (const arrival of e.snapshot?.routedUnseen ?? []) {
+        const key = personalThreadKey({
+          environmentId: e.connection.environmentId,
+          id: arrival.threadId,
+        });
+        const effective = assignments.get(key);
+        if (
+          effective?.workstreamId === arrival.workstreamId &&
+          effective.revision === arrival.revision &&
+          !pending.has(key) &&
+          !e.routedAcknowledgments.has(routedArrivalKey(arrival))
+        ) {
+          routedUnseen.set(key, arrival);
+        }
+      }
+    }
     options.registry.set(state, {
       workstreams: [...merged.values()]
         .filter((w) => w.deletedAt === null)
@@ -449,6 +591,7 @@ export function createPersonalWorkstreamsController(options: {
       assignmentsByThreadKey: assignments,
       pendingThreadKeys: pending,
       autoAssignedThreadKeys: autoAssigned,
+      routedUnseenByThreadKey: routedUnseen,
       ...(authority
         ? {
             canCreate: authority.status === "ready" && !!options.transport.request,
@@ -487,6 +630,7 @@ export function createPersonalWorkstreamsController(options: {
                   ? "sync_failed"
                   : "ready",
           confirmed: e.confirmed,
+          supportsRoutedUnseen: supportsRoutedUnseen(e),
           workstreamCount: workstreams.length,
           workstreams,
           ...(e.confirmed && !e.failed && e.connection.fleetCapable && e.snapshot?.fleetProposals
@@ -556,7 +700,7 @@ export function createPersonalWorkstreamsController(options: {
           pendingClosures.has(winner.id) ||
           (old && comparePersonalWorkstreams(old, candidate) >= 0) ||
           repairInFlight.has(key) ||
-          repairFailures.has(key)
+          e.repairFailures.has(winner.id)
         )
           continue;
         repairInFlight.add(key);
@@ -570,10 +714,11 @@ export function createPersonalWorkstreamsController(options: {
               throw new Error("Invalid canonical reply");
           })
           .catch(() => {
-            if (current(e) && !fleetMode()) {
-              e.failed = true;
-              repairFailures.add(key);
-            }
+            if (!current(e) || fleetMode()) return;
+            // Another client may have repaired this copy before the failure arrived.
+            const observed = e.snapshot?.workstreams.find((w) => w.id === candidate.id);
+            if (!observed || comparePersonalWorkstreams(observed, candidate) < 0)
+              e.repairFailures.set(candidate.id, candidate);
           })
           .finally(() => {
             repairInFlight.delete(key);
@@ -1313,6 +1458,7 @@ export function createPersonalWorkstreamsController(options: {
       }
     },
     assign,
+    acknowledgeRouted,
     createAndAssign: async (thread, name) => {
       const isFleet = fleetMode();
       const owner = entries.get(thread.environmentId);
@@ -1362,13 +1508,20 @@ export function createPersonalWorkstreamsController(options: {
           sequence: -1,
           observations: new Map(),
           fleetReplies: new Map(),
-          failed: false,
+          routedAcknowledgments: new Map(
+            [...(old?.routedAcknowledgments ?? [])].filter(
+              ([, acknowledgment]) => acknowledgment.confirmedAt !== undefined,
+            ),
+          ),
+          repairFailures: new Map(),
+          subscriptionFailed: false,
+          get failed() {
+            return this.subscriptionFailed || this.repairFailures.size > 0;
+          },
           ...(old?.snapshot ? { snapshot: old.snapshot } : {}),
           ...(old?.fleetSnapshot ? { fleetSnapshot: old.fleetSnapshot } : {}),
         };
         entries.set(c.environmentId, e);
-        for (const key of repairFailures)
-          if (JSON.parse(key)[0] === c.environmentId) repairFailures.delete(key);
         if (c.capable && c.connected) {
           try {
             e.stop = options.transport.subscribe(
@@ -1383,6 +1536,14 @@ export function createPersonalWorkstreamsController(options: {
                 e.snapshot = snapshot;
                 e.sequence = snapshot.sequence;
                 e.confirmed = true;
+                if (e.repairFailures.size > 0) {
+                  for (const observed of snapshot.workstreams) {
+                    const failed = e.repairFailures.get(observed.id);
+                    if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
+                      e.repairFailures.delete(observed.id);
+                  }
+                }
+                reconcileRoutedAcknowledgments(e);
                 observeFleet(e, snapshot);
                 for (const [key, { reply }] of e.fleetReplies)
                   if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
@@ -1395,13 +1556,13 @@ export function createPersonalWorkstreamsController(options: {
               },
               () => {
                 if (current(e)) {
-                  e.failed = true;
+                  e.subscriptionFailed = true;
                   publish();
                 }
               },
             );
           } catch {
-            e.failed = true;
+            e.subscriptionFailed = true;
           }
         }
       }

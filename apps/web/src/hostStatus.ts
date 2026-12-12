@@ -14,7 +14,24 @@ const HOST_STATUS_MAX_FUTURE_SKEW_MS = 5_000;
 // oxlint-disable-next-line t3code/no-em-dash-copy -- Owner-approved missing-reading symbol, not prose punctuation.
 const UNAVAILABLE_READING = "—";
 
-function utilizationHealth(percent: number) {
+type MetricHealth = "healthy" | "warning" | "elevated" | "critical";
+type HostMetricHealth = MetricHealth | "unavailable";
+
+const HEALTH_SEVERITY: Record<MetricHealth, number> = {
+  healthy: 0,
+  warning: 1,
+  elevated: 2,
+  critical: 3,
+};
+
+const STORAGE_FREE_THRESHOLDS = {
+  vps: { warningBelowPercent: 5, criticalBelowPercent: 3 },
+  test: { warningBelowPercent: 5, criticalBelowPercent: 3 },
+  mini: { warningBelowPercent: 5, criticalBelowPercent: 3 },
+  home: { warningBelowPercent: 3.5, criticalBelowPercent: 2 },
+} as const;
+
+function utilizationHealth(percent: number): MetricHealth {
   return percent > 90
     ? "critical"
     : percent > 75
@@ -22,6 +39,35 @@ function utilizationHealth(percent: number) {
       : percent >= 50
         ? "warning"
         : "healthy";
+}
+
+function storageFreeHealth(
+  id: HostStatus["id"],
+  availableStorageBytes: number | undefined,
+  totalStorageBytes: number | undefined,
+): HostMetricHealth {
+  if (
+    availableStorageBytes === undefined ||
+    totalStorageBytes === undefined ||
+    totalStorageBytes <= 0
+  ) {
+    return "unavailable";
+  }
+  const freePercent = (availableStorageBytes / totalStorageBytes) * 100;
+  const thresholds = STORAGE_FREE_THRESHOLDS[id];
+  if (freePercent < thresholds.criticalBelowPercent) return "critical";
+  if (freePercent < thresholds.warningBelowPercent) return "warning";
+  return "healthy";
+}
+
+function worstHealth(base: MetricHealth, ...others: ReadonlyArray<HostMetricHealth>): MetricHealth {
+  let worst = base;
+  for (const health of others) {
+    if (health !== "unavailable" && HEALTH_SEVERITY[health] > HEALTH_SEVERITY[worst]) {
+      worst = health;
+    }
+  }
+  return worst;
 }
 
 function freshHostStatus(host: HostStatus, now: number): HostStatus {
@@ -64,15 +110,21 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
       ram: UNAVAILABLE_READING,
       cpuHealth: "unavailable",
       ramHealth: "unavailable",
+      storageHealth: "unavailable",
       health: "unavailable",
       detail: tooltipLines.join(". "),
       tooltipLines,
     } as const;
   }
   const cpuHealth = utilizationHealth(host.cpuUsagePercent);
+  const storageHealth = storageFreeHealth(
+    host.id,
+    host.availableStorageBytes,
+    host.totalStorageBytes,
+  );
   const cpu = `${Math.round(host.cpuUsagePercent)}%`;
   const availableMemoryBytes = host.availableMemoryBytes;
-  const formatGiB = (bytes: number) => `${Number((bytes / 1024 ** 3).toFixed(1))} GiB`;
+  const formatGB = (bytes: number) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
   const storageLabel =
     host.storageMountPoint &&
     host.storageMountPoint !== "/" &&
@@ -81,48 +133,46 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
       : "Storage";
   const tooltipLines = [
     `CPU ${cpu} of total cores`,
-    `RAM ${availableMemoryBytes === undefined ? "unavailable" : `${formatGiB(availableMemoryBytes)} available of ${formatGiB(host.totalMemoryBytes)}`}`,
+    `RAM ${availableMemoryBytes === undefined ? "unavailable" : `${formatGB(availableMemoryBytes)} available of ${formatGB(host.totalMemoryBytes)}`}`,
     ...(host.id === "mini" || host.id === "home"
       ? [
-          `Swap I/O ${host.swapIoBytesPerSecond === undefined ? "unavailable" : `${(host.swapIoBytesPerSecond / 1024 ** 2).toFixed(1)} MiB/s`}`,
+          `Swap I/O ${host.swapIoBytesPerSecond === undefined ? "unavailable" : `${(host.swapIoBytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`}`,
         ]
       : []),
-    `${storageLabel} ${host.availableStorageBytes === undefined || host.totalStorageBytes === undefined ? "unavailable" : `${formatGiB(host.availableStorageBytes)} free of ${formatGiB(host.totalStorageBytes)}`}`,
+    `${storageLabel} ${host.availableStorageBytes === undefined || host.totalStorageBytes === undefined ? "unavailable" : `${formatGB(host.availableStorageBytes)} free of ${formatGB(host.totalStorageBytes)}`}`,
   ];
   if (host.id === "mini" || host.id === "home") {
     const swap = host.swapIoBytesPerSecond;
-    const swapMiB = swap === undefined ? undefined : swap / 1024 ** 2;
-    const ramHealth = swapMiB === undefined ? "unavailable" : swapMiB > 10 ? "warning" : "healthy";
-    const ram = swapMiB === undefined ? UNAVAILABLE_READING : `${swapMiB.toFixed(1)} mb/s`;
-    const health = cpuHealth === "healthy" && ramHealth === "warning" ? "warning" : cpuHealth;
+    const swapMB = swap === undefined ? undefined : swap / 1024 ** 2;
+    const ramHealth: HostMetricHealth =
+      swapMB === undefined ? "unavailable" : swapMB > 10 ? "warning" : "healthy";
+    const ram = swapMB === undefined ? UNAVAILABLE_READING : `${swapMB.toFixed(1)} MB/s`;
+    const health = worstHealth(cpuHealth, ramHealth, storageHealth);
     return {
       health,
       cpuHealth,
       ramHealth,
+      storageHealth,
       cpu,
       ram,
       detail: tooltipLines.join(". "),
       tooltipLines,
     } as const;
   }
-  const ramHealth =
+  const ramHealth: HostMetricHealth =
     availableMemoryBytes === undefined
       ? "unavailable"
       : utilizationHealth(100 * (1 - availableMemoryBytes / host.totalMemoryBytes));
   const ram =
     availableMemoryBytes === undefined
       ? UNAVAILABLE_READING
-      : String(Math.round(availableMemoryBytes / 1024 ** 3));
-  const health =
-    availableMemoryBytes === undefined
-      ? cpuHealth
-      : utilizationHealth(
-          Math.max(host.cpuUsagePercent, 100 * (1 - availableMemoryBytes / host.totalMemoryBytes)),
-        );
+      : `${Math.round(availableMemoryBytes / 1024 ** 3)} GB`;
+  const health = worstHealth(cpuHealth, ramHealth, storageHealth);
   return {
     health,
     cpuHealth,
     ramHealth,
+    storageHealth,
     cpu,
     ram,
     detail: tooltipLines.join(". "),

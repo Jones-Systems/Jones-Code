@@ -9,6 +9,8 @@
     "src",
     "vite.config.ts",
     "../../scripts/lib",
-    "../../scripts/jones/tsrs/task-cache.ts"
+    "../../scripts/jones/laptop-test-guard.ts",
+    "../../scripts/jones/tsrs/task-cache.ts",
+    "../../scripts/jones/serverParallelism/seaAssets.ts"
   ]
 }

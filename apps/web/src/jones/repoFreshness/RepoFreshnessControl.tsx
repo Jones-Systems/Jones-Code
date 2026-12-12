@@ -36,6 +36,8 @@ const repoFreshness = createRepoFreshnessAtoms(connectionAtomRuntime);
 const checkoutSkipMessages = new Map([
   ["auto-pull-disabled", "Automatically pull is off for this checkout."],
   ["wrong-branch", "This checkout is on a different branch."],
+  ["detached-head", "This checkout has a detached HEAD."],
+  ["empty-index", "The checkout’s Git index is missing or empty."],
   ["upstream-mismatch", "The checkout tracks a different upstream."],
   ["dirty-checkout", "The checkout has uncommitted changes."],
   ["local-commits", "The checkout contains commits outside the remote default branch."],

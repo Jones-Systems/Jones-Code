@@ -6,7 +6,8 @@ capacity, or supply a route to discover or copy private databases. Follow
 [development test-data guidance](./development.md#test-data) for the source,
 destination and lifetime of any separately authorized real-data snapshot.
 
-Use the receiving checkout's supported Node runtime (`26.12.1`) and prepared dependencies.
+Use the exact Node version in the receiving checkout's
+[`package.json`](../../package.json) `engines.node` and its frozen dependencies.
 Historical dependency installation has its own Node `^24.13.1` / pnpm `11.10.0`
 binding; it does not select the receiving execution runtime.
 Keep request files, runtime bindings and retained reports in task-owned storage
@@ -88,6 +89,11 @@ downloading a toolchain or running a blanket rebuild. The frozen install disable
 scripts. Historical `prepare` stays unexecuted for this source-import route.
 Observed imports must establish that disposition; they are not packaged-build
 attestation.
+
+Both strict cases run the pinned foreign loader on the synthetic seed, including
+historical Jones migration 007, before taking the backup. If historical migration
+replay is excluded, use the receiving-only checks below and leave both cases
+unqualified. Never run that loader on the receiving database.
 
 Within `withHistoricalPreparation`'s callback, pass its receipt path and trusted
 SHA-256 to

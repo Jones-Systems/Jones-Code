@@ -79,6 +79,25 @@ verification used an isolated component harness with reused dependencies;
 full app navigation and packaged native clients remain unverified. No sidebar
 behavior, telemetry collection, or provider configuration changed.
 
+### Thread controls in Focus Mode gutters
+
+Open a thread from its pop-out menu or the command palette, or drag a thread
+or Workstream into a gutter. In a live pane, click the title to reveal the
+thread in the sidebar, double-click to rename it, or use the chevron for
+thread actions. The project button starts a thread in that project. Details,
+the terminal drawer and the right panel belong to the displayed thread.
+Open in main and Close pop-out remain at the end of the bar.
+
+Toggle Details in the header or use the thread details shortcut in that pane.
+The card takes space beside the conversation. In a narrow pane it scrolls
+above the conversation. Editing, clicking elsewhere and resizing keep it open.
+Toggle it again to reclaim the space. Each slot remembers the open thread for
+the current session. The main thread keeps its own setting.
+
+[Workspace browser coverage](../../apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx)
+uses synthetic threads and checks both gutters. It does not exercise native
+window dragging or a packaged desktop client.
+
 ### Expected thread responses
 
 When a goal and background work coexist, the background-work banner and its
@@ -396,14 +415,28 @@ a long continuation note and one entry without notes. Never reuse live notices.
 The shared renderer's settlement coordinator and toast provider own this overlay;
 the native mobile overlay is a separate consumer.
 
-Expand **Show settled threads**. The toast fits its longest natural line between
-its initial width and twice that width, capped by the viewport gutters. With
-short content it stays at its initial width. Click a note-bearing row outside
-its title to hide or show that row's notes; use its chevron button for keyboard
-access. The title opens the thread independently. Close and reopen the list and
-publish another synthetic entry to check that row choices survive. Check the
-single-thread description and an ordinary expandable toast as shared-component
-regressions, then dismiss only the synthetic notification to reset.
+Expand **Show settled threads** or seed a single thread with notes. Both lists
+grow with their content up to 30 rem (480 px with the default font size) and
+scroll within the available viewport height. This is three times the ordinary
+expandable toast limit. Width can reach twice the initial width within the
+viewport gutters. Short content stays at its natural height.
+
+Check that a project icon precedes the linked title and that an assigned
+Workstream appears on the right. Selecting the Workstream focuses it in the
+sidebar. Notes start expanded and wrap across lines using the chat Markdown
+renderer. Try bold text, inline code, a thread link and a file chip. Opening a
+file in the panel also opens the settled thread when it is off-screen.
+
+Click the card background or non-interactive note text to toggle a row, or
+use the chevron from the keyboard. Selecting text and using links or buttons
+keeps the row's current state. Reopen the list and publish another synthetic
+entry to check that row choices survive. Check an ordinary expandable toast's
+height, then dismiss the synthetic notice.
+
+In the native overlay, check the viewport-limited scroll area, project icons,
+saved Workstream labels and multiline Markdown. Tap exposed card space or the
+chevron to toggle notes. Thread links open through mobile navigation and web
+links open externally.
 
 Record the candidate, viewport, theme, text stress, measured widths and interaction
 captures in the change's PR evidence. This local-storage fixture proves renderer

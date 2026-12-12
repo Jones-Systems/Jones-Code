@@ -2,8 +2,11 @@ import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
+import { guardLaptopTests } from "./scripts/jones/laptop-test-guard.ts";
 import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
+
+guardLaptopTests("vite");
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
@@ -19,6 +22,7 @@ const TEST_EXCLUDE = [
 const TEST_CONFIG_PACKAGES = [
   "apps/desktop",
   "apps/mobile",
+  "apps/mobile-nitro",
   "apps/server",
   "apps/web",
   "packages/client-runtime",
@@ -203,6 +207,7 @@ export default defineConfig({
     ignorePatterns: [
       // Versioned contract manifests pin these schema bytes; whitespace changes break identity.
       "apps/server/src/jones/workspaceRetirement/conformance/v1/cases.json",
+      "apps/server/src/jones/accountRouting/fixtures/routing-vectors/v1.json",
       ".repos/**",
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
@@ -224,6 +229,8 @@ export default defineConfig({
       "apps/mobile/modules/t3-highlights/Vendor/**",
       "apps/mobile/modules/t3-highlights/cpp/generated/**",
       "apps/mobile/modules/t3-highlights/nitrogen/generated/**",
+      "apps/mobile-nitro/Modules/T3Highlights/lexer/Vendor/**",
+      "apps/mobile-nitro/Modules/T3Highlights/lexer/generated/**",
       "*.icon/**",
     ],
     sortPackageJson: {},
@@ -336,11 +343,13 @@ export default defineConfig({
       "t3code/no-polling-loop-in-tests": "error",
       "t3code/no-layout-command-approval-writes": "error",
       "t3code/no-raw-mcp-registration": "error",
+      "t3code/no-raw-subscription-atom-in-jones": "error",
       "t3code/no-real-time-wait-in-tests": "error",
       "t3code/no-test-in-loop": "error",
       "t3code/no-test-timeout-or-unreasoned-skip": "error",
       "t3code/no-rpc-permission-bypass": ["error", { allowRawClientAccess: true }],
       "t3code/no-unscoped-has": "error",
+      "t3code/no-waiting-gate-on-open-subscription": "error",
       "t3code/no-wall-clock-in-tests": "error",
       "t3code/namespace-node-imports": "error",
       "t3code/prefer-catch-tags": "error",
@@ -623,7 +632,12 @@ export default defineConfig({
       // Registered always so a disable comment for intentional English counts as used.
       // `vp run i18n:untranslated` counts what it flags.
       {
-        files: ["apps/web/src/**", "apps/mobile/src/**", "packages/client-runtime/src/**"],
+        files: [
+          "apps/web/src/**",
+          "apps/mobile/src/**",
+          "apps/mobile-nitro/src/**",
+          "packages/client-runtime/src/**",
+        ],
         excludeFiles: [
           "**/*.{test,spec,bench,testkit,test-support}.{ts,tsx}",
           "**/{test,testkit,testing,fixtures}/**",

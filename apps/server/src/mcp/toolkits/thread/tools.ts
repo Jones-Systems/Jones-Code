@@ -1,7 +1,13 @@
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
-import { ThreadConfigurationEvidence } from "@t3tools/contracts";
+import {
+  LiveCodexServiceTierInput,
+  LiveCodexServiceTierResult,
+  ThreadConfigurationEvidence,
+} from "@t3tools/contracts";
+import { HistoryProvenance } from "@t3tools/contracts/jones/historyMirror";
 import {
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpHistorySource,
   ScheduledTaskId,
   ScheduledTask,
   OrchestrationSearchThreadsInput,
@@ -37,7 +43,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    'Pin, snooze, settle, archive, or mark a thread unread. Omit threadId for this thread. snooze requires snoozedUntil. Existing thread lifecycle rules apply. Settling this thread takes effect when your turn completes, returning settlesWhenTurnEnds=true; a turn that fails or is interrupted, or a queued message, leaves it active. For pin, placement chooses the slot in the pinned list: position top or bottom, or above or below anchorThreadId, which must be a pinned thread (threads sharing the anchor\'s order key stay together with it). An already pinned thread moves to that slot. To pin an ordered run under a thread, pin each one below the previous: A with placement {position:"below",anchorThreadId:<anchor>}, then B below A, and so on. To restore a pin recorded earlier from list_organization_thread_metadata, use placement {position:"exact",orderKey:<recorded pinOrderKey>}; it rewrites no other thread and is refused when another pinned thread holds that key. A placed pin returns its pinOrderKey and any other threads whose keys were rewritten to keep their order. Without placement, a new pin joins the top of the pinned section, following the client default.',
+    'Pin, snooze, settle, archive, or mark a thread unread. Omit threadId for this thread. snooze requires snoozedUntil. Existing thread lifecycle rules apply. Settling this thread takes effect when your turn completes, returning settlesWhenTurnEnds=true; a turn that fails or is interrupted, or a queued message, leaves it active. For pin, placement chooses the slot in the pinned list: position top or bottom, or above or below anchorThreadId, which must be a pinned thread (threads sharing the anchor\'s order key stay together with it). An already pinned thread moves to that slot. To pin an ordered run under a thread, pin each one below the previous: A with placement {position:"below",anchorThreadId:<anchor>}, then B below A, and so on. To restore a pin recorded earlier from list_organization_thread_metadata, use placement {position:"exact",orderKey:<recorded pinOrderKey>}; it rewrites no other thread and is refused when another pinned thread holds that key. A placed pin returns its pinOrderKey and any other threads whose keys were rewritten to keep their order. Without placement, a new pin joins the bottom of the pinned section, following the client default.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -147,7 +153,7 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`. For a linked answer, retry with the same thread, request and answers. This cannot approve a permission request.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -179,7 +185,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`. A read of this thread also returns the configuration revision and execution precondition that `t3_thread_self_configure` needs.",
+    "Read a thread's provider, model, and modes, or save its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`. Reads return configuration and execution evidence for `t3_thread_self_configure` and `t3_thread_apply_service_tier` when available.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -187,6 +193,14 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
+}).annotate(Tool.Destructive, true);
+
+const ThreadApplyServiceTierTool = Tool.make("t3_thread_apply_service_tier", {
+  ...commandTool,
+  description:
+    "Apply an already saved Codex service tier to one exact active run on this server. Save the tier first, then read t3_thread_configure and pass configurationRevision as expectedConfigurationRevision plus currentExecution.runId, attemptId and providerObservation.runtimeGeneration. If Codex explicitly does not support live updates, queue_continuation sends 'Continue your work' after the current run ends through the normal queue. leave_running leaves the run alone. A queued continuation has a captured selection and is not provider confirmation. Retry with identical inputs to read the existing effect.",
+  parameters: LiveCodexServiceTierInput,
+  success: LiveCodexServiceTierResult,
 }).annotate(Tool.Destructive, true);
 
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
@@ -224,6 +238,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
+    historySource: OrchestratorMcpHistorySource,
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -238,6 +253,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
         messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
       }),
     ),
+    historyProvenance: Schema.optional(HistoryProvenance),
   }),
   dependencies: [...commandTool.dependencies, ThreadSearch.ThreadSearch],
 })
@@ -283,6 +299,7 @@ export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,
+  ThreadApplyServiceTierTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
   PendingRequestTool,

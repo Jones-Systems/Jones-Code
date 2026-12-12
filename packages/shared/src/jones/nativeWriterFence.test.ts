@@ -4,10 +4,21 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 import { nativeWriterLeasePaths } from "./nativeWriterFence.ts";
 
 const moduleUrl = new URL("./nativeWriterFence.ts", import.meta.url).href;
+// Every child imports the same TypeScript module. A file-owned compile cache
+// lets later children reuse Node's type-stripped output instead of redoing it.
+let childEnv: NodeJS.ProcessEnv = process.env;
+let compileCache: string | undefined;
+beforeAll(async () => {
+  compileCache = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-native-fence-cc-"));
+  childEnv = { ...process.env, NODE_COMPILE_CACHE: compileCache };
+});
+afterAll(async () => {
+  if (compileCache !== undefined) await NodeFSP.rm(compileCache, { recursive: true, force: true });
+});
 const inspectLock = String.raw`
 import sqlite3, sys
 connection = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)
@@ -80,7 +91,7 @@ function run(input: Record<string, unknown>, after = "", before = "") {
      module.holdJonesNativeWriterFence(input);
      ${after}`,
     ],
-    { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024 },
+    { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, env: childEnv },
   );
 }
 
@@ -118,7 +129,7 @@ it("publishes one stable lease identity when two first starts race", async () =>
            process.stdin.destroy();
            module.holdJonesNativeWriterFence(${JSON.stringify(input)});`,
           ],
-          { stdio: ["pipe", "pipe", "pipe"], timeout: 10000 },
+          { stdio: ["pipe", "pipe", "pipe"], timeout: 10000, env: childEnv },
         );
         children.push(child);
         const ready = new Promise<void>((resolve, reject) => {
@@ -233,7 +244,7 @@ finally:
         JSON.stringify(leases.map((lease) => lease.path)),
         JSON.stringify([process.execPath, "--input-type=module", "-e", script]),
       ],
-      { timeout: 15000 },
+      { timeout: 15000, env: childEnv },
     );
     expect(NodeFS.existsSync(marker)).toBe(false);
   }),
@@ -551,7 +562,7 @@ function refusal(input: Record<string, unknown>, before = "") {
   const result = NodeChildProcess.spawnSync(
     process.execPath,
     ["--input-type=module", "-e", script],
-    { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024 },
+    { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, env: childEnv },
   );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout);
@@ -588,6 +599,30 @@ it.each(["intent", "quiescent"])(
     }),
 );
 
+it.each(["runtime", "legacy"])("accepts an interrupted journal's %s rollback binding", (layout) =>
+  fixture(async (root, input) => {
+    const { directory, expected, intent, transactionId } = await interruptedFixture(
+      root,
+      "preparing",
+    );
+    const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
+    const generation = NodePath.join(rollbackRoot, expected.generation);
+    await NodeFSP.mkdir(rollbackRoot, { mode: 0o700 });
+    await NodeFSP.mkdir(generation, { mode: 0o700 });
+    const previousBundle =
+      layout === "runtime"
+        ? NodePath.join(generation, NodePath.basename(expected.appPath))
+        : expected.appPath + ".jones-previous-" + expected.generation;
+    await NodeFSP.writeFile(
+      NodePath.join(directory, "journal.json"),
+      JSON.stringify({ intent, phase: "preparing", previousBundle }),
+    );
+    expect(refusal(input)).toMatchObject({ code: "transaction-settleable", transactionId });
+    await NodeFSP.mkdir(previousBundle);
+    expect(refusal(input)).toMatchObject({ code: "transaction-unsettled", transactionId });
+  }),
+);
+
 it("compares settlement manifests structurally instead of by JSON property order", async () =>
   fixture(async (root, input) => {
     const { directory, expected, intent, transactionId } = await interruptedFixture(
@@ -610,6 +645,8 @@ it.each([
   "pair",
   "pair-link",
   "swapped",
+  "rollback-root-link",
+  "rollback-generation-link",
   "manifest",
   "blocked",
   "trial",
@@ -637,6 +674,14 @@ it.each([
       );
     } else if (fault === "swapped") {
       await NodeFSP.mkdir(expected.appPath + ".jones-previous-" + expected.generation);
+    } else if (fault === "rollback-root-link" || fault === "rollback-generation-link") {
+      const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
+      if (fault === "rollback-generation-link") await NodeFSP.mkdir(rollbackRoot, { mode: 0o700 });
+      const link =
+        fault === "rollback-root-link"
+          ? rollbackRoot
+          : NodePath.join(rollbackRoot, expected.generation);
+      await NodeFSP.symlink(NodePath.join(root, "missing-rollback-directory"), link);
     } else if (fault === "manifest") {
       await NodeFSP.writeFile(
         NodePath.join(root, "runtime", "jones-active-install.json"),
@@ -745,7 +790,7 @@ it("retained capabilities expose generation and lease loss with typed codes", as
     const result = NodeChildProcess.spawnSync(
       process.execPath,
       ["--input-type=module", "-e", script],
-      { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024 },
+      { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, env: childEnv },
     );
     expect(result.status, result.stderr).toBe(0);
     expect(await NodeFSP.readFile(String(input.databasePath), "utf8")).toBe(

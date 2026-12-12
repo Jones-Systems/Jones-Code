@@ -50,15 +50,24 @@ from types import SimpleNamespace
 fault = sys.argv[1]
 production_id = 'com.jonessystems.jonescode'
 with tempfile.TemporaryDirectory(prefix='jones-signing-oracle-') as temporary:
-    root = pathlib.Path(temporary)
-    active, incoming, previous = (root / name for name in ('active.app', 'incoming.app', 'previous.app'))
+    root = pathlib.Path(temporary).resolve()
+    active, incoming = (root / name for name in ('active.app', 'incoming.app'))
+    manifest_path = root / 'runtime' / 'jones-active-install.json'
+    manifest_path.parent.mkdir(mode=0o700)
+    expected = {'appPath': str(active), 'generation': 'bootstrap', 'bundleIdentifier': production_id}
     rollback = fault.startswith('rollback')
+    if 'previous_bundle_paths' in globals():
+        previous, _ = previous_bundle_paths(expected)
+        if rollback:
+            prepare_rollback_root(previous, active)
+            previous.parent.mkdir(mode=0o700)
+    else:
+        previous = root / 'previous.app'
     for app in ((active, previous) if rollback else (active, incoming)):
         (app / 'Contents').mkdir(parents=True)
         identifier = 'com.wrong.app' if fault == 'wrong-id' and app == incoming else production_id
         with open(app / 'Contents/Info.plist', 'wb') as stream: plistlib.dump({'CFBundleIdentifier': identifier}, stream)
-        (app / 'marker').write_text(app.name)
-    expected = {'appPath': str(active), 'bundleIdentifier': production_id}
+        (app / 'marker').write_text('previous.app' if app == previous else app.name)
     calls = []
     def run(argv, **kwargs):
         calls.append(argv)

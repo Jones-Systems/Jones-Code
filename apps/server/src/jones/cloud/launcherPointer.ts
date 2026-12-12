@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // This detached launch boundary must remain usable without the server's Effect runtime.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -228,8 +229,8 @@ export async function bootstrapLauncherPointer(
     throw new Error("Launcher pointer parent has unknown ownership.");
   await validateRuntime(directory, version, uid);
   // Exclusive creation leaves an interrupted bootstrap visible for explicit reconciliation.
-  await NodeFSP.mkdir(directory, { mode: 0o700 });
-  await NodeFSP.mkdir(NodePath.join(directory, "handoff"), { mode: 0o700 });
+  await makePrivateDirectory(directory);
+  await makePrivateDirectory(NodePath.join(directory, "handoff"));
   await createFile(NodePath.join(directory, "t3-launcher"), shimFor(baseDir), 0o700);
   await createFile(NodePath.join(directory, "attempts"), "0\n", 0o600);
   await createFile(NodePath.join(directory, "previous-service-definition"), previousService, 0o600);

@@ -55,7 +55,8 @@ import { continueRestartedRun } from "../../orchestration-v2/RestartContinuation
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as Service from "./ThreadSelfConfiguration.ts";
-import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import { vi } from "vite-plus/test";
 import {
   driver,
   providerInstanceId,
@@ -196,7 +197,22 @@ function scenario<E>(
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
+      const { checkpointWorkspace } = ReplayWorkspace;
       const cwd = yield* checkpointWorkspace(name);
+      // The replay harness also allocates a fallback checkout on every build, even with cwd set.
+      // Keep the same real checkout for this scenario and its recovery runtime.
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi
+            .spyOn(ReplayWorkspace, "checkpointWorkspace")
+            .mockImplementation((fixture, files) =>
+              fixture === name && files === undefined
+                ? Effect.succeed(cwd)
+                : checkpointWorkspace(fixture, files),
+            ),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      );
       const database = yield* Layer.build(Sqlite.layerMemory);
       const sql = Context.get(database, SqlClient.SqlClient);
       const scratch =
@@ -433,6 +449,54 @@ function scenario<E>(
     }),
   );
 }
+
+it.live(
+  "reports provider thread-settings effort separately from requested and executed effort",
+  () =>
+    scenario("self-configure-native-settings", false, ({ threadId, call }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* Sink.EventSinkV2;
+        const provider = (yield* orchestrator.getThreadProjection(threadId)).providerThreads[0]!;
+        const baseline = yield* decodeEvidence(
+          (yield* call("t3_thread_configure")).structuredContent,
+        );
+        assert.isUndefined(baseline.currentExecution?.providerObservation?.observed.threadSettings);
+        const threadSettings = {
+          sourceEvent: "thread/settings/updated",
+          model: "native-model",
+          effort: "low",
+        } as const;
+        const identity = provider.runtimeIdentity!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("self-configure-reported-settings"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...provider,
+                runtimeIdentity: {
+                  ...identity,
+                  observed: { ...identity.observed, threadSettings },
+                },
+              },
+            },
+          ],
+        });
+        const evidence = yield* decodeEvidence(
+          (yield* call("t3_thread_configure")).structuredContent,
+        );
+        assert.deepEqual(
+          evidence.currentExecution?.providerObservation?.observed.threadSettings,
+          threadSettings,
+        );
+        assert.deepEqual(evidence.currentExecution?.requestedSelection, initialSelection);
+        assert.equal(evidence.currentExecution?.reasoningEffortObservation, "unavailable");
+      }),
+    ),
+);
 
 it.live.each([false, true])(
   "registered tool protects same run and applies next admission; restart=%s",

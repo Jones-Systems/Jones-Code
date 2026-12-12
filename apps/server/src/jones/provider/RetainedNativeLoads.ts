@@ -5,20 +5,19 @@ import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 
 export function makeRetainedNativeLoads<A, E>(scope: Scope.Scope, conflict: () => E) {
-  const originals = new Map<
-    ThreadId,
-    {
-      readonly key: string;
-      readonly fiber: Fiber.Fiber<A, E>;
-    }
-  >();
+  type Original = { readonly key: string; readonly fiber: Fiber.Fiber<A, E> };
+  const originals = new Map<ThreadId, Original>();
   const admissions = new Map<ThreadId, Semaphore.Semaphore>();
+  const complete = (threadId: ThreadId, captured: Original) => {
+    if (originals.get(threadId) === captured) originals.delete(threadId);
+  };
   return (
     threadId: ThreadId,
     key: string,
     load: Effect.Effect<A, E>,
     recover?: (cause: E) => Effect.Effect<A, E>,
     releaseUnapplied?: (cause: E) => boolean,
+    captureCompletion?: (complete: () => void) => void,
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -46,8 +45,20 @@ export function makeRetainedNativeLoads<A, E>(scope: Scope.Scope, conflict: () =
               ),
               Effect.forkIn(scope),
             );
-            original = { key, fiber };
-            originals.set(threadId, original);
+            const captured = { key, fiber };
+            original = captured;
+            originals.set(threadId, captured);
+            if (captureCompletion !== undefined) {
+              let reconciled = false;
+              // Run before a waiter can join the original and retry admission.
+              fiber.addObserver(() => {
+                if (reconciled) complete(threadId, captured);
+              });
+              captureCompletion(() => {
+                reconciled = true;
+                if (fiber.pollUnsafe() !== undefined) complete(threadId, captured);
+              });
+            }
           }
           return { captured: original, created };
         }).pipe(admission.withPermits(1));
@@ -60,9 +71,7 @@ export function makeRetainedNativeLoads<A, E>(scope: Scope.Scope, conflict: () =
         );
         return {
           value,
-          complete: Effect.sync(() => {
-            if (originals.get(threadId) === captured) originals.delete(threadId);
-          }),
+          complete: Effect.sync(() => complete(threadId, captured)),
         };
       }),
     );

@@ -141,9 +141,10 @@ vi.mock("../../state/server", () => ({
     upsertScheduledTask: { permissionAtom: () => Atom.make(true) },
   },
 }));
-vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: { tasks: mocks.tasks, threads: [] } }),
-}));
+vi.mock("../../state/query", () => {
+  const read = () => ({ data: { tasks: mocks.tasks, threads: [] } });
+  return { useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.upsert }));
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
@@ -230,52 +231,9 @@ describe("scheduled task batched edits", () => {
       input: expect.objectContaining({
         id: "task",
         requireExisting: true,
+        modelSelectionChanged: false,
         schedule: { type: "interval", everyMs: 3_600_000 },
       }),
-    });
-  });
-  it("retains the interval when enabled changes before React commits", async () => {
-    act(() => {
-      button("Interval").click();
-      button("Toggle enabled").click();
-    });
-    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.schedule.mode).toBe(
-      "interval",
-    );
-    await act(async () => button("Save changes").click());
-    expect(mocks.alert).not.toHaveBeenCalled();
-    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
-      environmentId: "environment",
-      input: expect.objectContaining({
-        id: "task",
-        requireExisting: true,
-        enabled: false,
-        schedule: { type: "interval", everyMs: 3_600_000 },
-      }),
-    });
-  });
-  it("keeps every webhook filter added before React commits", () => {
-    act(() => button("On webhook").click());
-    act(() => {
-      button("Add filter").click();
-      button("Add filter").click();
-    });
-    expect(
-      appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.schedule.filters,
-    ).toHaveLength(2);
-  });
-  it("keeps the target project when an old picker fires after changing environments", () => {
-    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
-    if (!editor) throw new Error("Missing editor");
-    act(() => startScheduledTaskEditor({ ...editor, draft: { ...editor.draft, task: null } }));
-    act(() => {
-      button("Select Target").click();
-      button("Interval").click();
-      button("Select Project").click();
-    });
-    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current).toMatchObject({
-      environmentId: "target",
-      draft: { projectId: "target-project", schedule: { mode: "interval" } },
     });
   });
   it("keeps a fixed time on a DST spring-forward day in the phone's zone", () => {

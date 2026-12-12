@@ -29,6 +29,23 @@ const receipt: FleetPublicationReceipt = {
     state: "current",
   },
 };
+const directiveReceipt = {
+  ...receipt,
+  outcome: "directive-held",
+  publicationAcknowledged: true,
+  follower: {
+    ...receipt.follower!,
+    leaderSource: source.sha,
+    leaderPublishedAt: "2026-11-10T11:00:00.000Z",
+    planDirective: {
+      directiveId: "22222222-2222-4222-8222-222222222222",
+      mode: "manual-review",
+      targetSource: "d".repeat(40),
+      targetTree: "e".repeat(40),
+      issuedAt: "2026-11-05T11:00:00.000Z",
+    },
+  },
+} satisfies FleetPublicationReceipt;
 
 describe("fleet publication copy", () => {
   it.each([
@@ -107,6 +124,42 @@ describe("fleet publication copy", () => {
         publicationAcknowledged: true,
       }),
     ).toContain("publication acknowledged · manual review directive retained");
+  });
+
+  it("shows the retained directive target and issue time beside a newer Laptop publication", () => {
+    expect(describePublicationReceipt("VPS", directiveReceipt, source.sha)).toBe(
+      "VPS: last reported laptop build aaaaaaa, published Nov 10, 2026, 6:00 AM EST · publication acknowledged · manual review directive retained for ddddddd, issued Nov 5, 2026, 6:00 AM EST.",
+    );
+  });
+
+  it("keeps both receipts visible when the running Laptop matches the directive target", () => {
+    const { targetSource } = directiveReceipt.follower.planDirective;
+    const description = describePublicationReceipt("VPS", directiveReceipt, targetSource);
+    expect(description).toContain("last reported laptop build aaaaaaa");
+    expect(description).toContain("manual review directive retained for ddddddd, issued Nov 5");
+    expect(description).not.toContain("report is stale");
+  });
+
+  it("labels retained directive details as historical after an unavailable host read", () => {
+    const unavailable = selectPublicationReceipt(receipt.enrollment, [directiveReceipt], {
+      status: null,
+      observedAt: "2026-11-13T11:00:00.000Z",
+      unavailable: true,
+    });
+    expect(describePublicationReceipt("VPS", unavailable, source.sha)).toBe(
+      "VPS: last reported laptop build aaaaaaa, published Nov 10, 2026, 6:00 AM EST · host status could not be read · manual review directive last reported for ddddddd, issued Nov 5, 2026, 6:00 AM EST.",
+    );
+  });
+
+  it("leaves a legacy hold's missing directive details unknown", () => {
+    const description = describePublicationReceipt("VPS", {
+      ...receipt,
+      outcome: "directive-held",
+      follower: { protocol: 1, leaderSource: source.sha, state: "current" },
+    });
+    expect(description).toBe(
+      "VPS: last reported laptop build aaaaaaa, published time unknown · manual review directive retained.",
+    );
   });
 
   it("uses Eastern time with the correct seasonal abbreviation", () => {

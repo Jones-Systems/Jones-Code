@@ -5,6 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import {
+  isQuestionAnswerCommandId,
+  linkedAnswerCommandOwner,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 
 export class CommandReceiptStoreWriteError extends Schema.TaggedError<CommandReceiptStoreWriteError>()(
@@ -136,27 +140,25 @@ const layerBase: Layer.Layer<
   Effect.gen(function* () {
     const receipts = yield* OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository;
 
+    const assertReservedAnswerOwner = Effect.fnUntraced(function* (receipt: AnyCommandReceiptV2) {
+      if (!("threadId" in receipt) || (yield* linkedAnswerCommandOwner(receipt)) === undefined)
+        return yield* Effect.fail("This command ID is reserved for its linked question answer.");
+    });
+
+    const writeReceipt = <A, E>(receipt: AnyCommandReceiptV2, write: Effect.Effect<A, E>) =>
+      (isQuestionAnswerCommandId(receipt.commandId)
+        ? assertReservedAnswerOwner(receipt).pipe(Effect.andThen(write))
+        : write
+      ).pipe(
+        Effect.mapError(
+          (cause) => new CommandReceiptStoreWriteError({ commandId: receipt.commandId, cause }),
+        ),
+      );
+
     return CommandReceiptStoreV2.of({
       insertIfAbsent: (receipt) =>
-        receipts.insertIfAbsent(toApplicationReceipt(receipt)).pipe(
-          Effect.mapError(
-            (cause) =>
-              new CommandReceiptStoreWriteError({
-                commandId: receipt.commandId,
-                cause,
-              }),
-          ),
-        ),
-      upsert: (receipt) =>
-        receipts.upsert(toApplicationReceipt(receipt)).pipe(
-          Effect.mapError(
-            (cause) =>
-              new CommandReceiptStoreWriteError({
-                commandId: receipt.commandId,
-                cause,
-              }),
-          ),
-        ),
+        writeReceipt(receipt, receipts.insertIfAbsent(toApplicationReceipt(receipt))),
+      upsert: (receipt) => writeReceipt(receipt, receipts.upsert(toApplicationReceipt(receipt))),
       getByCommandId: (commandId) =>
         receipts.getByCommandId({ commandId }).pipe(
           Effect.flatMap(

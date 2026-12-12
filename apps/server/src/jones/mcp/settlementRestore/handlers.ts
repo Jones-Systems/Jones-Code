@@ -54,5 +54,6 @@ export const SettlementRestoreHandlersLive = McpToolAccess.toLayer(SettlementRes
           );
         return { action: "restore" as const, ...result };
       }),
+    { allowUnattachedConversation: true },
   ),
 });

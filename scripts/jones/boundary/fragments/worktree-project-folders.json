@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "worktree-project-folders",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/git/worktreeFolders.ts",
+    "apps/server/src/jones/git/worktreeFolders.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/vcs/GitVcsDriverCore.ts",
+      "to": "apps/server/src/jones/git/worktreeFolders.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+      "to": "apps/server/src/jones/git/worktreeFolders.ts"
+    }
+  ]
+}

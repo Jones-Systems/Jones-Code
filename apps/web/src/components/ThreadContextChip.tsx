@@ -68,7 +68,7 @@ export function ThreadContextChip(props: {
                 onContextMenu={workstream.onContextMenu}
               />
             }
-            aria-label={gt("Thread, {title}", { title })}
+            aria-label={gt`Thread, ${{ title }}`}
             data-markdown-copy={props.copyMarkdown}
             className="no-underline"
           >
@@ -82,7 +82,7 @@ export function ThreadContextChip(props: {
         }
       />
       <TooltipPopup side="top">
-        {resolved ? gt("Open thread") : gt("Thread no longer available")}
+        {resolved ? gt`Open thread` : gt`Thread no longer available`}
         {props.record.excerpt?.status === "captured"
           ? ". bounded point-in-time context attached"
           : props.record.excerpt?.status === "unavailable"

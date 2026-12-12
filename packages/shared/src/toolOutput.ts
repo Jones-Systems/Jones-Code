@@ -1,4 +1,5 @@
 import {
+  DispatcherDestinationUnreachable,
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
@@ -46,6 +47,7 @@ interface ResultEnvelope {
 
 interface CompactToolOutput {
   isError?: true;
+  deliveryDisposition?: typeof DispatcherDestinationUnreachable.Type;
   threadId?: string;
   messageId?: string;
   taskId?: string;
@@ -151,7 +153,8 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const tool = resolveT3McpToolId(toolName);
+  const readsThread = tool === "t3_thread_read";
   const budget: ResultReadBudget = {
     // Thread-read pages can exceed the generic envelope budget before JSON escaping.
     remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
@@ -162,6 +165,13 @@ export function compactDynamicToolOutput(
   const output: CompactToolOutput = result.failed ? { isError: true } : {};
   const data = budget.exceeded ? undefined : result.data;
   if (data !== undefined) {
+    if (
+      result.failed &&
+      (readsThread || tool === "t3_thread_send") &&
+      data.deliveryDisposition === DispatcherDestinationUnreachable.literal
+    ) {
+      output.deliveryDisposition = DispatcherDestinationUnreachable.literal;
+    }
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {
       const id = boundedId(data[key]);
       if (id !== undefined) output[key] = id;

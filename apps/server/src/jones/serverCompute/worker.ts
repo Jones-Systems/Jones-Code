@@ -6,6 +6,7 @@ import { CurrentProbeOwner, SearchProbeClient, WorkspaceSearchProbe } from "./se
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodePath from "node:path";
 import * as NodeV8 from "node:v8";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodeTimersPromises from "node:timers/promises";
 import type * as NodeStream from "node:stream";
@@ -307,6 +308,9 @@ export async function runServerComputeWorkerCommand(args: ReadonlyArray<string>)
   ]);
   // Only filesystem/path services enter the child; no VCS, process runner or spawner.
   const nativePlatform = Layer.merge(NodeFileSystem.layer, EffectNodePath.layer);
+  // Compute children always end by SIGKILL and never reach Node's exit-time cache write. Persist
+  // the loaded graph before readiness so retirement cannot interrupt it; a no-op when disabled.
+  NodeModule.flushCompileCache();
   guardian.postMessage({
     type: "nativeReady",
     heapLimit,

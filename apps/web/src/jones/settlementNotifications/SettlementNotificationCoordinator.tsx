@@ -10,7 +10,11 @@ import { environmentShell } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { getSettlementNotificationController } from "./controller";
-import { SettlementNotificationToastContent } from "./SettlementNotificationToastContent";
+import { isRenderedToastLimited } from "./renderedToastLimit";
+import {
+  SettlementNotificationToastContent,
+  SingleSettlementToastBody,
+} from "./SettlementNotificationToastContent";
 
 type Controller = ReturnType<typeof getSettlementNotificationController>;
 
@@ -26,6 +30,8 @@ export function SettlementNotificationCoordinator() {
   const toastId = useRef<string | null>(null);
   const generation = useRef(0);
   const collapsedIds = useRef(new Set<string>());
+  // Entries the current toast already lists; a new one is an arrival the user has not been shown.
+  const listedIds = useRef<ReadonlySet<string>>(new Set());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the settlement controller subscription and close its toast when the mounted coordinator retires.
   useEffect(() => {
@@ -41,38 +47,65 @@ export function SettlementNotificationCoordinator() {
       if (visible.length === 0) {
         const id = toastId.current;
         toastId.current = null;
+        listedIds.current = new Set();
         if (id !== null) toastManager.close(id);
         return;
       }
       const shownIds = visible.map((entry) => entry.id);
-      const content = (
-        <SettlementNotificationToastContent
-          entries={visible}
-          collapsedIds={collapsedIds.current}
-          onCollapsedChange={(ids) => {
-            // Retained toast content seeds from this same Set when its panel remounts.
-            collapsedIds.current.clear();
-            for (const id of ids) collapsedIds.current.add(id);
-          }}
-          onOpen={(entry) => {
-            void navigateRef.current({
-              to: "/$environmentId/$threadId",
-              params: { environmentId: entry.environmentId, threadId: entry.threadId },
-            });
-          }}
-        />
-      );
+      const arrived = shownIds.some((id) => !listedIds.current.has(id));
+      listedIds.current = new Set(shownIds);
+      const buried = toastId.current;
+      if (buried !== null && arrived && isRenderedToastLimited(buried)) {
+        // An update keeps the toast behind the newer ones hiding it, so a new settlement would
+        // wait there until they close. Raise it as a new toast; a programmatic close is not a
+        // dismissal and acknowledges nothing.
+        toastId.current = null;
+        toastManager.close(buried);
+      }
+      const onCollapsedChange = (ids: Set<string>) => {
+        // Retained toast content seeds from this same Set when its panel remounts.
+        collapsedIds.current.clear();
+        for (const id of ids) collapsedIds.current.add(id);
+      };
+      const onOpen = (entry: (typeof visible)[number]) => {
+        void navigateRef.current({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: entry.environmentId, threadId: entry.threadId },
+        });
+      };
+      const singleEntry = visible.length === 1 ? visible[0] : undefined;
+      const content =
+        singleEntry === undefined ? (
+          <SettlementNotificationToastContent
+            entries={visible}
+            collapsedIds={collapsedIds.current}
+            onCollapsedChange={onCollapsedChange}
+            onOpen={onOpen}
+          />
+        ) : undefined;
+      const singleBody =
+        singleEntry !== undefined ? (
+          <SingleSettlementToastBody
+            entry={singleEntry}
+            collapsedIds={collapsedIds.current}
+            onCollapsedChange={onCollapsedChange}
+            onOpen={onOpen}
+          />
+        ) : undefined;
       const options = {
-        title: visible.length === 1 ? "Thread settled" : `${visible.length} threads settled`,
-        description: visible.length === 1 ? content : "Settled threads",
+        title: singleEntry !== undefined ? "Thread settled" : `${visible.length} threads settled`,
+        description: singleEntry !== undefined ? null : "Settled threads",
         timeout: 0,
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
           onClose: () => controller.dismiss(shownIds),
-          expandableContent: visible.length > 1 ? content : undefined,
+          bodyContent: singleBody,
+          expandableContent: content,
           expandableDescriptionTrigger: true,
-          expandableFitWidth: visible.length > 1,
+          expandableFitWidth:
+            singleEntry === undefined || Boolean(singleEntry.projectRemaining?.length),
+          expandableSize: "large" as const,
           expandableLabels: { expand: "Show settled threads", collapse: "Hide settled threads" },
         },
       };

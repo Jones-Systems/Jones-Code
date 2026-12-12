@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // Durable receipts live outside userdata so a native rollback cannot erase dispatch history.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -77,6 +78,9 @@ export const FleetFollowerRecord = Schema.Struct({
 export type FleetFollowerRecord = typeof FleetFollowerRecord.Type;
 
 export interface FleetHostStore {
+  readonly readDiagnostics?: (
+    operationId?: string,
+  ) => ReturnType<typeof readFleetDiagnosticsEvidence>;
   readonly readEnrollment: () => Promise<FleetEnrollment | null>;
   /** Runs an asynchronous change under the same lock as reviewed route admission. */
   readonly editEnrollment: (
@@ -118,7 +122,7 @@ export async function syncDirectory(path: string) {
 }
 
 export async function ownedDirectory(path: string, privateMode: boolean) {
-  await NodeFSP.mkdir(path, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(path, { recursive: true });
   const stat = await NodeFSP.lstat(path);
   if (
     !stat.isDirectory() ||
@@ -138,7 +142,7 @@ export async function read<T>(
 ): Promise<T | null> {
   const file = await NodeFSP.open(
     path,
-    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
   ).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -205,6 +209,23 @@ export function serialized<T>(key: string, operation: () => Promise<T>): Promise
   return result;
 }
 
+/** Diagnostics observe atomic files without acquiring a writer lock or creating the ledger. */
+export async function readFleetDiagnosticsEvidence(baseDir: string, operationId?: string) {
+  const directory = NodePath.join(baseDir, "runtime", "jones-fleet");
+  const enrollment = await read(NodePath.join(directory, "enrollment.json"), isEnrollment);
+  const record = await read(NodePath.join(directory, "follower.json"), isFollower, FOLLOWER_BYTES);
+  const candidate = operationId ?? record?.operation?.operationId;
+  const operation =
+    candidate === undefined || !isOperationId(candidate)
+      ? null
+      : await read(NodePath.join(directory, `${candidate}.json`), isOperation);
+  return {
+    enrollment,
+    record,
+    operation: operation?.input.operationId === candidate ? operation : null,
+  };
+}
+
 export function createFleetHostStore(baseDir: string): FleetHostStore {
   const runtime = NodePath.join(baseDir, "runtime");
   const directory = NodePath.join(runtime, "jones-fleet");
@@ -227,6 +248,7 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
     await replace(follower, record);
   };
   return {
+    readDiagnostics: (operationId) => readFleetDiagnosticsEvidence(baseDir, operationId),
     readEnrollment: () => locked(() => read(enrollment, isEnrollment)),
     editEnrollment: (change) =>
       locked(async () => {

@@ -7,6 +7,7 @@ import {
   OrchestrationV2PrivateEvent,
   QueueDispatchCommand,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -1351,6 +1352,13 @@ export const make = (
   return {
     available,
     forTransaction,
+    // An enclosing transaction already provides the snapshot and may contain uncommitted writes.
+    readSnapshot: <A, E, R>(read: Effect.Effect<A, E, R>) =>
+      Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
+        Option.isSome(transaction)
+          ? read
+          : sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
+      ),
     readThread,
     readRun,
     readLifecycleByCommandId,

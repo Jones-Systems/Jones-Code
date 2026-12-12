@@ -9,6 +9,7 @@ import {
   BearerConnectionProfile,
   BearerConnectionCredential,
   BearerConnectionRegistration,
+  RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import {
   ConnectionCatalogDocument,
@@ -60,32 +61,31 @@ function makeStorage(initial: Readonly<Record<string, string>>) {
 }
 
 describe("mobile connection catalog storage", () => {
-  it.effect("recovers from a corrupt current catalog", () =>
+  it.effect("persists environment order across reloads without changing route order", () =>
     Effect.gen(function* () {
-      const memory = makeStorage({
-        [CONNECTION_CATALOG_KEY]: "{not-json",
+      const first = EnvironmentId.make("first");
+      const second = EnvironmentId.make("second");
+      const direct = new BearerConnectionTarget({
+        environmentId: first,
+        label: "First",
+        connectionId: "first-direct",
       });
-      const catalog = yield* make().pipe(
-        Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
-      );
-
-      expect((yield* catalog.read).targets).toEqual([]);
-      expect(memory.deleted).toEqual([CONNECTION_CATALOG_KEY]);
-    }),
-  );
-
-  it.effect("replaces and removes a corrupt legacy catalog", () =>
-    Effect.gen(function* () {
+      const relay = new RelayConnectionTarget({ environmentId: first, label: "First" });
+      const other = new RelayConnectionTarget({ environmentId: second, label: "Second" });
+      const encode = Schema.encodeSync(Schema.fromJsonString(ConnectionCatalogDocument));
       const memory = makeStorage({
-        [LEGACY_CONNECTIONS_KEY]: JSON.stringify({ connections: [{ invalid: true }] }),
+        [CONNECTION_CATALOG_KEY]: encode({
+          ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
+          targets: [direct, relay, other],
+        }),
       });
-      const catalog = yield* make().pipe(
-        Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
-      );
-
-      expect((yield* catalog.read).targets).toEqual([]);
-      expect(memory.deleted).toEqual([LEGACY_CONNECTIONS_KEY]);
-      expect(memory.values.has(CONNECTION_CATALOG_KEY)).toBe(true);
+      yield* Effect.gen(function* () {
+        const store = yield* make();
+        expect(yield* store.reorderEnvironments([second, first])).toEqual([second, first]);
+        const reopened = yield* make();
+        expect((yield* store.read).targets).toEqual([other, direct, relay]);
+        expect((yield* reopened.read).targets).toEqual([other, direct, relay]);
+      }).pipe(Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage));
     }),
   );
 

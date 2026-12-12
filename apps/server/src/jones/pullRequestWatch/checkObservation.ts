@@ -1,7 +1,49 @@
-import type { PullRequestCheck, PullRequestCheckObservation } from "@t3tools/contracts";
+import type {
+  PullRequestCheck,
+  PullRequestCheckObservation,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts";
+
+/** A first read this long after the watch started cannot have seen the checks run. */
+export const LATE_BASELINE_MS = 3 * 60_000;
+
+/**
+ * Whether a watch's first read reports what it finds. A baseline normally hides results from
+ * before the watch. It must not hide them when checks were running as the watch started, or when
+ * the read itself was delayed (a host rate limit, a restart) past the point they finished: the
+ * thread is waiting for exactly those results and nothing later would report them.
+ */
+export function baselineIsNews(
+  watch: Pick<ThreadPullRequestWatch, "checksPending" | "startedAt">,
+  now: number,
+): boolean {
+  return watch.checksPending === true || now - Date.parse(watch.startedAt) >= LATE_BASELINE_MS;
+}
 
 const failedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
+
+// Old watches and GraphQL fallbacks have names only. Resolve a name in either direction only
+// when it points to a single key. A partial read cannot choose between same-named suites.
+function watchIdentities(checks: ReadonlyArray<PullRequestCheck>, history: ReadonlyArray<string>) {
+  const aliases = new Map<string, string | null>();
+  const remember = (name: string, key: string) => {
+    const previous = aliases.get(name);
+    aliases.set(name, previous === undefined || previous === key ? key : null);
+  };
+  for (const check of checks) {
+    if (check.jonesWatchKey !== undefined) remember(check.name, check.jonesWatchKey);
+  }
+  for (const key of history) {
+    const name = /^(?:check:\d+:\d+|status):(.+)$/s.exec(key)?.[1];
+    if (name !== undefined) remember(name, key);
+  }
+  const previousKey = (name: string) => aliases.get(name) ?? name;
+  return {
+    previousKey,
+    watchKey: (check: PullRequestCheck) => check.jonesWatchKey ?? previousKey(check.name),
+  };
+}
 
 export function observationInFlight(observation: PullRequestCheckObservation | undefined): boolean {
   return (
@@ -24,6 +66,15 @@ export interface ObservedPass {
   };
 }
 
+export type ObservedChange =
+  | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
+  | ObservedPass
+  | {
+      readonly kind: "checks-finished";
+      readonly passed: number;
+      readonly failing: ReadonlyArray<PullRequestCheck>;
+    };
+
 export function evaluateObservedChecks(input: {
   readonly headSha: string | null;
   readonly checks: ReadonlyArray<PullRequestCheck>;
@@ -32,23 +83,37 @@ export function evaluateObservedChecks(input: {
   readonly passed: boolean;
   readonly passedChecks: ReadonlyArray<string>;
   readonly owedChecks: ReadonlyArray<string>;
+  /** The watch's first read of the head it started on. */
+  readonly baseline?: boolean;
+  /** See `baselineIsNews`; read only for a baseline. */
+  readonly baselineIsNews?: boolean;
 }) {
   const state = classifyCheckObservation(input.headSha, input.checks, input.observation);
-  const failures = state.sameHead ? input.checks.filter(failedCheck) : [];
-  const newlyFailed = failures.filter((check) => !input.failedChecks.includes(check.name));
-  // Absence in a partial read says nothing about a previously observed result.
+  const checks = state.sameHead ? input.checks : [];
+  const { previousKey, watchKey } = watchIdentities(
+    checks,
+    state.complete ? [] : [...input.failedChecks, ...input.passedChecks],
+  );
+  const previousFailures = new Set(input.failedChecks.map(previousKey));
+  const previousPasses = new Set(input.passedChecks.map(previousKey));
+  const failures = checks.filter(failedCheck);
+  const newlyFailed = failures.filter((check) => !previousFailures.has(watchKey(check)));
+  // Only an observed result can contradict a prior one during a partial read.
+  const visible = new Set(checks.map(watchKey));
+  const unfinished = new Set(
+    checks.filter((check) => check.status === "pending" || failedCheck(check)).map(watchKey),
+  );
   const failedChecks = state.complete
-    ? failures.map((check) => check.name)
-    : [...new Set([...input.failedChecks, ...failures.map((check) => check.name)])];
-  const names = input.checks
-    .filter((check) => check.status !== "pending")
-    .map((check) => check.name);
-  const grew = names.some((name) => !input.passedChecks.includes(name));
+    ? failures.map(watchKey)
+    : [...previousFailures].filter((key) => !visible.has(key)).concat(failures.map(watchKey));
+  // A failed advisory cannot consume the completion wake owed when it recovers.
+  const passedChecks = [...visible].filter((key) => !unfinished.has(key));
+  const grew = passedChecks.some((key) => !previousPasses.has(key));
   const pass: ObservedPass | undefined =
     state.ready && (!input.passed || grew)
       ? {
           kind: "checks-passed",
-          count: state.required ? state.gate.length : names.length,
+          count: state.required ? state.gate.length : passedChecks.length,
           required: state.required,
           observed: {
             successful: state.successful,
@@ -62,13 +127,41 @@ export function evaluateObservedChecks(input: {
     state.complete &&
     (input.observation.workflowState === "pending" ||
       input.checks.some((check) => check.status === "pending"));
+  // Nothing left to run: only then can a failed gate be called finished.
+  const quiet = settled && !input.checks.some((check) => check.status === "pending");
+  const baseline = input.baseline === true;
+  const changes: Array<ObservedChange> = [];
+  if (newlyFailed.length > 0 && (!baseline || input.baselineIsNews === true)) {
+    changes.push({ kind: "checks-failed", failed: newlyFailed });
+  }
+  // A gate that had already passed while optional checks still ran is not news at the start.
+  if (pass !== undefined && (!baseline || (input.baselineIsNews === true && quiet))) {
+    changes.push(pass);
+  }
+  let owedChecks = settled ? [] : input.owedChecks;
+  if (failures.length > 0 && !state.ready) {
+    // A failure seen while other checks still run, or a failed check that ran again, owes one
+    // wake once every check has finished: the first failure wake came before the full result.
+    const rerun =
+      state.complete && [...previousFailures].some((key) => !failedChecks.includes(key));
+    if (!quiet) {
+      if (input.owedChecks.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
+    } else if (input.owedChecks.length > 0 || rerun) {
+      changes.push({ kind: "checks-finished", passed: state.successful, failing: failures });
+    }
+  }
   return {
+    changes,
     newlyFailed,
     pass,
     failedChecks,
     passed: state.ready ? true : settled || pending ? false : input.passed,
-    passedChecks: state.ready ? names : settled || pending ? [] : input.passedChecks,
-    owedChecks: settled ? [] : input.owedChecks,
+    passedChecks: state.ready
+      ? passedChecks
+      : settled || pending
+        ? []
+        : [...previousPasses].filter((key) => !unfinished.has(key)),
+    owedChecks,
   };
 }
 

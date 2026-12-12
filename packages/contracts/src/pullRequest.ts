@@ -13,7 +13,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { SourceControlProviderKind } from "./sourceControl.ts";
+import { SourceControlFailureReason, SourceControlProviderKind } from "./sourceControl.ts";
 import { PullRequestCheckObservation } from "./jones/pullRequestCheckObservation.ts";
 export { PullRequestCheckObservation } from "./jones/pullRequestCheckObservation.ts";
 
@@ -119,6 +119,8 @@ export const PullRequestCheck = Schema.Struct({
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   required: Schema.optional(Schema.Boolean),
+  /** Stable across display-name changes when a same-named job appears or disappears. */
+  jonesWatchKey: Schema.optional(TrimmedNonEmptyString),
   /**
    * Not a check: it stands for ones the host could not list, such as workflow runs awaiting
    * approval when that read fails, so nothing waits on it or counts it as passing.
@@ -192,7 +194,7 @@ export type PullRequestThreadComment = typeof PullRequestThreadComment.Type;
 
 export const PullRequestReviewThread = Schema.Struct({
   id: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   line: Schema.NullOr(PositiveInt),
   side: PullRequestDiffSide,
   isResolved: Schema.Boolean,
@@ -438,6 +440,7 @@ export const PullRequestListProjectError = Schema.Struct({
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
+  reason: Schema.optional(SourceControlFailureReason),
 });
 export type PullRequestListProjectError = typeof PullRequestListProjectError.Type;
 

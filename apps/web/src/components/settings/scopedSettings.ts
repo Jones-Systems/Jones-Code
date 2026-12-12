@@ -3,6 +3,7 @@ import {
   ClientSettingsSchema,
   type ClientSettingsPatch,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
@@ -16,6 +17,7 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import {
   clearProjectSettingsOverrides,
   resolveProjectSettings,
@@ -40,6 +42,7 @@ interface ScopedSettingsEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: {
     readonly settings: ServerSettings;
+    readonly environment?: { readonly capabilities: Partial<ExecutionEnvironmentCapabilities> };
   } | null;
 }
 
@@ -380,17 +383,17 @@ export function planScopedSettingsPatch(
                 if (destinationPatch === null) return null;
                 const next: Record<string, unknown> = { ...current };
                 for (const [key, value] of Object.entries<unknown>(destinationPatch)) {
-                  if (
-                    key === "worktreeCleanup" &&
-                    destinationPatch.worktreeCleanup?.mode === "custom"
-                  ) {
-                    next[key] = {
-                      mode: "custom",
-                      rules: {
-                        ...resolveWorktreeCleanup(settings, projectId),
-                        ...destinationPatch.worktreeCleanup.rules,
-                      },
-                    };
+                  if (key === "worktreeCleanup" && destinationPatch.worktreeCleanup != null) {
+                    next[key] =
+                      destinationPatch.worktreeCleanup.mode === "custom"
+                        ? {
+                            mode: "custom",
+                            rules: {
+                              ...resolveWorktreeCleanup(settings, projectId),
+                              ...destinationPatch.worktreeCleanup.rules,
+                            },
+                          }
+                        : { mode: "off" };
                     continue;
                   }
                   // A picker's "Inherit" sends null; for keys whose override
@@ -424,15 +427,23 @@ export function planScopedSettingsPatch(
             )
         : scope.kind === "all" || scope.kind === "environment"
           ? connectedEnvironments.flatMap((environment) => {
-              const previous = environment.serverConfig?.settings;
-              if (!previous) return [];
-              const destinationPatch = resolvePatch({
+              const config = environment.serverConfig;
+              if (!config) return [];
+              const previous = config.settings;
+              const resolved = resolvePatch({
                 environmentId: environment.environmentId,
                 label: environment.label,
                 settings: previous,
                 projectId: null,
               });
-              if (destinationPatch === null) return [];
+              if (resolved === null) return [];
+              const { autoUpdateProviders, ...otherSettings } = resolved;
+              const destinationPatch =
+                autoUpdateProviders !== undefined &&
+                config.environment?.capabilities.providerAutoUpdate === true
+                  ? resolved
+                  : otherSettings;
+              if (Object.keys(destinationPatch).length === 0) return [];
               return [
                 {
                   environmentId: environment.environmentId,
@@ -586,15 +597,33 @@ function writeWasDropped(value: unknown, before: unknown, saved: unknown): boole
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  return Object.entries(write.patch).flatMap(([key, value]) =>
-    writeWasDropped(
+  return Object.entries(write.patch).flatMap(([key, value]) => {
+    if (key === "backgroundActivity" && write.patch.backgroundActivity !== undefined) {
+      // Servers normalize this object, so compare effective values rather than the raw patch.
+      const before = resolveServerBackgroundActivitySettings(write.previous);
+      const expected = resolveServerBackgroundActivitySettings(
+        applyServerSettingsPatch(write.previous, {
+          backgroundActivity: write.patch.backgroundActivity,
+        }),
+      );
+      const after = resolveServerBackgroundActivitySettings(saved);
+      const fields = Object.keys(before) as Array<keyof typeof before>;
+      return fields.some(
+        (field) =>
+          !Equal.equals(expected[field], before[field]) &&
+          Equal.equals(after[field], before[field]),
+      )
+        ? [key]
+        : [];
+    }
+    return writeWasDropped(
       value,
       write.previous[key as keyof ServerSettings],
       saved[key as keyof ServerSettings],
     )
       ? [key]
-      : [],
-  );
+      : [];
+  });
 }
 
 type ScopedSettingsPlan = ReturnType<typeof planScopedSettingsPatch>;

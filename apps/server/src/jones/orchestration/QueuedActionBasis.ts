@@ -16,6 +16,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { isActiveRun } from "../../orchestration-v2/CommandPolicy.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import type { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
+import * as HeldQueueExpiry from "./HeldQueueExpiryPrecondition.ts";
 import { validateQueuedSteerBatch } from "./QueuedSteerBatch.ts";
 
 type StopFences = Pick<
@@ -47,6 +48,7 @@ interface Snapshot {
   readonly command: Command;
   readonly projection: QueueRecords;
   readonly fences: FenceRows;
+  readonly heldQueueExpiry: HeldQueueExpiry.HeldQueueExpiryAcceptance | undefined;
 }
 
 export interface Planning {
@@ -71,7 +73,8 @@ export const read = <A extends QueueRecords, E>(
           projection.thread.id,
           projection.runs.filter((run) => run.status === "queued").map((run) => run.id),
         );
-        return { command, projection, fences };
+        const heldQueueExpiry = yield* HeldQueueExpiry.acceptanceFor(command);
+        return { command, projection, fences, heldQueueExpiry };
       }),
     )
     .pipe(
@@ -91,7 +94,7 @@ function targetRuntime(projection: QueueRecords, target: OrchestrationV2Run | un
 }
 
 export function forCommand(
-  { command, projection, fences }: Snapshot,
+  { command, projection, fences, heldQueueExpiry }: Snapshot,
   events: ReadonlyArray<OrchestrationV2DomainEvent>,
   automaticBatchDelivery = false,
 ) {
@@ -141,6 +144,7 @@ export function forCommand(
       command.type === "queued-message.promote-batch-to-steer"
         ? { command, automaticBatchDelivery }
         : undefined,
+    heldQueueExpiry,
   };
 }
 
@@ -168,12 +172,18 @@ function sameRows<A extends { readonly id: string }>(
 
 // The event sink checks this basis inside the transaction that appends events and enqueues effects.
 export const rejectionReason = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
   projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   stops: StopFences,
   threadId: OrchestrationV2ThreadProjection["thread"]["id"],
   basis: Basis,
 ) {
   if (basis.threadId !== threadId) return staleQueue;
+  // Checked first so a resumed or newly held run reports why its expiry no longer applies.
+  if (basis.heldQueueExpiry !== undefined) {
+    const stale = yield* HeldQueueExpiry.acceptanceRejection(sql, basis.heldQueueExpiry);
+    if (stale !== undefined) return stale;
+  }
   const runIds = basis.queued.map((run) => run.id);
   const messageIds = new Set(basis.messages.map((message) => message.id));
   // An untouched run can move ahead of the selected batch. Read the current

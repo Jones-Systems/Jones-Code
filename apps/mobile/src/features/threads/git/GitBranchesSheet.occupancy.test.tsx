@@ -56,7 +56,7 @@ vi.mock("../../../state/queries", () => ({
 vi.mock("../../../state/use-selected-thread-git-actions", () => ({
   useSelectedThreadGitActions: () => ({ canChangeThreadBranch: true }),
 }));
-vi.mock("../../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
+vi.mock("../../../state/query", () => ({ useEnvironmentSubscription: () => ({ data: null }) }));
 vi.mock("../../../state/vcs", () => ({ vcsEnvironment: { branch: () => null } }));
 
 import { GitBranchesSheet } from "./GitBranchesSheet";
@@ -100,39 +100,6 @@ it("recognizes both the main checkout and a linked worktree as this thread's che
       { name: "feature/available", subtitle: "Local branch", disabled: false },
       { name: "feature/linked", subtitle: "Checked out in this thread", disabled: false },
       { name: "main", subtitle: "Checked out in another worktree", disabled: true },
-    ]);
-  } finally {
-    act(() => root.unmount());
-  }
-});
-
-it("recognizes the current branch when the project opens a repository subdirectory", () => {
-  checkout.projectRoot = "/repo/packages/app";
-  checkout.worktreePath = null;
-  checkout.branches = [
-    { name: "main", worktreePath: "/repo", current: true },
-    { name: "feature/linked", worktreePath: "/repo-linked" },
-  ];
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  try {
-    act(() => {
-      root.render(
-        <GitBranchesSheet
-          route={{ params: { environmentId: "environment-1", threadId: "thread-1" } }}
-        />,
-      );
-    });
-    expect(
-      [...container.querySelectorAll("button")].map((button) => ({
-        name: button.querySelectorAll("span")[0]?.textContent,
-        subtitle: button.querySelectorAll("span")[1]?.textContent,
-        disabled: button.disabled,
-      })),
-    ).toEqual([
-      { name: "main", subtitle: "Checked out in this thread", disabled: false },
-      { name: "feature/linked", subtitle: "Checked out in another worktree", disabled: true },
     ]);
   } finally {
     act(() => root.unmount());

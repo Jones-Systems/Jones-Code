@@ -1,0 +1,425 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+const focusWorkstream = vi.hoisted(() => vi.fn());
+
+vi.mock(import("./AttentionInputBody"), () => ({
+  AttentionInputBody: (({ entry }: { entry: { title: string } }) => (
+    <div data-testid="input-body">Question for {entry.title}</div>
+  )) as never,
+}));
+vi.mock(import("../../components/ProjectFavicon"), () => ({
+  ProjectFavicon: (() => <span data-testid="project-favicon" />) as never,
+}));
+vi.mock(import("../workstreams/workstreamSidebarFocus"), () => ({
+  requestWorkstreamSidebarFocus: focusWorkstream,
+}));
+vi.mock(import("../../state/entities"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useThreadShell: ((ref: { threadId: string } | null) =>
+    ref === null
+      ? null
+      : {
+          projectId: "project-1",
+          title: `Thread ${ref.threadId}`,
+          pullRequests: ref.threadId === "a" ? [pullRequest] : [],
+        }) as never,
+  useProject: ((ref: unknown) =>
+    ref === null ? null : { id: "project-1", title: "Jones" }) as never,
+}));
+vi.mock(import("../../state/workstreamsPersonal"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  usePersonalWorkstreams: (() => ({
+    state: {
+      assignmentsByThreadKey: new Map([
+        [
+          personalThreadKey({ environmentId: env, id: ThreadId.make("a") }),
+          { workstreamId: "ws-1" },
+        ],
+      ]),
+      workstreams: [{ id: "ws-1", name: "Dispatcher", color: "#3b82f6" }],
+    },
+  })) as never,
+}));
+vi.mock(import("@t3tools/client-runtime/thread-pull-requests"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveThreadCurrentPullRequestLink: ((links: ReadonlyArray<unknown>) =>
+    links[0] ?? null) as never,
+}));
+vi.mock(import("../../lib/openPullRequestLink"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useOpenPrLink: (() => openPullRequest) as never,
+}));
+
+import { render, type Screen } from "../../../test/render";
+import { AttentionNotificationDock, type AttentionTombstone } from "./AttentionNotificationDock";
+import type { AttentionEntry } from "./attentionStack";
+
+const env = EnvironmentId.make("env-1");
+const pullRequest = { number: 42, url: "https://github.com/acme/app/pull/42" };
+const openPullRequest = vi.fn();
+
+function inputEntry(threadId: string, title = `Thread ${threadId}`): AttentionEntry {
+  return {
+    kind: "input",
+    key: `${env}:request-${threadId}`,
+    environmentId: env,
+    threadId: ThreadId.make(threadId),
+    requestId: `request-${threadId}`,
+    title,
+    projectId: ProjectId.make("project-1"),
+    waitingSince: "2026-12-01T10:00:00.000Z",
+  };
+}
+
+function holdEntry(): AttentionEntry {
+  return {
+    kind: "destructive",
+    key: `${env}:hold-1`,
+    environmentId: env,
+    threadId: ThreadId.make("hold-thread"),
+    requestId: "hold-1",
+    title: "Clean up disk",
+    projectId: ProjectId.make("project-1"),
+    waitingSince: "2026-12-01T12:00:00.000Z",
+    batch: {
+      id: "batch-1",
+      shortTitle: "Clean up disk",
+      origin: { kind: "manual", device: "MacBook" },
+      items: [{ id: "i1", label: "Old caches", sizeBytes: 1024 * 1024 * 1024 }],
+    },
+  };
+}
+
+/** Each test builds its dock first, which also starts it from clean spies. */
+function dock(overrides: Partial<Parameters<typeof AttentionNotificationDock>[0]> = {}) {
+  focusWorkstream.mockClear();
+  openPullRequest.mockReset();
+  return (
+    <AttentionNotificationDock
+      entries={[inputEntry("a"), inputEntry("b")]}
+      surface="dock"
+      onOpenThread={vi.fn()}
+      onTogglePopout={vi.fn()}
+      onHide={vi.fn()}
+      {...overrides}
+    />
+  );
+}
+
+/** The card header's thread title; the queue bar's pills carry the same text. */
+function titleButton(screen: Screen) {
+  return page.elementLocator(
+    screen.container.querySelector<HTMLElement>('[data-slot="attention-thread-title"]')!,
+  );
+}
+
+it("shows the first request's card with its identity and question", async () => {
+  await using screen = await render(dock());
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread a");
+  await expect.element(titleButton(screen)).toHaveTextContent("Thread a");
+  // The favicon leads the header's identity, ahead of the title.
+  const header = screen.container.querySelector('[data-slot="attention-header"]')!;
+  expect(header.querySelector('[data-testid="project-favicon"]')).not.toBeNull();
+  expect(
+    header
+      .querySelector('[data-testid="project-favicon"]')!
+      .compareDocumentPosition(header.querySelector('[data-slot="attention-thread-title"]')!) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("opens the thread from its title and the workstream from its chip", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(dock({ onOpenThread }));
+  await titleButton(screen).click();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  await screen.getByRole("button", { name: "Focus workstream Dispatcher in sidebar" }).click();
+  expect(focusWorkstream).toHaveBeenCalledWith("ws-1");
+});
+
+it("shows the linked pull request apart from the title and opens it", async () => {
+  await using screen = await render(dock());
+  const badge = screen.getByRole("button", { name: "Open pull request #42" });
+  await expect.element(badge).toBeVisible();
+  await badge.click();
+  expect(openPullRequest).toHaveBeenCalledOnce();
+  expect(openPullRequest.mock.calls[0]![1]).toBe(pullRequest.url);
+});
+
+it("opens the thread after opening its pull request in the right panel, and not otherwise", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(dock({ onOpenThread }));
+  const badge = screen.getByRole("button", { name: "Open pull request #42" });
+
+  openPullRequest.mockReturnValue(true);
+  await badge.click();
+  expect(onOpenThread).toHaveBeenCalledOnce();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  // An external, modified or middle click, or in-app opening turned off: the thread stays put.
+  onOpenThread.mockClear();
+  openPullRequest.mockReturnValue(false);
+  await badge.click();
+  expect(openPullRequest).toHaveBeenCalledTimes(2);
+  expect(onOpenThread).not.toHaveBeenCalled();
+});
+
+it("omits the pull request badge when the thread has none", async () => {
+  await using screen = await render(dock({ entries: [inputEntry("b")] }));
+  expect(screen.container.querySelector('[data-slot="attention-pr-badge"]')).toBeNull();
+});
+
+it("puts pop-out, hide and minimize in the header with minimize farthest right", async () => {
+  await using screen = await render(dock());
+  const controls = [
+    ...screen.container.querySelectorAll(
+      '[data-slot="attention-popout"], [data-slot="attention-hide"], [data-slot="attention-minimize"]',
+    ),
+  ].map((element) => element.getAttribute("data-slot"));
+  expect(controls).toEqual(["attention-popout", "attention-hide", "attention-minimize"]);
+  await expect
+    .element(
+      screen.getByRole("button", { name: "Hide from notifications (stays pending in thread)" }),
+    )
+    .toBeVisible();
+});
+
+it("hides a request from the stack without answering it", async () => {
+  const onHide = vi.fn();
+  await using screen = await render(dock({ onHide }));
+  await screen
+    .getByRole("button", { name: "Hide from notifications (stays pending in thread)" })
+    .click();
+  expect(onHide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+});
+
+it("offers Pop out in the dock and Dock back in the pop-out, and nothing when it cannot", async () => {
+  await using inDock = await render(dock());
+  await expect.element(inDock.getByRole("button", { name: "Pop out" })).toBeVisible();
+  await using inPopout = await render(dock({ surface: "popout" }));
+  await expect.element(inPopout.getByRole("button", { name: "Dock back" })).toBeVisible();
+  await using without = await render(dock({ onTogglePopout: undefined }));
+  expect(without.container.querySelector('[data-slot="attention-popout"]')).toBeNull();
+});
+
+it("toggles pop-out for the shown request", async () => {
+  const onTogglePopout = vi.fn();
+  await using screen = await render(dock({ onTogglePopout }));
+  await screen.getByRole("button", { name: "Pop out" }).click();
+  expect(onTogglePopout).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+});
+
+it("minimizes to one row with the waiting count and expands again", async () => {
+  await using screen = await render(dock());
+  await screen.getByRole("button", { name: "Minimize" }).click();
+
+  const bar = screen.container.querySelector('[data-slot="attention-minimized"]')!;
+  expect(bar).not.toBeNull();
+  expect(bar.textContent).toContain("Thread a");
+  expect(bar.textContent).toContain("Dispatcher");
+  expect(bar.textContent).toContain("#42");
+  expect(screen.container.querySelector('[data-slot="attention-waiting-count"]')?.textContent).toBe(
+    "1 waiting",
+  );
+  expect(screen.container.querySelector('[data-testid="input-body"]')).toBeNull();
+
+  await screen.getByRole("button", { name: "Expand" }).click();
+  await expect.element(screen.getByTestId("input-body")).toBeVisible();
+  expect(screen.container.querySelector('[data-slot="attention-minimized"]')).toBeNull();
+});
+
+it("counts only the other waiting requests in the minimized bar, and omits the count when none wait", async () => {
+  const count = (screen: Screen) =>
+    screen.container.querySelector('[data-slot="attention-waiting-count"]');
+  await using screen = await render(dock({ entries: [inputEntry("a")] }));
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  expect(screen.container.querySelector('[data-slot="attention-minimized"]')).not.toBeNull();
+  expect(count(screen)).toBeNull();
+
+  await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("b")] }));
+  expect(count(screen)?.textContent).toBe("1 waiting");
+
+  await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("b"), inputEntry("c")] }));
+  expect(count(screen)?.textContent).toBe("2 waiting");
+
+  await screen.rerender(dock({ entries: [inputEntry("a")] }));
+  expect(count(screen)).toBeNull();
+});
+
+it("keeps the thread title, workstream and pull request clickable while minimized", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(dock({ onOpenThread }));
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  const bar = screen.container.querySelector('[data-slot="attention-minimized"]')!;
+  expect(bar).not.toBeNull();
+
+  await titleButton(screen).click();
+  expect(onOpenThread).toHaveBeenCalledOnce();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  await screen.getByRole("button", { name: "Focus workstream Dispatcher in sidebar" }).click();
+  expect(focusWorkstream).toHaveBeenCalledWith("ws-1");
+  expect(onOpenThread).toHaveBeenCalledOnce();
+
+  // The pull request opens in the thread's right panel, so the thread opens with it.
+  onOpenThread.mockClear();
+  openPullRequest.mockReturnValue(true);
+  await screen.getByRole("button", { name: "Open pull request #42" }).click();
+  expect(openPullRequest).toHaveBeenCalledOnce();
+  expect(openPullRequest.mock.calls[0]![1]).toBe(pullRequest.url);
+  expect(onOpenThread).toHaveBeenCalledOnce();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  onOpenThread.mockClear();
+  openPullRequest.mockReturnValue(false);
+  await screen.getByRole("button", { name: "Open pull request #42" }).click();
+  expect(openPullRequest).toHaveBeenCalledTimes(2);
+  expect(onOpenThread).not.toHaveBeenCalled();
+});
+
+it("lists every waiting request in the queue bar with a counter, and switches on click", async () => {
+  await using screen = await render(
+    dock({ entries: [inputEntry("a"), inputEntry("b"), inputEntry("c")] }),
+  );
+  const counter = () =>
+    screen.container.querySelector('[data-slot="attention-queue-counter"]')?.textContent;
+  expect(counter()).toBe("1/3");
+  expect(screen.container.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(3);
+
+  await screen.getByRole("button", { name: "Thread c" }).click();
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread c");
+  expect(counter()).toBe("3/3");
+});
+
+it("shows no queue bar for a single request", async () => {
+  await using screen = await render(dock({ entries: [inputEntry("a")] }));
+  expect(screen.container.querySelector('[data-slot="attention-queue"]')).toBeNull();
+});
+
+it("pins a destructive hold first in the queue and draws its pill in a quiet rose with a warning mark", async () => {
+  await using screen = await render(
+    dock({ entries: [holdEntry(), inputEntry("a"), inputEntry("b")] }),
+  );
+  const pills = [...screen.container.querySelectorAll<HTMLElement>('[data-slot="attention-pill"]')];
+  expect(pills.map((pill) => pill.dataset.kind)).toEqual(["destructive", "input", "input"]);
+
+  const hold = pills[0]!;
+  expect(hold.className).toContain("border-error/32");
+  expect(hold.className).toMatch(/\bbg-error/);
+  expect(hold.querySelector('[data-slot="attention-pill-warning"]')).not.toBeNull();
+  expect(pills[1]!.className).not.toContain("error");
+  expect(pills[1]!.querySelector('[data-slot="attention-pill-warning"]')).toBeNull();
+});
+
+it("offers a quick hide on input pills only", async () => {
+  const onHide = vi.fn();
+  await using screen = await render(
+    dock({ entries: [holdEntry(), inputEntry("a"), inputEntry("b")], onHide }),
+  );
+  expect(screen.container.querySelectorAll('[data-slot="attention-pill-hide"]')).toHaveLength(2);
+  await screen
+    .getByRole("button", { name: "Hide Thread b from notifications" })
+    .click({ force: true });
+  expect(onHide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-b" }));
+});
+
+it("shows a destructive hold's own card, with the shared header", async () => {
+  await using screen = await render(dock({ entries: [holdEntry()] }));
+  await expect.element(screen.getByText("DESTRUCTIVE")).toBeVisible();
+  expect(
+    screen.container.querySelector('[data-slot="attention-header"][data-tone="destructive"]'),
+  ).not.toBeNull();
+  expect(screen.container.querySelector('[data-testid="input-body"]')).toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Approve 1 of 1" })).toBeDisabled();
+});
+
+it("does not swap the card when a new request arrives, even one that sorts first", async () => {
+  await using screen = await render(dock({ entries: [inputEntry("a"), inputEntry("b")] }));
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread a");
+
+  await screen.rerender(dock({ entries: [holdEntry(), inputEntry("a"), inputEntry("b")] }));
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread a");
+  expect(screen.container.querySelector('[data-slot="attention-queue-counter"]')?.textContent).toBe(
+    "2/3",
+  );
+});
+
+it("advances to the next newer request when the shown one leaves, then falls back to the most recent prior one at the end", async () => {
+  const a = inputEntry("a");
+  const b = inputEntry("b");
+  const c = inputEntry("c");
+  const d = inputEntry("d");
+  await using screen = await render(dock({ entries: [a, b, c, d] }));
+  // Skip a and b, start at c.
+  await screen.getByRole("button", { name: "Thread c" }).click();
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread c");
+
+  // Completing c advances forward to d rather than jumping back to skipped a or b.
+  await screen.rerender(dock({ entries: [a, b, d] }));
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread d");
+
+  // Completing the last entry d has no newer entries left, so it falls back to the most recent prior one (b).
+  await screen.rerender(dock({ entries: [a, b] }));
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread b");
+
+  // Completing b moves to the last remaining prior entry (a).
+  await screen.rerender(dock({ entries: [a] }));
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread a");
+});
+
+it("renders nothing when nothing waits", async () => {
+  await using screen = await render(dock({ entries: [] }));
+  expect(screen.container.querySelector('[data-slot="attention-dock"]')).toBeNull();
+});
+
+it("keeps a minimized stack minimized when another request arrives", async () => {
+  await using screen = await render(dock({ entries: [inputEntry("a")] }));
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("b")] }));
+  expect(screen.container.querySelector('[data-slot="attention-minimized"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-slot="attention-waiting-count"]')?.textContent).toBe(
+    "1 waiting",
+  );
+});
+
+it("tells the user a request was answered elsewhere and lets them copy their draft", async () => {
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const onDismissTombstone = vi.fn();
+  const tombstone: AttentionTombstone = {
+    key: "env-1:request-z",
+    title: "Thread z",
+    text: "my half-typed answer",
+  };
+  try {
+    await using screen = await render(
+      dock({ entries: [], tombstones: [tombstone], onDismissTombstone }),
+    );
+    const note = screen.container.querySelector('[data-slot="attention-tombstone"]')!;
+    expect(note.textContent).toContain("Answered elsewhere");
+    await screen.getByRole("button", { name: "Copy my draft" }).click();
+    expect(writeText).toHaveBeenCalledWith("my half-typed answer");
+    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+
+    await screen.getByRole("button", { name: "Dismiss" }).click();
+    expect(onDismissTombstone).toHaveBeenCalledWith("env-1:request-z");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("floats at the bottom right, at the top right for the in-page pop-out, and fills a window of its own", async () => {
+  const slot = (screen: { container: HTMLElement }) =>
+    screen.container.querySelector<HTMLElement>('[data-slot="attention-dock"]')!.className;
+  await using floating = await render(dock());
+  expect(slot(floating)).toContain("bottom-4");
+  await using top = await render(dock({ layout: "floating-top" }));
+  expect(slot(top)).toContain("top-12");
+  await using fill = await render(dock({ layout: "fill" }));
+  expect(slot(fill)).not.toContain("fixed");
+  expect(slot(fill)).toContain("h-full");
+});

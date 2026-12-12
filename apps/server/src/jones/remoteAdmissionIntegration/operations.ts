@@ -1,8 +1,10 @@
+import { isForwardingUploadOperation } from "../mcp/threadAttachmentBundle.ts";
 import { isPeerBookkeeping } from "../remoteAdmission/peerBookkeeping.ts";
 
 // Cancellation always remains available. Mutation metadata covers new intake
 // surfaces automatically; these observations do not start or change work.
 const observations = new Set([
+  "task_list",
   "task_status",
   "t3_thread_read",
   "t3_thread_wait",
@@ -25,6 +27,8 @@ export const screensRemoteOperation = (
 ) =>
   !readOnly &&
   !isPeerBookkeeping(operation) &&
+  // The authenticated upload slot only stages bytes. SEND itself still enters review.
+  !isForwardingUploadOperation(operation, params) &&
   !observations.has(operation) &&
   !cancellations.has(operation) &&
   !(operation === "t3_queue" && ["list", "read", "cancel"].includes(String(params.action))) &&

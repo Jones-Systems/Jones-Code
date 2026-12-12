@@ -12,8 +12,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 
+import { reconcileOrchestratorDraftSubmissions } from "../../jones/mobileOrchestrator/draftSubmission";
 import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { threadOutboxManager } from "../../state/thread-outbox";
 import {
   getComposerCloudAccountId,
   restoreCloudComposerDrafts,
@@ -99,6 +101,9 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     }
     if (!isCurrent()) return;
     await restoreCloudComposerDrafts(accountId);
+    if (!isCurrent()) return;
+    const loaded = await threadOutboxManager.load();
+    if (isCurrent()) await reconcileOrchestratorDraftSubmissions(loaded);
   },
   activate: ({ source, accountId, isAccountTransition }) => {
     activateCloudRelayAccount(accountId, clerkTokenReader(source));

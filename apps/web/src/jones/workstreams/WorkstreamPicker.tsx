@@ -5,6 +5,7 @@ import {
   personalWorkstreamClosedLifecycle,
   type PersonalThreadRef,
   type PersonalWorkstreamsController,
+  type PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -17,17 +18,22 @@ import {
 } from "../../components/ui/dialog";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { showPersonalFailure } from "./personalNotifications";
 import { assignPersonalThreads } from "./personalThreadAssignmentMenu";
+import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";
+import { findWorkstreamNameIconProject } from "./workstreamNameIconMenuImages";
 
 export function WorkstreamPicker({
   controller,
+  nameIconProjects = [],
   thread,
   additionalThreads = [],
   canOperate = () => true,
   onClose,
 }: {
   controller: PersonalWorkstreamsController;
+  nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   thread: PersonalThreadRef;
   additionalThreads?: readonly PersonalThreadRef[];
   canOperate?: () => boolean;
@@ -94,8 +100,8 @@ export function WorkstreamPicker({
         <DialogHeader>
           <DialogTitle>
             {bulk
-              ? gt("Move {count} threads to Workstream", { count: threads.length })
-              : gt("Move to Workstream")}
+              ? gt`Move ${{ count: threads.length }} threads to Workstream`
+              : gt`Move to Workstream`}
           </DialogTitle>
           {!bulk && historicalWorkstream ? (
             <DialogDescription>
@@ -110,7 +116,7 @@ export function WorkstreamPicker({
           ) : null}
         </DialogHeader>
         <Input
-          aria-label="Search Workstreams"
+          aria-label={gt`Search Workstreams`}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           maxLength={160}
@@ -118,16 +124,22 @@ export function WorkstreamPicker({
         <div className="grid gap-1 py-3">
           {openPersonalWorkstreams(state)
             .filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-            .map((item) => (
-              <Button
-                key={item.id}
-                variant="ghost"
-                disabled={busy || !canAssign()}
-                onClick={() => void choose(item.id)}
-              >
-                {item.name}
-              </Button>
-            ))}
+            .map((item) => {
+              const iconProject = findWorkstreamNameIconProject(nameIconProjects, item);
+              return (
+                <Button
+                  key={item.id}
+                  variant="ghost"
+                  disabled={busy || !canAssign()}
+                  onClick={() => void choose(item.id)}
+                >
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                  ) : null}
+                  {item.name}
+                </Button>
+              );
+            })}
           <Button variant="ghost" disabled={busy || !canAssign()} onClick={() => void choose(null)}>
             {!bulk && historicalWorkstream ? "Remove saved Workstream" : "Unassigned"}
           </Button>
@@ -137,6 +149,107 @@ export function WorkstreamPicker({
               onClick={() => void choose(null, true)}
             >
               Create “{query.trim()}” and move
+            </Button>
+          ) : null}
+        </div>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+export function DraftWorkstreamPicker({
+  controller,
+  workstreams,
+  canCreate,
+  nameIconProjects = [],
+  onSelect,
+  onClose,
+}: {
+  controller: Pick<PersonalWorkstreamsController, "create">;
+  workstreams: readonly PersonalWorkstreamView[];
+  canCreate: boolean;
+  nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
+  onSelect: (workstreamId: string | null) => void;
+  onClose: () => void;
+}) {
+  const gt = useGT();
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+
+  const runCreate = async (trimmed: string) => {
+    const result = await controller.create({ name: trimmed });
+    if (!result.ok) {
+      showPersonalFailure(result.failure);
+      return;
+    }
+    onSelect(result.value.id);
+    onClose();
+  };
+
+  const createAndSelect = async () => {
+    const trimmed = query.trim();
+    if (!trimmed || pending.current || !canCreate) return;
+    pending.current = true;
+    setBusy(true);
+    await runCreate(trimmed).finally(() => {
+      pending.current = false;
+      setBusy(false);
+    });
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>{gt`Choose Workstream`}</DialogTitle>
+        </DialogHeader>
+        <Input
+          aria-label={gt`Search Workstreams`}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          maxLength={160}
+        />
+        <div className="grid gap-1 py-3">
+          {workstreams
+            .filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
+            .map((item) => {
+              const iconProject = findWorkstreamNameIconProject(nameIconProjects, item);
+              return (
+                <Button
+                  key={item.id}
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    onSelect(item.id);
+                    onClose();
+                  }}
+                >
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                  ) : null}
+                  {item.name}
+                </Button>
+              );
+            })}
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              onSelect(null);
+              onClose();
+            }}
+          >
+            {gt`Unassigned`}
+          </Button>
+          {query.trim() ? (
+            <Button disabled={busy || !canCreate} onClick={() => void createAndSelect()}>
+              {gt`Create “${query.trim()}”`}
             </Button>
           ) : null}
         </div>

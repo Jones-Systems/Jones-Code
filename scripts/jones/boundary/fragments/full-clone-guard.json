@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "full-clone-guard",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/git/fullClone.ts",
+    "apps/server/src/jones/git/fullClone.test.ts"
+  ],
+  "hookPaths": ["apps/server/src/sourceControl/SourceControlRepositoryService.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/sourceControl/SourceControlRepositoryService.ts",
+      "to": "apps/server/src/jones/git/fullClone.ts"
+    }
+  ]
+}

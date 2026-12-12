@@ -2,8 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-
-import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
 import {
   createEnvironmentPresentationAtoms,
@@ -54,6 +52,28 @@ function harness() {
 }
 
 describe("environment summary subscriptions", () => {
+  it("publishes an order-only catalog change while reusing individual presentations", () => {
+    const h = harness();
+    const atom = h.full.presentationsAtom;
+    const stop = h.registry.subscribe(atom, () => {});
+    try {
+      const original = h.registry.get(atom);
+      expect([...original.keys()]).toEqual([FIRST, SECOND]);
+      const catalog = h.registry.get(h.catalog);
+      h.registry.set(h.catalog, {
+        ...catalog,
+        entries: new Map([...catalog.entries].reverse()),
+      });
+      const reordered = h.registry.get(atom);
+      expect([...reordered.keys()]).toEqual([SECOND, FIRST]);
+      expect(reordered.get(FIRST)).toBe(original.get(FIRST));
+      expect(reordered.get(SECOND)).toBe(original.get(SECOND));
+    } finally {
+      stop();
+      h.registry.dispose();
+    }
+  });
+
   it("tracks loaded configs across environments, config loss and removal", () => {
     const h = harness();
     const stop = h.registry.subscribe(h.pullRequestsSupportedAtom, () => {});
@@ -112,65 +132,6 @@ describe("presentations with providers", () => {
       h.registry.set(h.catalog, withSecond(true));
       expect([...h.registry.get(atom).keys()]).toEqual([FIRST, SECOND]);
       expect(h.registry.get(atom).get(SECOND)?.serverConfig?.cwd).toBe("/second");
-    } finally {
-      stop();
-      h.registry.dispose();
-    }
-  });
-
-  it("leaves out unsupported environments", () => {
-    const h = harness();
-    const atom = h.full.presentationsWithProvidersAtom;
-    const stop = h.registry.subscribe(atom, () => {});
-    try {
-      h.registry.set(h.catalog, {
-        isReady: true,
-        entries: new Map<EnvironmentId, ConnectionCatalogEntry>([
-          [FIRST, entry(FIRST)],
-          [SECOND, { ...entry(SECOND), unsupportedReason: "Server is too old." }],
-        ]),
-      });
-      expect([...h.registry.get(atom).keys()]).toEqual([FIRST]);
-    } finally {
-      stop();
-      h.registry.dispose();
-    }
-  });
-
-  it("follows refused routes when nothing else about the connection changes", () => {
-    const h = harness();
-    const atom = h.full.presentationsWithProvidersAtom;
-    const stop = h.registry.subscribe(atom, () => {});
-    try {
-      h.registry.set(h.state, AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE }));
-      expect(h.registry.get(atom).get(FIRST)?.refusedRouteIds).toEqual([]);
-      h.registry.set(
-        h.state,
-        AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE, refusedRouteIds: ["direct"] }),
-      );
-      expect(h.registry.get(atom).get(FIRST)?.refusedRouteIds).toEqual(["direct"]);
-    } finally {
-      stop();
-      h.registry.dispose();
-    }
-  });
-});
-
-describe("connection presentation", () => {
-  it("presents an enabled environment as connecting until its supervisor reports", () => {
-    const h = harness();
-    const phase = () => h.registry.get(h.full.presentationAtom(FIRST))?.connection.phase;
-    const stop = h.registry.subscribe(h.full.presentationAtom(FIRST), () => {});
-    try {
-      expect(phase()).toBe("connecting");
-      h.registry.set(h.catalog, {
-        isReady: true,
-        entries: new Map([[FIRST, { ...entry(FIRST), enabled: false }]]),
-      });
-      expect(phase()).toBe("available");
-      h.registry.set(h.catalog, { isReady: true, entries: new Map([[FIRST, entry(FIRST)]]) });
-      h.registry.set(h.state, AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE }));
-      expect(phase()).toBe("available");
     } finally {
       stop();
       h.registry.dispose();

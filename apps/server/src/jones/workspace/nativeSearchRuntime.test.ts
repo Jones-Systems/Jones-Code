@@ -438,7 +438,7 @@ it.live(
         yield* git.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
         yield* fs.writeFileString(
           path.join(cwd, "words.txt"),
-          `${"needleSuffix\n".repeat(100)}Needle!\n`,
+          `${"needleSuffix\n".repeat(101)}Needle!\n`,
         );
 
         const bootstrap: Bootstrap = {
@@ -485,9 +485,10 @@ it.live(
         });
 
         const substrings = yield* grep(1, false);
-        expect(substrings.trimEnd().split("\n")).toHaveLength(100);
+        // Git stops one line past the per-file cap, so the caller can report that the file is capped.
+        expect(substrings.trimEnd().split("\n")).toHaveLength(101);
         expect(substrings).not.toContain("Needle!");
-        expect(yield* grep(2, true)).toBe("words.txt\0" + "101\0Needle!\n");
+        expect(yield* grep(2, true)).toBe("words.txt\0" + "102\0Needle!\n");
       }),
     ),
 );

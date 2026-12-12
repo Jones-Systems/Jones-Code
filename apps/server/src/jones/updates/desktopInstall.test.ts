@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -18,6 +19,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import * as ServerConfig from "../../config.ts";
 import * as SelfUpdate from "../../cloud/selfUpdate.ts";
+import { EventSinkWriteError } from "../../orchestration-v2/EventSink.ts";
+import { CheckoutError } from "../ordinaryCheckout/CheckoutProtocol.ts";
 import * as Launcher from "../../cloud/serviceLauncherClient.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import * as DesktopReceiver from "../../resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -284,7 +287,10 @@ it.effect.each([
 
 /** A desktop-hosted backend with a controllable report stream and commit channel. */
 const withDesktopInstall = <A, E>(
-  options: { readonly failCommits?: number },
+  options: {
+    readonly failCommits?: number;
+    readonly markOptedIn?: Startup.ServerRuntimeStartup["Service"]["markOptedInProviderSessionsForContinuation"];
+  },
   body: (fixture: {
     readonly updates: JonesUpdates.JonesUpdates["Service"];
     readonly input: {
@@ -387,7 +393,7 @@ const withDesktopInstall = <A, E>(
         awaitCommandReady: Effect.void,
         enqueueCommand: (effect) => effect,
         markRunningProviderSessionsForContinuation: Effect.die("Unexpected server preparation"),
-        markOptedInProviderSessionsForContinuation: Effect.succeed([]),
+        markOptedInProviderSessionsForContinuation: options.markOptedIn ?? Effect.succeed([]),
         clearProviderSessionContinuationMarkers: () => Effect.void,
       }),
       Layer.mock(DesktopReceiver.DesktopTelemetryReceiver)({
@@ -530,3 +536,55 @@ it.effect("resets the reservation and phase when the commit cannot be sent", () 
     }),
   ),
 );
+
+it.effect("logs only a sanitized cause when dispatched native preparation fails", () => {
+  const logs: Array<{ readonly logLevel: string; readonly message: unknown }> = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    logs.push({ logLevel, message });
+  });
+  // The shape a raw transaction around EventSink writes produced after dispatch.
+  const failure = new Startup.ServerRuntimeStartupError({
+    mode: "desktop",
+    host: null,
+    port: 0,
+    cause: new EventSinkWriteError({
+      eventCount: 0,
+      cause: new CheckoutError({ reason: "unavailable" }),
+    }),
+  });
+  return withDesktopInstall({ markOptedIn: Effect.fail(failure) }, ({ updates, input }) =>
+    Effect.gen(function* () {
+      vi.mocked(prepareNativeContinuationReceipt).mockClear();
+      const transactionId = "e".repeat(64);
+      const reason =
+        "Native preparation was dispatched but did not complete; its effects need reconciliation.";
+
+      const result = yield* updates.prepareNative({
+        environmentId: input.environmentId,
+        currentVersion: input.currentVersion,
+        stagedHandle: input.stagedHandle,
+        transactionId,
+      });
+
+      expect(prepareNativeContinuationReceipt).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ phase: "blocked", message: reason });
+      expect(logs).toEqual([
+        {
+          logLevel: "Warn",
+          message: [
+            reason,
+            {
+              transactionId,
+              failure: [
+                "ServerSelfUpdateError",
+                "ServerRuntimeStartupError",
+                "EventSinkWriteError",
+                "CheckoutError(unavailable)",
+              ],
+            },
+          ],
+        },
+      ]);
+    }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false }))),
+  );
+});

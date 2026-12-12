@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { guardLaptopTests } from "../laptop-test-guard.ts";
 import { assertCurrentDatabaseSource } from "./sources.mjs";
 import { readRuntimeBinding } from "./runtime-binding.mjs";
 import { createOwnedRoot, disposeOwnedRoot } from "./guard.mjs";
@@ -96,6 +97,7 @@ export function assertCurrentCandidate(candidate) {
 }
 
 export async function runCurrentQualification(input, signal) {
+  guardLaptopTests("vitest");
   const { candidate, parentPath } = validateCurrentQualificationRequest(input);
   assertCurrentCandidate(candidate);
   const binding = {

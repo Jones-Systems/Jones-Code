@@ -22,6 +22,7 @@ export const MAX_SOURCE_RUNS = 20;
 const CANONICAL_REPOSITORY = "Jones-Systems/Jones-Code";
 const PR_SOURCE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const PR_SOURCE_PAGE_SIZE = 100;
+const MAX_PR_SOURCE_PAGES = 5;
 const MAX_PR_ATTEMPT_PROBES = 8;
 const PR_LOOKUP_TIMEOUT_MS = 20_000;
 const PR_WEIGHTS_ARTIFACT_NAME = "server-shard-weights-a1";
@@ -620,19 +621,30 @@ export function restActionsClient({
       // The success filter reflects the latest attempt and can hide an original success.
       if (range) query.set("created", range.created);
       else query.set("status", "success");
-      const page = await json<{ total_count: number; workflow_runs: WorkflowRun[] }>(
-        `/actions/workflows/${workflowFile}/runs?${query}`,
-        range?.signal,
-      );
-      if (
-        range &&
-        (!Array.isArray(page.workflow_runs) ||
-          page.total_count !== page.workflow_runs.length ||
-          page.total_count > limit)
-      ) {
-        throw new Error("incomplete main runs in the pull request creation window");
+      const runs: WorkflowRun[] = [];
+      let total: number | undefined;
+      for (let page = 1; page <= MAX_PR_SOURCE_PAGES; page++) {
+        if (page > 1) query.set("page", String(page));
+        const result = await json<{ total_count: number; workflow_runs: WorkflowRun[] }>(
+          `/actions/workflows/${workflowFile}/runs?${query}`,
+          range?.signal,
+        );
+        if (!range) return result.workflow_runs;
+        // A shifting count or a short page can hide a newer eligible push.
+        total ??= result.total_count;
+        if (
+          !Number.isSafeInteger(total) ||
+          total < 0 ||
+          total > MAX_PR_SOURCE_PAGES * limit ||
+          result.total_count !== total ||
+          !Array.isArray(result.workflow_runs) ||
+          result.workflow_runs.length !== Math.min(limit, total - runs.length)
+        )
+          break;
+        runs.push(...result.workflow_runs);
+        if (runs.length === total) return runs;
       }
-      return page.workflow_runs;
+      throw new Error("incomplete main runs in the pull request creation window");
     },
     getRun: (runId) => json<WorkflowRun>(`/actions/runs/${runId}`),
     getOriginalAttempt: (runId, signal) =>

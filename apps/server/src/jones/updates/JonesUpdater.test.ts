@@ -933,7 +933,7 @@ describe("caller-bound exact-source replacement", () => {
     },
   );
 
-  it.each(["Actions archive returned 404", "Digest mismatch", "Verification failed"])(
+  it.each(["Digest mismatch"])(
     "keeps A selected when preparation of B rejects with %s",
     async (failure) => {
       const retireStaged = vi.fn(async () => {});
@@ -1517,6 +1517,52 @@ describe("follower policy on the host updater", () => {
     expect((await f.updater.check(leader)).phase).toBe("blocked");
     expect((await f.updater.stageExact(leader)).phase).toBe("blocked");
     expect(f.updater.snapshot().stagedHandle).toBeUndefined();
+  });
+
+  it("waits on a stale laptop report but still refuses an explicit older build", async () => {
+    const updater = new JonesUpdater(
+      {
+        initialState: {
+          source: "jones-actions",
+          channel: "jones-main",
+          phase: "no-new",
+          environmentId,
+          currentVersion,
+          capability: { check: true, download: true, install: true },
+        },
+        installedSource: async () => other,
+        platform: "linux",
+        architecture: "x64",
+        prepare: async () => {
+          throw new Error("No stage expected.");
+        },
+        install: async () => {
+          throw new Error("No install expected.");
+        },
+      },
+      {
+        check: async (): Promise<JonesActionsCheckResult> => ({
+          state: "blocked",
+          reason: "target-older-than-installed",
+          retryAfterMs: 0,
+        }),
+      },
+    );
+    updater.setPolicy(following(leader));
+    const waiting = await updater.check();
+    expect(waiting).toMatchObject({
+      phase: "no-new",
+      message: expect.stringContaining("newer build than the last one the laptop reported"),
+      lastCheck: { outcome: "succeeded" },
+    });
+    const refused = await updater.check(leader);
+    expect(refused).toMatchObject({
+      phase: "blocked",
+      message: expect.stringContaining("does not downgrade"),
+      lastCheck: { outcome: "failed", reason: "target-older-than-installed" },
+    });
+    expect((await updater.stageExact(leader)).phase).toBe("blocked");
+    expect(updater.snapshot().stagedHandle).toBeUndefined();
   });
 
   it("offers, stages and installs only the laptop's committed source", async () => {

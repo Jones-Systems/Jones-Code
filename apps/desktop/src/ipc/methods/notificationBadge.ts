@@ -8,6 +8,7 @@ import * as DesktopIpc from "../DesktopIpc.ts";
 import { SET_NOTIFICATION_BADGE_CHANNEL } from "../channels.ts";
 
 const NotificationBadge = Schema.Struct({
+  source: Schema.optionalKey(Schema.Literal("dispatcher")),
   count: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_147_483_647 })),
   image: Schema.NullOr(
     Schema.String.check(
@@ -46,7 +47,9 @@ export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificati
     const ipc = yield* DesktopIpc.DesktopIpc;
     const app = yield* ElectronApp.ElectronApp;
     const platform = yield* HostProcess.Platform;
+    const badges = new Map<"threads" | "dispatcher", typeof NotificationBadge.Type>();
     const clear = () => {
+      badges.clear();
       applyNotificationBadge(platform, { count: 0, image: null });
       for (const window of Electron.BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) window.webContents.send(SET_NOTIFICATION_BADGE_CHANNEL);
@@ -59,8 +62,17 @@ export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificati
         result: Schema.Void,
         handler: (badge) =>
           Effect.sync(() => {
-            if (badge.count > 0 && Electron.BrowserWindow.getFocusedWindow()) clear();
-            else applyNotificationBadge(platform, badge);
+            if (badge.count > 0 && Electron.BrowserWindow.getFocusedWindow()) {
+              clear();
+              return;
+            }
+            badges.set(badge.source ?? "threads", badge);
+            const threads = badges.get("threads");
+            const dispatcher = badges.get("dispatcher");
+            applyNotificationBadge(platform, {
+              count: Math.min(2_147_483_647, (threads?.count ?? 0) + (dispatcher?.count ?? 0)),
+              image: threads?.image ?? dispatcher?.image ?? null,
+            });
           }),
       }),
     );

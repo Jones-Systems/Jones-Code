@@ -3,6 +3,9 @@ import {
   BackgroundActivityProfileSelection,
   ExecutionEnvironmentDescriptor,
   HostPressureLevel,
+  INSTALL_STATUS_TOOL,
+  InstallDiagnosticsQueryFields,
+  JonesInstallDiagnosticsReport,
   McpServerName,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -15,6 +18,7 @@ import {
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -27,6 +31,7 @@ const PreferenceFields = {
   defaultThreadEnvMode: ServerSettings.fields.defaultThreadEnvMode,
   newWorktreesStartFromOrigin: ServerSettings.fields.newWorktreesStartFromOrigin,
   enableProviderUpdateChecks: ServerSettings.fields.enableProviderUpdateChecks,
+  autoUpdateProviders: ServerSettings.fields.autoUpdateProviders,
   backgroundActivity: Schema.Struct({ profile: BackgroundActivityProfileSelection }),
   sourceControlWritingStyle: Schema.Struct({
     mode: Schema.String,
@@ -45,6 +50,7 @@ const shared = {
     Settings.ServerSettingsService,
     ThreadCommandExecutor.ThreadCommandExecutor,
     HostResources.HostResources,
+    McpSignIn.McpSignIn,
   ],
 };
 const Machine = Schema.Struct({
@@ -62,6 +68,9 @@ const Machine = Schema.Struct({
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
+  /** Jones: absent from older servers. */
+  diskTotalGb: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  diskFreePercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
@@ -80,6 +89,24 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const InstallStatusTool = Tool.make(INSTALL_STATUS_TOOL, {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+  description:
+    "Read secret-free Jones Code install diagnostics, retained operations, preparation lifecycle, and the Desktop rollout. Use environmentId to query a linked host directly, or device to match a host by label or ID and keep the local plan view.",
+  parameters: Schema.Struct({
+    ...InstallDiagnosticsQueryFields,
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    includePlan: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: JonesInstallDiagnosticsReport,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
 const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
   ...shared,
   description:
@@ -89,6 +116,7 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
     defaultThreadEnvMode: ServerSettingsPatch.fields.defaultThreadEnvMode,
     newWorktreesStartFromOrigin: ServerSettingsPatch.fields.newWorktreesStartFromOrigin,
     enableProviderUpdateChecks: ServerSettingsPatch.fields.enableProviderUpdateChecks,
+    autoUpdateProviders: ServerSettingsPatch.fields.autoUpdateProviders,
     backgroundActivity: Schema.optionalKey(Schema.Struct({ profile: BackgroundActivityProfile })),
     sourceControlWritingStyle: ServerSettingsPatch.fields.sourceControlWritingStyle,
   }),
@@ -109,6 +137,12 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
     env: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
     url: Schema.optionalKey(TrimmedNonEmptyString),
     headers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
+    oauth: Schema.optionalKey(
+      Schema.Struct({
+        clientId: TrimmedNonEmptyString,
+        clientSecret: Schema.optionalKey(value),
+      }),
+    ),
   });
 const mcpShared = {
   ...shared,
@@ -131,7 +165,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -144,6 +178,7 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
 }).annotate(Tool.Destructive, true);
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
+  InstallStatusTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,

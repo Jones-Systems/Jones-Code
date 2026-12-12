@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
 import {
   preparationLifecycle,
@@ -17,6 +17,10 @@ import {
   releasedLedgerContains,
   releasedLedgerPath,
 } from "./releasedLedger.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+}));
 
 const worker = { pid: 54321, processGroup: 54321 };
 
@@ -188,4 +192,158 @@ it("fails closed on a malformed or substituted ledger", async () =>
     await NodeFSP.writeFile(ledger, `${compacted}\n`, { mode: 0o666 });
     await NodeFSP.chmod(ledger, 0o666);
     expect(await readTerminalRelease(base, compacted)).toBe(false);
+  }));
+
+it("does not turn a missing head or contradictory residue into fresh permission", async () =>
+  fixture(async (base) => {
+    const id = await releasedJob(base);
+    const keepJob = NodeCrypto.randomUUID();
+    await compactReleasedJobs({ baseDir: base, released: [id], keepJob });
+    const effect = lifecycleFile(base, id, "effects.json");
+    for (const path of [effect, effect + ".partial", lifecycleFile(base, id) + ".partial"]) {
+      await NodeFSP.writeFile(path, "unknown", { mode: 0o600 });
+      expect(await readTerminalRelease(base, id)).toBe(false);
+      expect(await preparationLifecycle(base, id).release()).toBe("unknown");
+      await NodeFSP.unlink(path);
+    }
+    expect(await readTerminalRelease(base, id)).toBe(true);
+    await NodeFSP.unlink(releasedLedgerPath(base));
+    await expect(preparationLifecycle(base, id).reserve("stage")).rejects.toThrow("missing");
+    expect(await exists(lifecycleFile(base, id))).toBe(false);
+  }));
+
+it("checks terminal evidence independently of the candidate list and keeps ambiguous files", async () =>
+  fixture(async (base) => {
+    const setup = async (change: (id: string, effects: string) => Promise<unknown>) => {
+      const id = await releasedJob(base);
+      await change(id, lifecycleFile(base, id, "effects.json"));
+      return id;
+    };
+    const ids = [
+      await setup((id) =>
+        NodeFSP.writeFile(
+          lifecycleFile(base, id),
+          JSON.stringify({ schema: 1, jobId: id, kind: "stage", state: "started", worker }),
+        ),
+      ),
+      await setup((_, effects) => NodeFSP.writeFile(effects, "{")),
+      await setup((id, effects) =>
+        NodeFSP.writeFile(
+          effects,
+          JSON.stringify({ schema: 1, jobId: id, pid: worker.pid + 1, phase: "clean" }),
+        ),
+      ),
+      await setup((id) => preparationLifecycle(base, id).effects(worker.pid, "native-effects")),
+      await setup(async (id, effects) => {
+        await NodeFSP.unlink(effects);
+        await NodeFSP.symlink(lifecycleFile(base, id), effects);
+      }),
+      await setup((id, effects) => NodeFSP.link(effects, lifecycleFile(base, id, "unrecognized"))),
+      await setup((id) =>
+        NodeFSP.writeFile(lifecycleFile(base, id) + ".recovery-unknown.partial", "proof"),
+      ),
+      await setup((id) => NodeFSP.writeFile(lockFile(base, id), "unknown")),
+      await setup((id) =>
+        NodeFSP.mkdir(NodePath.join(base, "runtime", "jones-preparation", "jobs", id), {
+          recursive: true,
+          mode: 0o700,
+        }),
+      ),
+    ];
+    const keepJob = NodeCrypto.randomUUID();
+    const unknown = NodeCrypto.randomUUID();
+    const result = await compactReleasedJobs({
+      baseDir: base,
+      released: [...ids, unknown],
+      keepJob,
+    });
+    expect(result.compacted).toBe(0);
+    expect(await releasedLedgerContains(base, unknown)).toBe(false);
+    for (const id of ids) {
+      expect(await exists(lifecycleFile(base, id))).toBe(true);
+      expect(await exists(lifecycleFile(base, id, "effects.json"))).toBe(true);
+      expect(await exists(lockFile(base, id))).toBe(true);
+    }
+  }));
+
+it("serializes ledger writers and never overwrites unknown partials", async () =>
+  fixture(async (base) => {
+    const first = await releasedJob(base);
+    const second = await releasedJob(base);
+    const partial = releasedLedgerPath(base) + ".partial";
+    await NodeFSP.writeFile(partial, "interrupted");
+    const keepJob = NodeCrypto.randomUUID();
+    const compact = (released: string[]) =>
+      compactReleasedJobs({ baseDir: base, released, keepJob });
+    const concurrent = await Promise.all([compact([first]), compact([second])]);
+    expect(concurrent.filter((result) => result.compacted === 1)).toHaveLength(1);
+    expect(concurrent.filter((result) => result.retained === 1)).toHaveLength(1);
+    expect(await compact([first, second])).toMatchObject({ compacted: 1, failed: 0 });
+    expect([...(await readReleasedLedger(base))].sort()).toEqual([first, second].sort());
+    expect(await NodeFSP.readFile(partial, "utf8")).toBe("interrupted");
+    for (const id of [first, second])
+      await expect(preparationLifecycle(base, id).reserve("verify")).rejects.toThrow(
+        "already released",
+      );
+  }));
+
+it("requires the directory sync even on a retry after visible ledger publication", async () =>
+  fixture(async (base) => {
+    const id = await releasedJob(base);
+    const keepJob = NodeCrypto.randomUUID();
+    const ledger = releasedLedgerPath(base);
+    const compact = () => compactReleasedJobs({ baseDir: base, released: [id], keepJob });
+    const open = NodeFSP.open;
+    const fault = vi.spyOn(NodeFSP, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === NodePath.dirname(ledger))
+        handle.sync = async () => {
+          throw new Error("synthetic sync failure");
+        };
+      return handle;
+    });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await compact()).toMatchObject({ compacted: 0, failed: 1 });
+        expect(await exists(ledger)).toBe(true);
+        expect(await exists(lifecycleFile(base, id))).toBe(true);
+        expect(await exists(lifecycleFile(base, id, "effects.json"))).toBe(true);
+        expect(await exists(lockFile(base, id))).toBe(true);
+      }
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await compact()).toMatchObject({ compacted: 1, failed: 0 });
+    await expect(preparationLifecycle(base, id).reserve("verify")).rejects.toThrow(
+      "already released",
+    );
+  }));
+
+it("keeps a replacement effects file even when the release was already ledgered", async () =>
+  fixture(async (base) => {
+    const id = await releasedJob(base);
+    const ledger = releasedLedgerPath(base);
+    const effects = lifecycleFile(base, id, "effects.json");
+    const rename = NodeFSP.rename;
+    const fault = vi.spyOn(NodeFSP, "rename").mockImplementation(async (from, to) => {
+      await rename(from, to);
+      if (to === ledger) {
+        await rename(effects, effects + ".saved");
+        await NodeFSP.writeFile(effects, "new evidence", { mode: 0o600 });
+      }
+    });
+    try {
+      expect(
+        await compactReleasedJobs({
+          baseDir: base,
+          released: [id],
+          keepJob: NodeCrypto.randomUUID(),
+        }),
+      ).toEqual({ compacted: 0, retained: 1, failed: 0 });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await NodeFSP.readFile(effects, "utf8")).toBe("new evidence");
+    expect(await exists(lifecycleFile(base, id))).toBe(true);
+    expect(await exists(lockFile(base, id))).toBe(true);
   }));

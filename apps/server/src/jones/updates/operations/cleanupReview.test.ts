@@ -7,7 +7,10 @@ import { EnvironmentId } from "@t3tools/contracts";
 import type { JonesOperationStartInput } from "@t3tools/contracts/jones/jonesOperations";
 import { createFleetHostStore } from "../../fleetUpdates/store.ts";
 import { JonesUpdater } from "../JonesUpdater.ts";
-import { inspectHeldPreparationCleanup } from "../preparation/nativeEffectsRecovery.ts";
+import {
+  inspectHeldPreparationCleanup,
+  type HeldPreparationCleanup,
+} from "../preparation/nativeEffectsRecovery.ts";
 import { createOperationLedger } from "./ledger.ts";
 import { createTargetOperations } from "./operations.ts";
 
@@ -15,10 +18,13 @@ vi.mock("../preparation/nativeEffectsRecovery.ts", () => ({
   inspectHeldPreparationCleanup: vi.fn(),
 }));
 
-async function fixture(run: (f: Awaited<ReturnType<typeof make>>) => Promise<void>) {
+async function fixture(
+  run: (f: Awaited<ReturnType<typeof make>>) => Promise<void>,
+  attachmentState: HeldPreparationCleanup["attachmentState"] = "absent",
+) {
   const base = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-cleanup-review-"));
   try {
-    await run(await make(base));
+    await run(await make(base, attachmentState));
   } finally {
     vi.mocked(inspectHeldPreparationCleanup).mockReset();
     vi.restoreAllMocks();
@@ -27,7 +33,7 @@ async function fixture(run: (f: Awaited<ReturnType<typeof make>>) => Promise<voi
   }
 }
 
-async function make(base: string) {
+async function make(base: string, attachmentState: HeldPreparationCleanup["attachmentState"]) {
   const input: JonesOperationStartInput = {
     operationId: "11111111-1111-4111-8111-111111111111",
     environmentId: EnvironmentId.make("synthetic-cleanup-target"),
@@ -77,10 +83,12 @@ async function make(base: string) {
     authorize();
     return true;
   });
+  const requestSweep = vi.fn(() => {});
+  const sweepIfNeeded = vi.fn(async () => {});
   vi.mocked(inspectHeldPreparationCleanup).mockImplementation(async (key, receipt) => {
     expect(key).toBe(base);
     expect(receipt).toEqual(held);
-    return apply;
+    return { attachmentState, apply };
   });
   const operations = createTargetOperations({
     key: base,
@@ -92,6 +100,8 @@ async function make(base: string) {
       run: unexpected,
       inspect: () => "unknown",
       sweep: unexpected,
+      requestSweep,
+      sweepIfNeeded,
     },
     refreshPolicy: unexpected,
     install: unexpected,
@@ -105,6 +115,7 @@ async function make(base: string) {
     expect(result.cleanupInspection).toMatchObject({
       operationId: input.operationId,
       status: "eligible",
+      attachmentState,
     });
     const recoveryToken = result.cleanupInspection?.recoveryToken;
     expect(recoveryToken).toEqual(expect.any(String));
@@ -129,10 +140,67 @@ async function make(base: string) {
     download,
     stop,
     install,
+    requestSweep,
+    sweepIfNeeded,
   };
 }
 
 describe("server cleanup review ownership", () => {
+  it.each(["attached", "mounted"] as const)(
+    "reports an %s disk image without applying recovery",
+    async (attachmentState) =>
+      fixture(async (f) => {
+        await f.inspect();
+        expect(f.apply).not.toHaveBeenCalled();
+        expect(await f.ledger.read(f.held.operationId)).toEqual(f.held);
+        expect(f.updater.admissionHeld()).toBe(true);
+      }, attachmentState),
+  );
+
+  it.each(["absent", "attached", "mounted"] as const)(
+    "requires explicit mount consent only when the reviewed image is %s",
+    (attachmentState) =>
+      fixture(async (f) => {
+        const legacyInput = await f.inspect();
+        const legacy = await f.operations.recoverCleanup(legacyInput);
+        if (attachmentState === "mounted") {
+          expect(legacy).toEqual({ recoveredCleanup: null });
+          expect(f.apply).not.toHaveBeenCalled();
+          expect(await f.ledger.read(f.held.operationId)).toEqual(f.held);
+          expect(f.updater.admissionHeld()).toBe(true);
+          expect(
+            await f.operations.recoverCleanup({
+              ...legacyInput,
+              confirmedAttachmentState: "mounted",
+            }),
+          ).toMatchObject({ recoveredCleanup: { code: "cleanup-recovered" } });
+        } else {
+          expect(legacy).toMatchObject({ recoveredCleanup: { code: "cleanup-recovered" } });
+        }
+        expect(f.apply).toHaveBeenCalledTimes(1);
+        expect(f.updater.admissionHeld()).toBe(false);
+      }, attachmentState),
+  );
+
+  it("releases the hold and replies while the requested sweep is still pending", async () =>
+    fixture(async (f) => {
+      const review = await f.inspect();
+      const sweep = Promise.withResolvers<void>();
+      f.sweepIfNeeded.mockImplementation(() => sweep.promise);
+      try {
+        expect(await f.operations.recoverCleanup(review)).toMatchObject({
+          recoveredCleanup: { code: "cleanup-recovered" },
+        });
+        expect(f.updater.admissionHeld()).toBe(false);
+        expect(f.requestSweep).toHaveBeenCalledTimes(1);
+        expect(f.sweepIfNeeded).toHaveBeenCalledExactlyOnceWith();
+        expect(f.requestSweep).toHaveBeenCalledBefore(f.sweepIfNeeded);
+      } finally {
+        sweep.reject(new Error("Synthetic background sweep failure."));
+        await sweep.promise.catch(() => undefined);
+      }
+    }));
+
   it("supersedes A with B, applies B once despite a lost caller reply and concurrent duplicate, and reads back the same stopped receipt", async () =>
     fixture(async (f) => {
       const a = await f.inspect();
@@ -190,6 +258,8 @@ describe("server cleanup review ownership", () => {
       expect(f.apply).toHaveBeenCalledTimes(1);
       expect(await f.ledger.read(review.operationId)).toEqual(f.held);
       expect(f.updater.admissionHeld()).toBe(true);
+      expect(f.requestSweep).not.toHaveBeenCalled();
+      expect(f.sweepIfNeeded).not.toHaveBeenCalled();
       for (const dispatch of [f.unexpected, f.download, f.stop, f.install])
         expect(dispatch).not.toHaveBeenCalled();
     }));

@@ -1,4 +1,8 @@
 import * as OpenCodeCreationPolicy from "../jones/OpenCodeCreationPolicy.ts";
+import {
+  isOpenCodeReconnectDeadlineError,
+  withOwnedReconnectDeadline,
+} from "../jones/reconnectDeadline.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as Context from "effect/Context";
 import * as Path from "effect/Path";
@@ -61,6 +65,7 @@ import * as Fiber from "effect/Fiber";
 import * as P from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
@@ -446,10 +451,9 @@ interface PendingRequest {
 
 const rule = (action: string, effect: Rule["effect"]): Rule => ({ action, resource: "*", effect });
 
-/** OpenCode hides tools for names over 64 chars and rejects names over 100; hash long thread IDs. */
+/** OpenCode names tools `<server>_<tool>` and models reject names over 64 chars; a short hashed
+ * server name leaves room for the longest T3 tool name. */
 export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId: string) {
-  const name = `t3-code-${threadId.replaceAll(/[^a-zA-Z0-9_-]/g, "_")}`;
-  if (name.length <= 64) return name;
   const crypto = yield* Digest.Digest;
   const digest = yield* crypto
     .digest(Digest.sha256, new TextEncoder().encode(threadId))
@@ -4111,7 +4115,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const next = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
         const nextAdoption = yield* adopt(next);
         const events = next.events.pipe(Effect.provideService(Scope.Scope, scope));
-        return { next, nextAdoption, stream: yield* whileAlive(next.processExit, events) };
+        return {
+          next,
+          nextAdoption,
+          stream: yield* next.processExit === undefined
+            ? events
+            : withOwnedReconnectDeadline(whileAlive(next.processExit, events), next.retire),
+        };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
       const previous = currentScope;
       if (next !== connection) eventProducer.retire();
@@ -4130,7 +4140,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
       currentScope = scope;
       yield* Scope.close(previous, Exit.void);
-      yield* Effect.gen(function* () {
+      const recover = Effect.gen(function* () {
         // A restarted server forgot T3's MCP servers; the next turn adds them again.
         // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
         for (const state of threads.values()) {
@@ -4150,8 +4160,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         for (const state of threads.values()) {
           yield* recoverShells(state).pipe(Effect.ignore({ log: true }));
         }
-        // An owned process's exit, rather than a read deadline, bounds recovery; the bounded retry
-        // below then borrows a restarted server. HTTP waits stay outside the event lock so Stop can still settle.
+        // HTTP waits stay outside the event lock so Stop can still settle.
         yield* lock.withPermit(
           Effect.gen(function* () {
             if (adoption !== undefined) {
@@ -4168,15 +4177,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           ? reconcile().pipe(Effect.timeout(RECONCILE_TIMEOUT))
           : whileAlive(exited, reconcile());
       }).pipe(Effect.provideService(OpenCode2EventProducerContext, producer.origin));
+      // A process can remain alive while its recovery reads stop answering.
+      yield* next.processExit === undefined
+        ? recover
+        : withOwnedReconnectDeadline(recover, next.retire);
       return { stream, producer };
     }).pipe(
-      // Borrows and process exits stay bounded; only a live owned process is waited on above.
       Effect.retry({
         times: RECONNECT_ATTEMPTS - 1,
         schedule: Schedule.spaced(RECONNECT_DELAY),
-        ...(connection.processExit === undefined
-          ? {}
-          : { while: (error: unknown) => !isPermanentRecoveryError(error) }),
+        while: (error: unknown) =>
+          !isOpenCodeReconnectDeadlineError(error) &&
+          (connection.processExit === undefined || !isPermanentRecoveryError(error)),
       }),
     );
 
@@ -4225,19 +4237,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   cause,
                 ).pipe(Effect.annotateLogs({ errorTag: causeErrorTag(cause) })),
               ),
-              Effect.option,
+              Effect.result,
               Effect.ensuring(setStartupPhase(undefined)),
             );
-            if (next._tag === "None") {
-              return yield* lock.withPermit(
-                failAll("The OpenCode event stream was lost and could not reconnect."),
-              );
+            if (Result.isFailure(next)) {
+              const message = isOpenCodeReconnectDeadlineError(next.failure)
+                ? next.failure.message
+                : "The OpenCode event stream was lost and could not reconnect.";
+              return yield* lock
+                .withPermit(failAll(message))
+                .pipe(Effect.ensuring(Scope.close(currentScope, Exit.void)));
             }
             streamFailure = undefined;
             const done = reconnected;
             reconnected = yield* Deferred.make<void>();
             yield* Deferred.succeed(done, undefined);
-            return yield* follow(next.value.stream, next.value.producer);
+            return yield* follow(next.success.stream, next.success.producer);
           }),
         ),
       );
@@ -4546,29 +4561,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
-    // Rollback must validate full history before native mutation; forks only need prompts.
-    const userMessages = (sessionId: string, types?: ReadonlyArray<"user" | "synthetic">) =>
-      Stream.fromIterable(types ?? [undefined]).pipe(
-        Stream.flatMap((type) =>
-          OpenCode2Client.paginate(
-            {
-              sessionID: Session.ID.make(sessionId),
-              limit: 100,
-              ...(type === undefined ? {} : { type }),
-            },
-            client.message.list,
-          ),
-        ),
-        Stream.runCollect,
-        Effect.map(
-          (messages) =>
-            new Set(
-              messages.flatMap((message) =>
-                message.type === "user" || message.type === "synthetic" ? [String(message.id)] : [],
-              ),
-            ),
-        ),
-      );
+    // Looked up by id: listing a long session's history to find one prompt takes seconds.
+    const isPrompt = (sessionId: string, messageId: string) =>
+      client.session.message
+        .get({
+          sessionID: Session.ID.make(sessionId),
+          messageID: SessionMessage.ID.make(messageId),
+        })
+        .pipe(
+          Effect.map((message) => message.type === "user" || message.type === "synthetic"),
+          Effect.catchTags({ MessageNotFoundError: () => Effect.succeed(false) }),
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+        );
 
     const boundaryAfter = Effect.fnUntraced(function* (
       sessionId: string,
@@ -4586,21 +4590,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             !isWakeTurn(turn),
         )
         .toSorted((left, right) => left.ordinal - right.ordinal);
-      let prompts = operation === "rollback" ? yield* userMessages(sessionId) : undefined;
       for (const turn of later) {
         const id = turn.nativeTurnRef?.nativeId;
         if (id?.startsWith(COMMAND_CURSOR)) {
           const cursor = id.slice(COMMAND_CURSOR.length);
-          const page = yield* client.message.list({
-            sessionID: Session.ID.make(sessionId),
-            ...(cursor ? { cursor } : { order: "asc" }),
-            limit: 1,
-          });
+          const page = yield* client.message
+            .list({
+              sessionID: Session.ID.make(sessionId),
+              ...(cursor ? { cursor } : { order: "asc" }),
+              limit: 1,
+            })
+            .pipe(Effect.timeout(REQUEST_REPLY_TIMEOUT));
           return page.data[0]?.id ?? null;
         }
-        prompts ??= yield* userMessages(sessionId, ["user", "synthetic"]);
-        if (id && prompts.has(id)) return id;
-        if (operation === "fork" || promptOf(turn) === undefined) {
+        const prompt = promptOf(turn);
+        if (prompt !== undefined && (yield* isPrompt(sessionId, prompt))) return prompt;
+        if (operation === "fork" || prompt === undefined) {
           return yield* new ProviderAdapter.ProviderAdapterProtocolError({
             driver: OPENCODE_PROVIDER,
             detail:
@@ -4661,6 +4666,41 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           updatedAt: snapshotAt,
         },
         messages,
+        runtimeRequests: [],
+      };
+    });
+
+    const rolledBack = Effect.fnUntraced(function* (
+      providerThread: OrchestrationV2ProviderThread,
+      sessionId: string,
+      cut: boolean,
+    ) {
+      const read = client.message
+        .list({ sessionID: Session.ID.make(sessionId), type: "user", order: "desc", limit: 1 })
+        .pipe(
+          Effect.map((page) => page.data[0]?.id),
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+        );
+      // After a cut, a failed read must not fail the rollback; without one it is the only check.
+      const head = cut
+        ? yield* read.pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("OpenCode rollback could not read the new conversation head", {
+                sessionId,
+                cause,
+              }).pipe(Effect.as(undefined)),
+            ),
+          )
+        : yield* read;
+      return {
+        providerThread: {
+          ...providerThread,
+          providerSessionId: input.providerSessionId,
+          nativeConversationHeadRef: head === undefined ? null : ref(head, "weak"),
+          status: "idle" as const,
+          updatedAt: yield* DateTime.now,
+        },
+        messages: [],
         runtimeRequests: [],
       };
     });
@@ -4858,7 +4898,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }),
         t3OrchestrationSystemPrompt(mcpAvailable, mcpSession?.capabilities?.has("device") === true),
         mcpAvailable
-          ? "To wait for a background shell you started (tests, a build), call `t3_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."
+          ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. Do not mark work you leave running, or PRs.'
           : undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)
@@ -5197,8 +5237,33 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const active = yield* client.session
             .active()
             .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
+          // Its outcome is unknown, so fail it visibly; a trailing execution end is swallowed and the next turn rechecks.
+          const settleUnchecked = (message: string) =>
+            Effect.logWarning(message).pipe(
+              Effect.andThen(
+                lock.withPermit(
+                  Effect.suspend(() => {
+                    // A held end means an execution ran during the check and owns the turn.
+                    if (!idle() || turn.heldEnd !== undefined) return Effect.void;
+                    markUnsettled(state);
+                    return finishTurn(
+                      state,
+                      turn.interrupted
+                        ? { status: "interrupted" }
+                        : {
+                            status: "failed",
+                            failure: makeProviderFailure({
+                              message: "T3 Code couldn't confirm how the OpenCode command ended.",
+                              class: "provider_error",
+                            }),
+                          },
+                    );
+                  }),
+                ),
+              ),
+            );
           if (active._tag === "None") {
-            return yield* Effect.logWarning("Could not check whether an OpenCode command started.");
+            return yield* settleUnchecked("Could not check whether an OpenCode command started.");
           }
           if (sessionId in active.value) return;
           // An execution that already ended left history behind; its events may still trail this reply.
@@ -5216,7 +5281,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             Effect.option,
           );
           if (ran._tag === "None") {
-            return yield* Effect.logWarning("Could not check whether an OpenCode command ran.");
+            return yield* settleUnchecked("Could not check whether an OpenCode command ran.");
           }
           if (ran.value._tag === "Some") return;
           return yield* lock.withPermit(
@@ -5972,7 +6037,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (boundary !== null) {
             yield* rollBackTo(sessionId, SessionMessage.ID.make(boundary));
           }
-          return yield* snapshotOf(providerThread, sessionId);
+          return yield* rolledBack(providerThread, sessionId, boundary !== null);
         },
         (effect, rollbackInput) =>
           effect.pipe(

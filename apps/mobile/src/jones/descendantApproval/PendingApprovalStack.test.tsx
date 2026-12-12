@@ -62,6 +62,13 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
+vi.mock("../../components/ui/Notice", () => ({
+  Notice: ({ message, tone }: { message: string; tone?: string }) => (
+    <div role="status" data-tone={tone}>
+      {message}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
     label,
@@ -78,6 +85,7 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../jones/questionAnswer/QuestionProgress", () => ({ QuestionProgress: () => null }));
+vi.mock("../questionAnswer/RequestPager", () => ({ RequestPager: () => null }));
 vi.mock("../../features/threads/QuestionAttachments", () => ({
   QuestionAttachments: ({
     value,

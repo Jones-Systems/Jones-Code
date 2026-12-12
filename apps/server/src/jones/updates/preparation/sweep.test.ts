@@ -16,7 +16,11 @@ import {
   selectionPath,
 } from "../stagedSelection.ts";
 import { preparationJobLock, preparationJobsDirectory } from "./protocol.ts";
-import { RETAINED_COMPLETED_STAGES, sweepPreparationLeftovers } from "./sweep.ts";
+import {
+  decodeMountInventory,
+  RETAINED_COMPLETED_STAGES,
+  sweepPreparationLeftovers,
+} from "./sweep.ts";
 import type { StagedQualifiedRuntime } from "../../cloud/qualifiedRuntime.ts";
 import {
   BASELINE,
@@ -25,6 +29,7 @@ import {
   stageFixtureRuntime,
   type PreparationHome,
 } from "./Preparation.testkit.ts";
+import { readReleasedLedger, releasedLedgerPath } from "./releasedLedger.ts";
 import { preparationLifecycle, readTerminalRelease } from "./lifecycle.ts";
 
 const homes: PreparationHome[] = [];
@@ -42,7 +47,7 @@ const exists = (path: string) =>
     () => false,
   );
 async function file(path: string, content = "fixture"): Promise<void> {
-  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true, mode: 0o700 });
   await NodeFSP.writeFile(path, content, { mode: 0o600 });
 }
 /** An Actions download attempt, optionally published by a completion index at `published`. */
@@ -70,7 +75,7 @@ async function recordAllocation(
   mode: "private" | "legacy" = "private",
 ) {
   const scratch = NodePath.join(preparationJobsDirectory(fixture.base), handle);
-  await NodeFSP.mkdir(scratch, { recursive: true });
+  await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
   await file(
     NodePath.join(fixture.base, "runtime", "jones-preparation", "lifecycle", `${handle}.json`),
     JSON.stringify({
@@ -437,6 +442,24 @@ describe("preparation sweep", () => {
         .map((id) => `${NodePath.basename(preparationJobLock(id))}.sqlite`)
         .toSorted(),
     );
+    // Both the sealed page and the current head remain authoritative on a fresh read.
+    const ledger = await readReleasedLedger(fixture.base);
+    expect(ledger.size).toBe(2000);
+    for (const index of [0, 1999]) {
+      const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      expect(ledger.has(id)).toBe(true);
+      expect(await readTerminalRelease(fixture.base, id)).toBe(true);
+      await expect(preparationLifecycle(fixture.base, id).reserve("stage")).rejects.toThrow(
+        "already released",
+      );
+    }
+    const head = releasedLedgerPath(fixture.base);
+    const { previous } = JSON.parse(await NodeFSP.readFile(head, "utf8"));
+    expect(previous).toMatch(/^[a-f0-9]{64}$/);
+    await NodeFSP.unlink(head + "." + previous);
+    await expect(
+      preparationLifecycle(fixture.base, NodeCrypto.randomUUID()).reserve("stage"),
+    ).rejects.toThrow("malformed");
   });
 
   it("never treats a never-started record as immutable even without remaining job scratch", async () => {
@@ -570,16 +593,19 @@ describe("preparation sweep", () => {
     const fixture = await home();
     const runtime = NodePath.join(await NodeFSP.realpath(fixture.base), "runtime");
     const owner = (name: string) => NodePath.join(runtime, name);
-    await NodeFSP.mkdir(owner(".jones-dmg-mount-detached/volume"), { recursive: true });
-    await NodeFSP.mkdir(owner(".jones-dmg-mount-bare"), { recursive: true });
-    await NodeFSP.mkdir(owner(".jones-dmg-mount-listed/volume"), { recursive: true });
+    await NodeFSP.mkdir(owner(".jones-dmg-mount-detached/volume"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await NodeFSP.mkdir(owner(".jones-dmg-mount-bare"), { recursive: true, mode: 0o700 });
+    await NodeFSP.mkdir(owner(".jones-dmg-mount-listed/volume"), { recursive: true, mode: 0o700 });
     await file(owner(".jones-dmg-mount-occupied/volume/Jones Code.app/Contents/Info.plist"));
     await file(owner(".jones-dmg-mount-extra/other"));
-    await NodeFSP.mkdir(owner(".jones-dmg-mount-linked"), { recursive: true });
+    await NodeFSP.mkdir(owner(".jones-dmg-mount-linked"), { recursive: true, mode: 0o700 });
     await NodeFSP.symlink(owner(".jones-dmg-mount-bare"), owner(".jones-dmg-mount-linked/volume"));
-    await NodeFSP.mkdir(owner(".jones-extract-empty"), { recursive: true });
+    await NodeFSP.mkdir(owner(".jones-extract-empty"), { recursive: true, mode: 0o700 });
     await file(owner(".jones-extract-legacy/Jones Code.app/Contents/Info.plist"));
-    await NodeFSP.mkdir(owner(".jones-adoption-1"), { recursive: true });
+    await NodeFSP.mkdir(owner(".jones-adoption-1"), { recursive: true, mode: 0o700 });
     const sweep = (mountInventory: () => Promise<ReadonlyArray<string> | undefined>) =>
       sweepPreparationLeftovers({
         baseDir: fixture.base,
@@ -683,4 +709,99 @@ describe("preparation sweep", () => {
     expect(sweep).toMatchObject({ removed: 0, retained: 1, failed: 0 });
     expect(await exists(scratch)).toBe(true);
   });
+});
+
+it("requires a complete mount inventory and decodes Linux escapes", () => {
+  const root = "1 0 8:1 / / rw,relatime shared:2 - ext4 /dev/sda rw\n";
+  const mount = "2 1 8:1 /dir /a\\040b\\134c rw - ext4 /dev/sda rw\n";
+  expect(decodeMountInventory("linux", root + mount)).toEqual(["/", "/a b\\c"]);
+  for (const bad of [
+    "",
+    mount,
+    root.trimEnd(),
+    root + "\n",
+    root + "short\n",
+    root + root,
+    root + mount.replace("/a", "relative"),
+    root + mount.replace("040", "777"),
+    root + mount.replace(" - ", " "),
+    root + mount.slice(0, -2),
+  ]) {
+    expect(decodeMountInventory("linux", bad)).toBeUndefined();
+  }
+
+  const disk = { "dev-entry": "/dev/disk8" };
+  const volume = { "dev-entry": "/dev/disk8s1", "mount-point": "/fixture/volume" };
+  const image = (entities: unknown[]) => ({
+    "image-path": "/fixture/a.dmg",
+    "system-entities": entities,
+  });
+  const decode = (images: unknown[]) => decodeMountInventory("darwin", JSON.stringify({ images }));
+  expect(decode([])).toEqual([]);
+  expect(decode([image([disk, volume])])).toEqual(["/fixture/volume"]);
+  for (const bad of [
+    null,
+    {},
+    image([]),
+    image([disk]),
+    image([null, volume]),
+    image([{}, volume]),
+    image([volume, volume]),
+    image([{ ...volume, "mount-point": "../volume" }]),
+    image([{ ...volume, "mount-point": null }]),
+  ]) {
+    expect(decode([bad])).toBeUndefined();
+  }
+  expect(decodeMountInventory("darwin", "{")).toBeUndefined();
+});
+
+it("retains scratch on unknown aliases, symlinked owners, unsafe modes and recovery references", async () => {
+  const fixture = await home();
+  const runtime = NodePath.join(fixture.base, "runtime");
+  const owner = NodePath.join(runtime, ".jones-dmg-mount-protected");
+  const volume = NodePath.join(owner, "volume");
+  const link = NodePath.join(runtime, ".jones-extract-link");
+  const unsafe = NodePath.join(runtime, ".jones-extract-writable");
+  await NodeFSP.mkdir(volume, { recursive: true, mode: 0o700 });
+  await NodeFSP.symlink(owner, link);
+  await NodeFSP.mkdir(unsafe);
+  await NodeFSP.chmod(unsafe, 0o777);
+  const sweep = (paths: string[]) =>
+    sweepPreparationLeftovers({
+      baseDir: fixture.base,
+      cacheRoot: fixture.cacheRoot,
+      keepJob: NodeCrypto.randomUUID(),
+      mountInventory: async () => paths,
+    });
+  for (const paths of [["relative"], [NodePath.join(runtime, "missing")], [link]]) {
+    expect(await sweep(paths)).toMatchObject({ removed: 0, retained: 3 });
+  }
+  await file(
+    NodePath.join(runtime, "jones-preparation-recovery", NodeCrypto.randomUUID() + ".json"),
+    JSON.stringify({ input: { mountPath: volume } }),
+  );
+  expect(await sweep([])).toMatchObject({ removed: 0, retained: 3 });
+  expect(await exists(volume)).toBe(true);
+  expect((await NodeFSP.lstat(link)).isSymbolicLink()).toBe(true);
+});
+
+it("keeps empty scratch when orphan effects or partial launch evidence have no known owner", async () => {
+  const fixture = await home();
+  const runtime = NodePath.join(fixture.base, "runtime");
+  const owner = NodePath.join(runtime, ".jones-dmg-mount-held");
+  await NodeFSP.mkdir(owner, { mode: 0o700 });
+  const prefix = NodePath.join(runtime, "jones-preparation", "lifecycle", NodeCrypto.randomUUID());
+  for (const suffix of [".effects.json", ".json.partial"]) {
+    await file(prefix + suffix, "unknown");
+    expect(
+      await sweepPreparationLeftovers({
+        baseDir: fixture.base,
+        cacheRoot: fixture.cacheRoot,
+        keepJob: NodeCrypto.randomUUID(),
+        mountInventory: async () => [],
+      }),
+    ).toMatchObject({ removed: 0, retained: 1 });
+    expect(await exists(owner)).toBe(true);
+    await NodeFSP.unlink(prefix + suffix);
+  }
 });

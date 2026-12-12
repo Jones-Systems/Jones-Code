@@ -118,6 +118,130 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
   "install recovery CLI",
   (it) => {
     it.effect(
+      "inspects live diagnostics, falls back on a legacy server and supports offline reads",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-install-inspect-cli-" });
+          const urls: string[] = [];
+          let supportsDiagnostics = true;
+          const server = NodeHttp.createServer((request, response) => {
+            const url = new URL(request.url!, "http://fixture");
+            urls.push(request.url!);
+            if (
+              request.headers.authorization !== "Bearer fixture-bearer" ||
+              request.method !== "GET"
+            ) {
+              response.statusCode = 403;
+              response.end();
+              return;
+            }
+            response.setHeader("content-type", "application/json");
+            if (url.pathname === "/api/jones-updates/diagnostics" && !supportsDiagnostics) {
+              response.statusCode = 404;
+              response.end("{}");
+              return;
+            }
+            response.end(
+              JSON.stringify(
+                url.pathname.endsWith("/diagnostics")
+                  ? {
+                      schema: 1,
+                      capturedAt: observedAt,
+                      source: "live",
+                      warnings: [],
+                      host: {
+                        environmentId,
+                        label: "Mini",
+                        platform: "darwin",
+                        architecture: "arm64",
+                      },
+                      updateState: null,
+                      fleet: null,
+                      operations: [],
+                      preparationJobs: [],
+                    }
+                  : url.pathname === "/api/jones-updates"
+                    ? {
+                        ...state,
+                        stagedHandle: "legacy-handle",
+                        message: "https://fixture.invalid/download?signature=signed-secret",
+                      }
+                    : {
+                        operationProtocol: 1,
+                        environmentId,
+                        enrollment: null,
+                        operation: null,
+                        update: state,
+                      },
+              ),
+            );
+          });
+          yield* serve(server);
+          const address = server.address();
+          if (address === null || typeof address === "string")
+            throw new Error("Missing fixture port.");
+          yield* persistServerRuntimeState({
+            path: path.join(baseDir, "userdata", "server-runtime.json"),
+            state: yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port: address.port,
+            }),
+          });
+          const start = auth.scopes.length;
+          yield* run(
+            baseDir,
+            "inspect",
+            "--device",
+            "Mini",
+            "--operation-id",
+            operationId,
+            "--plan-id",
+            stopId,
+          );
+          const stdout = TestConsole.logLines.pipe(Effect.map((lines) => String(lines.at(-1))));
+          const live = yield* stdout;
+          expect(live.includes("\n")).toBe(false);
+          expect(JSON.parse(live)).toMatchObject({
+            source: "live",
+            host: { environmentId, label: "Mini" },
+          });
+          const query = new URL(urls[0]!, "http://fixture");
+          expect(Object.fromEntries(query.searchParams)).toEqual({
+            device: "Mini",
+            operationId,
+            planId: stopId,
+          });
+          supportsDiagnostics = false;
+          yield* run(baseDir, "inspect", "--operation-id", operationId);
+          const legacy = yield* stdout;
+          expect(JSON.parse(legacy)).toMatchObject({
+            source: "disk_fallback",
+            updateState: { phase: "blocked" },
+            operations: [{ operationId }],
+          });
+          expect(legacy).not.toMatch(/legacy-handle|signed-secret|stagedHandle/);
+          expect(
+            urls
+              .map((url) => url.split("?")[0])
+              .slice(1)
+              .sort(),
+          ).toEqual(["/api/jones-updates", "/api/jones-updates/diagnostics"]);
+          const requests = urls.length;
+          yield* run(baseDir, "inspect", "--offline");
+          expect(JSON.parse(yield* stdout)).toMatchObject({
+            warnings: expect.arrayContaining([expect.stringMatching(/Offline mode/)]),
+          });
+          expect(urls).toHaveLength(requests);
+          expect(auth.scopes.slice(start)).toEqual([
+            [AuthOrchestrationReadScope],
+            [AuthOrchestrationReadScope],
+          ]);
+        }),
+    );
+
+    it.effect(
       "uses the live HTTP endpoints, binds exact IDs, and keeps cleanup tokens private",
       () =>
         Effect.gen(function* () {
@@ -129,6 +253,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
             auth?: string | undefined;
             body: unknown;
           }> = [];
+          let mounted = false;
           const server = NodeHttp.createServer(async (request, response) => {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(chunk);
@@ -140,7 +265,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
               result = {
                 receipts: [{ operationId, receipt }],
                 ...(body.inspectCleanup
-                  ? { cleanupInspection: { operationId, status: "eligible", recoveryToken } }
+                  ? {
+                      cleanupInspection: {
+                        operationId,
+                        status: "eligible",
+                        recoveryToken,
+                        ...(mounted ? { attachmentState: "mounted" } : {}),
+                      },
+                    }
                   : {}),
               };
             } else if (request.url?.endsWith("/recover-cleanup")) {
@@ -187,7 +319,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
               run(baseDir, "recover-cleanup", ...target, "--job-id", stopId, "--confirm"),
             ))._tag,
           ).toBe("Failure");
+          mounted = true;
+          expect(
+            (yield* Effect.exit(
+              run(baseDir, "recover-cleanup", ...target, "--job-id", jobId, "--confirm"),
+            ))._tag,
+          ).toBe("Failure");
           expect(calls.some((call) => call.url?.endsWith("/recover-cleanup"))).toBe(false);
+          mounted = false;
           yield* run(baseDir, "recover-cleanup", ...target, "--job-id", jobId, "--confirm");
           yield* run(baseDir, "stop", ...target, "--stop-id", stopId, "--confirm");
           expect(calls.every((call) => call.auth === "Bearer fixture-bearer")).toBe(true);
@@ -196,7 +335,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           ).toEqual([
             { environmentId, operationIds: [operationId] },
             { environmentId, operationIds: [operationId], refreshInstallOutcome: operationId },
-            ...Array.from({ length: 3 }, () => ({
+            ...Array.from({ length: 4 }, () => ({
               environmentId,
               operationIds: [operationId],
               inspectCleanup: operationId,

@@ -3,7 +3,7 @@ name: Jones PR cache capacity
 on:
   workflow_run:
     workflows: [CI]
-    types: [in_progress, completed]
+    types: [completed]
   workflow_dispatch:
 
 permissions:

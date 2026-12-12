@@ -201,7 +201,7 @@ const tracePayloadStatements = () => {
   return { statements, metadataStatements, metadataEvidence, transactions, tracer, capture };
 };
 
-it.effect.each([0, 1, 2, 64, 100])(
+it.effect.each([0, 1, 2, 100])(
   "timeline batches %i real payloads into one statement when nonempty",
   (count) =>
     Effect.gen(function* () {

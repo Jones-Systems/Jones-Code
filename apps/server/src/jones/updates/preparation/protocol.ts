@@ -411,6 +411,7 @@ export async function readBoundedJson(file: string, limit: number): Promise<unkn
     const stat = await handle.stat();
     if (
       !stat.isFile() ||
+      stat.nlink !== 1 ||
       stat.size > limit ||
       (stat.mode & 0o022) !== 0 ||
       (typeof process.getuid === "function" && stat.uid !== process.getuid())

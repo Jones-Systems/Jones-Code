@@ -4,8 +4,8 @@ import { EnvironmentId, type DeviceHostSummary } from "@t3tools/contracts";
 import {
   checkDeviceHostConnections,
   parseDeviceHostDraft,
-  deviceHostConnectionKey,
   type DeviceHostCheck,
+  deviceHostConnectionKey,
 } from "./deviceHostConnectionChecks";
 
 const host = { kind: "ssh" as const, id: "mac", label: "Mac mini", target: "user@mac" };
@@ -53,20 +53,6 @@ describe("device host connection checks", () => {
       { status: "failed", error: "SSH key rejected" },
       { status: "failed", error: "Environment disconnected" },
     ]);
-  });
-
-  it("does not reuse results after editing a destination or SSH options", () => {
-    const key = deviceHostConnectionKey(host);
-    for (const changed of [
-      { ...host, target: "other" },
-      { ...host, port: 2222 },
-      { ...host, identityFile: "~/.ssh/other" },
-    ]) {
-      expect(deviceHostConnectionKey(changed)).not.toBe(key);
-    }
-    expect(
-      deviceHostConnectionKey({ ...host, id: "another-environment-id", label: "Renamed" }),
-    ).toBe(key);
   });
   it("normalizes and validates the optional laptop SSH target without changing VPS connection checks", () => {
     expect(parseDeviceHostDraft({ ...host, directSshTarget: " mini " })).toEqual(

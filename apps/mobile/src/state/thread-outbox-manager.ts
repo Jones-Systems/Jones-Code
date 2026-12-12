@@ -38,6 +38,25 @@ export interface ThreadOutboxManagerOptions {
   readonly warn?: (message: string, error: unknown) => void;
 }
 
+function preserveQueuedDelivery(
+  previous: QueuedThreadMessage | undefined,
+  next: QueuedThreadMessage,
+) {
+  const origin = previous?.reroutedFrom;
+  return preserveQueuedThreadIssuance(
+    previous,
+    origin
+      ? {
+          ...next,
+          environmentId: previous.environmentId,
+          threadId: previous.threadId,
+          commandId: previous.commandId,
+          reroutedFrom: origin,
+        }
+      : next,
+  );
+}
+
 export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
   const queuedMessagesByThreadKeyAtom = Atom.make<
     Record<string, ReadonlyArray<QueuedThreadMessage>>
@@ -49,6 +68,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     });
   let loadPromise: Promise<boolean> | null = null;
   let mutationQueue: Promise<void> = Promise.resolve();
+  let lastEnqueueOrder = 0;
   const revisions = new Map<MessageId, number>();
   const bumpRevision = (messageId: MessageId): void => {
     revisions.set(messageId, (revisions.get(messageId) ?? 0) + 1);
@@ -77,6 +97,9 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     }
     loadPromise = serialize(async () => {
       const result = await options.storage.load();
+      for (const message of result.messages) {
+        lastEnqueueOrder = Math.max(lastEnqueueOrder, message.enqueueOrder ?? 0);
+      }
       const current = currentMessages();
       const currentIds = new Set(current.map((message) => message.messageId));
       const recovered = result.messages.filter(
@@ -105,13 +128,25 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
   };
 
   const enqueue = (message: QueuedThreadMessage): Promise<void> => {
-    const previous = currentMessages().find(
-      (candidate) => candidate.messageId === message.messageId,
-    );
-    message = preserveQueuedThreadIssuance(previous, message);
+    const messages = currentMessages();
+    const previous = messages.find((candidate) => candidate.messageId === message.messageId);
+    // Once a dispatcher queue has an explicit order, later messages in the same
+    // queue must follow it, including messages composed from the Chats tab.
+    if (
+      message.fromOrchestrator ||
+      messages.some(
+        (candidate) =>
+          candidate.enqueueOrder !== undefined &&
+          candidate.environmentId === message.environmentId &&
+          candidate.threadId === message.threadId,
+      )
+    ) {
+      message = { ...message, enqueueOrder: previous?.enqueueOrder ?? ++lastEnqueueOrder };
+    }
+    message = preserveQueuedDelivery(previous, message);
     bumpRevision(message.messageId);
     setMessages([
-      ...currentMessages().filter((candidate) => candidate.messageId !== message.messageId),
+      ...messages.filter((candidate) => candidate.messageId !== message.messageId),
       message,
     ]);
     return serialize(async () => {
@@ -163,7 +198,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
       if (staleOrMissing()) {
         return false;
       }
-      message = preserveQueuedThreadIssuance(
+      message = preserveQueuedDelivery(
         currentMessages().find((candidate) => candidate.messageId === message.messageId),
         message,
       );
@@ -209,7 +244,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
       const current = currentMessages().find((candidate) => candidate.messageId === messageId);
       const changed = current === undefined ? null : change(current);
       if (current === undefined || changed === null) return false;
-      const next = preserveQueuedThreadIssuance(current, changed);
+      const next = preserveQueuedDelivery(current, changed);
       const revision = revisions.get(messageId) ?? 0;
       try {
         await options.storage.write(next);

@@ -1,3 +1,4 @@
+import type { M } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,
@@ -11,6 +12,7 @@ import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { jonesTargetStatus } from "../updates/targetStatus.ts";
 import {
+  deviceHasPriorInstallForLatestDownload,
   deviceHasRecoveryDuty,
   deviceLedgerState,
   deviceSettled,
@@ -29,6 +31,7 @@ import {
   type InstallPlanDeviceState,
 } from "./model.ts";
 import { installProgressView, progressForOperation, type InstallProgressView } from "./progress.ts";
+import { deviceStageTimeline } from "./stages.ts";
 
 const copy: Record<InstallPlanDeviceState, string> = {
   removed: "Removed · never started",
@@ -154,6 +157,8 @@ export function installPlanPresentation(
     readonly laptop?: JonesUpdateObservation;
     /** The plan is a local preview with no ledger, so any host progress is shown. */
     readonly planless?: boolean;
+    /** Resolves stage copy; defaults to the English source text. */
+    readonly resolve?: M;
   },
 ) {
   const planless = options.planless === true;
@@ -319,6 +324,16 @@ export function installPlanPresentation(
       phase === "staged" &&
       observed?.observation.freshness === "fresh" &&
       hostState?.stagedAlreadyRunning === true;
+    const autoInstall = device.autoInstall === true;
+    const autoInstallActive =
+      autoInstall &&
+      !closed &&
+      !device.abandoning &&
+      device.ended === undefined &&
+      device.verifiedElsewhere === undefined &&
+      !deviceHasPriorInstallForLatestDownload(device);
+    if (phase === "staged" && autoInstallActive && !alreadyRunning && !closed && nativeGate)
+      text = "Downloaded · auto-installing…";
     if (alreadyRunning) text = ALREADY_RUNNING_TEXT;
     if (launcherRejected) text = "Install request did not start";
     else if (latest?.step === "install" && ["failed", "interrupted"].includes(receipt?.phase ?? ""))
@@ -347,6 +362,8 @@ export function installPlanPresentation(
       sourceText: sourceHeadline ? undefined : sourceText,
       environmentId: device.environmentId,
       label: device.label,
+      autoInstall,
+      autoInstallActive,
       phase,
       copyKey: `device.${phase}`,
       text,
@@ -354,6 +371,10 @@ export function installPlanPresentation(
       setupUnconfirmed,
       hasRecoveryDuty: deviceHasRecoveryDuty(device),
       targetBuildRunning,
+      /** Fresh status shows this exact target source running, whatever this plan's ledger says. */
+      runningTarget,
+      /** The latest attempt's raw receipt code, for technical details rather than the status line. */
+      ...(receipt?.code === undefined ? {} : { code: receipt.code }),
       launcherOutcomeUnconfirmed,
       downloadLabel: retryDownload ? "Retry download" : `Download on ${device.label}`,
       installLabel: retryInstall ? "Retry install" : `Install on ${device.label}`,
@@ -362,6 +383,12 @@ export function installPlanPresentation(
       activeWork:
         sourceHeadline || launcherOutcomeUnconfirmed ? undefined : activeWork(phase, progress),
       ...(progress === undefined ? {} : { progress }),
+      /** Setup, Download and Install, each with the steps the host or plan can still show. */
+      stages: deviceStageTimeline(device, hostState, observed?.observation.heardAt, {
+        now: options.now,
+        targetSource: plan.target.sourceSha,
+        ...(options.resolve === undefined ? {} : { resolve: options.resolve }),
+      }),
       ...(latest === undefined ? {} : { operationId: latest.operationId }),
       actions: {
         remove:

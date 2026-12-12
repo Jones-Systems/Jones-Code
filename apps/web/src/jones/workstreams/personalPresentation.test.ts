@@ -1,10 +1,14 @@
 import {
+  groupPersonalThreads,
   personalThreadKey,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { expect, it } from "vite-plus/test";
+import { ThreadId } from "@t3tools/contracts";
 import { makeThreadFixture } from "../../test-fixtures";
 import {
+  orderPersonalUnassignedThreads,
+  orderPersonalWorkstreamThreads,
   personalSidebarRoster,
   personalSidebarRosterTotals,
   personalSidebarSummaryThreads,
@@ -120,9 +124,12 @@ it("keeps all three assigned threads together even when pinned or on the working
     pinnedThreads: [pinned, loosePin],
     workingThreads: [working, looseWorking],
   });
-  expect(result.activeThreads).toEqual([active, pinned, working]);
-  expect(result.pinnedThreads).toEqual([loosePin]);
+  expect(result.activeThreads).toEqual([pinned, loosePin, active, working]);
+  expect(result.pinnedThreads).toEqual([]);
   expect(result.workingThreads).toEqual([looseWorking]);
+  const grouped = groupPersonalThreads(state, result.activeThreads);
+  expect(grouped.ungrouped).toEqual([loosePin]);
+  expect(grouped.groups[0]?.threads).toEqual([pinned, active, working]);
   expect(pinned.pinnedAt).toBe(at);
   const settled = {
     ...active,
@@ -141,4 +148,42 @@ it("keeps all three assigned threads together even when pinned or on the working
     working,
   ]);
   expect(personalSidebarSummaryThreads([snoozed], "2026-11-18T12:00:00Z")).toEqual([snoozed]);
+});
+
+const pin = { pinnedAt: "2026-11-17T12:00:00.000Z" };
+const pinAtBottom = makeThreadFixture({
+  id: ThreadId.make("pin-bottom"),
+  ...pin,
+  pinOrderKey: "t",
+});
+const pinAtTop = makeThreadFixture({ id: ThreadId.make("pin-top"), ...pin, pinOrderKey: "m" });
+const arranged = makeThreadFixture({ id: ThreadId.make("arranged"), activeOrderKey: "c" });
+const legacyLeadingKey = makeThreadFixture({
+  id: ThreadId.make("legacy"),
+  activeOrderKey: "0c",
+});
+const newThread = makeThreadFixture({
+  id: ThreadId.make("new"),
+  createdAt: "2026-11-18T12:00:00.000Z",
+  activeOrderKey: null,
+});
+
+it.each([
+  { label: "empty", input: [], expected: [] },
+  { label: "pins only", input: [pinAtBottom, pinAtTop], expected: [pinAtTop, pinAtBottom] },
+  {
+    label: "unpinned only",
+    input: [arranged, legacyLeadingKey, newThread],
+    expected: [newThread, legacyLeadingKey, arranged],
+  },
+  {
+    label: "mixed",
+    input: [arranged, pinAtBottom, legacyLeadingKey, pinAtTop, newThread],
+    expected: [pinAtTop, pinAtBottom, newThread, legacyLeadingKey, arranged],
+  },
+])("orders $label Workstream threads", ({ input, expected }) => {
+  const original = [...input];
+  expect(orderPersonalWorkstreamThreads(input)).toEqual(expected);
+  expect(orderPersonalUnassignedThreads(input)).toEqual(expected);
+  expect(input).toEqual(original);
 });

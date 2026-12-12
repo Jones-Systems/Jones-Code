@@ -1,8 +1,7 @@
+import { LookupDelegatedLaunchTool, lookupDelegatedLaunchHandler } from "./LaunchLookup.ts";
 import { CommandId, OrchestratorMcpFailure, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -16,19 +15,15 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { recoveryNamespaceIdentities } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
 import { makeDelegatedLaunchEvidence, type DelegatedLaunchOrigin } from "./LaunchEvidence.ts";
-import { delegatedPeerOrigin, makeDelegatedLaunchFences } from "./LaunchFences.ts";
+import {
+  delegatedPeerOrigin,
+  enabledForTaskPeer,
+  makeDelegatedLaunchFences,
+} from "./LaunchFences.ts";
+
+export { enabledForTaskPeer } from "./LaunchFences.ts";
 
 export const DELEGATED_LAUNCH_CANCELLATION_VERSION = "jones.delegated-launch-cancellation/v1";
-
-export const enabledForTaskPeer = () => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope?.client?.linked === true &&
-    scope.thread === undefined &&
-    scope.client.access !== "read-only"
-  );
-};
 
 export const CancelDelegatedLaunchTool = Tool.make("t3_delegated_launch_cancel", {
   description:
@@ -159,7 +154,8 @@ export const cancelDelegatedLaunch = Effect.fn("RemoteDelegation.cancelLaunch")(
     );
 });
 
-export const toolkit = Toolkit.make(CancelDelegatedLaunchTool);
+export const toolkit = Toolkit.make(CancelDelegatedLaunchTool, LookupDelegatedLaunchTool);
 export const handlers = Access.toLayer(toolkit, {
+  t3_delegated_launch_lookup: lookupDelegatedLaunchHandler,
   t3_delegated_launch_cancel: Access.writes(cancelDelegatedLaunch, { linkedCallers: "allowed" }),
 });

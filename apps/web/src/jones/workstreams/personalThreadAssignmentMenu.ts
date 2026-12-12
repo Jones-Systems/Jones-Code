@@ -13,6 +13,17 @@ import type { ThreadActionMenuId } from "../../components/threadActionMenu.logic
 import { toastManager } from "../../components/ui/toast";
 import { m } from "../../i18n/messages";
 import { showPersonalAssignment, showPersonalFailure } from "./personalNotifications";
+import { resolveWorkstreamMenuIconImages } from "./workstreamNameIconMenuImages";
+import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";
+
+import type { PlacementWrite } from "./personalPlacementOperation";
+
+export function resolvePersonalWorkstreamMenuIcons(
+  state: PersonalWorkstreamsState,
+  projects: readonly WorkstreamNameIconProject[],
+): Promise<ReadonlyMap<string, string>> {
+  return resolveWorkstreamMenuIconImages(openPersonalWorkstreams(state), projects);
+}
 
 type AssignableThread = PersonalThreadRef & Partial<Pick<EnvironmentThreadShell, "pinnedAt">>;
 
@@ -23,20 +34,25 @@ export async function assignPersonalThreads<T extends AssignableThread>(input: {
   canOperate: () => boolean;
   alreadyAssigned?: (thread: T) => boolean;
   afterAssign?: (thread: T) => Promise<boolean>;
+  write?: PlacementWrite;
 }): Promise<boolean> {
   const { controller, threads, id, canOperate, alreadyAssigned, afterAssign } = input;
+  const write = input.write ?? ((operation) => operation());
   let completed = 0;
   for (const thread of threads) {
     if (!canOperate() || !controller.canAssign(thread)) break;
     try {
       if (!alreadyAssigned?.(thread)) {
-        const result = await controller.assign(thread, id);
+        const result = await write(() => controller.assign(thread, id));
+        if (result === undefined) return false;
         if (!result.ok) {
           showPersonalFailure(result.failure);
           continue;
         }
       }
-      if (!afterAssign || (await afterAssign(thread))) completed++;
+      const confirmed = afterAssign ? await write(() => afterAssign(thread)) : true;
+      if (confirmed === undefined) return false;
+      if (confirmed) completed++;
     } catch {
       showPersonalFailure({
         action: id === null ? "unassign" : "assign",
@@ -49,10 +65,7 @@ export async function assignPersonalThreads<T extends AssignableThread>(input: {
   if (completed !== threads.length) {
     toastManager.add({
       type: "error",
-      title: m(msg("Completed {completed} of {count} thread moves"), {
-        completed,
-        count: threads.length,
-      }),
+      title: m(msg`Completed ${{ completed }} of ${{ count: threads.length }} thread moves`),
       description: m(msg("Check the Workstream and try again for any remaining threads.")),
     });
   }
@@ -88,8 +101,9 @@ export function personalThreadAssignmentMenu(input: {
   additionalThreads?: readonly AssignableThread[];
   canOperate: () => boolean;
   openPicker: () => void;
+  iconImages?: ReadonlyMap<string, string>;
 }) {
-  const { controller, state, thread, canOperate, openPicker } = input;
+  const { controller, state, thread, canOperate, openPicker, iconImages } = input;
   const threads = [thread, ...(input.additionalThreads ?? [])];
   const canAssign = () => canOperate() && threads.every((item) => controller.canAssign(item));
   const disabled = !canAssign();
@@ -108,12 +122,16 @@ export function personalThreadAssignmentMenu(input: {
       label: "Search or create Workstream…",
       disabled,
     },
-    ...workstreams.map((item) => ({
-      id: `assign-workstream:group:${item.id}` as const,
-      label: item.name,
-      checked: visibleIds.every((id) => id === item.id),
-      disabled,
-    })),
+    ...workstreams.map((item) => {
+      const iconImage = iconImages?.get(item.id);
+      return {
+        id: `assign-workstream:group:${item.id}` as const,
+        label: item.name,
+        checked: visibleIds.every((id) => id === item.id),
+        disabled,
+        ...(iconImage === undefined ? {} : { iconImage }),
+      };
+    }),
     {
       id: "assign-workstream:remove",
       label:

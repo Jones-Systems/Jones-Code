@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Immutable updater staging and exclusive completion publication.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { makePrivateDirectory, makePrivateTempDirectory } from "./privateUpdateDirectory.ts";
 
 const HANDLE = /^[a-f0-9]{64}$/;
 const ATTEMPT = /^stage-[a-zA-Z0-9]+$/;
@@ -19,7 +20,7 @@ async function directory(path: string): Promise<string> {
 
 async function childDirectory(root: string, name: string): Promise<string> {
   const child = NodePath.join(root, name);
-  await NodeFSP.mkdir(child, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(child, { recursive: true });
   return directory(child);
 }
 
@@ -101,10 +102,10 @@ export async function createJonesStageAttempt(root: string, handle: string) {
   requireHandle(handle);
   const canonicalRoot = await directory(root);
   const attempts = await childDirectory(canonicalRoot, "attempts");
-  const attemptRoot = await NodeFSP.mkdtemp(NodePath.join(attempts, "stage-"));
+  const attemptRoot = await makePrivateTempDirectory(NodePath.join(attempts, "stage-"));
   const path = NodePath.join(attemptRoot, handle);
   try {
-    await NodeFSP.mkdir(path, { mode: 0o700 });
+    await makePrivateDirectory(path);
     return { directory: path, attemptRoot };
   } catch (cause) {
     try {

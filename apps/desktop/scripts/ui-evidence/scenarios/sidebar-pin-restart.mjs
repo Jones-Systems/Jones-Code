@@ -9,20 +9,30 @@ const { assertBackendPinState } = await import(
 );
 export { assertBackendPinState };
 
-function shelfRow(page, threadId, pinned) {
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
+export function shelfRowSelector(threadId, pinned) {
   const row = `li[data-thread-item$=":${threadId}"]`;
-  return page.locator(
-    pinned
-      ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-      : `[data-testid="sidebar-pinned-divider"] ~ ${row}`,
-  );
+  return pinned
+    ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+    : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`;
+}
+
+function shelfRow(page, threadId, pinned) {
+  return page.locator(shelfRowSelector(threadId, pinned));
 }
 
 async function assertSidebarPinState(ctx, fixture, pinned) {
   const target = shelfRow(ctx.page, fixture.threadId, pinned);
   const control = shelfRow(ctx.page, fixture.controlThreadId, false);
+  const unpinButton = target.getByRole("button", { name: "Unpin thread", exact: true });
   await target.waitFor({ state: "visible", timeout: 15000 });
   await control.waitFor({ state: "visible", timeout: 15000 });
+  if (pinned) {
+    // Cached rows can paint after restart before server.getConfig delivers threadPinning capability.
+    await unpinButton.waitFor({ state: "visible", timeout: 15000 });
+  }
   ctx.assert(
     (await target.count()) === 1 && (await target.isVisible()),
     pinned ? "Target occupies the pinned shelf" : "Target appears below the pinned shelf",
@@ -37,8 +47,7 @@ async function assertSidebarPinState(ctx, fixture, pinned) {
     "Neither thread has a duplicate or unexpected shelf placement",
   );
   ctx.assert(
-    (await target.getByRole("button", { name: "Unpin thread", exact: true }).count()) ===
-      (pinned ? 1 : 0),
+    (await unpinButton.count()) === (pinned ? 1 : 0),
     "Target pin control matches shelf placement",
   );
 }
@@ -167,7 +176,7 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
   await ctx.step("Rename the pinned target through Sidebar UI", async () => {
     await shelfRow(ctx.page, fixture.threadId, true)
       .getByRole("button", { name: fixture.title })
-      .locator("span[aria-hidden]")
+      .locator("span[data-jones-thread-title]")
       .filter({ hasText: fixture.title })
       .dblclick();
     const input = ctx.page.getByRole("textbox", { name: "Thread title", exact: true });

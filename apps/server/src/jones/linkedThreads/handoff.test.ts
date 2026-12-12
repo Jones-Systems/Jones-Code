@@ -22,6 +22,8 @@ import {
   type ThreadHandoffToolInput,
 } from "@t3tools/contracts/jones/linkedThreads";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -54,8 +56,9 @@ import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "./LinkedThreads.ts";
 import * as Launch from "./launchTransport.ts";
 import * as Handoff from "./handoff.ts";
-import { linkedLaunchIntentRecorded } from "../peerTransport/Forwarding.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
+import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
 import { RecordedAppThreadJson } from "../../orchestration-v2/RecordedTypes.ts";
@@ -64,6 +67,15 @@ import {
   withLinkedMessageOrigin,
 } from "../peerTransport/LinkedMessageOrigin.ts";
 import { handoffRequestKey, linkedThreadIdentity } from "./identity.ts";
+import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
+import * as OriginBindings from "../remoteAdmissionOrigin/OriginPeerBindings.ts";
+import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import {
+  encodeIntent,
+  encodeReturnBinding,
+  type ObservationRow,
+} from "../remoteAdmissionOrigin/OriginStore.ts";
 import {
   ThreadHandoffTool,
   threadHandoffHandler,
@@ -109,6 +121,7 @@ function fixture(
   sendError?: OrchestratorMcpFailure,
   options: {
     runtimeMode?: RuntimeMode;
+    originTitle?: () => string;
     send?: Orchestrator.OrchestratorMcpService["Service"]["sendToThread"];
     forwarding?: Forwarding.PeerForwarding["Service"]["call"];
     links?: Links.LinkedThreads["Service"];
@@ -129,7 +142,12 @@ function fixture(
     }),
     Layer.mock(Threads.ThreadManagementService)({
       getThreadShell: (id) =>
-        Effect.succeed(liveThreadShell(id, { runtimeMode: options.runtimeMode ?? "full-access" })),
+        Effect.sync(() => {
+          const shell = liveThreadShell(id, { runtimeMode: options.runtimeMode ?? "full-access" });
+          return id === origin && options.originTitle !== undefined
+            ? { ...shell, title: options.originTitle() }
+            : shell;
+        }),
     }),
     Layer.mock(PeerLinks.PeerLinks)({
       enabled: Effect.succeed(true),
@@ -186,8 +204,10 @@ function fixture(
               updatedAt: "now",
               acceptedAt: null,
             };
-            return Effect.succeed({ link, outcome: "recorded" });
+            return Effect.succeed({ link, outcome: "recorded", revision: 1 });
           },
+          recordMirrorStatus: ({ mutation, reverse }) =>
+            Effect.succeed({ ...mutation.link, reverse }),
         })
       : Layer.succeed(Links.LinkedThreads, options.links),
   );
@@ -204,9 +224,9 @@ const encodeEffectFromJsonStringRecordedAppThreadJson = Schema.encodeEffect(
   Schema.fromJsonString(RecordedAppThreadJson),
 );
 
-it.effect(
-  "a forwarded handoff retry preserves the receiver tombstone and manual relink remains possible",
-  () => {
+it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const)(
+  "mirrored continuations preserve the newest explicit action with %s",
+  (scenario) => {
     const away = EnvironmentId.make("away");
     const from = { environmentId: here, threadId: origin };
     const to = { environmentId: away, threadId: target };
@@ -225,6 +245,7 @@ it.effect(
             Layer.effectDiscard(
               Effect.gen(function* () {
                 yield* migration;
+                yield* mirrorRevision;
                 const sql = yield* SqlClient.SqlClient;
                 yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
                 const encodeThread = encodeEffectFromJsonStringRecordedAppThreadJson;
@@ -254,23 +275,29 @@ it.effect(
         },
       };
       const toolkit = Toolkit.make(ThreadLinkTool);
-      const receiverContext = yield* Layer.build(
-        McpHttpServer.toolkitRegistration(
-          toolkit,
-          toLayer(toolkit, { t3_thread_link: threadLinkHandler }),
-        ).pipe(
-          Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
-          Layer.provide(
-            Layer.mergeAll(
-              threads,
-              Layer.succeed(Links.LinkedThreads, receiver),
-              Layer.mock(Orchestrator.OrchestratorMcpService)({}),
-              Layer.mock(Forwarding.PeerForwarding)({}),
+      const toolContext = (
+        links: Links.LinkedThreads["Service"],
+        forwarding?: Forwarding.PeerForwarding["Service"],
+      ) =>
+        Layer.build(
+          McpHttpServer.toolkitRegistration(
+            toolkit,
+            toLayer(toolkit, { t3_thread_link: threadLinkHandler }),
+          ).pipe(
+            Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
+            Layer.provide(
+              Layer.mergeAll(
+                threads,
+                Layer.succeed(Links.LinkedThreads, links),
+                Layer.mock(Orchestrator.OrchestratorMcpService)({}),
+                forwarding === undefined
+                  ? Layer.mock(Forwarding.PeerForwarding)({})
+                  : Layer.succeed(Forwarding.PeerForwarding, forwarding),
+              ),
             ),
           ),
-        ),
-      );
-      const server = Context.get(receiverContext, McpServer.McpServer);
+        );
+      const receiverContext = yield* toolContext(receiver);
       const client = McpSchema.McpServerClient.of({
         clientId: 1,
         protocolVersion: "2025-06-18",
@@ -283,15 +310,20 @@ it.effect(
         },
         getClient: Effect.die("unused"),
       });
-      const invoke = (args: unknown) =>
-        server
+      const callLink = (
+        context: typeof receiverContext,
+        invocation: Invocation.McpInvocationScope,
+        links: Links.LinkedThreads["Service"],
+        args: unknown,
+      ) =>
+        Context.get(context, McpServer.McpServer)
           .callTool({ name: "t3_thread_link", arguments: args as Record<string, unknown> })
           .pipe(
-            Effect.provideService(Invocation.McpInvocationContext, remoteScope),
+            Effect.provideService(Invocation.McpInvocationContext, invocation),
             Effect.provideService(McpSchema.McpServerClient, client),
-            Effect.provide(receiverContext),
+            Effect.provide(context),
             // An actual peer request owns receiver services, never the forwarding caller's store.
-            Effect.provideService(Links.LinkedThreads, receiver),
+            Effect.provideService(Links.LinkedThreads, links),
             Effect.flatMap((response) => {
               const text = response.content
                 .map((part) => (part.type === "text" ? part.text : ""))
@@ -301,7 +333,11 @@ it.effect(
                 : decodeLinkResult(text);
             }),
           );
+      const invoke = (args: unknown) => callLink(receiverContext, remoteScope, receiver, args);
       const payloads: Record<string, unknown>[] = [];
+      const peerCommitted = yield* Deferred.make<void>();
+      const releaseReply = yield* Deferred.make<void>();
+      let holdReply = false;
       const forwarding = Context.get(
         yield* Layer.build(
           Forwarding.layer.pipe(
@@ -324,7 +360,17 @@ it.effect(
                       remoteScope,
                       encodeLinkedMessageOrigin(request.origin!),
                     )!;
-                    return invoke(request.arguments) as never;
+                    const held = holdReply;
+                    holdReply = false;
+                    return invoke(request.arguments).pipe(
+                      Effect.tap(() =>
+                        held
+                          ? Deferred.succeed(peerCommitted, undefined).pipe(
+                              Effect.andThen(Deferred.await(releaseReply)),
+                            )
+                          : Effect.void,
+                      ),
+                    ) as never;
                   },
                 }),
               ),
@@ -333,18 +379,68 @@ it.effect(
         ),
         Forwarding.PeerForwarding,
       );
+      let sends = 0;
       const f = fixture(undefined, {
         links: source,
         forwarding: (caller, tool, environmentId, request) =>
           tool.name === "t3_thread_link"
             ? forwarding.call(caller, tool, environmentId, request)
-            : Effect.succeed({ delivery: "queued" } as never),
+            : Effect.sync(() => {
+                sends++;
+                return { delivery: "queued" } as never;
+              }),
       });
       const handoff = (yield* Layer.build(f.layer)).pipe(Context.get(Handoff.ThreadHandoff));
       const request = {
         ...input,
         to: { type: "existing" as const, environmentId: away, threadId: target },
       };
+      if (scenario !== "retry") {
+        const sourceContext = yield* toolContext(source, forwarding);
+        const local = (args: unknown) => callLink(sourceContext, scope, source, args);
+        const link = { action: "link", kind: "continuation", from, to };
+        const unlink = {
+          action: "unlink",
+          linkId: linkedThreadIdentity("continuation", from, to).linkId,
+        };
+        const relink = scenario === "unlink first";
+        if (relink) yield* local(link);
+        holdReply = true;
+        const delayed = (
+          scenario === "handoff first"
+            ? handoff.execute(request, gate).pipe(Effect.provide(f.layer))
+            : local(relink ? unlink : link)
+        ).pipe(Effect.forkScoped);
+        const firstReply = yield* delayed;
+        yield* Deferred.await(peerCommitted);
+        const latest = yield* local(relink ? link : unlink);
+        expect(latest.mirror.state).toBe("recorded");
+        yield* Deferred.succeed(releaseReply, undefined);
+        const delivered = yield* Fiber.join(firstReply);
+        const user = { type: "user" as const };
+        const onSource = (yield* source.list(user, { thread: from })).links;
+        const onReceiver = (yield* receiver.list(user, { thread: to })).links;
+        expect(onSource.map((copy) => [copy.linkId, copy.reverse])).toEqual(
+          relink ? [[unlink.linkId, "recorded"]] : [],
+        );
+        expect(onReceiver.map((copy) => [copy.linkId, copy.reverse])).toEqual(
+          relink ? [[unlink.linkId, "recorded"]] : [],
+        );
+        if (scenario === "handoff first") {
+          expect(delivered).toMatchObject({
+            delivery: "queued",
+            link: null,
+            mirror: { state: "recorded" },
+          });
+          expect(sends).toBe(1);
+          expect(
+            (yield* source
+              .link(user, { kind: "continuation", from, to, basis: "handoff" })
+              .pipe(Effect.flip)).reason,
+          ).toBe("not_found");
+        }
+        return;
+      }
       const first = yield* handoff.execute(request, gate).pipe(Effect.provide(f.layer));
       expect(first.mirror.state).toBe("recorded");
       expect((yield* receiver.list({ type: "user" }, { thread: to })).links).toHaveLength(1);
@@ -439,6 +535,165 @@ it.effect(
         expect(result.link?.acceptance ?? null).toBe(delivery === "rejected" ? null : "offered");
       }).pipe(Effect.provide(f.layer));
     return check(rejected, "rejected").pipe(Effect.andThen(check(unknown, "unknown")));
+  },
+);
+
+it.effect.each(["held", "denied", "cancelled"] as const)(
+  "preserves a linked existing-target handoff admission in state %s",
+  (status) => {
+    const away = EnvironmentId.make("away");
+    const remoteAdmission = { id: "admission", bindingDigest: "b".repeat(64), status };
+    const f = fixture(undefined, {
+      forwarding: () =>
+        Effect.fail(
+          new OrchestratorMcpFailure({
+            code: status === "held" ? "remote_admission_pending" : "remote_admission_denied",
+            message: "Receiver decision.",
+            remoteAdmission,
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const result = yield* (yield* Handoff.ThreadHandoff).execute(
+        {
+          ...input,
+          to: { type: "existing", environmentId: away, threadId: target },
+        },
+        gate,
+      );
+      expect(result).toMatchObject({
+        delivery: status === "held" ? "not_sent" : "rejected",
+        remoteAdmission,
+        link: null,
+      });
+      expect(f.linkIds.size).toBe(0);
+    }).pipe(Effect.provide(f.layer));
+  },
+);
+
+it.effect.each(["denied", "approved"] as const)(
+  "a same-key retry during evaluation waits for the existing-target handoff to be %s",
+  (decision) =>
+    Effect.gen(function* () {
+      const evaluating = yield* Deferred.make<void>();
+      const decide = yield* Deferred.make<void>();
+      const remoteAdmission = {
+        id: "admission",
+        bindingDigest: "b".repeat(64),
+        status: "evaluating" as const,
+      };
+      const sendKeys: unknown[] = [];
+      let mirrors = 0;
+      const f = fixture(undefined, {
+        forwarding: (_scope, tool, _environmentId, args) =>
+          Effect.gen(function* () {
+            if (tool.name === "t3_thread_link") {
+              mirrors++;
+              return { outcome: "recorded" } as never;
+            }
+            expect(tool.name).toBe("t3_thread_send");
+            sendKeys.push((args as { clientRequestId: string }).clientRequestId);
+            if (sendKeys.length === 2)
+              return yield* new OrchestratorMcpFailure({
+                code: "remote_admission_pending",
+                message: "Evaluation in progress.",
+                remoteAdmission,
+              });
+            yield* Deferred.succeed(evaluating, undefined);
+            yield* Deferred.await(decide);
+            if (decision === "denied")
+              return yield* new OrchestratorMcpFailure({
+                code: "remote_admission_denied",
+                message: "Receiver declined.",
+                remoteAdmission: { ...remoteAdmission, status: "denied" },
+              });
+            return { delivery: "queued" } as never;
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const handoffs = yield* Handoff.ThreadHandoff;
+        const request = {
+          ...input,
+          to: {
+            type: "existing" as const,
+            environmentId: EnvironmentId.make("away"),
+            threadId: target,
+          },
+        };
+        const original = yield* handoffs.execute(request, gate).pipe(Effect.forkChild);
+        yield* Deferred.await(evaluating);
+        expect(yield* handoffs.execute(request, gate)).toMatchObject({
+          delivery: "not_sent",
+          link: null,
+          remoteAdmission,
+        });
+        expect(sendKeys).toEqual(["handoff:stable-key:message", "handoff:stable-key:message"]);
+        expect(f.linkIds.size).toBe(0);
+        expect(mirrors).toBe(0);
+        yield* Deferred.succeed(decide, undefined);
+        const finished = yield* Fiber.join(original);
+        expect(finished.delivery).toBe(decision === "approved" ? "queued" : "rejected");
+        expect(finished.link?.acceptance ?? null).toBe(decision === "approved" ? "offered" : null);
+        expect(f.linkIds.size).toBe(decision === "approved" ? 1 : 0);
+        expect(mirrors).toBe(decision === "approved" ? 1 : 0);
+      }).pipe(Effect.provide(f.layer));
+    }),
+);
+
+it.effect.each(["denied", "cancelled"] as const)(
+  "records no continuation when a renamed origin retries an existing-target handoff after %s",
+  (status) => {
+    const away = EnvironmentId.make("away");
+    const request = {
+      ...input,
+      to: { type: "existing" as const, environmentId: away, threadId: target },
+    };
+    const conflict = "The same request key was used with different content.";
+    const remoteAdmission = { id: "admission", bindingDigest: "b".repeat(64), status };
+    const decodeSend = Schema.decodeUnknownSync(OrchestratorMcpThreadSendInput);
+    const sends: (typeof OrchestratorMcpThreadSendInput.Type)[] = [];
+    let title = "Original origin";
+    const f = fixture(undefined, {
+      originTitle: () => title,
+      forwarding: (_scope, tool, _environmentId, args) => {
+        if (tool.name !== "t3_thread_send")
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "capability_denied", message: "No mirror." }),
+          );
+        const send = decodeSend(args);
+        const original = sends[0];
+        sends.push(send);
+        return Effect.fail(
+          new OrchestratorMcpFailure(
+            original !== undefined &&
+              send.clientRequestId === original.clientRequestId &&
+              send.message !== original.message
+              ? { code: "request_conflict", message: conflict }
+              : {
+                  code: "remote_admission_denied",
+                  message: "Receiver closed the request.",
+                  remoteAdmission,
+                },
+          ),
+        );
+      },
+    });
+    return Effect.gen(function* () {
+      const handoffs = yield* Handoff.ThreadHandoff;
+      expect(yield* handoffs.execute(request, gate)).toMatchObject({
+        delivery: "rejected",
+        remoteAdmission,
+        link: null,
+      });
+      title = "Renamed origin";
+      const retry = yield* handoffs.execute(request, gate);
+      expect(sends).toHaveLength(2);
+      expect(sends[1]?.clientRequestId).toBe(sends[0]?.clientRequestId);
+      expect(sends[0]?.message).toContain("Original origin");
+      expect(sends[1]?.message).toContain("Renamed origin");
+      expect(f.linkIds.size).toBe(0);
+      expect(retry).toMatchObject({ delivery: "rejected", detail: conflict, link: null });
+    }).pipe(Effect.provide(f.layer));
   },
 );
 
@@ -682,8 +937,9 @@ it("bounds prefixed keys without losing deterministic retries", () => {
   expect(handoffRequestKey("key", true)).toBe("handoff:key:message");
 });
 
-it.effect("does not advise a retry when the linked launch already has durable intent", () => {
+it.effect("does not advise a retry for a linked launch conflict", () => {
   const away = EnvironmentId.make("away");
+  const conflict = "A linked launch with this key is in progress and was not sent again.";
   const forwarded: string[] = [];
   const f = fixture(undefined, {
     forwarding: (_scope, tool) => {
@@ -691,7 +947,7 @@ it.effect("does not advise a retry when the linked launch already has durable in
       return Effect.fail(
         new OrchestratorMcpFailure({
           code: "request_conflict",
-          message: linkedLaunchIntentRecorded,
+          message: conflict,
         }),
       ) as never;
     },
@@ -706,7 +962,406 @@ it.effect("does not advise a retry when the linked launch already has durable in
     expect(result.destination).toBeNull();
     expect(result.detail).not.toMatch(/retry only/i);
     expect(result.detail).toMatch(/was not sent again/);
-    expect(result.detail).toMatch(/linked launch result notice/);
+    expect(result.detail).toContain(conflict);
     expect(f.launchKeys).toEqual([]);
   }).pipe(Effect.provide(f.layer));
+});
+
+it.effect(
+  "a linked launch replay reads only the existing continuation for its exact endpoints",
+  () => {
+    const away = EnvironmentId.make("away");
+    const from = { environmentId: here, threadId: origin };
+    const to = { environmentId: away, threadId: target };
+    const request = { ...input, to: { type: "new" as const, environmentId: away } };
+    const observation = {
+      phase: "prepared",
+      fingerprint: "same-request",
+      registered: true,
+      acknowledged: false,
+      inlineReply: {
+        version: 1,
+        kind: "success",
+        result: {
+          threadId: target,
+          projectId: liveThreadShell(target).projectId,
+          modelSelection: liveThreadShell(target).modelSelection,
+          runId: RunId.make("original-run"),
+          status: "queued",
+        },
+      },
+    } as const;
+    const row: ObservationRow = {
+      observation_key: "root",
+      peer_environment_id: away,
+      link_generation: "generation",
+      session_id: "session",
+      client_request_id: "forwarded-handoff-key",
+      receiver_namespace: "client:session",
+      kind: "launch",
+      root_observation_key: "root",
+      predecessor_observation_key: null,
+      admission_id: null,
+      attempt_id: null,
+      recovered_revision: null,
+      return_binding_json: encodeReturnBinding({
+        rootObservationKey: "root",
+        originThreadId: origin,
+        returnRouteKey: "root",
+        waiterGeneration: 0,
+        waiterRunId: null,
+      }),
+      intent_json: encodeIntent(observation),
+      result_json: null,
+      state: "released",
+      created_at: "now",
+      updated_at: "now",
+      terminal_at: "now",
+    };
+    const database = Layer.effectDiscard(
+      Effect.gen(function* () {
+        yield* migration;
+        yield* mirrorRevision;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+        const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(
+          idleThreadProjection(liveThreadShell(origin)).thread,
+        );
+        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${origin}, NULL, ${payload})`;
+      }),
+    ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
+    const links = Links.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(Environment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(here),
+            getDescriptor: Effect.die("unused"),
+          }),
+          Layer.mock(Threads.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const store = yield* Links.LinkedThreads;
+      const calls: string[] = [];
+      const f = fixture(undefined, {
+        links: { ...store, link: () => Effect.die("Replay must not write a continuation") },
+        forwarding: (_scope, tool) => {
+          calls.push(tool.name);
+          return OriginDelivery.replayLaunch(row, observation, false) as never;
+        },
+      });
+      const execute = Handoff.ThreadHandoff.pipe(
+        Effect.flatMap((service) => service.execute(request, gate)),
+        Effect.provide(f.layer),
+      );
+      // A same-thread ID on a different environment is not the requested continuation.
+      yield* store.link(
+        { type: "user" },
+        {
+          kind: "continuation",
+          from,
+          to: { ...to, environmentId: EnvironmentId.make("other") },
+          basis: "manual",
+        },
+      );
+      const missing = yield* execute;
+      expect(missing.destination).toEqual(to);
+      expect(missing.launch).toEqual({ runId: "original-run", status: "queued", replayed: true });
+      expect(missing.link).toBeNull();
+      const exact = yield* store.link(
+        { type: "user" },
+        {
+          kind: "continuation",
+          from,
+          to,
+          basis: "handoff",
+          handoff: missing.handoff,
+          reverse: "recorded",
+        },
+      );
+      expect((yield* execute).link).toEqual(exact.link);
+      yield* store.unlink({ type: "user" }, { linkId: exact.link.linkId });
+      expect((yield* execute).link).toBeNull();
+      expect(calls).toEqual(["t3_thread_launch", "t3_thread_launch", "t3_thread_launch"]);
+    }).pipe(Effect.provide(links.pipe(Layer.provide(database))));
+  },
+);
+
+it.effect("a retained linked handoff replays after its origin thread is renamed", () => {
+  const away = EnvironmentId.make("away");
+  const request: ThreadHandoffToolInput = {
+    ...input,
+    to: { type: "new", environmentId: away },
+    message: "Continue here",
+    sourceRefs: [{ kind: "file", ref: "design.md" }],
+  };
+  const initialShell = { ...liveThreadShell(origin), title: "Original title" };
+  let originShell = initialShell;
+  const sent: string[] = [];
+  const services = Layer.mergeAll(
+    NodeCrypto.layer,
+    Layer.succeed(Invocation.McpInvocationContext, scope),
+    Layer.mock(Environment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(here),
+      getDescriptor: Effect.succeed({
+        environmentId: here,
+        label: "Laptop",
+      } as ExecutionEnvironmentDescriptor),
+    }),
+    Layer.mock(Threads.ThreadManagementService)({
+      getThreadShell: () => Effect.sync(() => originShell),
+      getThreadRecords: () => Effect.sync(() => idleThreadProjection(originShell)),
+    }),
+    Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+    Layer.mock(Orchestrator.OrchestratorMcpService)({}),
+    Layer.mock(Launch.HandoffLaunch)({}),
+    Layer.mock(PeerLinks.PeerLinks)({
+      enabled: Effect.succeed(true),
+      get: () => Effect.succeedNone,
+    }),
+    Layer.mock(OriginBindings.OriginPeerBindings)({
+      current: (environmentId) =>
+        Effect.succeed({
+          environmentId,
+          generation: "generation",
+          receiverSessionId: "receiver-session",
+          limits: OriginBindings.protocolLimits,
+          peerLongPoll: false,
+        }),
+    }),
+    Layer.mock(Peers.PeerMcpClient)({
+      call: ({ tool, success }) => {
+        sent.push(tool);
+        const decode = Schema.decodeEffect(success);
+        switch (tool) {
+          case "orchestrator_capabilities":
+            return decode({
+              ...legacyCapabilities,
+              features: {
+                ...legacyCapabilities.features,
+                remoteAdmissionObservationVersion: REMOTE_ADMISSION_OBSERVATION_VERSION,
+              },
+            }).pipe(Effect.orDie);
+          case "t3_thread_launch":
+            return decode({
+              threadId: target,
+              projectId: liveThreadShell(target).projectId,
+              modelSelection: liveThreadShell(target).modelSelection,
+              runId: RunId.make("original-run"),
+              status: "queued",
+            }).pipe(Effect.orDie);
+          default:
+            return Effect.fail(
+              new OrchestratorMcpFailure({ code: "capability_denied", message: "No mirror" }),
+            );
+        }
+      },
+    }),
+  );
+  const database = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(
+        idleThreadProjection(initialShell).thread,
+      );
+      yield* sql`INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json
+      ) VALUES (
+        ${origin}, ${initialShell.projectId}, ${initialShell.title}, 'codex',
+        ${initialShell.runtimeMode}, ${initialShell.interactionMode},
+        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ${payload}
+      )`;
+    }),
+  ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+  const layer = Handoff.layer.pipe(
+    Layer.provide(Forwarding.layer.pipe(Layer.provide(OriginDelivery.layer))),
+    Layer.provide(Links.layer),
+    Layer.provideMerge(services),
+    Layer.provide(database),
+  );
+  return Effect.gen(function* () {
+    const handoff = yield* Handoff.ThreadHandoff;
+    const first = yield* handoff.execute(request, gate);
+    expect(first.destination).toEqual({ environmentId: away, threadId: target });
+    expect(first.link?.handoff).toEqual(first.handoff);
+
+    originShell = { ...initialShell, title: "Renamed origin" };
+    const replay = yield* handoff.execute(request, gate);
+    expect(replay).toEqual({
+      ...first,
+      mirror: { state: first.mirror.state, environmentId: away },
+      launch: { ...first.launch, replayed: true },
+    });
+    const edits: ThreadHandoffToolInput[] = [
+      { ...request, goal: "Changed goal" },
+      { ...request, scope: "Changed scope" },
+      { ...request, status: "Changed status" },
+      { ...request, to: { ...request.to, title: "Changed destination title" } },
+      { ...request, to: { ...request.to, environmentId: EnvironmentId.make("another-peer") } },
+      { ...request, sourceRefs: [{ kind: "file", ref: "other.md" }] },
+      { ...request, message: "Changed message" },
+    ];
+    for (const edited of edits) {
+      const result = yield* handoff.execute(edited, gate);
+      expect(result.destination).toBeNull();
+      expect(result.detail).toContain("belongs to a different request");
+    }
+    expect(sent).toEqual(["orchestrator_capabilities", "t3_thread_launch", "t3_thread_link"]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect(
+  "a linked-new handoff preserves admission detail and ambiguous transport failures",
+  () => {
+    const remoteAdmission = {
+      id: "pending-admission",
+      bindingDigest: "c".repeat(64),
+      status: "evaluating" as const,
+    };
+    const f = fixture(undefined, {
+      forwarding: () =>
+        Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Request outcome is unknown: route not found.",
+            remoteAdmission,
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const handoff = yield* Handoff.ThreadHandoff;
+      const result = yield* handoff.execute(
+        {
+          ...input,
+          to: { type: "new", environmentId: EnvironmentId.make("away") },
+        },
+        gate,
+      );
+      expect(result.delivery).toBe("unknown");
+      expect(result.mirror.state).toBe("unknown");
+      expect(result.detail).toContain("route not found");
+      expect(result.remoteAdmission).toEqual(remoteAdmission);
+      expect(result.link).toBeNull();
+    }).pipe(Effect.provide(f.layer));
+  },
+);
+
+it.effect("S3: a handoff to an existing thread keeps one send identity across credentials", () => {
+  const away = EnvironmentId.make("away");
+  const local: string[] = [];
+  const remote: string[] = [];
+  const credentialScope = (credential: string): Invocation.McpInvocationScope => ({
+    ...scope,
+    registryIssued: true,
+    issuedAt: 1_700_000_000_000,
+    requestNamespace: credential,
+    thread: { ...scope.thread!, providerSessionId: credential },
+  });
+  const blocked = new Dispatch.OrchestratorThreadMessagesBlockedError({
+    commandId: CommandId.make("blocked"),
+    threadId: target,
+  });
+  const threads = Layer.unwrap(
+    Effect.map(SqlClient.SqlClient, (sql) =>
+      Layer.mock(Threads.ThreadManagementService)({
+        remoteSendReceipts: acceptingSendReceipts(sql).remoteSendReceipts,
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+        getThreadRecords: (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id))),
+        getProjectThreadRecords: ({ threadId }) =>
+          Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
+        sendToThread: (command) => {
+          local.push(command.commandId);
+          return Effect.fail(blocked);
+        },
+      }),
+    ),
+  ).pipe(
+    Layer.provide(
+      Layer.effectDiscard(remoteSendReceiptsMigration).pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+      ),
+    ),
+  );
+  const mcp = Orchestrator.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+        threads,
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderAdapters.ProviderAdapterRegistryV2)({}),
+        Layer.mock(Projects.ProjectService)({}),
+        Layer.mock(Secrets.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+        Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+        Layer.mock(GitDriver.GitVcsDriver)({}),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const service = yield* Orchestrator.OrchestratorMcpService;
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const f = fixture(undefined, { send: service.sendToThread, forwarding: forwarding.call });
+    for (const environmentId of [undefined, away])
+      for (const credential of ["credential-1", "credential-2"])
+        yield* Effect.flatMap(Handoff.ThreadHandoff, (handoff) =>
+          handoff.execute(
+            {
+              ...input,
+              to: { ...input.to, ...(environmentId === undefined ? {} : { environmentId }) },
+            },
+            gate,
+          ),
+        ).pipe(
+          Effect.provideService(Invocation.McpInvocationContext, credentialScope(credential)),
+          Effect.provide(f.layer),
+        );
+    // One identity for each destination: the thread's, not the credential's.
+    expect(local).toHaveLength(2);
+    expect(local[1]).toBe(local[0]);
+    expect(remote).toHaveLength(2);
+    expect(remote[1]).toBe(remote[0]);
+  }).pipe(
+    Effect.provide(
+      Forwarding.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+            threads,
+            Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(PeerLinks.PeerLinks)({
+              enabled: Effect.succeed(true),
+              get: () => Effect.succeedNone,
+            }),
+            Layer.mock(Peers.PeerMcpClient)({
+              call: (request) => {
+                if (request.tool === "t3_thread_read")
+                  return Effect.succeed({
+                    remoteMessagePolicy: {
+                      schemaVersion: "t3.linked-message-policy/v1",
+                      authenticatedOrigin: true,
+                      incomingAcceptance: true,
+                    },
+                  } as never);
+                if (request.tool === "t3_thread_send")
+                  remote.push(String(request.arguments.clientRequestId));
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Connection closed",
+                  }),
+                );
+              },
+            }),
+          ),
+        ),
+        Layer.provideMerge(mcp),
+      ),
+    ),
+  );
 });

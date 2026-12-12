@@ -17,7 +17,6 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  GitCommandError,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
@@ -28,13 +27,12 @@ import {
   type ModelSelection,
   type ProjectScript,
   type RuntimeMode,
+  GitCommandError,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -42,8 +40,6 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/process";
-import * as TestClock from "effect/testing/TestClock";
 
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
@@ -57,14 +53,18 @@ import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
-import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
+import { ChildProcessSpawner } from "effect/process";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
+import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
+import * as TestClock from "effect/testing/TestClock";
 
 function launchProjectLayer(projectId: ProjectId) {
   return Layer.mock(Project.ProjectService)({
@@ -1555,14 +1555,15 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
   }),
 );
 
-it.effect("a worktree launch that omits startFromOrigin follows the new-worktree setting", () =>
+it.effect("an explicit worktree base preserves the caller's startFromOrigin choice", () =>
   Effect.gen(function* () {
     const cases = [
-      { setting: true, given: undefined, expected: true },
-      { setting: false, given: undefined, expected: false },
-      { setting: true, given: false, expected: false },
+      { setting: true, given: undefined },
+      { setting: false, given: undefined },
+      { setting: true, given: false },
+      { setting: false, given: true },
     ];
-    for (const { setting, given, expected } of cases) {
+    for (const { setting, given } of cases) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const checked: Array<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"]> = [];
       const { projectId, dependencies } = yield* clientLaunchHarness({
@@ -1593,7 +1594,11 @@ it.effect("a worktree launch that omits startFromOrigin follows the new-worktree
         })
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
-      const strategy = { type: "worktree", baseRef: "main", startFromOrigin: expected };
+      const strategy = {
+        type: "worktree",
+        baseRef: "main",
+        ...(given === undefined ? {} : { startFromOrigin: given }),
+      };
       expect(checked).toEqual([strategy]);
       expect(launched.map((launch) => launch.workspaceStrategy)).toEqual([strategy]);
     }

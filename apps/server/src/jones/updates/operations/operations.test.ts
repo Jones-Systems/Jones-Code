@@ -842,11 +842,27 @@ describe("target operations", () => {
   it("returns durable acceptance and replays the same ID without another preparation", async () =>
     fixture(async (f) => {
       expect((await f.operations.start(input)).phase).toBe("accepted");
-      await vi.waitFor(() => expect(f.prepareCalls()).toBe(1));
-      expect((await f.operations.start(input)).jobId).toBe(f.jobId());
-      f.finish("completed");
-      await vi.waitFor(async () => expect((await f.receipt())?.phase).toBe("completed"));
-      expect((await f.receipt())?.staged?.sourceSha).toBe(candidate.source);
+      const settled = Promise.race([
+        f.receiptAt("completed"),
+        f.receiptAt("failed"),
+        f.receiptAt("held"),
+        f.receiptAt("interrupted"),
+      ]);
+      const earlyReceipt = await Promise.race([f.prepareStarted, settled]);
+      expect(earlyReceipt).toBeUndefined();
+      try {
+        expect(f.prepareCalls()).toBe(1);
+        expect((await f.operations.start(input)).jobId).toBe(f.jobId());
+      } finally {
+        // Even a failed replay must let the detached operation finish writing before teardown.
+        f.finish("completed");
+        await settled;
+      }
+      expect(await f.receipt()).toMatchObject({
+        phase: "completed",
+        staged: { sourceSha: candidate.source },
+      });
+      expect(f.prepareCalls()).toBe(1);
       expect(f.install).not.toHaveBeenCalled();
     }));
   it("retains the exact downgrade reason without starting a preparation worker", async () =>
@@ -1054,7 +1070,7 @@ describe("target operations", () => {
           // A crash can leave scratch with a reservation and no logical owner. Cleanup still
           // requires the exact job lock and positive release evidence.
           const scratch = NodePath.join(preparationJobsDirectory(f.base), jobId);
-          await NodeFSP.mkdir(scratch, { recursive: true });
+          await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
           const swept = await sweepPreparationLeftovers({
             baseDir: f.base,
             cacheRoot,
@@ -1627,7 +1643,7 @@ it.each(["transfer", "native-effects"] as const)(
         await launch.started({ pid, processGroup: pid });
         await lifecycle.effects(pid, phase);
         const scratch = NodePath.join(preparationJobsDirectory(f.base), jobId);
-        await NodeFSP.mkdir(scratch, { recursive: true });
+        await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
         await f.ledger.accept(input);
         await f.ledger.transition(input.operationId, (r) => ({ ...r, phase: "running", jobId }));
         const supervisor = () =>
@@ -1837,6 +1853,55 @@ it("refuses an expired reviewed recovery binding before native dispatch and reco
     expect(f.install).toHaveBeenCalledOnce();
   }, true));
 
+it("falls back to the native recovery default on a host without policy support, but refuses a strict clone", async () =>
+  fixture(async (f) => {
+    await f.operations.start(input);
+    await vi.waitFor(() => expect(f.prepareCalls()).toBe(1));
+    f.finish("completed");
+    await vi.waitFor(async () => expect((await f.receipt())?.phase).toBe("completed"));
+    expect(f.updater.snapshot().capability.recoveryPolicy).toBeUndefined();
+    const binding = {
+      stagedHandle: "stage",
+      currentVersion: f.updater.snapshot().currentVersion!,
+    };
+    const install = (policy: "clone-or-copy" | "clone-required"): JonesOperationStartInput => ({
+      ...input,
+      operationId: NodeCrypto.randomUUID(),
+      action: {
+        kind: "install",
+        targetSource: candidate.source,
+        ...binding,
+        recovery: { policy, preflightId: NodeCrypto.randomUUID() },
+      },
+    });
+    expect(await f.operations.start(install("clone-required"))).toMatchObject({
+      phase: "refused",
+      code: "recovery-unsupported",
+    });
+    expect(f.install).not.toHaveBeenCalled();
+    const fallback = install("clone-or-copy");
+    f.setNative({
+      state: "committed",
+      operationId: fallback.operationId,
+      binding: {
+        environmentId: input.environmentId,
+        expectedInstalledSource: input.expectedInstalledSource,
+        ...binding,
+        targetSource: candidate.source,
+      },
+    });
+    expect((await f.operations.start(fallback)).phase).toBe("accepted");
+    await vi.waitFor(async () =>
+      expect((await f.ledger.read(fallback.operationId))?.phase).toBe("completed"),
+    );
+    expect(f.install).toHaveBeenCalledOnce();
+    expect(f.install.mock.calls[0]?.[0]).not.toHaveProperty("recovery");
+    expect(await f.ledger.read(fallback.operationId)).toMatchObject({
+      message: expect.stringContaining("native clone-or-copy default applies"),
+      recovery: { requested: "clone-or-copy" },
+    });
+  }));
+
 it.each(["prepare", "handoff"] as const)(
   "keeps a host %s failure terminal only with positive before-dispatch proof",
   async (phase) =>
@@ -1901,7 +1966,7 @@ it("creates no idle or standing-hold sweep jobs, then coalesces release into one
     await launch.started({ pid, processGroup: pid });
     await lifecycle.effects(pid, "transfer");
     const scratch = NodePath.join(preparationJobsDirectory(f.base), jobId);
-    await NodeFSP.mkdir(scratch, { recursive: true });
+    await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
     const kill = process.kill.bind(process);
     let live = true;
     const probe = vi.spyOn(process, "kill").mockImplementation((requested, signal) => {

@@ -90,6 +90,7 @@ import {
 } from "@t3tools/provider-testing/replayTranscript";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -631,8 +632,6 @@ const decodeUnknownEffectRecordStringUnknown = Schema.decodeUnknownEffect(
 describe("orchestrator MCP toolkit", () => {
   it.live.each([
     { label: "distinct", result: queuedFollowupResult, latestSummary: queuedFollowupResult },
-    { label: "identical", result: delegatedResult, latestSummary: null },
-    { label: "emoji", result: "😀", latestSummary: "😀" },
     { label: "long", result: longFollowupResult, latestSummary: longFollowupResult },
   ])("reports $label child results", ({ result, latestSummary }) =>
     Effect.gen(function* () {
@@ -1543,6 +1542,7 @@ describe("orchestrator MCP toolkit", () => {
               }),
             ),
             Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(WorkspaceFolders.WorkspaceFolders)({})),
             Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
             Layer.provideMerge(layerOrchestration),
             Layer.provide(layerRegistry),

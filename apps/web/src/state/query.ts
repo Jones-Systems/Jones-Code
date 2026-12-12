@@ -1,6 +1,7 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-react";
@@ -41,6 +42,29 @@ function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>): numb
       : 0;
 }
 
+function environmentResultView<A, E>(
+  result: AsyncResult.AsyncResult<A, E>,
+  isPending: boolean,
+  refresh: () => void,
+  resolve: MessageResolver,
+): EnvironmentQueryView<A, E> {
+  return {
+    data: AsyncResult.getOrElse(result, () => null),
+    dataUpdatedAt: queryUpdatedAt(result),
+    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
+    failure:
+      result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
+    isPending,
+    isSuccess: result._tag === "Success",
+    refresh,
+  };
+}
+
+/**
+ * For a request that settles: a unary query or a stream that completes (`completeWhen`).
+ * `isPending` follows `waiting`, so it also covers a refetch. Read an open subscription with
+ * `useEnvironmentSubscription` instead.
+ */
 export function useEnvironmentQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
   resolve: MessageResolver = m,
@@ -48,16 +72,26 @@ export function useEnvironmentQuery<A, E>(
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
-  return {
-    data: AsyncResult.getOrElse(result, () => null),
-    dataUpdatedAt: queryUpdatedAt(result),
-    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
-    failure:
-      result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
-    isPending: atom !== null && result.waiting,
-    isSuccess: result._tag === "Success",
+  return environmentResultView(result, atom !== null && result.waiting, refresh, resolve);
+}
+
+/**
+ * For an open subscription stream that never completes. Each value it emits arrives as a
+ * success that is still `waiting`, so `isPending` holds only until the first value or failure.
+ */
+export function useEnvironmentSubscription<A, E>(
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+  resolve: MessageResolver = m,
+): EnvironmentQueryView<A, E> {
+  const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
+  const result = useAtomValue(selectedAtom);
+  const refresh = useAtomRefresh(selectedAtom);
+  return environmentResultView(
+    result,
+    atom !== null && result._tag === "Initial",
     refresh,
-  };
+    resolve,
+  );
 }
 
 /** Keep select outside the component; a new function rebuilds the derived atom on every render. */
@@ -66,6 +100,33 @@ export function useEnvironmentQuerySelector<A, E, B>(
   select: (result: AsyncResult.AsyncResult<A, E>) => B,
 ): B {
   return useAtomValue(atom ?? EMPTY_ASYNC_RESULT_ATOM, select);
+}
+
+const queryDataAtoms = new WeakMap<object, Atom.Atom<unknown>>();
+
+/**
+ * A query's data compared by value, so it holds through a refetch's `waiting` and `timestamp`
+ * changes and through a refetch that brings the same data back. For small results: comparing
+ * walks the whole value.
+ */
+export function environmentQueryDataAtom<A, E>(
+  query: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+): Atom.Atom<A | null> {
+  let atom = queryDataAtoms.get(query) as Atom.Atom<A | null> | undefined;
+  if (atom === undefined) {
+    atom = Atom.map(query, (result): A | null => AsyncResult.getOrElse(result, () => null)).pipe(
+      Atom.withEquality<A | null>(Equal.equals),
+    );
+    queryDataAtoms.set(query, atom);
+  }
+  return atom;
+}
+
+/** Reads `environmentQueryDataAtom`: a reader of the data alone renders only when it changes. */
+export function useEnvironmentQueryData<A, E>(
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+): A | null {
+  return useAtomValue(environmentQueryDataAtom<A, E>(atom ?? EMPTY_ASYNC_RESULT_ATOM));
 }
 
 type QueryResultAtom = Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>;

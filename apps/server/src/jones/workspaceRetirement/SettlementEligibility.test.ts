@@ -216,7 +216,19 @@ it.effect.each([
 // A thread may record its checkout through a symlinked spelling (a linked T3 home or
 // worktrees directory, or macOS /tmp and /var). Retirement binds the realpath, so every
 // protection observed under the recorded spelling must still hold the canonical target.
-it.effect.each(["clean", "active", "terminal", "terminal-canonical", "registered-output"] as const)(
+const symlinkRetirementCases = [
+  "clean",
+  "active",
+  "terminal",
+  "terminal-canonical",
+  "registered-output",
+  "canonical-script",
+  "canonical-settlement",
+  "canonical-checkpoint",
+  "native-creation",
+  "native-admission",
+] as const;
+it.effect.each(symlinkRetirementCases)(
   "symlinked worktree spelling keeps the %s protection",
   (mode) =>
     Effect.scoped(
@@ -241,6 +253,45 @@ it.effect.each(["clean", "active", "terminal", "terminal-canonical", "registered
           const [intent] = yield* store.recoveryBatch(0);
           yield* store.startScript(intent!.event_id);
           yield* store.finishScript(intent!.event_id, "completed", 0);
+          if (mode === "canonical-script")
+            yield* sql`INSERT INTO jones_workspace_retirement_intents
+              (event_id,thread_id,worktree,settled_at,script_state)
+              VALUES ('previous','previous-thread',${f.linked},'2000-01-01T00:00:00.000Z','failed')`;
+          if (mode === "canonical-settlement")
+            yield* sql`UPDATE jones_workspace_retirement_intents SET worktree=${f.linked}
+              WHERE event_id=${intent!.event_id}`;
+          if (mode === "canonical-checkpoint") {
+            const peer = ThreadId.make("canonical-peer");
+            yield* f.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("canonical-peer-create"),
+              threadId: peer,
+              projectId,
+              createdBy: "user",
+              creationSource: "web",
+              title: "Canonical peer",
+              modelSelection: selection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: "work",
+              worktreePath: f.linked,
+            });
+            const now = DateTime.formatIso(DateTime.nowUnsafe());
+            yield* sql`INSERT INTO orchestration_v2_projection_runs
+              (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+              VALUES ('peer-run',${peer},1,'codex','completed',${now},${now},'{}')`;
+          }
+          if (mode === "native-creation" || mode === "native-admission") {
+            const path = mode === "native-creation" ? f.linked : f.linked + "-other";
+            yield* sql`INSERT INTO native_creation_intents
+              (claim_id,operation_id,preparation_id,command_id,thread_id,message_id,project_cwd,
+               branch,worktree_path,canonical_preparation,intent_json)
+              VALUES ('claim','operation','prep','command','native','message',${f.repo},
+                      'work',${path},'{}','{}')`;
+            if (mode === "native-admission")
+              yield* sql`INSERT INTO jones_native_workspace_admissions (claim_id,worktree_path,basis_json)
+                VALUES ('claim',${f.linked},'{}')`;
+          }
           if (mode === "active")
             yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.status','running') WHERE thread_id=${threadId}`;
           if (mode === "terminal" || mode === "terminal-canonical")
@@ -317,10 +368,19 @@ it.effect.each(["clean", "active", "terminal", "terminal-canonical", "registered
             );
           }
           const result = yield* request;
-          if (mode === "clean") expect(result.outcome.state).toBe("proposed");
+          if (mode === "clean" || mode === "canonical-settlement")
+            expect(result.outcome.state).toBe("proposed");
           else {
             expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("held");
-            expect(result.outcome.reasonCodes).toContain("active_consumer");
+            const reason =
+              mode === "canonical-script"
+                ? "settle_script_unfinished"
+                : mode === "canonical-checkpoint"
+                  ? "final_checkpoint_unfinished"
+                  : mode === "native-creation" || mode === "native-admission"
+                    ? "native_recreation_unsupported"
+                    : "active_consumer";
+            expect(result.outcome.reasonCodes).toContain(reason);
           }
         }).pipe(Effect.provide(f.layer));
       }),

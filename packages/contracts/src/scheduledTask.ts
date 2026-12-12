@@ -98,13 +98,26 @@ const WebhookMaxDeliveryAgeMinutes = Schema.Int.check(
 });
 
 export function isWebhookDedupeTemplate(template: string): boolean {
-  const placeholders = /\{\{\s*(?:(?:body|headers|query)(?:\.[^{}.\s]+)*|request)\s*\}\}/g;
+  const placeholders = /\{\{([^{}]*)\}\}/g;
   const matches = [...template.matchAll(placeholders)];
   const remainder = template.replace(placeholders, "");
-  return matches.length > 0 && !remainder.includes("{{") && !remainder.includes("}}");
+  return (
+    matches.length > 0 &&
+    matches.every(([, expression]) =>
+      /^(?:(?:body|headers|query)(?:\.\s*[^.\s][^.]*)*|request)$/.test(expression!.trim()),
+    ) &&
+    !remainder.includes("{{") &&
+    !remainder.includes("}}")
+  );
 }
 
-const WebhookDedupeTemplate = Schema.String.check(Schema.makeFilter(isWebhookDedupeTemplate));
+const WebhookDedupeTemplate = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      isWebhookDedupeTemplate(value) ||
+      "Expected at least one request placeholder ({{body.<path>}}, {{headers.<name>}}, {{query.<name>}} or {{request}}), such as {{body.id}}.",
+  ),
+);
 
 const ScheduledTaskWebhookDedupe = Schema.Struct({
   replayKey: Schema.optional(WebhookDedupeTemplate),
@@ -113,7 +126,7 @@ const ScheduledTaskWebhookDedupe = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 3600 })),
   ),
 }).annotate({
-  description: "Replay and coalesce key templates. Window in seconds, default 120.",
+  description: "Key templates such as {{body.id}}. Window in seconds, default 120.",
 });
 
 export const MAX_WEBHOOK_FILTERS = 16;
@@ -276,6 +289,9 @@ export const ScheduledTaskListResult = Schema.Struct({
 });
 export type ScheduledTaskListResult = typeof ScheduledTaskListResult.Type;
 
+// Saved selections preserve option order because lookup uses the first matching ID.
+export const scheduledTaskModelSelectionsEqual = Schema.toEquivalence(ModelSelection);
+
 export const ScheduledTaskUpsertInput = Schema.Struct({
   id: Schema.optional(ScheduledTaskId),
   requireExisting: Schema.optional(Schema.Boolean).annotate({
@@ -296,6 +312,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   threadMode: Schema.optional(ScheduledTaskThreadMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
+  /** True to write the selection, false to keep the stored one on edit. Omitted for older clients. */
+  modelSelectionChanged: Schema.optional(Schema.Boolean),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   createdBy: Schema.optional(OrchestrationV2Actor),

@@ -11,6 +11,7 @@ import {
   JonesOperationReceipt,
   JonesOperationStartInput,
   JonesOperationStopInput,
+  JonesRecoverCleanupInput,
   JonesRecoveryPreflight,
   JonesRecoveryPreflightInput,
   JonesSourceSha,
@@ -260,6 +261,51 @@ describe("durable Jones operation contracts", () => {
       const result = { receipts: [{ operationId, receipt: retained }] };
       expect(decode(encode(result))).toEqual(result);
     }
+  });
+
+  it("round-trips cleanup attachment state and preserves compatibility with old readers", () => {
+    const fields = {
+      operationId: JonesOperationId,
+      status: Schema.Literals(["eligible", "unproved"]),
+      recoveryToken: Schema.optionalKey(JonesOperationId),
+    };
+    const oldReader = Schema.Struct({
+      receipts: JonesOperationReadResult.fields.receipts,
+      cleanupInspection: Schema.optionalKey(Schema.Struct(fields)),
+    });
+    const decodeOld = Schema.decodeUnknownSync(Schema.toCodecJson(oldReader));
+    const codec = Schema.toCodecJson(JonesOperationReadResult);
+    const decode = Schema.decodeUnknownSync(codec);
+    const encode = Schema.encodeUnknownSync(codec);
+    const old = {
+      receipts: [{ operationId, receipt }],
+      cleanupInspection: { operationId, status: "eligible", recoveryToken: stopId },
+    };
+    expect(decode(old)).toEqual(old);
+    for (const attachmentState of ["absent", "attached", "mounted"]) {
+      const modern = { ...old, cleanupInspection: { ...old.cleanupInspection, attachmentState } };
+      expect(decode(encode(modern))).toEqual(modern);
+      expect(decodeOld(encode(modern))).toEqual(old);
+    }
+    expect(() =>
+      decode({ ...old, cleanupInspection: { ...old.cleanupInspection, attachmentState: "other" } }),
+    ).toThrow();
+  });
+
+  it("decodes legacy cleanup requests and preserves explicit mounted confirmation", () => {
+    const codec = Schema.toCodecJson(JonesRecoverCleanupInput);
+    const decode = Schema.decodeUnknownSync(codec);
+    const legacy = {
+      environmentId,
+      operationId,
+      jobId: stopId,
+      recoveryToken: planId,
+      confirmed: true,
+    };
+    expect(decode(legacy)).toEqual(legacy);
+    const mounted = { ...legacy, confirmedAttachmentState: "mounted" };
+    expect(decode(Schema.encodeUnknownSync(codec)(mounted))).toEqual(mounted);
+    expect(() => decode({ ...legacy, confirmedAttachmentState: "attached" })).toThrow();
   });
 
   it("accepts new reason codes while enforcing code and message bounds", () => {

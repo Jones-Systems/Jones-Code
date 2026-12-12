@@ -1,3 +1,4 @@
+import { useInlineRightPanelWorkspaceInset } from "../../jones/focusMode/mainWorkspaceInsets";
 import { PanelFindScope } from "../../jones/panelFind/PanelFind";
 import {
   type CSSProperties,
@@ -30,6 +31,8 @@ interface PreviewPanelShellProps {
   maximized?: boolean;
   inlineSize?: PreviewPanelInlineSize;
   open?: boolean;
+  /** Resolve the return target after unmount, when controls hidden by the panel are visible again. */
+  restoreFocusOnUnmount?: (origin: HTMLElement | null) => HTMLElement | null;
   /** Use a distinct key per surface to keep remembered widths independent. */
   widthStorageKey?: string;
   defaultWidth?: number;
@@ -82,9 +85,10 @@ function PreviewPanelShellFrame(
   props: PreviewPanelShellProps & { inlineSize: PreviewPanelInlineSize },
 ) {
   const gt = useGT();
-  const panelArea = workspaceAreaProps("panel", 4, props.workspaceLabel ?? gt("Workspace panel"));
+  const panelArea = workspaceAreaProps("panel", 4, props.workspaceLabel ?? gt`Workspace panel`);
   const isInline = props.mode === "inline";
   const collapsible = isInline && props.open !== undefined;
+  const restoreFocusOnUnmount = props.restoreFocusOnUnmount ?? collapsible;
   const open = props.open ?? true;
   const maximized = props.maximized ?? false;
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -93,6 +97,10 @@ function PreviewPanelShellFrame(
   const lastBlurred = useRef<EventTarget | null>(null);
   const pressedToggle = useRef<HTMLElement | null>(null);
   const { width, handlers, observeRow } = props.inlineSize;
+  // Keep fixed overlays (toasts and floating input requests) inside the main panel beside this one.
+  useInlineRightPanelWorkspaceInset(hostRef, {
+    enabled: isInline && !maximized,
+  });
   // Width animates only for an open or close. Any other width change disables
   // the transition in the same commit that changes the width, so the browser
   // never starts one; the next open or close re-enables it in its own commit,
@@ -135,7 +143,7 @@ function PreviewPanelShellFrame(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- on unmount, returns DOM focus to where it came from if removal dropped it on the body
   useLayoutEffect(() => {
     const host = hostRef.current;
-    if (!host || !collapsible) return;
+    if (!host || !restoreFocusOnUnmount) return;
     return () => {
       const heldFocus = holdsPanelFocus(host, pressedToggle.current);
       if (!heldFocus && !returnedFocus.current) return;
@@ -145,11 +153,14 @@ function PreviewPanelShellFrame(
       queueMicrotask(() => {
         const active = host.ownerDocument.activeElement;
         if (active === host.ownerDocument.body || (toggle !== null && active === toggle)) {
-          returnFocus(host, origin);
+          returnFocus(
+            host,
+            typeof restoreFocusOnUnmount === "function" ? restoreFocusOnUnmount(origin) : origin,
+          );
         }
       });
     };
-  }, [collapsible, hostRef]);
+  }, [restoreFocusOnUnmount, hostRef]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus out of the host and sets inert on it before a collapse paints
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -214,12 +225,13 @@ function PreviewPanelShellFrame(
     >
       {isInline && !maximized ? <RightPanelResizeHandle handlers={handlers} /> : null}
       {/* Content stays pinned to the right edge, so closing uncovers the chat
-          instead of sliding the tab bar under the title bar controls. */}
+          instead of sliding the tab bar under the title bar controls. The width
+          is passed through explicitly because the property does not inherit. */}
       <div
         className={cn(
           "h-full min-h-0 w-full",
           collapsible && "overflow-clip",
-          collapsible && !maximized && "flex justify-end",
+          collapsible && !maximized && "flex justify-end [--resizable-width:inherit]",
         )}
       >
         <PanelFindScope
@@ -229,7 +241,7 @@ function PreviewPanelShellFrame(
           data-find-default
           className={cn(
             "relative flex h-full min-h-0 min-w-0 flex-col",
-            collapsible && !maximized && "shrink-0",
+            collapsible && !maximized && "shrink-0 [--resizable-width:inherit]",
           )}
           style={
             collapsible && !maximized

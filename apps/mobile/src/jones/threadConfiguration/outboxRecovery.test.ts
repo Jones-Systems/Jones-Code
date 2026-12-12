@@ -29,12 +29,22 @@ const harness = vi.hoisted(() => ({
   writeDraft: vi.fn<(value: string) => void>(),
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
 vi.mock("expo-file-system", () => ({
   Directory: class {
     create() {}
   },
   File: class {
-    exists = true;
+    constructor(
+      _directory: unknown,
+      readonly name: string,
+    ) {}
+
+    get exists() {
+      return this.name === "drafts.json";
+    }
     parentDirectory = null;
     create() {}
     moveSync() {}
@@ -70,6 +80,25 @@ vi.mock("../../state/workspace", async () => {
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
+});
+// Delivery asks the host whether a queued message's thread exists; the runtime behind that answer
+// needs native modules, so every thread these fixtures queue for is reported as present.
+vi.mock("../../state/orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: ({
+        input,
+      }: {
+        readonly input: { readonly threadIds: ReadonlyArray<string> };
+      }) =>
+        Atom.make(() =>
+          AsyncResult.success(
+            Object.fromEntries(input.threadIds.map((id) => [id, { title: id, projectId: null }])),
+          ),
+        ),
+    },
+  };
 });
 vi.mock("../../state/git", () => ({ gitEnvironment: {} }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: {} }));

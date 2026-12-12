@@ -1,10 +1,15 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import {
   caseResults,
   combineCaseReports,
   pilotCacheIdentity,
   rolloutCacheKeys,
+  seedFiles,
   validateArchive,
   verifyCases,
 } from "./server-result-cache.mjs";
@@ -87,6 +92,7 @@ NodeTest.test("only complete successful reports for modules inside the project q
 
 const runner = {
   GITHUB_REPOSITORY: "Jones-Systems/Jones-Code",
+  GITHUB_EVENT_NAME: "pull_request",
   GITHUB_REF: "refs/pull/1145/merge",
   GITHUB_RUN_ID: "123",
   GITHUB_RUN_ATTEMPT: "1",
@@ -96,6 +102,210 @@ const runner = {
   ImageVersion: "20261116.133.1",
 };
 const toolchain = "a".repeat(64);
+
+NodeTest.test(
+  "restored tasks survive changes in other directories and rerun changed inputs",
+  (t) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "server-result-cache-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true }));
+    const path = (...parts) => NodePath.join(dir, ...parts);
+    const write = (file, content) => NodeFS.writeFileSync(path(file), content);
+    const read = (file) => JSON.parse(NodeFS.readFileSync(path(file), "utf8"));
+    for (const folder of [
+      "apps/server/src",
+      "apps/server/other",
+      "scripts/lib",
+      "scripts/jones/ci",
+      "node_modules/.bin",
+      "cache",
+    ]) {
+      NodeFS.mkdirSync(path(folder), { recursive: true });
+    }
+    const dependencies = NodePath.resolve(import.meta.dirname, "../../../node_modules");
+    NodeFS.symlinkSync(NodePath.join(dependencies, ".bin/vp"), path("node_modules/.bin/vp"));
+    NodeFS.symlinkSync(
+      NodePath.join(dependencies, "vite-plus"),
+      path("node_modules/vite-plus"),
+      "dir",
+    );
+    const driver = "scripts/jones/ci/server-result-cache.mjs";
+    NodeFS.copyFileSync(new URL("./server-result-cache.mjs", import.meta.url), path(driver));
+    NodeFS.copyFileSync(
+      new URL("./server-result-cache.vitest.mjs", import.meta.url),
+      path("scripts/jones/ci/server-result-cache.vitest.mjs"),
+    );
+    NodeFS.copyFileSync(
+      new URL("../../lib/cached-tests.ts", import.meta.url),
+      path("scripts/lib/cached-tests.ts"),
+    );
+    write("package.json", '{"type":"module"}');
+    write("pnpm-workspace.yaml", "packages: ['apps/*']\n");
+    write("apps/server/package.json", '{"name":"server","type":"module"}');
+    write(
+      "vite.config.ts",
+      `
+    import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
+    export default { run: { tasks: cachedTestTasks(process.env.T3_CACHED_TESTS, import.meta.dirname) } };
+  `,
+    );
+    write("apps/server/vite.config.ts", "export default { test: { globals: true } };");
+    const a = "src/a.test.ts";
+    const b = "src/b.test.ts";
+    // A literal filename with glob syntax must still use normal discovery.
+    const c = "other/c[1].test.ts";
+    write("apps/server/src/value.ts", "export const value = 1;");
+    write(
+      "apps/server/" + a,
+      `
+    import { value } from "./value.ts";
+    test("reads dependency", () => expect(value).toBeGreaterThan(0));
+    test.skip("pending", () => {});
+  `,
+    );
+    write("apps/server/" + b, 'test("independent", () => expect(true).toBe(true));');
+
+    const receipt = "cache/server-result-receipt.json";
+    function run(id, files, failure) {
+      const shard = "1/8";
+      const work = path(id);
+      NodeFS.mkdirSync(work);
+      const env = {
+        ...process.env,
+        ...runner,
+        GITHUB_RUN_ID: id,
+        GITHUB_OUTPUT: path(id, "output"),
+        GITHUB_STEP_SUMMARY: path(id, "summary"),
+        JONES_RESULT_CACHE_DIR: work,
+        JONES_RESULT_CACHE_RESTORED_KEY: NodeFS.existsSync(path(receipt)) ? read(receipt).key : "",
+        RUNNER_TEMP: work,
+        VITE_CACHE_PATH: path("cache"),
+        VP_REMOTE_CACHE: "off",
+      };
+      write(
+        id + "/selection.json",
+        JSON.stringify({ ...rolloutCacheKeys(shard, toolchain, env), shard, files }),
+      );
+      const result = NodeChildProcess.spawnSync(process.execPath, [driver, "run-rollout"], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+      });
+      if (result.error) throw result.error;
+      if (failure) {
+        NodeAssert.notEqual(result.status, 0);
+        NodeAssert.match(result.stderr, failure);
+        NodeAssert.equal(NodeFS.existsSync(env.GITHUB_OUTPUT), false);
+        NodeAssert.equal(NodeFS.existsSync(path(id, "server-result-cache.json")), false);
+        return;
+      }
+      NodeAssert.equal(result.status, 0, result.stdout + result.stderr);
+      return read(id + "/server-result-cache.json");
+    }
+
+    const cold = run("1", [a, b]);
+    NodeAssert.equal(cold.cacheHits, 0);
+    // Exercise a first push with native entries and a matching main receipt.
+    // The next push must then use the PR archive, including the moved file.
+    const archive = read(receipt);
+    archive.key = rolloutCacheKeys("1/8", toolchain, runner).seedKey;
+    archive.producer = cold.files[a].producer;
+    write(receipt, JSON.stringify(archive));
+    write("apps/server/" + c, 'test("new", () => expect(true).toBe(true));');
+    const warm = run("2", [a, c]);
+    NodeAssert.equal(warm.restoredKey, archive.key);
+    NodeAssert.equal(read(receipt).key, warm.key);
+    NodeAssert.equal(warm.cacheHits, 1);
+    NodeAssert.equal(warm.audit, a);
+    NodeAssert.deepEqual(Object.keys(warm.files), [a, c]);
+    NodeAssert.equal(warm.files[a].reportSha256, cold.files[a].reportSha256);
+    NodeAssert.equal(warm.files[c].execution, "fresh");
+    NodeAssert.equal(read("2/test-results.json").numPendingTests, 1);
+
+    write("apps/server/src/value.ts", "export const value = 2;");
+    const changed = run("3", [a, b]);
+    NodeAssert.equal(changed.restoredKey, warm.key);
+    NodeAssert.equal(changed.files[a].execution, "fresh");
+    NodeAssert.equal(changed.audit, b);
+    NodeAssert.deepEqual(changed.files[b].producer, cold.files[b].producer);
+    verifyCases(
+      caseResults(read("1/test-results.json"), path("apps/server")),
+      caseResults(read("3/test-results.json"), path("apps/server")),
+    );
+
+    write("apps/server/src/value.ts", "export const value = 0;");
+    run("4", [a], /Test task failed/);
+    NodeAssert.equal(read(receipt).key, changed.key);
+
+    const tampered = read(receipt);
+    tampered.files[b].reportSha256 = "0".repeat(64);
+    write(receipt, JSON.stringify(tampered));
+    run("5", [b], /Unverified result reused/);
+  },
+);
+
+NodeTest.test("only a canonical main push produces the one shared sample for this platform", () => {
+  const main = { ...runner, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  const seed = rolloutCacheKeys("1/8", toolchain, main);
+  const pr = rolloutCacheKeys("4/8", toolchain, runner);
+  NodeAssert.deepEqual(seed, { key: pr.seedKey });
+  NodeAssert.equal(
+    seed.key,
+    rolloutCacheKeys("1/8", toolchain, { ...main, GITHUB_RUN_ID: "456" }).key,
+  );
+  NodeAssert.notEqual(pr.key, seed.key);
+  NodeAssert.notEqual(rolloutCacheKeys("1/8", "c".repeat(64), main).key, seed.key);
+  NodeAssert.notEqual(
+    rolloutCacheKeys("1/8", toolchain, { ...main, ImageVersion: "other" }).key,
+    seed.key,
+  );
+  for (const invalid of [
+    { ...main, GITHUB_EVENT_NAME: "workflow_dispatch" },
+    { ...main, GITHUB_REPOSITORY: "other/Jones-Code" },
+    { ...main, GITHUB_REF: runner.GITHUB_REF },
+    { ...main, GITHUB_REF: "refs/heads/other" },
+  ])
+    NodeAssert.throws(() => rolloutCacheKeys("1/8", toolchain, invalid), /identity/);
+  NodeAssert.throws(() => rolloutCacheKeys("2/8", toolchain, main), /identity/);
+  const producer = { commit: main.GITHUB_SHA, run: main.GITHUB_RUN_ID, attempt: "1" };
+  const record = { producer, reportSha256: "b".repeat(64) };
+  const archive = {
+    schema: "jones.server-result-cache/v1",
+    key: seed.key,
+    producer,
+    files: { "a.test.ts": record },
+  };
+  const validate = (value) => validateArchive(value, value.key, pr.prefix, pr.seedKey);
+  NodeAssert.deepEqual(validate(archive).get("a.test.ts"), record);
+  NodeAssert.throws(() => validate({ ...archive, key: seed.key + "-other" }), /receipt/);
+  NodeAssert.throws(
+    () => validate({ ...archive, producer: { ...producer, run: "999" } }),
+    /producer/,
+  );
+});
+
+NodeTest.test("seed selection bounds extra work and excludes fresh-only and slow files", () => {
+  const sample = (ms) => {
+    const paths = [
+      "integration/transferBudgetV2.integration.test.ts",
+      "src/jones/hostService/systemServiceControl.test.ts",
+      ...Array.from({ length: 50 }, (_, i) => `${i}.test.ts`),
+    ];
+    return seedFiles([
+      { type: "module", event: "queued", elapsedMs: 0 },
+      ...paths.map((path, i) => ({
+        type: "module",
+        event: "end",
+        state: "passed",
+        path,
+        elapsedMs: (i + 1) * ms,
+      })),
+    ]);
+  };
+  NodeAssert.equal(sample(300).length, 48);
+  NodeAssert.equal(sample(1000).length, 30);
+  NodeAssert.deepEqual(sample(1001), []);
+  NodeAssert.ok(sample(300).every((file) => /^\d+\.test\.ts$/.test(file)));
+});
 
 NodeTest.test("PR pushes share candidates, isolated by PR, shard and runner identity", () => {
   const first = rolloutCacheKeys("4/8", toolchain, runner);

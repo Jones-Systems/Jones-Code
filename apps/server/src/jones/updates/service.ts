@@ -71,14 +71,17 @@ import {
 } from "./stageRevocation.ts";
 import {
   NativePreparationRefusal,
+  preparationFailureChain,
   prepareNativeContinuationReceipt,
   recordNativePreparationRefusal,
 } from "./nativePreparation.ts";
 import { isJonesRuntime, isPreviewRuntime } from "./qualification.ts";
 import { publishJonesUpdateCapabilityReceipt } from "./capabilityReceipt.ts";
 import {
+  createProgressHistory,
   createProgressRecorder,
   readJonesUpdateProgress,
+  readJonesUpdateProgressHistory,
   reconcileProgressAtStartup,
 } from "./progress.ts";
 import { qualifiedServerCapability } from "./serverCapability.ts";
@@ -425,10 +428,10 @@ export const layer = Layer.effect(
       const ids = yield* startup.enqueueCommand(startup.markOptedInProviderSessionsForContinuation);
       return { prepared: true, threadCount: ids.length };
     }).pipe(
-      Effect.catch(() =>
-        Effect.logWarning("Could not prepare thread continuations before quit.").pipe(
-          Effect.as({ prepared: false, threadCount: 0 }),
-        ),
+      Effect.catch((error) =>
+        Effect.logWarning("Could not prepare thread continuations before quit.", {
+          failure: preparationFailureChain(error),
+        }).pipe(Effect.as({ prepared: false, threadCount: 0 })),
       ),
     );
     if (
@@ -478,6 +481,11 @@ export const layer = Layer.effect(
       mode: config.mode,
       selfUpdate,
       prepare: startup.markRunningProviderSessionsForContinuation.pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Could not prepare native continuations.", {
+            failure: preparationFailureChain(error),
+          }),
+        ),
         Effect.mapError(
           (cause) =>
             new ServerSelfUpdateError({ reason: "Could not prepare native continuations.", cause }),
@@ -612,15 +620,22 @@ export const layer = Layer.effect(
           });
           return snapshot();
         },
-        Effect.catch((error) =>
-          Effect.succeed(
-            blocked(
-              error.cause instanceof NativePreparationRefusal
-                ? `Native preparation was refused: ${error.cause.message}`
-                : "Native preparation was dispatched but did not complete; its effects need reconciliation.",
-            ),
+        (effect, input) =>
+          effect.pipe(
+            Effect.catch((error) => {
+              if (error.cause instanceof NativePreparationRefusal)
+                return Effect.succeed(
+                  blocked(`Native preparation was refused: ${error.cause.message}`),
+                );
+              const reason =
+                "Native preparation was dispatched but did not complete; its effects need reconciliation.";
+              // The response stays fixed; the sanitized cause chain identifies the failed step.
+              return Effect.logWarning(reason, {
+                transactionId: input.transactionId,
+                failure: preparationFailureChain(error),
+              }).pipe(Effect.as(blocked(reason)));
+            }),
           ),
-        ),
       );
       return JonesUpdates.of({
         ...unsupportedOperations,
@@ -1037,7 +1052,11 @@ export const layer = Layer.effect(
         },
       });
     // Best effort: the progress record never fails or delays an update.
-    const progressRecorder = createProgressRecorder(config.baseDir);
+    const progressHistory = createProgressHistory(
+      config.baseDir,
+      yield* Effect.promise(() => readJonesUpdateProgressHistory(config.baseDir)),
+    );
+    const progressRecorder = createProgressRecorder(config.baseDir, undefined, progressHistory);
     let recordingState = true;
     yield* Effect.addFinalizer(() =>
       Effect.promise(async () => {
@@ -1060,6 +1079,7 @@ export const layer = Layer.effect(
         publishCapability(state);
         progressRecorder.persist(state);
       },
+      progressHistory: (activeOperationId) => progressHistory.served(activeOperationId),
       checkFailed: (context) => void run(Effect.logWarning("Jones update check failed", context)),
       startupOutcome: () => {
         const latest = launcher.qualifiedStartupOutcome;

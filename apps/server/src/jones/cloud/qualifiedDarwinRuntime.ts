@@ -1,11 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Native staging is a Promise boundary with per-command cleanup timers.
 // Headless Darwin uses the same native service pointer and state pair as Linux.
 // Staging inspects the DMG/ASAR without launching Electron on the live home.
+import {
+  makePrivateDirectory,
+  makePrivateTempDirectory,
+} from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeProcess from "node:process";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import {
   bundleFileSystem,
@@ -21,7 +26,19 @@ export interface DarwinStageCommand {
 }
 /** An explicit signal stops only this command; the runner settles after its child has closed. */
 export type DarwinStageRunner = (input: DarwinStageCommand) => Promise<DarwinStageResult>;
-const DETACH_TIMEOUT_MS = 5_000;
+/**
+ * One `hdiutil detach`. DiskArbitration unmounts about 10.6s after an unresponsive approval client,
+ * so a shorter bound kills the detach and orphans the unmounted image as a held `/dev/diskN`.
+ */
+export function resolveDarwinDetachTimeoutMs(env = NodeProcess.env): number {
+  const raw = env.JONES_DMG_DETACH_TIMEOUT_MS;
+  if (raw === undefined || raw.length === 0 || /[^0-9]/.test(raw)) return 15_000;
+  const timeout = Number(raw);
+  if (timeout === 0) return 15_000;
+  return Math.min(60_000, Math.max(5_000, timeout));
+}
+/** One attachment inventory (`hdiutil info` and its plist conversion). It never waits on an unmount. */
+const INVENTORY_TIMEOUT_MS = 5_000;
 
 export interface DarwinStageResult {
   readonly code: number;
@@ -32,9 +49,17 @@ export interface DarwinStageResult {
   readonly invalidUtf8?: boolean;
   readonly inputFailed?: boolean;
 }
-const CLEANUP_TIMEOUT_MS = 30_000;
+/**
+ * Cleanup observes the attachment, detaches it, observes, force-detaches it, and observes once
+ * more. Sizing it to the sum of those bounds lets every step reach its own bound, so one slow
+ * detach never starves the inventory that proves the result. The worker and supervisor leave
+ * additional time for publishing the result before their cancellation backstops.
+ */
+export function darwinCleanupTimeoutMs(detachTimeoutMs: number): number {
+  return 3 * INVENTORY_TIMEOUT_MS + 2 * detachTimeoutMs;
+}
 const INVENTORY_LIMIT = 2 * 1024 * 1024;
-interface AttachmentImage {
+export interface AttachmentImage {
   readonly path: string;
   readonly entities: ReadonlyArray<{ readonly device: string; readonly mount?: string }>;
 }
@@ -84,6 +109,54 @@ function attachmentInventory(stdout: string): ReadonlyArray<AttachmentImage> {
       }),
     };
   });
+}
+
+/** The single whole device of `imagePath`'s attachment, when it is unambiguous. */
+function attachedWholeDevice(
+  images: ReadonlyArray<AttachmentImage>,
+  imagePath: string,
+): string | undefined {
+  const matches = images.filter((image) => image.path === imagePath);
+  if (matches.length !== 1) return undefined;
+  const devices = matches[0]!.entities.map((entity) => entity.device);
+  const whole = devices.filter((device) => /^\/dev\/disk[0-9]+$/.test(device));
+  if (
+    whole.length !== 1 ||
+    new Set(devices).size !== devices.length ||
+    devices.some((device) => device !== whole[0] && !device.startsWith(whole[0] + "s")) ||
+    images.some(
+      (other) =>
+        other !== matches[0] &&
+        other.entities.some(
+          (entity) => entity.device === whole[0] || entity.device.startsWith(whole[0] + "s"),
+        ),
+    )
+  )
+    return undefined;
+  return whole[0];
+}
+
+/**
+ * An earlier attachment of exactly this payload that no volume uses. A mounted, shared or
+ * ambiguous attachment is never reclaimed.
+ */
+export function orphanedAttachment(
+  images: ReadonlyArray<AttachmentImage>,
+  imagePath: string,
+  mountOwner: string,
+): string | undefined {
+  const device = attachedWholeDevice(images, imagePath);
+  const image = images.find((candidate) => candidate.path === imagePath);
+  if (
+    device === undefined ||
+    image === undefined ||
+    image.entities.some((entity) => entity.mount !== undefined) ||
+    images.some((other) =>
+      other.entities.some((entity) => entity.mount?.startsWith(mountOwner + NodePath.sep)),
+    )
+  )
+    return undefined;
+  return device;
 }
 
 const invalid = (message: string): never => {
@@ -202,6 +275,13 @@ export async function extractQualifiedDarwinRuntime(input: {
   readonly run: DarwinStageRunner;
   readonly signal?: AbortSignal;
   readonly beforeAttach?: () => Promise<void>;
+  /** Journals the attached image's whole device node when this build can identify it uniquely. */
+  readonly onAttached?: (device: string) => Promise<void>;
+  /**
+   * Detach an earlier, unmounted attachment of this exact payload before attaching again. The
+   * caller asserts no live preparation owns it; busy, mounted or unidentified attachments refuse.
+   */
+  readonly reclaimOrphanedAttachment?: boolean;
   readonly onCleanupProved?: () => Promise<void>;
 }): Promise<void> {
   if (
@@ -209,11 +289,13 @@ export async function extractQualifiedDarwinRuntime(input: {
     input.artifact.candidate.architecture !== "arm64"
   )
     return invalid("The headless native runtime requires a Darwin arm64 artifact.");
-  const mountOwner = await NodeFSP.mkdtemp(
+  const detachTimeoutMs = resolveDarwinDetachTimeoutMs();
+  const cleanupTimeoutMs = darwinCleanupTimeoutMs(detachTimeoutMs);
+  const mountOwner = await makePrivateTempDirectory(
     NodePath.join(input.baseDir, "runtime", ".jones-dmg-mount-"),
   );
   const mount = NodePath.join(mountOwner, "volume");
-  await NodeFSP.mkdir(mount, { mode: 0o700 });
+  await makePrivateDirectory(mount);
   let mountingAttempted = false;
   let stagingFailed = false;
   let stagingStep = "attach";
@@ -272,13 +354,15 @@ export async function extractQualifiedDarwinRuntime(input: {
     inventoryStep = "inventory-shape";
     return attachmentInventory(json);
   };
+  /** Runs one owned command, ending it at `limit` or the shared `deadline`, whichever is first. */
   const bounded = async <A>(
     action: (signal: AbortSignal) => Promise<A>,
+    limit: number,
     deadline: number,
     parent?: AbortSignal,
   ): Promise<A> => {
     parent?.throwIfAborted();
-    const remaining = Math.min(DETACH_TIMEOUT_MS, deadline - NodePerfHooks.performance.now());
+    const remaining = Math.min(limit, deadline - NodePerfHooks.performance.now());
     if (remaining <= 0) throw new Error("The owned DMG cleanup deadline expired.");
     const controller = new AbortController();
     const abort = () => controller.abort(parent?.reason);
@@ -298,9 +382,37 @@ export async function extractQualifiedDarwinRuntime(input: {
     imagePath = await NodeFSP.realpath(input.artifact.payloadPath);
     before = await bounded(
       inventory,
-      NodePerfHooks.performance.now() + DETACH_TIMEOUT_MS,
+      INVENTORY_TIMEOUT_MS,
+      NodePerfHooks.performance.now() + INVENTORY_TIMEOUT_MS,
       input.signal,
     );
+    const orphan =
+      input.reclaimOrphanedAttachment === true
+        ? orphanedAttachment(before, imagePath, mountOwner)
+        : undefined;
+    if (orphan !== undefined) {
+      // A dead worker can leave the verified image attached without a volume. Detach only that
+      // device, without force, and require a fresh inventory to prove it is gone.
+      const deadline = NodePerfHooks.performance.now() + cleanupTimeoutMs;
+      await bounded(
+        (signal) => run("/usr/bin/hdiutil", ["detach", orphan], signal),
+        detachTimeoutMs,
+        deadline,
+        input.signal,
+      ).catch(() => undefined);
+      before = await bounded(inventory, INVENTORY_TIMEOUT_MS, deadline, input.signal);
+      if (
+        before.some((image) =>
+          image.entities.some(
+            (entity) => entity.device === orphan || entity.device.startsWith(orphan + "s"),
+          ),
+        )
+      )
+        throw new QualifiedRuntimeBlockedError(
+          "busy",
+          "The candidate DMG's orphaned attachment remains after an ordinary detach; it was preserved.",
+        );
+    }
     if (
       before.some(
         (image) =>
@@ -327,6 +439,17 @@ export async function extractQualifiedDarwinRuntime(input: {
       mount,
       imagePath,
     ]);
+    if (input.onAttached !== undefined) {
+      stagingStep = "journal-device";
+      const attached = await bounded(
+        inventory,
+        INVENTORY_TIMEOUT_MS,
+        NodePerfHooks.performance.now() + INVENTORY_TIMEOUT_MS,
+        input.signal,
+      );
+      const device = attachedWholeDevice(attached, imagePath);
+      if (device !== undefined) await input.onAttached(device);
+    }
     stagingStep = "inspect-mounted-app";
     const apps = (await NodeFSP.readdir(mount)).filter((name) => name.endsWith(".app"));
     if (apps.length !== 1) return invalid("The qualified DMG must contain exactly one app.");
@@ -387,7 +510,7 @@ export async function extractQualifiedDarwinRuntime(input: {
     stagingFailure = cause;
   }
   if (mountingAttempted) {
-    const deadline = NodePerfHooks.performance.now() + CLEANUP_TIMEOUT_MS;
+    const deadline = NodePerfHooks.performance.now() + cleanupTimeoutMs;
     const preexisting = new Set(
       before.flatMap((image) => image.entities.map((entity) => entity.device)),
     );
@@ -449,7 +572,7 @@ export async function extractQualifiedDarwinRuntime(input: {
     const observeTarget = async () => {
       cleanupStep = "inventory";
       inventoryStep = "read";
-      const images = await bounded(inventory, deadline);
+      const images = await bounded(inventory, INVENTORY_TIMEOUT_MS, deadline);
       cleanupStep = "ownership";
       return target(images);
     };
@@ -464,6 +587,7 @@ export async function extractQualifiedDarwinRuntime(input: {
           await bounded(
             (signal) =>
               run("/usr/bin/hdiutil", ["detach", device!, ...(force ? ["-force"] : [])], signal),
+            detachTimeoutMs,
             deadline,
           );
         } catch (cause) {

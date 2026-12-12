@@ -8,6 +8,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   IsoDateTime,
+  TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { knownOr } from "./jones/tolerantDecode.ts";
 
@@ -122,6 +123,30 @@ export const VoiceReviewAction = Schema.Literals([
   "delete",
 ]);
 export type VoiceReviewAction = typeof VoiceReviewAction.Type;
+/** Validate the acknowledged transition before adopting its draft or edit lease. */
+export function acknowledgesVoiceReviewAction(
+  action: VoiceReviewAction,
+  expectedRevision: number,
+  { draft, edit_handle }: VoiceReviewMutationResult,
+): boolean {
+  if (draft.revision <= expectedRevision) return false;
+  if (action === "edit-begin") return draft.state === "editing" && edit_handle !== null;
+  if (edit_handle !== null) return false;
+  switch (action) {
+    case "pause":
+    case "edit-save":
+      return draft.state === "paused";
+    case "play":
+      return draft.state === "held";
+    case "edit-cancel":
+      return draft.state === "paused" || draft.state === "blocked";
+    case "send-now":
+      return draft.state === "released" && !!draft.command_id;
+    case "delete":
+      return draft.state === "deleted";
+  }
+}
+
 // Requests reject unknown keys, so a new request field needs a server capability the client
 // checks first.
 const strictPayload = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
@@ -232,6 +257,36 @@ export const VoiceReviewError = Schema.Union(VoiceReviewErrors);
 export type VoiceReviewError = typeof VoiceReviewError.Type;
 
 const DeliveryId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(512));
+const DirectRouteId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(512),
+  Schema.isPattern(/^(?!\.{1,2}$)[^\p{Cc}\p{Cs}]+$/u),
+);
+const DirectSequence = NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+const DirectFailureCategory = Schema.Literals([
+  "no_dispatcher_reachable",
+  "dispatcher_needs_reset",
+  "dispatcher_needs_checkout",
+  "dispatch_outcome_unknown",
+]);
+export const VoiceReviewDirectDeliveryReceipt = Schema.Union([
+  Schema.Struct({
+    environmentId: DirectRouteId,
+    threadId: DirectRouteId,
+    commandId: DeliveryId,
+    messageId: DeliveryId,
+    acceptedSequence: DirectSequence,
+    failureCategory: Schema.optionalKey(Schema.Null),
+  }),
+  Schema.Struct({
+    environmentId: Schema.optionalKey(Schema.NullOr(DirectRouteId)),
+    threadId: Schema.optionalKey(Schema.NullOr(DirectRouteId)),
+    commandId: Schema.optionalKey(Schema.NullOr(DeliveryId)),
+    messageId: Schema.optionalKey(Schema.NullOr(DeliveryId)),
+    failureCategory: DirectFailureCategory,
+  }),
+]);
+export type VoiceReviewDirectDeliveryReceipt = typeof VoiceReviewDirectDeliveryReceipt.Type;
+
 export const VoiceReviewQueueDelivery = Schema.Struct({
   delivery_id: DeliveryId,
   queue_request_id: DeliveryId,
@@ -255,6 +310,8 @@ export const VoiceReviewQueueDeliveryLinks = Schema.Struct({
   Schema.makeFilter((value) =>
     value.status === "ready"
       ? value.reason === null &&
+        new Set(value.deliveries.map((delivery) => delivery.delivery_id)).size ===
+          value.deliveries.length &&
         value.deliveries.length + (value.unlinked_delivery_count ?? 0) <= 200
       : value.reason !== null &&
         value.deliveries.length === 0 &&
@@ -278,6 +335,9 @@ export type VoiceReviewQueueDeliveryOmission =
   | "unknown";
 export const VoiceReviewRecentEntry = Schema.Struct({
   draft: VoiceReviewDraft,
+  direct_delivery_receipts: Schema.optionalKey(
+    ForwardCompatibleArray(VoiceReviewDirectDeliveryReceipt).check(Schema.isMaxLength(200)),
+  ),
   /** Links that cannot be read decode as unavailable with `invalid_receipt`. */
   queue_delivery_links: Schema.optionalKey(
     knownOr(Schema.UndefinedOr(Schema.NullOr(VoiceReviewQueueDeliveryLinks)), {

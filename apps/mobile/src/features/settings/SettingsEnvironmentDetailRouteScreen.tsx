@@ -87,6 +87,10 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const [connectionExpanded, setConnectionExpanded] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
+  const [updatingProviders, setUpdatingProviders] = useState<
+    ReadonlySet<ServerProvider["instanceId"]>
+  >(() => new Set());
+  const updatingProvidersRef = useRef(new Set<ServerProvider["instanceId"]>());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [releaseCheck, checkRelease] = useAtom(environmentReleaseCheckAtom(environmentId), {
@@ -105,10 +109,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     ) ?? false;
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
-  const busy = !connected || pending !== null || running || providerBusy;
+  // Provider updates run concurrently on the server; only environment-wide actions wait for them.
+  const providerUpdateBlocked = !connected || pending !== null || running;
+  const busy = providerUpdateBlocked || providerBusy || updatingProviders.size > 0;
   const disabled = !allowed || busy;
   const version = config?.environment.serverVersion;
-  const checkedRelease = release?.fromVersion === version ? release : null;
+  const checkedRelease = !isJonesEnvironment && release?.fromVersion === version ? release : null;
   const capabilities = config?.environment.capabilities;
   const buildRef = (value: string) => mobileJonesBuildRef(value, config?.environment, jonesState);
   const buildDescription = (value: string) => mobileJonesBuildDescription(buildRef(value));
@@ -126,33 +132,35 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     const result = await settlePromise(action);
     pendingRef.current = false;
     setPending(null);
+    reportFailure(result);
+  }
+
+  function reportFailure(result: Awaited<ReturnType<typeof settlePromise>>) {
     if (AsyncResult.isFailure(result)) {
       const cause = squashAtomCommandFailure(result);
       setError(
         cause instanceof Error
           ? (errorDisplayMessage(cause, m) ?? cause.message)
-          : gt("The action could not be completed. Try again."),
+          : gt`The action could not be completed. Try again.`,
       );
     }
   }
 
   function requestServerUpdate() {
     const targetVersion = checkedRelease?.targetVersion;
-    if (
-      isJonesEnvironment ||
-      disabled ||
-      !targetVersion ||
-      !capabilities ||
-      !supportsEnvironmentUpdate(capabilities)
-    )
+    if (disabled || !targetVersion || !capabilities || !supportsEnvironmentUpdate(capabilities))
       return;
     Dialog.alert(
-      `Update ${environment?.environmentLabel ?? "environment"}?`,
-      `Install T3 Code ${buildDescription(targetVersion)}. ${capabilities.serverSelfUpdate === "desktop-managed" ? "The desktop app will close and relaunch." : "The server will restart and reconnect."} Running threads may be interrupted.`,
+      environment
+        ? gt`Update ${{ environment: environment.environmentLabel }}?`
+        : gt`Update environment?`,
+      capabilities.serverSelfUpdate === "desktop-managed"
+        ? gt`Install ${{ product: "T3 Code" }} ${{ version: buildDescription(targetVersion) }}. The desktop app will close and relaunch. Running threads may be interrupted.`
+        : gt`Install ${{ product: "T3 Code" }} ${{ version: buildDescription(targetVersion) }}. The server will restart and reconnect. Running threads may be interrupted.`,
       [
-        { text: gt("Cancel"), style: "cancel" },
+        { text: gt`Cancel`, style: "cancel" },
         {
-          text: gt("Update", { $context: "verb, install an update" }),
+          text: gt({ context: "verb, install an update" })`Update`,
           onPress: () =>
             void run("server", async () => {
               if (
@@ -165,12 +173,17 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 )
               )
                 return;
+              const currentJonesState = appAtomRegistry.get(jonesUpdates.value(environmentId));
+              const currentJonesSource = appAtomRegistry.get(
+                serverEnvironment.configValueAtom(environmentId),
+              )?.environment.jonesSource;
+              if (currentJonesState !== null || currentJonesSource !== undefined) return;
               const result = await updateServer({
                 environmentId,
                 input: { targetVersion },
               });
               if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
-              setNotice(gt("Updated to {version}.", { version: result.value.targetVersion }));
+              setNotice(gt`Updated to ${{ version: result.value.targetVersion }}.`);
             }),
         },
       ],
@@ -178,28 +191,40 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   }
 
   function requestProviderUpdate(provider: ServerProvider) {
+    const instanceId = provider.instanceId;
     if (
-      busy ||
+      providerUpdateBlocked ||
+      pendingRef.current ||
+      updatingProvidersRef.current.has(instanceId) ||
       !readEnvironmentScope(environmentId, AuthProvidersManageScope) ||
       !canUpdateEnvironmentProvider(provider)
     )
       return;
-    void run(provider.instanceId, async () => {
+    updatingProvidersRef.current.add(instanceId);
+    setUpdatingProviders((previous) => new Set(previous).add(instanceId));
+    setError(null);
+    setNotice(null);
+    void settlePromise(async () => {
       const result = await updateProvider({
         environmentId,
-        input: {
-          provider: provider.driver,
-          instanceId: provider.instanceId,
-        },
+        input: { provider: provider.driver, instanceId },
       });
       if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
+    }).then((result) => {
+      updatingProvidersRef.current.delete(instanceId);
+      setUpdatingProviders((previous) => {
+        const next = new Set(previous);
+        next.delete(instanceId);
+        return next;
+      });
+      reportFailure(result);
     });
   }
 
   return (
     <SettingsScreen
       title={deviceDisplayLabel(
-        environment?.environmentLabel ?? "Environment",
+        environment?.environmentLabel ?? gt`Environment`,
         config?.environment.platform.machine,
         config?.settings.deviceDisplayName,
       )}
@@ -216,11 +241,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
           </Text>
         ) : (
           <>
-            <SettingsSection title="Connection">
+            <SettingsSection title={gt`Connection`}>
               <Text className="text-xs text-foreground-muted">
-                Original: {environment.environmentLabel} · {environmentId}. Connection Label below
-                is saved only on this client; the shared device display name is managed in web or
-                desktop Connections settings.
+                {gt`Original: ${{ label: environment.environmentLabel }} · ${{ environmentId }}. Connection Label below is saved only on this client; the shared device display name is managed in web or desktop Connections settings.`}
               </Text>
               <ConnectionEnvironmentRow
                 environment={environment}
@@ -261,7 +284,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       },
                       messages,
                     )
-                  : gt("This connection does not have permission to manage the environment.")}
+                  : gt`This connection does not have permission to manage the environment.`}
               </Text>
             ) : null}
             {error ? (
@@ -288,8 +311,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     {running ? (
                       <Text className="text-sm text-foreground-muted">
                         {updateState.stage === "resuming"
-                          ? gt("Restarting and reconnecting…")
-                          : gt("Downloading update…")}
+                          ? gt`Restarting and reconnecting…`
+                          : gt`Downloading update…`}
                       </Text>
                     ) : updateState.status === "failed" ? (
                       <Text selectable className="text-sm text-danger-foreground">
@@ -299,8 +322,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     {checkedRelease && !updatesDenial ? (
                       <Text className="text-sm text-foreground-muted">
                         {checkedRelease.targetVersion
-                          ? `Version ${buildDescription(checkedRelease.targetVersion)} is available.`
-                          : "You are up to date."}
+                          ? gt`Version ${{ version: buildDescription(checkedRelease.targetVersion) }} is available.`
+                          : gt`You are up to date.`}
                       </Text>
                     ) : null}
                     {checkedRelease?.targetVersion &&
@@ -308,26 +331,22 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     !supportsEnvironmentUpdate(config.environment.capabilities) ? (
                       <Text className="text-sm text-foreground-muted">
                         {capabilities?.serverSelfUpdate === "desktop-managed"
-                          ? gt("Update the desktop app on this machine.")
-                          : gt("Update and restart {product} on this machine.", {
-                              product: "T3 Code",
-                            })}
+                          ? gt`Update the desktop app on this machine.`
+                          : gt`Update and restart ${{ product: "T3 Code" }} on this machine.`}
                       </Text>
                     ) : null}
                   </View>
                   {supportUrl ? (
                     <SettingsActionRow
                       icon="questionmark.bubble"
-                      label={gt("Get help from {organization}", {
-                        organization: managedPolicy.organization,
-                      })}
+                      label={gt`Get help from ${{ organization: managedPolicy.organization }}`}
                       onPress={() => void tryOpenExternalUrl(supportUrl)}
                     />
                   ) : null}
                   {updatesDenial || isJonesEnvironment ? null : (
                     <SettingsActionRow
                       icon="arrow.clockwise"
-                      label={gt("Check for updates")}
+                      label={gt`Check for updates`}
                       disabled={disabled}
                       loading={pending === "check"}
                       onPress={() => {
@@ -342,12 +361,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     />
                   )}
                   {checkedRelease?.targetVersion &&
-                  !isJonesEnvironment &&
                   !updatesDenial &&
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow
                       icon="arrow.up.circle"
-                      label={`Update to ${buildDescription(checkedRelease.targetVersion)}`}
+                      label={gt`Update to ${{ version: buildDescription(checkedRelease.targetVersion) }}`}
                       disabled={disabled}
                       loading={pending === "server" || running}
                       onPress={requestServerUpdate}
@@ -355,10 +373,10 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   ) : null}
                 </SettingsSection>
                 <JonesUpdateControls environmentId={environmentId} allowed={!disabled} />
-                <SettingsSection title="Providers">
+                <SettingsSection title={gt`Providers`}>
                   <SettingsActionRow
                     icon="arrow.clockwise"
-                    label={gt("Refresh providers")}
+                    label={gt`Refresh providers`}
                     disabled={busy || !canRead}
                     loading={pending === "refresh"}
                     onPress={() => {
@@ -371,7 +389,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           input: { refreshModels: true, reloadSecrets: true },
                         });
                         if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
-                        setNotice(gt("Provider status refreshed."));
+                        setNotice(gt`Provider status refreshed.`);
                       });
                     }}
                   />
@@ -392,15 +410,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           </View>
                           <Text className="text-sm text-foreground-muted">
                             {provider.versionAdvisory?.latestVersion
-                              ? gt("{version} · Latest {latest}", {
+                              ? gt`${{
                                   version: provider.installed
-                                    ? (provider.version ?? gt("Version unknown"))
-                                    : gt("Not installed"),
-                                  latest: provider.versionAdvisory.latestVersion,
-                                })
+                                    ? (provider.version ?? gt`Version unknown`)
+                                    : gt`Not installed`,
+                                }} · Latest ${{ latest: provider.versionAdvisory.latestVersion }}`
                               : provider.installed
-                                ? (provider.version ?? gt("Version unknown"))
-                                : gt("Not installed")}
+                                ? (provider.version ?? gt`Version unknown`)
+                                : gt`Not installed`}
                           </Text>
                           {provider.updateState && provider.updateState.status !== "idle" ? (
                             <Text
@@ -413,11 +430,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                             >
                               {provider.updateState.message ??
                                 {
-                                  queued: gt("Update queued"),
-                                  running: gt("Update running"),
-                                  succeeded: gt("Update succeeded"),
-                                  failed: gt("Update failed"),
-                                  unchanged: gt("Update unchanged"),
+                                  queued: gt`Update queued`,
+                                  running: gt`Update running`,
+                                  succeeded: gt`Update succeeded`,
+                                  failed: gt`Update failed`,
+                                  unchanged: gt`Update unchanged`,
                                 }[provider.updateState.status]}
                             </Text>
                           ) : null}
@@ -441,11 +458,13 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                         {canUpdateEnvironmentProvider(provider) ? (
                           <SettingsActionRow
                             icon="arrow.up.circle"
-                            label={gt("Update {provider}", {
-                              provider: provider.displayName ?? provider.driver,
-                            })}
-                            disabled={busy || !canManageProviders}
-                            loading={pending === provider.instanceId}
+                            label={gt`Update ${{ provider: provider.displayName ?? provider.driver }}`}
+                            disabled={
+                              providerUpdateBlocked ||
+                              updatingProviders.has(provider.instanceId) ||
+                              !canManageProviders
+                            }
+                            loading={updatingProviders.has(provider.instanceId)}
                             onPress={() => requestProviderUpdate(provider)}
                           />
                         ) : null}

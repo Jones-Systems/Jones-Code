@@ -21,6 +21,11 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
+import {
+  antigravityBucketCheckedAt,
+  mergeAntigravityLimitSamples,
+  type AntigravityLimitSample,
+} from "./jones/antigravityLimitSamples.ts";
 
 const MINUTE = 60_000;
 
@@ -47,6 +52,18 @@ export function exhaustedUsageWindow(
       const api = exhausted.find((window) => window.id === "apiPercentUsed");
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
       return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
+    }
+    case "antigravity": {
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
+      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+      return exhausted.find((window) => {
+        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+        return (
+          pool === undefined ||
+          family === undefined ||
+          (pool === "gemini") === (family === "gemini")
+        );
+      });
     }
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
@@ -207,7 +224,8 @@ function accountKey(
   email: string | undefined,
   limits?: ServerProviderUsageLimits,
 ): string | null {
-  const normalizedEmail = email?.trim().toLowerCase();
+  // Older Antigravity servers may expose an email without the quota scope or sample binding.
+  const normalizedEmail = driver === "antigravity" ? undefined : email?.trim().toLowerCase();
   if (normalizedEmail) return `${driver}:${normalizedEmail}`;
   return limits?.credentialFingerprint
     ? `${driver}:credential:${limits.credentialFingerprint}`
@@ -306,25 +324,36 @@ export interface LimitAccount {
     readonly input: ProviderConsumeResetCreditInput;
   } | null;
   readonly limits: ServerProviderUsageLimits;
+  readonly windowSamples?: ReadonlyMap<string, AntigravityLimitSample>;
 }
 
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
-  return [...presentations].flatMap(([environmentId, presentation]) =>
-    (presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) =>
-      source.kind === "http" && source.quotaAccounts?.length
-        ? [
-            {
-              ...source,
-              key: `${environmentId}:${source.id}`,
-              label:
-                presentations.size > 1
-                  ? `${presentation.entry.target.label} · ${source.label}`
-                  : source.label,
-            },
-          ]
-        : [],
-    ),
-  );
+  const sources = new Map<
+    string,
+    { source: UsageLimitSourceSnapshot; environmentLabels: Set<string> }
+  >();
+  for (const [environmentId, presentation] of presentations) {
+    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
+      if (source.kind !== "http" || !source.quotaAccounts?.length) continue;
+      const key = hubIdentity(environmentId, source);
+      const seen = sources.get(key);
+      const environmentLabels = seen?.environmentLabels ?? new Set<string>();
+      environmentLabels.add(presentation.entry.target.label);
+      const freshest =
+        seen && Date.parse(seen.source.checkedAt) >= Date.parse(source.checkedAt)
+          ? seen.source
+          : source;
+      sources.set(key, { source: freshest, environmentLabels });
+    }
+  }
+  return [...sources].map(([key, { source, environmentLabels }]) => ({
+    ...source,
+    key,
+    label:
+      presentations.size > 1 && environmentLabels.size === 1
+        ? `${[...environmentLabels][0]} · ${source.label}`
+        : source.label,
+  }));
 }
 
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
@@ -359,8 +388,25 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       planSources.set(key, next);
     }
     const previous = accounts.get(key);
+    const windowSamples =
+      next.driver === "antigravity" && next.limits.credentialFingerprint
+        ? mergeAntigravityLimitSamples(
+            previous?.windowSamples?.values() ?? [],
+            next.limits.windows.map((window) => ({
+              window,
+              checkedAt: next.limits.checkedAt,
+              sourceKey: next.key,
+            })),
+          )
+        : undefined;
+    const windows = windowSamples && [...windowSamples.values()].map(({ window }) => window);
     if (!previous) {
-      accounts.set(key, next);
+      accounts.set(
+        key,
+        windowSamples && windows
+          ? { ...next, key, windowSamples, limits: { ...next.limits, windows } }
+          : next,
+      );
       return;
     }
     const fresher = Date.parse(next.limits.checkedAt) > Date.parse(previous.limits.checkedAt);
@@ -392,8 +438,10 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       redeem:
         hubRedeems.get(key)?.redeem ??
         (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
+      ...(windowSamples ? { windowSamples } : {}),
       limits: {
         ...winner.limits,
+        ...(windows ? { windows } : {}),
         ...(creditSource?.limits.resetCredits
           ? { resetCredits: creditSource.limits.resetCredits }
           : { resetCredits: undefined }),
@@ -483,7 +531,9 @@ export function unshownFailedHubAccounts(
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       for (const account of source.accounts) {
         if (account.usageLimits.unavailable?.reason !== "probeFailed") continue;
-        if (shownRows.has(hubRowKey(resolveKey, environmentId, source, account))) continue;
+        const row = hubRowKey(resolveKey, environmentId, source, account);
+        if (shownRows.has(row)) continue;
+        shownRows.add(row);
         failed.set(account, account.email ?? hubAccountName(account));
       }
     }
@@ -494,6 +544,7 @@ export function unshownFailedHubAccounts(
 export interface LimitPoolMember {
   readonly account: LimitAccount;
   readonly window: ServerProviderUsageWindow;
+  readonly checkedAt: string;
   readonly refillPercent: number;
 }
 
@@ -621,6 +672,8 @@ function poolKey(driver: ServerProvider["driver"], window: ServerProviderUsageWi
 }
 
 function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, now: number) {
+  const checkedAt =
+    antigravityBucketCheckedAt(account.windowSamples, reported) ?? account.limits.checkedAt;
   const spentWeekly =
     reported.kind === "session"
       ? account.limits.windows.find(
@@ -631,11 +684,12 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
               : account.driver === "codex" && window.kind === "weekly"),
         )
       : undefined;
-  if (!spentWeekly) return { account, window: reported, refillPercent: reported.usedPercent };
+  if (!spentWeekly)
+    return { account, window: reported, checkedAt, refillPercent: reported.usedPercent };
 
   const weeklyReset = resetMillis(spentWeekly);
   const sessionReset = resetMillis(reported);
-  const cutoff = Math.max(now, Date.parse(account.limits.checkedAt));
+  const cutoff = Math.max(now, Date.parse(checkedAt));
   let resetsAt: string | undefined;
   let refillPercent = 0;
   // A stale or missing clock cannot tell us when blocked quota becomes usable.
@@ -660,6 +714,7 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
     account,
     // Suppression is not session spending, so it has no session pace clock.
     window: { ...reported, usedPercent: 100, resetsAt, windowDurationMins: undefined },
+    checkedAt,
     refillPercent,
   };
 }

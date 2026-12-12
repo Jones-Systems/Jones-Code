@@ -74,6 +74,20 @@ export function showPersonalAssignment(workstreamName: string | null, pinned: bo
     }),
   );
 }
+export function showPersonalPositionWaiting() {
+  const key = "placement:waiting";
+  if (toasts.has(key)) return;
+  toasts.set(
+    key,
+    toastManager.add({
+      ...stackedThreadToast({
+        type: "warning",
+        title: m(msg("Still waiting to confirm the thread position")),
+      }),
+      onClose: () => toasts.delete(key),
+    }),
+  );
+}
 export function showPersonalPositionRejected() {
   toastManager.add({
     type: "warning",
@@ -81,6 +95,20 @@ export function showPersonalPositionRejected() {
     description: m(
       msg("This position conflicts with saved thread order. Choose another position."),
     ),
+  });
+}
+// A sequence failure may follow writes that landed, and a lost acknowledgement can hide one.
+export function showPersonalPositionUnconfirmed(assignmentSaved: boolean) {
+  toastManager.add({
+    type: "error",
+    title: m(msg("Thread position may not have been saved")),
+    description: assignmentSaved
+      ? m(
+          msg(
+            "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
+          ),
+        )
+      : m(msg("The drop position may not have been saved. Refresh before retrying.")),
   });
 }
 export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {

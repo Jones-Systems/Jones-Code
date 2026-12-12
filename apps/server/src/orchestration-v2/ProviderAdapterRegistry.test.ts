@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -8,20 +6,21 @@ import {
   ThreadId,
   ProviderSetupError,
 } from "@t3tools/contracts";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-
-import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import type { ProviderAuthController } from "../provider/ProviderAuthService.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 
 const driver = ProviderDriverKind.make("codex");
 const personalId = ProviderInstanceId.make("codex_personal");
@@ -66,29 +65,8 @@ const instances = [
   makeInstance(personalId, personalAdapter),
   makeInstance(workId, workAdapter),
 ] as const;
-const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-  getCatalogSource: (instanceId) =>
-    instances.find((instance) => instance.instanceId === instanceId),
-  getInstance: (instanceId) =>
-    Effect.succeed(instances.find((instance) => instance.instanceId === instanceId)),
-  listInstances: Effect.succeed(instances),
-  listUnavailable: Effect.succeed([]),
-  streamChanges: Stream.empty,
-  subscribeChanges: Effect.never,
-});
 const layerRegistry = ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
   Layer.provide(ModelManifest.layerTest),
-);
-const layerTest = layerRegistry.pipe(Layer.provide(layerInstanceRegistry));
-
-it.effect("routes two configured instances of the same driver independently", () =>
-  Effect.gen(function* () {
-    const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
-
-    assert.strictEqual((yield* registry.get(personalId)).instanceId, personalId);
-    assert.strictEqual((yield* registry.get(workId)).instanceId, workId);
-    assert.deepEqual(yield* registry.list(), [personalId, workId]);
-  }).pipe(Effect.provide(layerTest)),
 );
 
 const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {

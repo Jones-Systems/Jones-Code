@@ -1,6 +1,9 @@
 export * from "./baseSchemas.ts";
 export * from "./jones/taskContinuation.ts";
 export * from "./jones/delegatedTaskNativeSession.ts";
+export * from "./jones/delegatedTaskLiveness.ts";
+export * from "./jones/taskRoster.ts";
+export * from "./jones/slotPool.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -50,7 +53,11 @@ export * from "./guestShare.ts";
 export * from "./guestStream.ts";
 export * from "./applicationEvent.ts";
 export * from "./orchestratorMcp.ts";
+export * from "./jones/hostStartAdmission.ts";
+export * from "./jones/scheduledTaskDiagnostics.ts";
 export * from "./jones/threadContentEvidence.ts";
+export * from "./jones/threadTimelineMetadata.ts";
+export * from "./jones/threadAttachmentForwarding.ts";
 export * from "./peerLink.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./threadPullRequest.ts";
@@ -106,6 +113,7 @@ export * from "./jones/workQueueMetadata.ts";
 export * from "./jones/deviceMedia.ts";
 
 export * from "./jones/jonesUpdates.ts";
+export * from "./jones/jonesUpdateDiagnostics.ts";
 export * from "./jones/runtimeStop.ts";
 export * from "./jones/providerConversationReselection.ts";
 
@@ -127,6 +135,7 @@ export * from "./jones/remoteAdmission.ts";
 
 export * from "./jones/remoteAdmissionHttp.ts";
 export * from "./jones/remoteAdmissionReview.ts";
+export * from "./jones/fallback.ts";
 
 export * from "./jones/threadSelfConfiguration.ts";
 export * from "./jones/remoteTaskObservation.ts";
@@ -141,3 +150,15 @@ export * from "./jones/threadResultDependency.ts";
 
 export * from "./jones/workspaceRetirement.ts";
 export * from "./jones/storageCleanupReport.ts";
+export * from "./jones/accountRouting.ts";
+export * from "./jones/superwhisper.ts";
+export * from "./jones/jarvisStatus.ts";
+export * from "./jones/dispatcher.ts";
+export * from "./jones/ingressProvenance.ts";
+export * from "./jones/destructiveGuardHold.ts";
+export * from "./jones/attentionInbox.ts";
+export * from "./jones/attentionInboxRpc.ts";
+
+export * from "./jones/threadWait.ts";
+export * from "./jones/progressTripwire.ts";
+export * from "./jones/settlementJournal.ts";

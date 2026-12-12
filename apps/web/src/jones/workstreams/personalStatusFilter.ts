@@ -36,6 +36,7 @@ const FilterSchema = Schema.Literals([
   "input",
   "done",
   "hide-working",
+  "pinned",
   "hide-input",
   "hide-done",
 ]);
@@ -198,6 +199,7 @@ export function selectPersonalStatusThreads<T extends PersonalThreadRef>(
     input: new Set(selections.input.map(personalThreadKey)),
     done: new Set(selections.done.map(personalThreadKey)),
     "hide-working": new Set(selections["hide-working"].map(personalThreadKey)),
+    pinned: new Set(selections.pinned.map(personalThreadKey)),
   };
   return scopedThreads.filter((thread) => {
     const key = personalThreadKey(thread);
@@ -264,6 +266,7 @@ export function usePersonalStatusSelection(
     "current",
     now,
   ).threads;
+  const pinned = useThreadStatusSelection(candidates("pinned"), "pinned", "current", now).threads;
   return selectPersonalStatusThreads(
     scopedThreads,
     controllerState,
@@ -275,6 +278,7 @@ export function usePersonalStatusSelection(
       input,
       done,
       "hide-working": hideWorking,
+      pinned,
     },
   );
 }

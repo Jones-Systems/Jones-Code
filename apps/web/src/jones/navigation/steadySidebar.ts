@@ -23,8 +23,11 @@ const sidebarShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
 
-export function useSteadySidebarThreads() {
-  return useAtomValue(sidebarShells.quietThreadShellsAtom);
+/** Every thread shell, held through streaming ticks unless `live` is set (while searching). */
+export function useSteadySidebarThreads(live = false) {
+  return useAtomValue(
+    live ? sidebarShells.visibleThreadShellsAtom : sidebarShells.quietThreadShellsAtom,
+  );
 }
 
 export function sidebarRowsAreHeld(): boolean {

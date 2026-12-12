@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import "../../jones/sidebarAppearance/sidebarAppearance.workstreams.css";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
@@ -11,10 +12,13 @@ import {
   useState,
   type CSSProperties,
   type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  getPersonalWorkstreamRoutedUnseenArrivals,
   openPersonalWorkstreams,
   type PersonalResult,
   type PersonalThreadRef,
@@ -26,12 +30,14 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   ChevronDownIcon,
+  FilterIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   Menu,
   MenuItem,
@@ -41,11 +47,10 @@ import {
   MenuSub,
   MenuSubTrigger,
   MenuSubPopup,
+  MenuTrigger,
   MenuRadioGroup,
   MenuRadioItem,
   MenuRadioItemIndicator,
-  MenuGroup,
-  MenuGroupLabel,
 } from "../ui/menu";
 import {
   AlertDialog,
@@ -58,9 +63,18 @@ import {
 import { ClosedWorkstreams } from "../../jones/workstreams/ClosedWorkstreams";
 import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
 import * as Schema from "effect/Schema";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
+import {
+  readLocalStorageValue,
+  useLocalStorage,
+  writeLocalStorageValue,
+} from "../../hooks/useLocalStorage";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PersonalWorkstreamVisibleThreads } from "../../jones/workstreams/PersonalWorkstreamDisplayControls";
-import { PersonalSidebarGroupHeader } from "../../jones/workstreams/PersonalSidebarGroupHeader";
+import {
+  PersonalSidebarGroupHeader,
+  PersonalStatusFilterIcon,
+  personalStatusFilterLabels,
+} from "../../jones/workstreams/PersonalSidebarGroupHeader";
 import {
   formatPersonalThreadCount,
   type PersonalThreadSummary,
@@ -83,6 +97,7 @@ import type { WorkstreamThreadAction } from "../../jones/workstreams/useStartWor
 import {
   usePersonalStatusFilter,
   useSharedPersonalStatusFilter,
+  type PersonalStatusFilter,
 } from "../../jones/workstreams/personalStatusFilter";
 import {
   personalGroupCollapsedKey,
@@ -90,16 +105,23 @@ import {
   setPersonalGroupsCollapsed,
 } from "../../jones/workstreams/personalSidebarOrder";
 import {
+  personalThreadExpandedKey,
+  projectPersonalThreadWindow,
+  readPersonalThreadWindow,
   usePersonalThreadWindow,
-  type PersonalThreadLimit,
+  type RetainedPersonalThreadPeek,
 } from "../../jones/workstreams/personalThreadWindow";
 import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
   workstreamDragType,
-  type WorkstreamReference,
 } from "../../jones/workstreams/workstreamReferenceDrop";
+import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
+import { useRegisterWorkstreamThreadReveal } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
+
+const headerControlClassName =
+  "pointer-events-none grid size-5 cursor-pointer place-items-center rounded-sm text-sidebar-muted-foreground opacity-0 outline-none group-hover/ws-header:pointer-events-auto group-hover/ws-header:opacity-100 group-focus-within/ws-header:pointer-events-auto group-focus-within/ws-header:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 function currentSnoozePresets(
   timestampFormat: Parameters<typeof resolveSnoozePresets>[1],
@@ -110,6 +132,81 @@ function currentSnoozePresets(
 
 const lifecycles = ["planned", "active", "paused", "completed", "deferred", "abandoned"] as const;
 const lifecycleLabel = (value: string) => value[0]!.toUpperCase() + value.slice(1);
+const menuStatusFilters = ["working", "hide-working", "input", "done", "pinned"] as const;
+
+function useHeaderContextMenu(onOpen?: () => void) {
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<{ getBoundingClientRect: () => DOMRect }>();
+  const onOpenChange = (next: boolean) => {
+    if (next) onOpen?.();
+    setOpen(next);
+  };
+  const openFromHeader = (
+    event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>,
+    point?: { x: number; y: number },
+  ) => {
+    if (event.target instanceof Element && event.target.closest("input")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const { x, y } = point ?? { x: bounds.left, y: bounds.bottom };
+    setAnchor({ getBoundingClientRect: () => new DOMRect(x, y, 0, 0) });
+    onOpenChange(true);
+  };
+  return {
+    open,
+    onOpenChange,
+    anchor,
+    onContextMenu: (event: MouseEvent<HTMLElement>) =>
+      openFromHeader(
+        event,
+        event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined,
+      ),
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        openFromHeader(event);
+      }
+    },
+  };
+}
+
+type ThreadWindow = ReturnType<typeof usePersonalThreadWindow>;
+
+function ThreadWindowFooter({
+  name,
+  showMoreCount,
+  threadWindow,
+}: {
+  name: string;
+  showMoreCount: number;
+  threadWindow: ThreadWindow;
+}) {
+  const gt = useGT();
+  const { expanded, limit, setExpanded } = threadWindow;
+  if (showMoreCount === 0 && !expanded) return null;
+  return (
+    <button
+      data-workstream-window-footer
+      type="button"
+      className="flex h-4 w-full cursor-pointer items-center justify-center gap-1 rounded-sm px-2 text-2xs leading-none font-normal whitespace-nowrap text-sidebar-muted-foreground outline-hidden before:me-1 before:h-px before:min-w-0 before:flex-1 before:bg-sidebar-border/30 after:ms-1 after:h-px after:min-w-0 after:flex-1 after:bg-sidebar-border/30 hover:text-sidebar-foreground focus-visible:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-6"
+      aria-expanded={expanded}
+      aria-label={
+        expanded
+          ? gt`Show only ${{ limit }} threads in ${{ name }}`
+          : showMoreCount === 1
+            ? gt`Show 1 more thread in ${{ name }}`
+            : gt`Show ${{ count: showMoreCount }} more threads in ${{ name }}`
+      }
+      onClick={() => setExpanded((value) => !value)}
+    >
+      <ChevronDownIcon
+        aria-hidden
+        className={`size-2.5 shrink-0 ${expanded ? "rotate-180" : ""}`}
+      />
+      {expanded ? gt`Show fewer` : gt`Show ${{ count: showMoreCount }} more`}
+    </button>
+  );
+}
 
 const collapsedSchema = Schema.Boolean;
 const emptySummary: PersonalThreadSummary = {
@@ -210,7 +307,19 @@ export function WorkstreamCreateForm({
     </form>
   );
 }
-function Group({
+/**
+ * A Workstream card shown outside the sidebar, such as in a Focus Mode gutter that holds one
+ * Workstream. It keeps its own status filter and collapsed state instead of the sidebar's, lists
+ * every member it is given instead of a window of them, always shows the status pill, and leaves
+ * the actions that need the whole sidebar (reordering, deleting, visible-thread limits) to it.
+ */
+export interface WorkstreamGroupGutter {
+  readonly statusFilter: PersonalStatusFilter | null;
+  readonly onStatusFilterChange: (filter: PersonalStatusFilter | null) => void;
+}
+
+/** One Workstream: its header, status pill, actions and the member rows `children` renders. */
+export function WorkstreamGroup<T extends PersonalThreadRef>({
   item,
   automaticColor,
   nameIconProjects,
@@ -224,17 +333,25 @@ function Group({
   onDragStart,
   confirmingDelete,
   onDeleteRequested,
-  memberCount,
+  members,
+  retainedThreadKey,
+  onMinimize,
   snoozedIds,
+  sharedFilter,
+  gutter,
 }: {
   item: PersonalWorkstreamView;
   automaticColor: string | undefined;
   nameIconProjects: readonly WorkstreamNameIconProject[];
   newThreadAction: WorkstreamThreadAction | undefined;
   controller: PersonalWorkstreamsController;
-  children: (window: { limit: PersonalThreadLimit; expanded: boolean }) => ReactNode;
-  memberCount: number;
+  children: (members: readonly T[], collapsed: boolean) => ReactNode;
+  members: readonly T[];
+  retainedThreadKey: string | null;
+  onMinimize: (arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>) => void;
   snoozedIds: ReadonlySet<string>;
+  sharedFilter: PersonalStatusFilter | null;
+  gutter?: WorkstreamGroupGutter | undefined;
   summary: PersonalThreadSummary;
   rosterTotal: number;
   dragging: boolean;
@@ -245,18 +362,35 @@ function Group({
 }) {
   const state = useAtomValue(controller.state);
   const colors = personalWorkstreamGroupColors(item, automaticColor);
-  const [collapsed, setCollapsed] = useLocalStorage(
+  const [storedCollapsed, setStoredCollapsed] = useLocalStorage(
     personalGroupCollapsedKey(item.id),
     false,
     collapsedSchema,
   );
+  const [gutterCollapsed, setGutterCollapsed] = useState(false);
+  const collapsed = gutter ? gutterCollapsed : storedCollapsed;
+  const setCollapsed = (update: boolean | ((value: boolean) => boolean)) =>
+    gutter ? setGutterCollapsed(update) : setStoredCollapsed(update);
   const [editing, setEditing] = useState<"name" | null>(null);
   const threadWindow = usePersonalThreadWindow(item.id);
-  const { filter: statusFilter, setFilter: setStatusFilter } = usePersonalStatusFilter(item.id);
-  const overflowCount = memberCount - threadWindow.limit;
-  const shownCount = threadWindow.expanded
-    ? memberCount
-    : Math.min(memberCount, threadWindow.limit);
+  const projected = gutter
+    ? { visibleThreads: collapsed ? [] : members, showMoreCount: 0 }
+    : projectPersonalThreadWindow(
+        members,
+        { ...threadWindow, collapsed },
+        {
+          state,
+          retainedThreadKey,
+        },
+      );
+  const routedArrivals = getPersonalWorkstreamRoutedUnseenArrivals(state, item.id);
+  const sidebarFilter = usePersonalStatusFilter(item.id);
+  const statusFilter = gutter ? gutter.statusFilter : sidebarFilter.filter;
+  const setStatusFilter: (filter: PersonalStatusFilter | null) => void = gutter
+    ? gutter.onStatusFilterChange
+    : sidebarFilter.setFilter;
+  const activeFilter = statusFilter === "all" ? null : statusFilter;
+  const clearFilter = () => setStatusFilter(gutter || sharedFilter === "all" ? null : "all");
   const setNameIcon = controller.setNameIcon;
   const nameIconProject = nameIconProjects.find(
     (project) => project.projectKey === item.nameIcon?.projectKey,
@@ -317,18 +451,20 @@ function Group({
   const openWorkstreams = openPersonalWorkstreams(state).filter(
     (entry) => !snoozedIds.has(entry.id),
   );
+  const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const snoozeEnvironmentId = state.environments.find(
     (entry) => entry.status === "ready",
   )?.environmentId;
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [snoozePresets, setSnoozePresets] = useState<readonly SnoozePreset[]>([]);
-  const openMenu = (open: boolean) => {
-    setMenuOpen(open);
-    if (open && snoozeEnvironmentId)
+  const refreshSnoozePresets = () => {
+    if (snoozeEnvironmentId)
       setSnoozePresets(currentSnoozePresets(timestampFormat, snoozeEnvironmentId));
   };
+  const contextMenu = useHeaderContextMenu(refreshSnoozePresets);
+  const canSnooze = state.canSnooze && !closing && !pending && Boolean(snoozeEnvironmentId);
+  const newThreadLabel = gt`New thread in ${{ name: item.name }}`;
   const snooze = async (preset: SnoozePreset | "custom") => {
     if (!controller.setSnoozedUntil || !snoozeEnvironmentId) return;
     const choice =
@@ -341,6 +477,19 @@ function Group({
       return result.ok ? { ok: true, value: undefined } : result;
     });
   };
+  const snoozeItems = (
+    <>
+      {snoozePresets.map((preset) => (
+        <MenuItem key={preset.id} onClick={() => void snooze(preset)}>
+          {preset.label} ({preset.whenLabel})
+        </MenuItem>
+      ))}
+      <MenuSeparator />
+      <MenuItem onClick={() => void snooze("custom")}>
+        <T>Custom…</T>
+      </MenuItem>
+    </>
+  );
   const index = openWorkstreams.findIndex((entry) => entry.id === item.id);
   return (
     <section
@@ -365,46 +514,113 @@ function Group({
         className="flex min-w-0 cursor-pointer"
         draggable={!pending && !confirmingDelete && !editing}
         onDragStart={onDragStart}
-        onContextMenu={(event) => {
-          if (event.target instanceof HTMLElement && event.target.closest("input")) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          setMenuPoint(
-            event.clientX || event.clientY
-              ? { x: event.clientX, y: event.clientY }
-              : { x: bounds.left, y: bounds.bottom },
-          );
-          openMenu(true);
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-          if (event.target instanceof Element && event.target.closest("input")) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          setMenuPoint({ x: bounds.left, y: bounds.bottom });
-          openMenu(true);
-        }}
+        onContextMenu={contextMenu.onContextMenu}
+        onKeyDown={contextMenu.onKeyDown}
       >
         <PersonalSidebarGroupHeader
           name={item.name}
           hasContextMenu
           nameIcon={nameIconProject ? <ProjectFavicon project={nameIconProject} /> : null}
           collapsed={collapsed}
+          deferTitleToggle={!collapsed && (routedArrivals.length > 0 || retainedThreadKey !== null)}
           onToggle={() => {
-            threadWindow.setExpanded(false);
+            if (!collapsed) onMinimize(routedArrivals);
+            // The sidebar's row window is its own; a gutter's toggle never touches it.
+            if (!gutter) threadWindow.setExpanded(false);
             setCollapsed((value) => !value);
             return () => {
               setCollapsed(collapsed);
-              threadWindow.setExpanded(threadWindow.expanded);
+              if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
             };
           }}
           summary={summary}
           rosterTotal={rosterTotal}
-          visibleCount={shownCount}
+          forceFilterButtons={gutter !== undefined}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
+          snoozeControl={
+            canSnooze ? (
+              <Menu
+                open={snoozeOpen}
+                onOpenChange={(open) => {
+                  setSnoozeOpen(open);
+                  if (open) refreshSnoozePresets();
+                }}
+              >
+                <MenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt`Snooze ${{ name: item.name }}`}
+                      draggable={false}
+                      data-workstream-header-control
+                      data-snooze-open={snoozeOpen ? "" : undefined}
+                      className={`${headerControlClassName} data-snooze-open:pointer-events-auto data-snooze-open:opacity-100`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onDragStart={(event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                      }}
+                    />
+                  }
+                >
+                  <AlarmClockIcon aria-hidden="true" className="size-3.5" />
+                </MenuTrigger>
+                <MenuPopup aria-label={gt`Snooze ${{ name: item.name }}`} align="end">
+                  {snoozeItems}
+                </MenuPopup>
+              </Menu>
+            ) : null
+          }
+          newThreadControl={
+            newThreadAction && !closing && !pending ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={newThreadLabel}
+                      aria-disabled={"disabledReason" in newThreadAction || undefined}
+                      aria-description={
+                        "disabledReason" in newThreadAction
+                          ? newThreadAction.disabledReason
+                          : undefined
+                      }
+                      draggable={false}
+                      data-workstream-header-control
+                      className={`${headerControlClassName} aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent aria-disabled:hover:text-sidebar-muted-foreground group-hover/ws-header:aria-disabled:opacity-40 group-focus-within/ws-header:aria-disabled:opacity-40`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if ("run" in newThreadAction) newThreadAction.run();
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onDragStart={(event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                      }}
+                    />
+                  }
+                >
+                  <PlusIcon aria-hidden="true" className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  {"disabledReason" in newThreadAction ? (
+                    newThreadAction.disabledReason
+                  ) : (
+                    <>
+                      <span className="block">{newThreadLabel}</span>
+                      {newThreadAction.targetLabel ? (
+                        <span className="block">{newThreadAction.targetLabel}</span>
+                      ) : null}
+                    </>
+                  )}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null
+          }
           {...(canEdit && !pending && !confirmingDelete ? { onRenameRequested: startRename } : {})}
           nameEditor={
             editing === "name" ? (
@@ -418,17 +634,11 @@ function Group({
           }
         />
       </div>
-      <Menu open={menuOpen} onOpenChange={openMenu}>
+      <Menu open={contextMenu.open} onOpenChange={contextMenu.onOpenChange}>
         <MenuPopup
           aria-label={`Workstream actions for ${item.name}`}
           align="start"
-          {...(menuPoint
-            ? {
-                anchor: {
-                  getBoundingClientRect: () => new DOMRect(menuPoint.x, menuPoint.y, 0, 0),
-                },
-              }
-            : {})}
+          {...(contextMenu.anchor ? { anchor: contextMenu.anchor } : {})}
         >
           {newThreadAction ? (
             <>
@@ -463,19 +673,43 @@ function Group({
             onSelect={(color) => void run(() => controller.setColor(item.id, color))}
           />
           <MenuSub>
-            <MenuSubTrigger
-              disabled={!state.canSnooze || closing || pending || !snoozeEnvironmentId}
-            >
+            <MenuSubTrigger disabled={!canSnooze}>
               <AlarmClockIcon aria-hidden /> Snooze
             </MenuSubTrigger>
-            <MenuSubPopup>
-              {snoozePresets.map((preset) => (
-                <MenuItem key={preset.id} onClick={() => void snooze(preset)}>
-                  {preset.label} ({preset.whenLabel})
-                </MenuItem>
-              ))}
-              <MenuSeparator />
-              <MenuItem onClick={() => void snooze("custom")}>Custom…</MenuItem>
+            <MenuSubPopup>{snoozeItems}</MenuSubPopup>
+          </MenuSub>
+          <MenuSub>
+            <MenuSubTrigger>
+              <FilterIcon aria-hidden="true" /> <T>Filter</T>
+              {activeFilter ? (
+                <MenuItemDetail>{personalStatusFilterLabels[activeFilter]}</MenuItemDetail>
+              ) : null}
+            </MenuSubTrigger>
+            <MenuSubPopup aria-label={gt`Filter`}>
+              <MenuRadioGroup value={activeFilter ?? "all"}>
+                <MenuRadioItem value="all" closeOnClick onClick={clearFilter}>
+                  <span className="flex items-center gap-2">
+                    <T>All</T>
+                    <MenuRadioItemIndicator className="ms-auto" />
+                  </span>
+                </MenuRadioItem>
+                {menuStatusFilters.map((filter) => (
+                  <MenuRadioItem
+                    key={filter}
+                    value={filter}
+                    closeOnClick
+                    onClick={() =>
+                      activeFilter === filter ? clearFilter() : setStatusFilter(filter)
+                    }
+                  >
+                    <span className="flex items-center gap-2">
+                      <PersonalStatusFilterIcon filter={filter} />
+                      {personalStatusFilterLabels[filter]}
+                      <MenuRadioItemIndicator className="ms-auto" />
+                    </span>
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
             </MenuSubPopup>
           </MenuSub>
           <MenuSeparator />
@@ -522,101 +756,84 @@ function Group({
               onChange={(projectKey) => void run(() => setNameIcon(item.id, projectKey))}
             />
           ) : null}
-          <MenuSeparator />
-          <MenuGroup className="flex items-center justify-between">
-            <div className="flex min-w-0 flex-wrap items-baseline">
-              <MenuGroupLabel>Visible threads</MenuGroupLabel>
-              <span className="pr-2 text-xs text-muted-foreground tabular-nums" aria-live="polite">
-                {shownCount} of {memberCount} shown
-              </span>
-            </div>
-            <PersonalWorkstreamVisibleThreads
-              limit={threadWindow.limit}
-              onChange={(limit) => {
-                threadWindow.setLimit(limit);
-                threadWindow.setExpanded(false);
-              }}
-            />
-          </MenuGroup>
-          <MenuSeparator />
-          <MenuItem
-            disabled={!canEdit || pending || index === 0}
-            onClick={() =>
-              void run(async () => {
-                const result = await controller.reorder(item.id, {
-                  afterId: openWorkstreams[index - 1]!.id,
-                  beforeId: openWorkstreams[index - 2]?.id ?? null,
-                });
-                return result.ok ? { ok: true, value: undefined } : result;
-              })
-            }
-          >
-            <ArrowUpIcon aria-hidden /> Move up
-          </MenuItem>
-          <MenuItem
-            disabled={!canEdit || pending || index === openWorkstreams.length - 1}
-            onClick={() =>
-              void run(async () => {
-                const result = await controller.reorder(item.id, {
-                  beforeId: openWorkstreams[index + 1]!.id,
-                  afterId: openWorkstreams[index + 2]?.id ?? null,
-                });
-                return result.ok ? { ok: true, value: undefined } : result;
-              })
-            }
-          >
-            <ArrowDownIcon aria-hidden /> Move down
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem
-            variant="destructive"
-            disabled={!canEdit || pending}
-            onClick={onDeleteRequested}
-          >
-            <TrashIcon aria-hidden /> Delete Workstream…
-          </MenuItem>
+          {gutter ? null : (
+            <>
+              <MenuSeparator />
+              <PersonalWorkstreamVisibleThreads
+                limit={threadWindow.limit}
+                onChange={threadWindow.setLimit}
+              />
+              <MenuSeparator />
+            </>
+          )}
+          {gutter ? null : (
+            <>
+              <MenuItem
+                disabled={!canEdit || pending || index === 0}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await controller.reorder(item.id, {
+                      afterId: openWorkstreams[index - 1]!.id,
+                      beforeId: openWorkstreams[index - 2]?.id ?? null,
+                    });
+                    return result.ok ? { ok: true, value: undefined } : result;
+                  })
+                }
+              >
+                <ArrowUpIcon aria-hidden /> Move up
+              </MenuItem>
+              <MenuItem
+                disabled={!canEdit || pending || index === openWorkstreams.length - 1}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await controller.reorder(item.id, {
+                      beforeId: openWorkstreams[index + 1]!.id,
+                      afterId: openWorkstreams[index + 2]?.id ?? null,
+                    });
+                    return result.ok ? { ok: true, value: undefined } : result;
+                  })
+                }
+              >
+                <ArrowDownIcon aria-hidden /> Move down
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem
+                variant="destructive"
+                disabled={!canEdit || pending}
+                onClick={onDeleteRequested}
+              >
+                <TrashIcon aria-hidden /> Delete Workstream…
+              </MenuItem>
+            </>
+          )}
         </MenuPopup>
       </Menu>
-      {!collapsed ? (
-        <>
-          {children(threadWindow)}
-          {overflowCount > 0 ? (
-            <button
-              data-workstream-window-footer
-              type="button"
-              className="flex h-4 w-full cursor-pointer items-center justify-center gap-1 rounded-sm px-2 text-2xs leading-none font-normal whitespace-nowrap text-sidebar-muted-foreground outline-hidden before:me-1 before:h-px before:min-w-0 before:flex-1 before:bg-sidebar-border/30 after:ms-1 after:h-px after:min-w-0 after:flex-1 after:bg-sidebar-border/30 hover:text-sidebar-foreground focus-visible:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-6"
-              aria-expanded={threadWindow.expanded}
-              aria-label={
-                threadWindow.expanded
-                  ? `Show only ${threadWindow.limit} threads in ${item.name}`
-                  : `Show ${overflowCount} more ${overflowCount === 1 ? "thread" : "threads"} in ${item.name}`
-              }
-              onClick={() => threadWindow.setExpanded((value) => !value)}
-            >
-              <ChevronDownIcon
-                aria-hidden
-                className={`size-2.5 shrink-0 ${threadWindow.expanded ? "rotate-180" : ""}`}
-              />
-              {threadWindow.expanded ? "Show fewer" : `Show ${overflowCount} more`}
-            </button>
-          ) : null}
-        </>
-      ) : null}
+      {(!collapsed || projected.visibleThreads.length > 0) &&
+        children(projected.visibleThreads, collapsed)}
+      {!collapsed && !gutter && (
+        <ThreadWindowFooter
+          name={item.name}
+          showMoreCount={projected.showMoreCount}
+          threadWindow={threadWindow}
+        />
+      )}
     </section>
   );
 }
-export function WorkstreamSidebarSection({
+export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   controller,
   nameIconProjects = [],
   newThreadAction,
   drafts,
+  afterHeader,
   renderMembers,
   onOpenHistoryThread,
   summaries,
   rosterTotals,
   unassignedSummary = emptySummary,
-  memberCounts,
-  referenceMembers,
+  membersByGroup,
+  retainedPeek,
+  clearRetainedPeek,
   dropTargetId,
   snoozedIds = new Set<string>(),
 }: {
@@ -624,15 +841,14 @@ export function WorkstreamSidebarSection({
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
+  afterHeader?: ReactNode;
   dropTargetId?: string | null | undefined;
   snoozedIds?: ReadonlySet<string>;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
-  renderMembers: (
-    id: string | null,
-    window?: { limit: PersonalThreadLimit; expanded: boolean },
-  ) => ReactNode;
-  memberCounts?: ReadonlyMap<string, number>;
-  referenceMembers?: (id: string) => WorkstreamReference["threads"];
+  renderMembers: (id: string | null, members: readonly T[], collapsed: boolean) => ReactNode;
+  membersByGroup: ReadonlyMap<string | null, readonly T[]>;
+  retainedPeek?: RetainedPersonalThreadPeek | null | undefined;
+  clearRetainedPeek?: ((ids: readonly string[]) => void) | undefined;
   summaries?: ReadonlyMap<string, PersonalThreadSummary>;
   rosterTotals?: ReadonlyMap<string, number>;
   unassignedSummary?: PersonalThreadSummary;
@@ -643,17 +859,60 @@ export function WorkstreamSidebarSection({
     false,
     collapsedSchema,
   );
+  const unassignedWindow = usePersonalThreadWindow(null);
+  const unassigned = projectPersonalThreadWindow(membersByGroup.get(null) ?? [], {
+    ...unassignedWindow,
+    collapsed: unassignedCollapsed,
+  });
+  const unassignedMenu = useHeaderContextMenu();
   // Hiding is separate from each group's own collapsed state so showing again restores it exactly.
   const [namedHidden, setNamedHidden] = useLocalStorage(
     personalNamedGroupsHiddenKey,
     false,
     collapsedSchema,
   );
+  useRegisterNamedWorkstreamsReveal(() => setNamedHidden(false));
+  const gt = useGT();
   const namedGroupsId = useId();
   const allOpenWorkstreams = openPersonalWorkstreams(state);
   const openWorkstreams = allOpenWorkstreams.filter((entry) => !snoozedIds.has(entry.id));
+  useRegisterWorkstreamThreadReveal((threadKey) => {
+    const matchesThread = (member: T) =>
+      scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === threadKey;
+    const unassignedMembers = membersByGroup.get(null) ?? [];
+    const unassignedIndex = unassignedMembers.findIndex(matchesThread);
+    if (unassignedIndex !== -1) {
+      if (unassignedCollapsed) setUnassignedCollapsed(false);
+      if (!unassignedWindow.expanded && unassignedIndex >= unassignedWindow.limit) {
+        unassignedWindow.setExpanded(true);
+      }
+      return;
+    }
+    for (const item of openWorkstreams) {
+      const members = membersByGroup.get(item.id) ?? [];
+      const memberIndex = members.findIndex(matchesThread);
+      if (memberIndex === -1) continue;
+      if (namedHidden) setNamedHidden(false);
+      const collapsedKey = personalGroupCollapsedKey(item.id);
+      if (readLocalStorageValue(collapsedKey, false, collapsedSchema)) {
+        writeLocalStorageValue(collapsedKey, false, false, collapsedSchema);
+      }
+      const groupWindow = readPersonalThreadWindow(item.id);
+      if (!groupWindow.expanded && memberIndex >= groupWindow.limit) {
+        writeLocalStorageValue(personalThreadExpandedKey(item.id), true, false, Schema.Boolean);
+      }
+      return;
+    }
+  });
   const automaticColors = personalWorkstreamAutomaticColors(allOpenWorkstreams);
   const namedIds = openWorkstreams.map((entry) => entry.id);
+  const dismissRoutedPeeks = (
+    ids: readonly string[],
+    arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>,
+  ) => {
+    clearRetainedPeek?.(ids);
+    if (arrivals.length > 0) void controller.acknowledgeRouted?.(arrivals);
+  };
   const sharedStatus = useSharedPersonalStatusFilter(namedIds);
   const namedSummary = openWorkstreams.reduce(
     (total, entry) => {
@@ -890,12 +1149,19 @@ export function WorkstreamSidebarSection({
           hidden={namedHidden}
           onHiddenChange={setNamedHidden}
           onExpandAll={() => setPersonalGroupsCollapsed(namedIds, false)}
-          onCollapseAll={() => setPersonalGroupsCollapsed(namedIds, true)}
+          onCollapseAll={() => {
+            dismissRoutedPeeks(
+              namedIds,
+              namedIds.flatMap((id) => getPersonalWorkstreamRoutedUnseenArrivals(state, id)),
+            );
+            setPersonalGroupsCollapsed(namedIds, true);
+          }}
           statusFilter={sharedStatus.filter}
           onStatusFilterChange={sharedStatus.setFilter}
           controlsId={namedGroupsId}
         />
       ) : null}
+      {afterHeader}
       {drafts ? (
         <ul role="presentation" className="flex flex-col gap-px">
           {drafts}
@@ -920,7 +1186,13 @@ export function WorkstreamSidebarSection({
             aria-label={`${unassignedCollapsed ? "Expand" : "Collapse"} Unassigned`}
             aria-description={formatPersonalThreadCount(unassignedSummary.total)}
             aria-expanded={!unassignedCollapsed}
-            onClick={() => setUnassignedCollapsed((value) => !value)}
+            aria-keyshortcuts="Shift+F10"
+            onClick={() => {
+              if (!unassignedCollapsed) unassignedWindow.setExpanded(false);
+              setUnassignedCollapsed((value) => !value);
+            }}
+            onContextMenu={unassignedMenu.onContextMenu}
+            onKeyDown={unassignedMenu.onKeyDown}
             className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             <ChevronDownIcon
@@ -932,7 +1204,28 @@ export function WorkstreamSidebarSection({
               {formatPersonalThreadCount(unassignedSummary.total)}
             </span>
           </button>
-          {!unassignedCollapsed ? renderMembers(null) : null}
+          <Menu open={unassignedMenu.open} onOpenChange={unassignedMenu.onOpenChange}>
+            <MenuPopup
+              aria-label={gt`Unassigned actions`}
+              align="start"
+              {...(unassignedMenu.anchor ? { anchor: unassignedMenu.anchor } : {})}
+            >
+              <PersonalWorkstreamVisibleThreads
+                limit={unassignedWindow.limit}
+                onChange={unassignedWindow.setLimit}
+              />
+            </MenuPopup>
+          </Menu>
+          {!unassignedCollapsed ? (
+            <>
+              {renderMembers(null, unassigned.visibleThreads, false)}
+              <ThreadWindowFooter
+                name="Unassigned"
+                showMoreCount={unassigned.showMoreCount}
+                threadWindow={unassignedWindow}
+              />
+            </>
+          ) : null}
         </section>
       </div>
       {/* The container stays mounted so the disclosure's aria-controls always resolves. */}
@@ -947,7 +1240,7 @@ export function WorkstreamSidebarSection({
                 onDrop={(event) => drop(event, item.id)}
               >
                 {insertion?.afterId === item.id ? insertionLine() : null}
-                <Group
+                <WorkstreamGroup
                   item={item}
                   automaticColor={automaticColors.get(item.id)}
                   nameIconProjects={nameIconProjects}
@@ -955,8 +1248,13 @@ export function WorkstreamSidebarSection({
                   controller={controller}
                   summary={summaries?.get(item.id) ?? emptySummary}
                   rosterTotal={rosterTotals?.get(item.id) ?? summaries?.get(item.id)?.total ?? 0}
-                  memberCount={memberCounts?.get(item.id) ?? 0}
+                  members={membersByGroup.get(item.id) ?? []}
+                  retainedThreadKey={
+                    retainedPeek?.workstreamId === item.id ? retainedPeek.threadKey : null
+                  }
+                  onMinimize={(arrivals) => dismissRoutedPeeks([item.id], arrivals)}
                   snoozedIds={snoozedIds}
+                  sharedFilter={sharedStatus.filter}
                   dragging={draggedId === item.id}
                   dropTarget={dropTargetId === item.id}
                   confirmingDelete={deleteTarget?.id === item.id}
@@ -973,16 +1271,16 @@ export function WorkstreamSidebarSection({
                       return;
                     }
                     startWorkstreamReferenceDrag(event, item.id, {
+                      id: item.id,
                       name: item.name,
-                      threads: referenceMembers?.(item.id) ?? [],
                     });
                     draggedRef.current = item.id;
                     setDraggedId(item.id);
                     setInsertion(null);
                   }}
                 >
-                  {(window) => renderMembers(item.id, window)}
-                </Group>
+                  {(members, collapsed) => renderMembers(item.id, members, collapsed)}
+                </WorkstreamGroup>
               </div>
             ))
           : null}

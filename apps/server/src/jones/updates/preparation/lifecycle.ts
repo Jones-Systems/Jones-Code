@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -8,7 +9,7 @@ import {
   writeDurableJson,
   type PreparationJob,
 } from "./protocol.ts";
-import { readReleasedLedger, releasedLedgerContains } from "./releasedLedger.ts";
+import { compactedRelease, readReleasedLedger, releasedLedgerContains } from "./releasedLedger.ts";
 
 type Identity = { readonly pid: number; readonly processGroup: number };
 type Launch = {
@@ -23,6 +24,8 @@ type Effects = {
   readonly jobId: string;
   readonly pid: number;
   readonly phase: "transfer" | "native-effects" | "clean";
+  /** The whole DMG device node journaled after attach, when the producer identified it. */
+  readonly device?: string;
 };
 type PreparationRelease =
   | "released"
@@ -82,6 +85,7 @@ export async function readTerminalRelease(baseDir: string, jobId: string): Promi
       const stat = await fd.stat();
       if (
         !stat.isFile() ||
+        stat.nlink !== 1 ||
         (stat.mode & 0o022) !== 0 ||
         stat.size > LIMIT ||
         (typeof process.getuid === "function" && stat.uid !== process.getuid())
@@ -122,7 +126,7 @@ export async function readTerminalRelease(baseDir: string, jobId: string): Promi
   } catch (cause) {
     // A compacted tombstone's ID is retained by the durable released ledger instead.
     if ((cause as NodeJS.ErrnoException).code !== "ENOENT") return false;
-    return await releasedLedgerContains(baseDir, jobId).catch(() => false);
+    return await compactedRelease(baseDir, jobId).catch(() => false);
   }
 }
 
@@ -165,7 +169,7 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   const launchFile = NodePath.join(directory, `${jobId}.json`);
   const effectFile = NodePath.join(directory, `${jobId}.effects.json`);
   const save = async (file: string, value: Launch | Effects) => {
-    await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(directory, { recursive: true });
     await writeDurableJson(file, value, LIMIT);
   };
   // Order the asynchronous identity write before release, including a very short-lived child.
@@ -177,10 +181,15 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   };
   return {
     reserve: async (kind: PreparationJob["kind"]) => {
-      // A compacted released ID has no tombstone left to make the exclusive create fail.
+      // Check the launch first. Even a caller racing retirement can never see both
+      // the pre-publication ledger and the post-retirement absence of the launch.
+      if (!(await missing(launchFile)))
+        throw Object.assign(new Error("Preparation job ID is already reserved."), {
+          code: "EEXIST",
+        });
       if (await releasedLedgerContains(baseDir, jobId))
         throw new Error("Preparation job ID was already released.");
-      await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+      await makePrivateDirectory(directory, { recursive: true });
       await writeDurableJson(
         launchFile,
         { schema: 1, jobId, kind, state: "not-started" },
@@ -219,16 +228,24 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
         notStarted: () => launch("not-started"),
       };
     },
-    effects: (pid: number, phase: Effects["phase"]) =>
-      save(effectFile, { schema: 1, jobId, pid, phase }),
+    effects: (pid: number, phase: Effects["phase"], device?: string) =>
+      save(effectFile, {
+        schema: 1,
+        jobId,
+        pid,
+        phase,
+        ...(phase === "native-effects" && device !== undefined && /^\/dev\/disk[0-9]+$/.test(device)
+          ? { device }
+          : {}),
+      }),
     release: (
       gone: (worker: Identity) => boolean = (worker) =>
         absent(worker.pid) && absent(-worker.processGroup),
     ): Promise<PreparationRelease> =>
       ordered(async () => {
         try {
-          if ((await missing(launchFile)) && (await releasedLedgerContains(baseDir, jobId)))
-            return (await missing(effectFile)) ? "released" : "unknown";
+          if (await missing(launchFile))
+            return (await compactedRelease(baseDir, jobId)) ? "released" : "unknown";
           const raw = (await readBoundedJson(launchFile, LIMIT)) as Launch;
           if (
             raw.schema !== 1 ||

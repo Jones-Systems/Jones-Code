@@ -17,6 +17,7 @@ import {
   type ComposerImageAttachment,
   type DraftId,
   useComposerDraftStore,
+  terminalContextDedupKey,
 } from "../../composerDraftStore";
 import { type PendingUserInput } from "../../session-logic";
 import {
@@ -96,7 +97,10 @@ export function useComposerContextImport(input: {
   readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
   readonly composerContextRecords: ComposerDraftContextRecords;
   readonly composerImages: ReadonlyArray<ComposerImageAttachment>;
-  readonly addComposerFilesToDraft: (files: ComposerFileAttachment[]) => string[];
+  readonly addComposerFilesToDraft: (files: ComposerFileAttachment[]) => {
+    readonly addedIds: string[];
+    readonly committedIds: string[];
+  };
   readonly removedQueuedAttachments?: ReadonlyArray<QueuedAttachmentContextBinding> | undefined;
   readonly onRestoreQueuedAttachment?: ((attachment: ChatAttachment) => void) | undefined;
 }) {
@@ -129,6 +133,9 @@ export function useComposerContextImport(input: {
     questionAttachmentTarget,
   );
   const captureComposerThreadContexts = useThreadReferenceCapture(composerDraftTarget);
+  const addComposerDraftWorkstreamContexts = useComposerDraftStore(
+    (store) => store.addWorkstreamContexts,
+  );
   const addComposerDraftEnvironmentContexts = useComposerDraftStore(
     (store) => store.addEnvironmentContexts,
   );
@@ -172,8 +179,8 @@ export function useComposerContextImport(input: {
     const fail = (reason: string) => {
       toastManager.add({
         type: "error",
-        title: m(msg("Couldn't bring {name} into this message", { name: record.name })),
-        description: m(msg("{reason} Remove the chip or attach the file again.", { reason })),
+        title: m(msg`Couldn't bring ${{ name: record.name }} into this message`),
+        description: m(msg`${{ reason }} Remove the chip or attach the file again.`),
       });
     };
     const copiedFile = copiedComposerAttachmentFile(sourceEnvironmentId, record.attachmentId);
@@ -259,7 +266,7 @@ export function useComposerContextImport(input: {
         .getState()
         .appendPersistedAttachments(attachmentDraftTarget, [image], serialized);
     } else {
-      const accepted = addComposerFilesToDraft([
+      const { committedIds } = addComposerFilesToDraft([
         {
           type: "file",
           id: localId,
@@ -269,7 +276,7 @@ export function useComposerContextImport(input: {
           file,
         },
       ]);
-      if (!accepted.includes(localId))
+      if (!committedIds.includes(localId))
         fail(m(msg("The draft rejected this attachment (duplicate or attachment limit reached).")));
     }
   };
@@ -356,7 +363,9 @@ export function useComposerContextImport(input: {
                     ? existing.record.id
                     : undefined,
                 })
-              : existing?.kind === "thread" || existing?.kind === "environment"
+              : existing?.kind === "thread" ||
+                  existing?.kind === "workstream" ||
+                  existing?.kind === "environment"
                 ? existing.record
                 : existing
                   ? (uploadedContextRecordFromDraft(existing) ?? undefined)
@@ -381,7 +390,12 @@ export function useComposerContextImport(input: {
           addComposerDraftTerminalContexts(composerDraftTarget, [draft], {
             appendReference: false,
           });
-          rewritten.set(record.contextId, terminalContextReference(draft).contextId);
+          // The store drops an excerpt the draft already holds; point the chip at the held one.
+          const dedupKey = terminalContextDedupKey(draft);
+          const kept = getComposerDraft(composerDraftTarget)?.terminalContexts.find(
+            (entry) => terminalContextDedupKey(entry) === dedupKey,
+          );
+          rewritten.set(record.contextId, terminalContextReference(kept ?? draft).contextId);
           break;
         }
         case "review-comment": {
@@ -429,6 +443,14 @@ export function useComposerContextImport(input: {
             appendReference: false,
           });
           rewritten.set(record.contextId, imported.contextId);
+          break;
+        }
+        case "workstream": {
+          if (questionAttachmentTarget !== null) break;
+          addComposerDraftWorkstreamContexts(composerDraftTarget, [record], {
+            appendReference: false,
+          });
+          rewritten.set(record.contextId, record.contextId);
           break;
         }
         case "environment": {

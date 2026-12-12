@@ -31,9 +31,9 @@ const makeThread = (id: string) =>
     title: `Card ${id}`,
     pinnedAt: null,
   }) as EnvironmentThreadShell;
-const source = makeThread("source");
-const first = makeThread("first");
-const last = makeThread("last");
+const source = { ...makeThread("source"), createdAt: "2026-11-12T12:00:03.000Z" };
+const first = { ...makeThread("first"), createdAt: "2026-11-12T12:00:02.000Z" };
+const last = { ...makeThread("last"), createdAt: "2026-11-12T12:00:01.000Z" };
 const group = (id: string) => ({
   id,
   name: id,
@@ -181,15 +181,158 @@ function container() {
   element.style.width = "360px";
   return element;
 }
-async function start(sourceRow: HTMLElement, destination: Point) {
+async function start(sourceRow: HTMLElement, destination: Point, grab = 0.5) {
   await act(() => {
-    pointer(sourceRow, "pointerdown", point(sourceRow));
+    pointer(sourceRow, "pointerdown", point(sourceRow, grab));
     pointer(document, "pointermove", destination);
   });
 }
 const insertion = () => document.querySelector<HTMLElement>("[data-personal-thread-insertion]");
 
 describe("personal thread pointer placement", () => {
+  it.each([
+    { after: false, grab: 0.5, overlap: 0.55 },
+    { after: false, grab: 0.5, overlap: 0.7 },
+    { after: false, grab: 0.8, overlap: 0.55 },
+    { after: false, grab: 0.8, overlap: 0.7 },
+    { after: true, grab: 0.2, overlap: 0.55 },
+    { after: true, grab: 0.5, overlap: 0.55 },
+  ])(
+    "swaps adjacent cards at $overlap overlap (after=$after, grab=$grab)",
+    async ({ after, grab, overlap }) => {
+      using setup = fixture();
+      await using screen = await render(setup.ui(), { container: container() });
+      const moved = after ? first : last;
+      const neighbor = after ? last : first;
+      const from = row(screen.container, moved);
+      const target = row(screen.container, neighbor);
+      const list = from.parentElement!;
+      const listHeight = list.getBoundingClientRect().height;
+      const origin = point(from, grab);
+      const sourceBounds = from.getBoundingClientRect();
+      const neighborBounds = target.getBoundingClientRect();
+      const direction = after ? 1 : -1;
+      const atOverlap = (fraction: number) => ({
+        x: origin.x,
+        y: origin.y + direction * sourceBounds.height * fraction,
+      });
+
+      await start(from, atOverlap(0.4), grab);
+      expect(insertion()).toBeNull();
+      expect(from.getBoundingClientRect().height).toBe(sourceBounds.height);
+      expect(getComputedStyle(from).opacity).toBe("0.3");
+
+      const landing = atOverlap(overlap);
+      await act(() => pointer(document, "pointermove", landing));
+      const gap = insertion()!;
+      const lifted = document.querySelector("[data-personal-thread-drag]")!.getBoundingClientRect();
+      expect(
+        Math.min(lifted.bottom, neighborBounds.bottom) - Math.max(lifted.top, neighborBounds.top),
+      ).toBeCloseTo(sourceBounds.height * overlap, 1);
+      expect(after ? gap.previousElementSibling : gap.nextElementSibling).toBe(target);
+      expect(gap.getBoundingClientRect().top).toBe(neighborBounds.top);
+      expect(gap.getBoundingClientRect().height).toBe(sourceBounds.height);
+      expect(target.getBoundingClientRect().top).toBe(sourceBounds.top);
+      expect(list.getBoundingClientRect().height).toBe(listHeight);
+      expect(from).toHaveAttribute("data-personal-thread-collapsed");
+      expect(from).toHaveAttribute("aria-hidden", "true");
+      expect(from.getBoundingClientRect().height).toBe(0);
+
+      const followUp = { ...landing, y: landing.y + direction };
+      await act(() => pointer(document, "pointermove", followUp));
+      expect(insertion()).toBe(gap);
+      expect(target.getBoundingClientRect().top).toBe(sourceBounds.top);
+      expect(list.getBoundingClientRect().height).toBe(listHeight);
+      await act(() => pointer(document, "pointerup", followUp, 0));
+      expect(setup.placeThread).toHaveBeenCalledExactlyOnceWith(
+        moved,
+        "Drag Alpha",
+        neighbor,
+        after,
+        undefined,
+      );
+      expect(insertion()).toBeNull();
+      expect(from).not.toHaveAttribute("data-personal-thread-collapsed");
+      expect(from.getBoundingClientRect().height).toBe(sourceBounds.height);
+    },
+  );
+
+  it("commits no reorder below half overlap and restores the dimmed card on release", async () => {
+    using setup = fixture();
+    await using screen = await render(setup.ui(), { container: container() });
+    const from = row(screen.container, last);
+    const origin = point(from, 0.8);
+    const height = from.getBoundingClientRect().height;
+    const landing = { ...origin, y: origin.y - height * 0.4 };
+    await start(from, landing, 0.8);
+    expect(insertion()).toBeNull();
+    expect(getComputedStyle(from).opacity).toBe("0.3");
+    expect(from.getBoundingClientRect().height).toBe(height);
+    await act(() => pointer(document, "pointerup", landing, 0));
+    expect(setup.placeThread).not.toHaveBeenCalled();
+    expect(getComputedStyle(from).opacity).toBe("1");
+  });
+
+  it("keeps the first slot as the pointer enters its own header while the card overlaps the list", async () => {
+    using setup = fixture();
+    await using screen = await render(setup.ui(), { container: container() });
+    const from = row(screen.container, last);
+    const target = row(screen.container, first);
+    const inList = point(target, 0.2);
+    const landing = { ...inList, y: target.getBoundingClientRect().top - 2 };
+    await start(from, inList);
+    const gap = insertion();
+    expect(gap?.nextElementSibling).toBe(target);
+    expect(
+      document.elementFromPoint(landing.x, landing.y)?.closest("[data-workstream-header]"),
+    ).not.toBeNull();
+    await act(() => pointer(document, "pointermove", landing));
+    expect(insertion()).toBe(gap);
+    await act(() => pointer(document, "pointerup", landing, 0));
+    expect(setup.placeThread).toHaveBeenCalledExactlyOnceWith(
+      last,
+      "Drag Alpha",
+      first,
+      false,
+      undefined,
+    );
+  });
+
+  it("continues upward when the lower grab point lands inside the previous insertion gap", async () => {
+    using setup = fixture();
+    setup.registry.set(setup.state, {
+      ...setup.initial,
+      assignmentsByThreadKey: new Map(
+        [source, first, last].map((entry) => assignment(entry, "Drag Alpha")),
+      ),
+    });
+    await using screen = await render(setup.ui(), { container: container() });
+    const from = row(screen.container, last);
+    const top = row(screen.container, source);
+    const middle = row(screen.container, first);
+    const origin = point(from, 0.8);
+    const height = from.getBoundingClientRect().height;
+    const oneCard = { ...origin, y: origin.y - 0.55 * height };
+    const twoCards = { ...origin, y: oneCard.y - height };
+    await start(from, oneCard, 0.8);
+    expect(insertion()?.nextElementSibling).toBe(middle);
+    expect(
+      document
+        .elementFromPoint(twoCards.x, twoCards.y)
+        ?.closest("[data-personal-thread-insertion]"),
+    ).toBe(insertion());
+    await act(() => pointer(document, "pointermove", twoCards));
+    expect(insertion()?.nextElementSibling).toBe(top);
+    await act(() => pointer(document, "pointerup", twoCards, 0));
+    expect(setup.placeThread).toHaveBeenCalledExactlyOnceWith(
+      last,
+      "Drag Alpha",
+      source,
+      false,
+      undefined,
+    );
+  });
+
   it.each([
     { pinned: false, release: "pointerup", sameGroup: false, rejectUnpin: false },
     { pinned: false, release: "pointermove", sameGroup: true, rejectUnpin: false },
@@ -332,12 +475,13 @@ describe("personal thread pointer placement", () => {
               reorder={async () => {}}
               placeThread={(thread, destinationId, neighbor, after, unpin) =>
                 placePersonalThread({
-                  thread,
+                  // Sidebar.tsx places the live shell; the dragged copy predates the saved createdAt.
+                  thread: savedRows.find((entry) => entry.id === thread.id) ?? thread,
                   destinationId,
                   neighbor,
                   after,
                   state,
-                  savedOrder: { state, readRoster: () => rows },
+                  savedOrder: { state, readRoster: () => savedRows },
                   activeThreads: visible,
                   orderRoster: rows,
                   // Raw stored keys: the planner keys every planned member by its sort key.
@@ -346,6 +490,7 @@ describe("personal thread pointer placement", () => {
                   ),
                   reorderableKeys: new Set(rows.map(shellKey)),
                   allowReorder: true,
+                  supportsExpectedPosition: () => true,
                   controller,
                   canOperate: () => true,
                   unpin,
@@ -360,6 +505,9 @@ describe("personal thread pointer placement", () => {
                       siblings: alphaOrder().filter((id) => id !== moved.id),
                     });
                     return true;
+                  },
+                  live: {
+                    state: () => registry.get(controller.state),
                   },
                   onAssignmentFailure: (failure) => {
                     throw new Error(failure.reason);
@@ -398,7 +546,9 @@ describe("personal thread pointer placement", () => {
         registry.get(controller.state).assignmentsByThreadKey.get(personalThreadKey(moved))
           ?.workstreamId,
       ).toBe(sameGroup ? "Drag Alpha" : undefined);
-      for (const fraction of [0.1, 0.5, 0.9, 0.5]) {
+      // The external bridge retains its captured slot throughout the gap. For
+      // internal cards, keep the lifted edge above the neighbor's midpoint.
+      for (const fraction of [0.1, 0.5, pinned ? 0.9 : 0.8, 0.5]) {
         if (pinned)
           await act(() => {
             expect(bridge.current!.locateExternal(point(gap, fraction), moved)).toBe(true);
@@ -444,7 +594,14 @@ describe("personal thread pointer placement", () => {
         return;
       }
       const expected = pinned ? [hidden, first, moved, last] : [moved, ...stationary];
-      if (pinned) expect(trace).toEqual(["assign", "unpin", "unpinned", "reorder source=0zrknj"]);
+      if (pinned)
+        expect(trace).toEqual([
+          "assign",
+          "unpin",
+          "unpinned",
+          "reorder last=n",
+          "reorder source=h",
+        ]);
       for (const write of acknowledged) {
         expect(write.siblings, `after ${write.id}=${write.key}`).toEqual(
           stationary.map(({ id }) => id),
@@ -452,7 +609,11 @@ describe("personal thread pointer placement", () => {
       }
       expect(alphaOrder()).toEqual(expected.map(({ id }) => id));
       if (!pinned && !sameGroup)
-        expect(acknowledged.map(({ id, key }) => [id, key])).toEqual([[moved.id, "0n"]]);
+        expect(acknowledged.map(({ id, key }) => [id, key])).toEqual([
+          [last.id, "g"],
+          [first.id, "d"],
+          [moved.id, "c"],
+        ]);
       expect(
         [
           ...section(screen.container, "Drag Alpha").querySelectorAll<HTMLElement>(
@@ -501,7 +662,9 @@ describe("personal thread pointer placement", () => {
       await act(() => pointer(document, "pointermove", at));
       expect(destination.hasAttribute("data-thread-drop-target")).toBe(true);
       await act(() =>
-        document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true })),
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+        ),
       );
       expect(screen.container.querySelector("[data-thread-drop-target]")).toBeNull();
       expect(setup.placeThread).not.toHaveBeenCalled();
@@ -570,7 +733,9 @@ describe("personal thread pointer placement", () => {
     await start(row(screen.container, source), edge);
     await act(() => vi.advanceTimersByTime(200));
     expect(viewport.scrollTop).toBeLessThan(150);
-    await act(() => document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" })));
+    await act(() =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" })),
+    );
     const top = viewport.scrollTop;
     await act(() => vi.advanceTimersByTime(200));
     expect(viewport.scrollTop).toBe(top);
@@ -695,6 +860,8 @@ describe("personal thread pointer placement", () => {
     await using screen = await render(setup.ui(), { container: container() });
     const at = point(row(screen.container, last), 0.8);
     await start(row(screen.container, source), at);
+    // The drag started, so the missing gap is the reorder gate rather than a press that never lifted.
+    expect(document.querySelector("[data-personal-thread-drag]")).not.toBeNull();
     expect(insertion()).toBeNull();
     await act(() => pointer(document, "pointerup", at, 0));
     expect(setup.placeThread).not.toHaveBeenCalled();
@@ -795,7 +962,7 @@ describe("personal thread pointer placement", () => {
     expect(document.querySelector("[data-personal-thread-drag]")).toBeNull();
     expect(sourceRow.style.opacity).toBe("");
 
-    await start(sourceRow, point(lastRow, 0.2));
+    await start(sourceRow, point(lastRow, -0.2));
     expect(insertion()?.nextElementSibling).toBe(lastRow);
     const release = id === null ? "pointermove" : "pointerup";
     await act(() => pointer(document, release, point(lastRow, 0.8), 0));
@@ -819,7 +986,9 @@ describe("personal thread pointer placement", () => {
       else
         await act(() => {
           if (cancel === "Escape")
-            document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+            document.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+            );
           else pointer(document, "pointercancel", at, 0);
         });
       expect(document.querySelector("[data-personal-thread-drag]")).toBeNull();
@@ -955,6 +1124,44 @@ describe("personal thread pointer placement", () => {
       );
     },
   );
+
+  it("rejects an external drop if the source was unpinned after the preview", async () => {
+    using setup = fixture();
+    await using screen = await render(setup.ui(), { container: container() });
+    const pinned = { ...source, pinnedAt: "2026-11-12T12:00:00.000Z" };
+    const at = point(row(screen.container, first), 0.2);
+    await act(() => {
+      expect(setup.externalDropRef.current!.locateExternal(at, pinned)).toBe(true);
+    });
+    await act(async () => {
+      expect(await setup.externalDropRef.current!.dropExternal(at, source)).toBe(false);
+    });
+    expect(setup.placeThread).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh preview after the external drop bridge is replaced", async () => {
+    using setup = fixture();
+    await using screen = await render(setup.ui(), { container: container() });
+    const at = point(row(screen.container, first), 0.2);
+    const options = { fromMember: true };
+    await act(() => {
+      expect(setup.externalDropRef.current!.locateExternal(at, source, options)).toBe(true);
+    });
+    await screen.rerender(<div />);
+    expect(setup.externalDropRef.current).toBeNull();
+    await screen.rerender(setup.ui());
+    await act(async () => {
+      expect(await setup.externalDropRef.current!.dropExternal(at, source, options)).toBe(false);
+    });
+    expect(setup.placeThread).not.toHaveBeenCalled();
+    await act(() => {
+      expect(setup.externalDropRef.current!.locateExternal(at, source, options)).toBe(true);
+    });
+    await act(async () => {
+      expect(await setup.externalDropRef.current!.dropExternal(at, source, options)).toBe(true);
+    });
+    expect(setup.placeThread).toHaveBeenCalledOnce();
+  });
 
   it.each(["source", "neighbor", "destination"])(
     "rejects external placement after stale %s",

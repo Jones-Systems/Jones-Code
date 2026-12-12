@@ -102,20 +102,22 @@ export const acceptingSendReceipts = (sql: SqlClient.SqlClient) => {
         return yield* preparation;
       }),
   };
-  const accept = <A, R>(
+  const accept = <R>(
     targetCreatedAt: DateTime.Utc,
     accepted: AcceptedSend,
-    send: Effect.Effect<A, never, R>,
+    send: Effect.Effect<void, never, R>,
   ) =>
     Effect.gen(function* () {
       const capture = yield* RemoteSendReceipts.SendCommit;
       // A send made here, not through a link, records no receipt.
-      if (capture === undefined) return yield* send;
+      if (capture === undefined) return yield* send.pipe(Effect.as(accepted));
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* RemoteSendReceipts.assertTargetBirth(capture, targetCreatedAt);
-            const result = yield* send;
+            const replay = yield* store.forCommit(capture);
+            if (replay !== undefined) return replay;
+            yield* send;
             yield* store.record(capture, {
               threadId: capture.threadId,
               messageId: capture.messageId,
@@ -124,7 +126,7 @@ export const acceptingSendReceipts = (sql: SqlClient.SqlClient) => {
               delivery: accepted.delivery,
               ...(capture.link === undefined ? {} : { link: capture.link }),
             });
-            return result;
+            return accepted;
           }),
         )
         .pipe(

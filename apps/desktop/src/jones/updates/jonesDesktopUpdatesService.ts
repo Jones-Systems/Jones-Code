@@ -1,6 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - Explicit composition ports keep native adapters in production.
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
+import {
+  closedPlans,
+  readInstallPlanDocument,
+  documentRevision,
+} from "@t3tools/shared/jones/installPlanStore";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Option from "effect/Option";
@@ -222,6 +227,28 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
       return Effect.promise(async () => {
         if (request.type === "read") await controller.refreshTrialActivation();
         return coordinator!.request(request);
+      });
+    }),
+    inspectInstallPlan: Effect.fn("DesktopUpdates.inspectInstallPlan")(function (planId) {
+      return Effect.promise(async () => {
+        const journal = await readInstallPlanDocument({ home: input.home, profile });
+        if (journal.kind !== "document") return null;
+        const { document } = journal;
+        const historyPlan =
+          planId === undefined
+            ? undefined
+            : closedPlans(document).find((plan) => plan.planId === planId);
+        return {
+          state: {
+            schema: 1 as const,
+            current: document.current,
+            last: document.last,
+            documentRevision: documentRevision(document),
+            view: { complete: false },
+            laptop: { observedAt: await input.timestamp(), activationBlocked: false },
+          },
+          ...(historyPlan === undefined ? {} : { historyPlan }),
+        };
       });
     }),
     fleetUpdates: Effect.fn("DesktopUpdates.fleetUpdates")(function (request) {

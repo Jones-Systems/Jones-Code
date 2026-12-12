@@ -4,7 +4,9 @@
   "jonesOwnedPaths": [
     ".github/workflows/jones-mobile-testflight.yml",
     "apps/mobile/src/jones/mobileOrchestrator/",
-    "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
+    "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx",
+    "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.ts",
+    "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx"
   ],
   "hookPaths": [
     "apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift",
@@ -12,13 +14,51 @@
     "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
     "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorView.kt",
     "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
+    "apps/mobile/src/features/threads/useOpenThreadLink.ts",
     "apps/mobile/src/native/T3ComposerEditor.native.tsx",
-    "apps/mobile/src/native/T3ComposerEditor.types.ts"
+    "apps/mobile/src/native/T3ComposerEditor.types.ts",
+    "apps/mobile/src/App.tsx"
   ],
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/manualThreadOverride.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.ts"
+    },
+    {
       "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherPreamble.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-composer-drafts.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
     },
     {
@@ -38,12 +78,28 @@
       "to": "apps/mobile/src/jones/mobileOrchestrator/OrchestratorThreadScreen.tsx"
     },
     {
+      "from": "apps/mobile/src/Stack.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/OrchestratorDirectThreadScreen.tsx"
+    },
+    {
+      "from": "apps/mobile/src/Stack.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/directThreadNavigation.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/useOpenThreadLink.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/directThreadNavigation.ts"
+    },
+    {
       "from": "apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx",
       "to": "apps/mobile/src/jones/mobileOrchestrator/MobileOrchestratorScreen.tsx"
     },
     {
       "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
       "to": "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
+      "to": "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.ts"
     },
     {
       "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
@@ -60,6 +116,38 @@
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
+    },
+    {
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/clarificationReplyDelivery.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFailover.ts"
+    },
+    {
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.ts"
     }
   ]
 }

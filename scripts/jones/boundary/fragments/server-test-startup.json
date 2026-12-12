@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "server-test-startup",
+  "jonesOwnedPaths": ["apps/server/src/jones/serverTestStartup/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/persistence/Sqlite.ts",
+      "to": "apps/server/src/jones/persistence/migrationTemplate.ts"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { classifySentPrompts } from "./classifySentPrompts";
 import {
+  matchesRememberedDelivery,
   promptStageSource,
   promptTextRetained,
   type PromptStageMemory,
@@ -40,6 +41,8 @@ export interface PromptDestination {
   /** The queue request this delivery is proved to be, or the request itself for queue items. */
   readonly queueItem: WorkQueueItem | null;
   readonly handoff: ConfirmedSentPrompt | null;
+  /** Remembered rows only: when an earlier sample confirmed this destination's handoff. */
+  readonly rememberedSentAt?: number | null | undefined;
 }
 
 export interface PromptItem {
@@ -70,6 +73,8 @@ export interface PromptItemsInput {
   readonly nativeEnvironmentId: string | null;
   /** Pairings proved Sent by earlier samples in this session; see `promptStageMemory`. */
   readonly memory?: PromptStageMemory | undefined;
+  /** The preceding queue observation already held by the view, for current pairing continuity. */
+  readonly previousSnapshot?: WorkQueueMetadata | null;
   /**
    * The queue sample is fresh, complete and from a readable source, so a request it does not
    * list has left the queue. Required before a remembered pairing may stand without a receipt.
@@ -128,6 +133,25 @@ function payloadDigest(item: WorkQueueItem) {
   return "payload_sha256" in item ? item.payload_sha256 : null;
 }
 
+/** Two samples describe the same trusted queue request and native receipt. */
+function continuesQueueReceipt(
+  previous: WorkQueueItem | undefined,
+  current: WorkQueueItem | undefined,
+) {
+  if (!previous || !current || payloadDigest(previous) !== payloadDigest(current)) return false;
+  const before = "native_handoff" in previous ? previous.native_handoff : null;
+  const after = "native_handoff" in current ? current.native_handoff : null;
+  return (
+    before &&
+    after &&
+    before.command_id === after.command_id &&
+    before.message_id === after.message_id &&
+    previous.target?.host_id === current.target?.host_id &&
+    previous.target?.environment_ref === current.target?.environment_ref &&
+    previous.target?.thread_id === current.target?.thread_id
+  );
+}
+
 type LinkedDelivery = Pick<
   VoiceReviewQueueDelivery,
   "delivery_id" | "queue_request_id" | "destination"
@@ -141,7 +165,7 @@ function rememberedDelivery(remembered: RememberedDelivery): LinkedDelivery {
       backend: remembered.backend ?? "",
       instance: remembered.instance ?? "",
       thread_id: remembered.threadId,
-      project_id: null,
+      project_id: remembered.projectId,
     },
   };
 }
@@ -150,6 +174,7 @@ function deliveryDestination(
   delivery: LinkedDelivery,
   queueItem: WorkQueueItem | null,
   handoff: ConfirmedSentPrompt | null,
+  rememberedSentAt?: number | null,
 ): PromptDestination {
   return {
     key: delivery.delivery_id,
@@ -162,6 +187,7 @@ function deliveryDestination(
     instance: delivery.destination.instance || null,
     queueItem,
     handoff,
+    ...(rememberedSentAt === undefined ? {} : { rememberedSentAt }),
   };
 }
 
@@ -252,7 +278,15 @@ export function pendingPromptItem(draft: VoiceReviewDraft): PromptItem {
 }
 
 export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
-  const { drafts, recent, snapshot, nativeEnvironmentId, memory, queueSampleTrusted } = input;
+  const {
+    drafts,
+    recent,
+    snapshot,
+    nativeEnvironmentId,
+    memory,
+    previousSnapshot,
+    queueSampleTrusted,
+  } = input;
   const pending = drafts
     .filter((draft) => !terminalDraftStates.has(draft.state))
     .map(pendingPromptItem);
@@ -260,9 +294,6 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
   const classified = classifySentPrompts(snapshot, recent, nativeEnvironmentId);
   const requests = new Map((snapshot?.items ?? []).map((item) => [item.request_id, item]));
 
-  // classifySentPrompts removes each delivery it proved from the remaining voice entries, so
-  // the difference names the voice prompt behind each confirmed request without re-deriving it.
-  const remainingById = new Map(classified.remainingVoice.map((entry) => [entry.draft.id, entry]));
   const duplicateIds = new Set<string>();
   const seenIds = new Set<string>();
   for (const entry of recent) {
@@ -273,19 +304,8 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
     string,
     { entry: VoiceReviewRecentEntry; delivery: LinkedDelivery }
   >();
-  for (const entry of recent) {
-    const links = entry.queue_delivery_links;
-    if (links?.status !== "ready" || duplicateIds.has(entry.draft.id)) continue;
-    const remaining = remainingById.get(entry.draft.id);
-    const kept = new Set(
-      remaining?.queue_delivery_links?.status === "ready"
-        ? remaining.queue_delivery_links.deliveries.map((delivery) => delivery.delivery_id)
-        : [],
-    );
-    for (const delivery of links.deliveries) {
-      if (!kept.has(delivery.delivery_id))
-        voiceForRequest.set(delivery.queue_request_id, { entry, delivery });
-    }
+  for (const [request, match] of classified.matchedVoice) {
+    if (!duplicateIds.has(match.entry.draft.id)) voiceForRequest.set(request, match);
   }
 
   const confirmedEntries = classified.sent.filter(hasConfirmedHandoff);
@@ -300,8 +320,12 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
     snapshot &&
     classified.sourceBound &&
     memory.source !== null &&
-    memory.source === promptStageSource(snapshot, nativeEnvironmentId)
+    memory.source === promptStageSource(snapshot, nativeEnvironmentId) &&
+    previousSnapshot &&
+    memory.source === promptStageSource(previousSnapshot, nativeEnvironmentId) &&
+    snapshot.observed_at_ms >= previousSnapshot.observed_at_ms
   ) {
+    const priorRequests = new Map(previousSnapshot.items.map((item) => [item.request_id, item]));
     const confirmedIds = new Set(confirmedEntries.map((handoff) => handoff.id));
     for (const entry of classified.remainingVoice) {
       const remembered = memory.prompts.get(entry.draft.id);
@@ -309,6 +333,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
         !remembered ||
         duplicateIds.has(entry.draft.id) ||
         entry.queue_delivery_links?.status === "ready" ||
+        entry.queue_delivery_links?.reason === "invalid_receipt" ||
         !promptTextRetained(entry)
       )
         continue;
@@ -317,6 +342,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
         return (
           confirmedIds.has(delivery.queueRequestId) &&
           !voiceForRequest.has(delivery.queueRequestId) &&
+          continuesQueueReceipt(priorRequests.get(delivery.queueRequestId), item) &&
           item?.target?.thread_id === delivery.threadId &&
           item.target.environment_ref === nativeEnvironmentId &&
           item.target.host_id === snapshot.source.host_id
@@ -355,6 +381,8 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       if (
         !remembered?.complete ||
         remembered.deliveries.length === 0 ||
+        snapshot.observed_at_ms <= remembered.observedAt ||
+        entry.queue_delivery_links?.reason === "invalid_receipt" ||
         heldInSent.has(id) ||
         duplicateIds.has(id) ||
         !promptTextRetained(entry) ||
@@ -366,12 +394,11 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
         continue;
       const links = recentById.get(id)?.queue_delivery_links;
       if (links?.status === "ready") {
-        const rememberedIds = new Set(remembered.deliveries.map((delivery) => delivery.deliveryId));
         if (
-          (links.unlinked_delivery_count ?? 0) !== 0 ||
-          links.deliveries.some(
-            (delivery) =>
-              !rememberedIds.has(delivery.delivery_id) || listed.has(delivery.queue_request_id),
+          links.unlinked_delivery_count !== 0 ||
+          links.deliveries.length !== remembered.deliveries.length ||
+          !remembered.deliveries.every((delivery) =>
+            links.deliveries.some((link) => matchesRememberedDelivery(link, delivery)),
           )
         )
           continue;
@@ -453,7 +480,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       text: entryText(entry),
       // No queue item and no receipt: nothing in this sample proves the handoff.
       destinations: deliveries.map((delivery) =>
-        deliveryDestination(rememberedDelivery(delivery), null, null),
+        deliveryDestination(rememberedDelivery(delivery), null, null, delivery.sentAt),
       ),
       unlinkedDeliveries: unlinkedCount(entry),
       time,
@@ -492,6 +519,32 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       continue;
     if (heldInSent.has(entry.draft.id) || rememberedSent.has(entry.draft.id)) continue;
     const links = entry.queue_delivery_links;
+    const direct = entry.direct_delivery_receipts ?? [];
+    if (
+      direct.length > 0 &&
+      direct.every((receipt) => receipt.failureCategory == null) &&
+      (links === null ||
+        (links?.status === "ready" &&
+          links.deliveries.length === 0 &&
+          links.unlinked_delivery_count === 0))
+    ) {
+      if (!sentByVoice.has(entry.draft.id)) {
+        sent.push({
+          key: voiceItemKey(entry.draft.id),
+          stage: "sent",
+          origin: "voice",
+          draft: entry.draft,
+          entry,
+          text: entryText(entry),
+          destinations: [],
+          unlinkedDeliveries: 0,
+          time: parseTime(entry.draft.created_at),
+          timeKind: "captured",
+          confirmation: "current",
+        });
+      }
+      continue;
+    }
     // An older voice source omits the unlinked count. When every delivery it listed was
     // proved Sent, nothing is left to wait in Queued.
     if (

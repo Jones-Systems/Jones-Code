@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import type { ModelSelection, ServerConfig } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 
+import { isModelSelectionUnavailable } from "../../lib/modelOptions";
 import { isOrchestratorConversation } from "./queues";
 
 export function dispatcherBlockReason(
@@ -30,4 +31,24 @@ export function dispatcherBlockReason(
       "This externally hosted OpenCode instance cannot load Jones Code routing tools. Choose another dispatcher.",
     );
   return null;
+}
+
+/** A saved target is enough to accept a request locally. Only delivery uses this gate. */
+export function dispatcherWaitReason(input: {
+  readonly connected: boolean;
+  readonly permitted: boolean;
+  readonly config: ServerConfig | null | undefined;
+  readonly thread: EnvironmentThreadShell | undefined;
+  readonly selection: ModelSelection | null;
+}) {
+  if (!input.connected) return msg("Waiting for connection.");
+  if (!input.config) return msg("Waiting for dispatcher configuration.");
+  if (!input.permitted) return msg("Waiting for permission to send messages.");
+  if (!input.thread || !input.selection) return msg("Waiting for dispatcher state.");
+  return (
+    dispatcherBlockReason(input.thread, input.selection, input.config) ??
+    (isModelSelectionUnavailable(input.config, input.selection, input.thread.projectId)
+      ? msg("Waiting for an available dispatcher model.")
+      : null)
+  );
 }

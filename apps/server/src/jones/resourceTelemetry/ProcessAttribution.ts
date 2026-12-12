@@ -3,7 +3,6 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 
 export interface ProcessAttributionRecord {
@@ -11,10 +10,6 @@ export interface ProcessAttributionRecord {
   readonly category: "provider-root";
   readonly owner: ResourceTelemetryProcessOwner;
   readonly registeredAtMs: number;
-}
-
-interface RegisteredProcessAttribution extends ProcessAttributionRecord {
-  readonly token: object;
 }
 
 export class ProcessAttribution extends Context.Service<
@@ -34,67 +29,48 @@ export class ProcessAttribution extends Context.Service<
   }
 >()("t3/jones/resourceTelemetry/ProcessAttribution") {}
 
-export const make = Effect.fn("resourceTelemetry.processAttribution.make")(function* () {
-  const launchers = new WeakMap<
-    object,
-    { identity: PhysicalProcessIdentity | null; token: object }
-  >();
-  const registrations = yield* Ref.make(new Map<number, RegisteredProcessAttribution>());
+export const make = Effect.fn("resourceTelemetry.processAttribution.make")(() =>
+  Effect.sync(() => {
+    const registrations = new Map<number, ProcessAttributionRecord>();
+    const launchers = new WeakMap<object, { identity: PhysicalProcessIdentity | null }>();
 
-  const registerProviderRoot: ProcessAttribution["Service"]["registerProviderRoot"] = Effect.fn(
-    "ProcessAttribution.registerProviderRoot",
-  )(function* (input) {
-    const registeredAtMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const token = {};
-    const registration: RegisteredProcessAttribution = {
-      pid: input.pid,
-      category: "provider-root",
-      owner: {
-        kind: "provider",
-        threadId: input.threadId,
-        provider: input.provider,
-      },
-      registeredAtMs,
-      token,
-    };
-    yield* Ref.update(registrations, (current) => {
-      const next = new Map(current);
-      next.set(input.pid, registration);
-      return next;
-    });
-    yield* Effect.addFinalizer(() =>
-      Ref.update(registrations, (current) => {
-        if (current.get(input.pid)?.token !== token) return current;
-        const next = new Map(current);
-        next.delete(input.pid);
-        return next;
+    return ProcessAttribution.of({
+      registerProviderRoot: Effect.fn("ProcessAttribution.registerProviderRoot")(function* (input) {
+        const { pid, threadId, provider } = input;
+        const registration: ProcessAttributionRecord = {
+          pid,
+          category: "provider-root",
+          owner: { kind: "provider", threadId, provider },
+          registeredAtMs: DateTime.toEpochMillis(yield* DateTime.now),
+        };
+        yield* Effect.acquireRelease(
+          Effect.sync(() => registrations.set(pid, registration)),
+          () =>
+            Effect.sync(() => {
+              if (registrations.get(pid) === registration) registrations.delete(pid);
+            }),
+        );
       }),
-    );
-  });
-
-  return ProcessAttribution.of({
-    registerProviderRoot,
-    bindLauncher: Effect.fn("ProcessAttribution.bindLauncher")(function* (client, identity) {
-      const token = {};
-      launchers.set(client, { identity, token });
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          if (launchers.get(client)?.token === token) launchers.delete(client);
-        }),
-      );
-    }),
-    launcherFor: Effect.fn("ProcessAttribution.launcherFor")((client) =>
-      Effect.sync(() => launchers.get(client)?.identity ?? null),
-    ),
-    snapshot: Ref.get(registrations).pipe(
-      Effect.map(
-        (current) =>
-          new Map(
-            [...current].map(([pid, { token: _token, ...registration }]) => [pid, registration]),
-          ),
+      bindLauncher: Effect.fn("ProcessAttribution.bindLauncher")(function* (client, identity) {
+        const binding = { identity };
+        yield* Effect.acquireRelease(
+          Effect.sync(() => launchers.set(client, binding)),
+          () =>
+            Effect.sync(() => {
+              if (launchers.get(client) === binding) launchers.delete(client);
+            }),
+        );
+      }),
+      launcherFor: Effect.fn("ProcessAttribution.launcherFor")((client) =>
+        Effect.sync(() => launchers.get(client)?.identity ?? null),
       ),
-    ),
-  });
-});
+      snapshot: Effect.sync(() => {
+        const snapshot = new Map<number, ProcessAttributionRecord>();
+        for (const [pid, record] of registrations) snapshot.set(pid, { ...record });
+        return snapshot;
+      }),
+    });
+  }),
+);
 
 export const layer = Layer.effect(ProcessAttribution, make());

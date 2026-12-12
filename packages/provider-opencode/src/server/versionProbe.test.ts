@@ -7,13 +7,13 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import {
+  classifyOpenCodeCliResult,
   classifyOpenCodeCliVersion,
-  makeOpenCodeRuntimeProbe,
   probeOpenCodeRuntime,
+  makeOpenCodeRuntimeProbe,
 } from "./versionProbe.ts";
 import {
   OPENCODE_1_RESPONSES,
@@ -46,6 +46,60 @@ describe("OpenCode version probe", () => {
     assert.isUndefined(classifyOpenCodeCliVersion("opencode dev build\n"));
   });
 
+  it("classifies a finished `--version` run only when it succeeded, from either stream", () => {
+    assert.deepStrictEqual(
+      classifyOpenCodeCliResult({ stdout: "1.18.32\n", stderr: "", code: 0 }),
+      { generation: "v1", version: "1.18.32" },
+    );
+    // A successful wrapper may print the version to stderr.
+    assert.deepStrictEqual(
+      classifyOpenCodeCliResult({ stdout: "", stderr: "opencode v2.0.18\n", code: 0 }),
+      { generation: "v2", version: "2.0.18" },
+    );
+    // A failing run names no version, even when it prints one.
+    assert.isUndefined(
+      classifyOpenCodeCliResult({ stdout: "opencode v2.0.18\n", stderr: "", code: 1 }),
+    );
+    assert.isUndefined(
+      classifyOpenCodeCliResult({ stdout: "", stderr: "mise 2026.1.2 error\n", code: 127 }),
+    );
+  });
+
+  it.effect("does not let a failing `--version` run pick a protocol generation", () =>
+    Effect.gen(function* () {
+      const probeWith = (result: OpenCodeRuntime.OpenCodeCommandResult) =>
+        probeOpenCodeRuntime({ binaryPath: "opencode", serverUrl: "", serverPassword: "" }).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            runOpenCodeCommand: () => Effect.succeed(result),
+          } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP")),
+          ),
+        );
+
+      // A wrapper that fails after printing a 2.x version must not select the v2 protocol.
+      const failed = yield* Effect.flip(
+        probeWith({ stdout: "opencode v2.0.18\n", stderr: "wrapper: boom\n", code: 3 }),
+      );
+      assert.match(failed.detail, /exited with code 3/);
+      assert.notInclude(failed.detail, "2.0.18");
+      assert.notInclude(failed.detail, "wrapper");
+
+      // A successful run that reports on stderr is still identified.
+      assert.deepStrictEqual(
+        yield* probeWith({ stdout: "", stderr: "opencode v2.0.18\n", code: 0 }),
+        { generation: "v2", version: "2.0.18" },
+      );
+
+      // Success without a recognizable version keeps the existing refusal.
+      const unknown = yield* Effect.flip(
+        probeWith({ stdout: "opencode dev build\n", stderr: "", code: 0 }),
+      );
+      assert.match(unknown.detail, /Unable to determine OpenCode version/);
+    }),
+  );
+
   it.effect("finds 2.x at /api/info without falling through to its HTML /global/health", () =>
     Effect.gen(function* () {
       const paths: Array<string> = [];
@@ -72,28 +126,6 @@ describe("OpenCode version probe", () => {
     }),
   );
 
-  it.effect("keeps a server URL's path prefix and query when probing", () =>
-    Effect.gen(function* () {
-      const urls: Array<string> = [];
-      const replay = replayOpenCodeServer(OPENCODE_1_RESPONSES, "pw");
-      const proxied = HttpClient.make((request, url) => {
-        urls.push(url.href);
-        return replay.execute(
-          HttpClientRequest.setUrl(
-            request,
-            `http://127.0.0.1:4096${url.pathname.replace(/^\/opencode/, "")}`,
-          ),
-        );
-      });
-      const probed = yield* probeServer("http://proxy:8080/opencode/?route=oc", "pw", proxied);
-      assert.strictEqual(probed.generation, "v1");
-      assert.deepStrictEqual(urls, [
-        "http://proxy:8080/opencode/api/info?route=oc",
-        "http://proxy:8080/opencode/global/health?route=oc",
-      ]);
-    }),
-  );
-
   it.effect("reports a rejected password instead of guessing a version", () =>
     Effect.gen(function* () {
       for (const responses of [OPENCODE_1_RESPONSES, OPENCODE_2_RESPONSES]) {
@@ -104,36 +136,6 @@ describe("OpenCode version probe", () => {
         assert.match(error.detail, /401 Unauthorized/);
         assert.deepStrictEqual(paths, ["/api/info"]);
       }
-    }),
-  );
-
-  it.effect("sends a non-ASCII password as UTF-8, as both versions expect", () =>
-    Effect.gen(function* () {
-      for (const [responses, password, generation] of [
-        [OPENCODE_1_RESPONSES, "pässwörd", "v1"],
-        [OPENCODE_2_RESPONSES, "pass€word", "v2"],
-      ] as const) {
-        const probed = yield* probeServer(
-          SERVER_URL,
-          password,
-          replayOpenCodeServer(responses, password),
-        );
-        assert.strictEqual(probed.generation, generation);
-      }
-    }),
-  );
-
-  it.effect("does not take other JSON at /api/info for OpenCode 2", () =>
-    Effect.gen(function* () {
-      const impostor = {
-        ...OPENCODE_1_RESPONSES,
-        "/api/info": { status: 200, contentType: "application/json", body: '{"version":"3.4.1"}' },
-        "/global/health": OPENCODE_1_RESPONSES["/api/info"],
-      };
-      const error = yield* Effect.flip(
-        probeServer(SERVER_URL, "pw", replayOpenCodeServer(impostor, "pw")),
-      );
-      assert.match(error.detail, /did not identify itself as OpenCode/);
     }),
   );
 

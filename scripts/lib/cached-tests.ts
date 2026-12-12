@@ -174,6 +174,16 @@ export function cachedTestTasks(
             },
       };
     }
+    if (
+      reportResults &&
+      request.groupSize === 1 &&
+      directory === NodePath.join(root, "apps/server")
+    ) {
+      for (const file of cacheable) {
+        tasks[cachedTestTaskName([file])]!.command +=
+          " --config=../../scripts/jones/ci/server-result-cache.vitest.mjs";
+      }
+    }
   }
   return {
     ...tasks,

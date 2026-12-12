@@ -35,6 +35,10 @@ import {
 } from "./toast.logic";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import { SharedTooltipTrigger } from "./shared-tooltip";
+import {
+  RENDERED_TOAST_LIMIT,
+  useRenderedToastLimit,
+} from "~/jones/settlementNotifications/renderedToastLimit";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "./tooltip";
 
 export type ThreadToastData = {
@@ -61,8 +65,11 @@ export type ThreadToastData = {
     | "link"
     | "outline"
     | "secondary";
+  /** The description is written for the user and must be read whole, so long errors keep it unclamped. */
+  fullDescription?: boolean;
   expandableContent?: ReactNode;
   expandableFitWidth?: boolean;
+  expandableSize?: "large";
   expandableLabels?: { expand?: string; collapse?: string };
   expandableDescriptionTrigger?: boolean;
   actionLayout?: "inline" | "stacked-end";
@@ -122,8 +129,12 @@ const TOAST_ICONS = {
 } as const;
 
 const ERROR_DESCRIPTION_CLAMP_MIN_CHARS = 180;
-function errorDescriptionClampClass(type: unknown, description: unknown): string | undefined {
-  if (type !== "error" || typeof description !== "string") {
+function errorDescriptionClampClass(
+  type: unknown,
+  description: unknown,
+  fullDescription: boolean | undefined,
+): string | undefined {
+  if (fullDescription || type !== "error" || typeof description !== "string") {
     return undefined;
   }
   if (description.length < ERROR_DESCRIPTION_CLAMP_MIN_CHARS) {
@@ -157,7 +168,7 @@ function CopyErrorButton({ text }: { text: string }) {
     },
   });
   const gt = useGT();
-  const label = isCopied ? gt("Copied error") : gt("Copy error");
+  const label = isCopied ? gt`Copied error` : gt`Copy error`;
 
   return (
     <SharedTooltipTrigger
@@ -178,19 +189,21 @@ function CopyErrorButton({ text }: { text: string }) {
 }
 
 const toastExpandablePanelClassName =
-  "mt-2 max-h-40 min-h-0 overflow-y-auto overscroll-contain pr-0.5 select-text";
+  "mt-2 min-h-0 overflow-y-auto overscroll-contain pr-0.5 select-text";
 
 function ToastExpandableSection({
   children,
   labels,
+  maxHeightClassName,
 }: {
   children: ReactNode;
   labels: { expand?: string; collapse?: string };
+  maxHeightClassName: string;
 }) {
   const [open, setOpen] = useState(false);
   const gt = useGT();
-  const expandLabel = labels.expand ?? gt("Show details");
-  const collapseLabel = labels.collapse ?? gt("Hide details");
+  const expandLabel = labels.expand ?? gt`Show details`;
+  const collapseLabel = labels.collapse ?? gt`Hide details`;
 
   return (
     <div className="min-w-0">
@@ -208,7 +221,10 @@ function ToastExpandableSection({
         {open ? collapseLabel : expandLabel}
       </button>
       {open ? (
-        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
           {children}
         </div>
       ) : null}
@@ -228,10 +244,14 @@ function ToastDescriptionAndExpandable({
   const expandableContent = toastData?.expandableContent;
   const labels = toastData?.expandableLabels ?? {};
   const descriptionTrigger = toastData?.expandableDescriptionTrigger ?? false;
+  const maxHeightClassName =
+    toastData?.expandableSize === "large"
+      ? "max-h-[min(30rem,calc(100dvh-var(--toast-header-offset)-10rem))]"
+      : "max-h-40";
   const gt = useGT();
   const descriptionClassName = cn(
     "min-w-0 select-text wrap-break-word text-muted-foreground",
-    errorDescriptionClampClass(toastType, toastDescription),
+    errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
   );
   const [open, setOpen] = useState(false);
 
@@ -243,13 +263,15 @@ function ToastDescriptionAndExpandable({
     return (
       <>
         <Toast.Description className={descriptionClassName} data-slot="toast-description" />
-        <ToastExpandableSection labels={labels}>{expandableContent}</ToastExpandableSection>
+        <ToastExpandableSection labels={labels} maxHeightClassName={maxHeightClassName}>
+          {expandableContent}
+        </ToastExpandableSection>
       </>
     );
   }
 
-  const expandLabel = labels.expand ?? gt("Show details");
-  const collapseLabel = labels.collapse ?? gt("Hide details");
+  const expandLabel = labels.expand ?? gt`Show details`;
+  const collapseLabel = labels.collapse ?? gt`Hide details`;
 
   const toggle = () => setOpen((v) => !v);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -283,7 +305,7 @@ function ToastDescriptionAndExpandable({
             <Toast.Description
               className={cn(
                 "min-w-0 select-none wrap-break-word text-muted-foreground",
-                errorDescriptionClampClass(toastType, toastDescription),
+                errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
                 "underline-offset-2 decoration-muted-foreground/60 group-hover:underline",
               )}
               data-slot="toast-description"
@@ -306,7 +328,10 @@ function ToastDescriptionAndExpandable({
         <TooltipPopup side="top">{open ? collapseLabel : expandLabel}</TooltipPopup>
       </Tooltip>
       {open ? (
-        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
           {expandableContent}
         </div>
       ) : null}
@@ -430,7 +455,7 @@ function ToastBodyContent({
         <div
           className={cn(
             "flex items-center gap-1.5",
-            stackedActionLayout ? "w-full justify-end" : "shrink-0",
+            stackedActionLayout ? "w-full flex-wrap justify-end" : "shrink-0",
           )}
         >
           {copyErrorText !== null ? <CopyErrorButton text={copyErrorText} /> : null}
@@ -576,24 +601,42 @@ function ThreadToastVisibleAutoDismiss({
   return null;
 }
 
-function ToastProvider({ children, position = "top-right", ...props }: ToastProviderProps) {
+const consumeToastEscape: NonNullable<Toast.Root.Props["onKeyDown"]> = (event) => {
+  if (event.key !== "Escape" || !event.currentTarget.contains(document.activeElement)) return;
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229)
+    return event.preventBaseUIHandler();
+  event.preventDefault();
+  event.nativeEvent.stopPropagation();
+};
+
+function ToastProvider({
+  children,
+  position = "top-right",
+  limit = RENDERED_TOAST_LIMIT,
+  ...props
+}: ToastProviderProps) {
   return (
-    <Toast.Provider toastManager={toastManager} {...props}>
+    <Toast.Provider toastManager={toastManager} limit={limit} {...props}>
       {children}
-      <Toasts position={position} />
+      <Toasts position={position} limit={limit} />
     </Toast.Provider>
   );
 }
 
-function Toasts({ position }: { position: ToastPosition }) {
+function Toasts({ position, limit }: { position: ToastPosition; limit: number }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
   const gt = useGT();
   const isTop = position.startsWith("top");
-  const visibleToasts = toasts.filter((toast) =>
-    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
+  // Jones: apply the stack limit to rendered toasts, not ones scoped to other threads.
+  const visibleToasts = useRenderedToastLimit(
+    toasts.filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef)),
+    limit,
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
+  const liveToastCount = visibleToastLayout.items.filter(
+    (item) => item.toast.transitionStatus !== "ending",
+  ).length;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes the module-level remaining-time map of toasts the manager has dropped
   useEffect(() => {
@@ -608,14 +651,15 @@ function Toasts({ position }: { position: ToastPosition }) {
   return (
     <Toast.Portal data-slot="toast-portal">
       <Toast.Viewport
-        aria-label={gt("Notifications", { $context: "screen reader name of the toast area" })}
+        aria-label={gt({ context: "screen reader name of the toast area" })`Notifications`}
         className={cn(
-          "fixed z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
+          // Jones: `--jones-main-*-inset` keep toasts over the main workspace, clear of pop-outs.
+          "fixed z-100 mx-auto flex w-[calc(100%-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
           "data-[position*=top]:top-[calc(var(--toast-inset)+var(--toast-header-offset))]",
           "data-[position*=bottom]:bottom-(--toast-inset)",
-          "data-[position*=left]:left-(--toast-inset)",
-          "data-[position*=right]:right-(--toast-inset)",
-          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-1/2",
+          "data-[position*=left]:left-[calc(var(--toast-inset)+var(--jones-main-left-inset,0px))]",
+          "data-[position*=right]:right-[calc(var(--toast-inset)+var(--jones-main-right-inset,0px))]",
+          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-[calc(50%+(var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px))/2)]",
         )}
         data-position={position}
         data-slot="toast-viewport"
@@ -630,36 +674,44 @@ function Toasts({ position }: { position: ToastPosition }) {
             visibleIndex,
             visibleToastLayout.items.length,
           );
+          const hasFollowingToast =
+            toast.transitionStatus !== "ending" && visibleIndex < liveToastCount - 1;
           const bodyDescriptor = deriveToastBodyDescriptor(toast);
           const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
 
           return (
             <Toast.Root
               className={cn(
-                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-lg text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.15s]",
+                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-lg text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.5s_cubic-bezier(.22,1,.36,1)]",
                 toast.data?.expandableFitWidth &&
-                  "has-data-[slot=toast-expandable-panel]:w-max has-data-[slot=toast-expandable-panel]:min-w-full has-data-[slot=toast-expandable-panel]:max-w-[min(200%,calc(100vw-var(--toast-inset)*2))] data-[position*=center]:has-data-[slot=toast-expandable-panel]:left-1/2 data-[position*=center]:has-data-[slot=toast-expandable-panel]:right-auto data-[position*=center]:has-data-[slot=toast-expandable-panel]:-translate-x-1/2",
+                  "has-data-[slot=toast-expandable-panel]:w-max has-data-[slot=toast-expandable-panel]:min-w-full has-data-[slot=toast-expandable-panel]:max-w-[min(200%,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2))] data-[position*=center]:has-data-[slot=toast-expandable-panel]:left-1/2 data-[position*=center]:has-data-[slot=toast-expandable-panel]:right-auto data-[position*=center]:has-data-[slot=toast-expandable-panel]:-translate-x-1/2",
                 "data-[position*=right]:right-0 data-[position*=right]:left-auto",
                 "data-[position*=left]:right-auto data-[position*=left]:left-0",
                 "data-[position*=center]:right-0 data-[position*=center]:left-0",
                 "data-[position*=top]:top-0 data-[position*=top]:bottom-auto data-[position*=top]:origin-top",
                 "data-[position*=bottom]:top-auto data-[position*=bottom]:bottom-0 data-[position*=bottom]:origin-bottom",
-                "after:absolute after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
-                "data-[position*=top]:after:top-full",
-                "data-[position*=bottom]:after:bottom-full",
+                // Only bridge the gap to a following toast; an overhang below the last toast
+                // widens the hover-leave trap zone.
+                hasFollowingToast && [
+                  "after:absolute after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
+                  "data-[position*=top]:after:top-full",
+                  "data-[position*=bottom]:after:bottom-full",
+                ],
                 visibleIndex > 0
                   ? "not-data-expanded:[--toast-calc-height:var(--toast-frontmost-height)] data-expanded:[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]"
                   : "[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]",
                 "[--toast-gap:--spacing(3)] [--toast-peek:--spacing(3)] [--toast-scale:calc(max(0,1-(var(--toast-index)*.1)))] [--toast-shrink:calc(1-var(--toast-scale))]",
-                // Base UI measures with height:auto; --toast-height as min-height would prevent shrinking.
+                // Base UI measures with inline height:auto (which overrides class height, unlike min-height).
+                // Using explicit pixel --toast-height keeps height interpolation synced with transform on collapse
+                // instead of snapping to frontmost height and swallowing the departing pointer.
                 visibleIndex > 0
-                  ? "not-data-expanded:h-(--toast-calc-height) data-expanded:h-auto"
+                  ? "not-data-expanded:pointer-events-none not-data-expanded:h-(--toast-calc-height) data-expanded:h-[var(--toast-height,auto)]"
                   : "h-auto",
                 "data-[position*=top]:[--toast-calc-offset-y:calc(var(--toast-offset-y)+var(--toast-index)*var(--toast-gap)+var(--toast-swipe-movement-y))]",
                 "data-[position*=bottom]:[--toast-calc-offset-y:calc(var(--toast-offset-y)*-1+var(--toast-index)*var(--toast-gap)*-1+var(--toast-swipe-movement-y))]",
                 "data-[position*=top]:transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)+(var(--toast-index)*var(--toast-peek))+(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
                 "data-[position*=bottom]:transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)-(var(--toast-index)*var(--toast-peek))-(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
-                "data-limited:opacity-0",
+                "data-limited:pointer-events-none data-limited:opacity-0",
                 "data-position:data-expanded:transform-[translateX(var(--toast-swipe-movement-x))_translateY(var(--toast-calc-offset-y))]",
                 "data-[position*=top]:data-starting-style:transform-[translateY(calc(-100%-var(--toast-inset)))]",
                 "data-[position*=bottom]:data-starting-style:transform-[translateY(calc(100%+var(--toast-inset)))]",
@@ -687,7 +739,9 @@ function Toasts({ position }: { position: ToastPosition }) {
               onKeyDown={(event) => {
                 if (toast.data?.explicitDismissOnly && event.key === "Escape") {
                   event.preventBaseUIHandler();
+                  return;
                 }
+                if (toast.transitionStatus !== "ending") consumeToastEscape(event);
               }}
               swipeDirection={
                 toast.data?.explicitDismissOnly
@@ -708,7 +762,7 @@ function Toasts({ position }: { position: ToastPosition }) {
               />
               <div className={toastCornerDismissClass}>
                 <button
-                  aria-label={gt("Dismiss notification")}
+                  aria-label={gt`Dismiss notification`}
                   className={toastCornerOrbClass}
                   data-slot="toast-close"
                   onClick={() =>
@@ -798,7 +852,9 @@ function AnchoredToasts() {
                   onKeyDown={(event) => {
                     if (toast.data?.explicitDismissOnly && event.key === "Escape") {
                       event.preventBaseUIHandler();
+                      return;
                     }
+                    if (toast.transitionStatus !== "ending") consumeToastEscape(event);
                   }}
                   swipeDirection={toast.data?.explicitDismissOnly ? [] : undefined}
                   toast={toast}
@@ -811,7 +867,7 @@ function AnchoredToasts() {
                     <>
                       <div className={toastCornerDismissClass}>
                         <button
-                          aria-label={gt("Dismiss notification")}
+                          aria-label={gt`Dismiss notification`}
                           className={toastCornerOrbClass}
                           data-slot="toast-close"
                           onClick={() =>

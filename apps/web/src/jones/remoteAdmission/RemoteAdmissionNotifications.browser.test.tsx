@@ -38,7 +38,7 @@ vi.mock("../../hooks/useSettings", async (original) => ({
       notificationMode: string;
       timestampFormat: string;
     }) => unknown,
-  ) => select({ inAppNotificationsEnabled: true, notificationMode, timestampFormat: "12-hour" }),
+  ) => select({ inAppNotificationsEnabled: false, notificationMode, timestampFormat: "12-hour" }),
 }));
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),

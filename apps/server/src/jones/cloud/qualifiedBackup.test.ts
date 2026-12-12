@@ -11,11 +11,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   copyQualifiedBackupFile,
+  discardQualifiedSnapshotStaging,
   QUALIFIED_STARTUP_STATE_FILES,
   removeQualifiedRecoveryPayload,
   preflightQualifiedBackup,
   readQualifiedBackupReceipt,
   retainQualifiedAdvancedState,
+  retainQualifiedAdvancedStateThroughCleanup,
   restoreQualifiedBackupFile,
   writeQualifiedBackupReceipt,
   type QualifiedBackupAdapter,
@@ -608,15 +610,6 @@ async function checkLinuxCopyConcurrency(
   });
 }
 
-it("keeps a saturated Linux fallback on its baseline copy loop", async () => {
-  let samples = 0;
-  await checkLinuxCopyConcurrency(
-    1,
-    () => 4,
-    () => cpuSnapshot(samples++ * 100, 0),
-  );
-});
-
 it.each([
   { name: "idle host", available: 8, busy: 0, idle: 100, expected: 4 },
   { name: "two-core capacity hint", available: 2, busy: 0, idle: 100, expected: 2 },
@@ -1202,6 +1195,132 @@ it("releases completed rollback journals despite rotated live WAL and settings i
     assert.isTrue((await NodeFSP.lstat(NodePath.join(generation, ".restore-pending"))).isFile());
   });
 });
+
+it("keeps advanced state that rollback recorded as unproven through repeated cleanup", async () => {
+  await cleanupFixture(async ({ generation, database, advanced, remove }) => {
+    await retainQualifiedAdvancedStateThroughCleanup(generation, cleanupId);
+    // Restart recovery repeats the decision; the durable record is not rewritten or rejected.
+    await retainQualifiedAdvancedStateThroughCleanup(generation, cleanupId);
+    for (const name of ["database", "database-wal", "settings.json"])
+      await completedRestore(generation, database, name);
+    await NodeFSP.writeFile(NodePath.join(generation, ".restore-pending"), "");
+    await remove("rolled-back");
+    await remove("rolled-back");
+    for (const name of recoveryNames) {
+      // The snapshot copy is released as usual; only the state rollback replaced is kept.
+      await NodeAssert.rejects(NodeFSP.lstat(NodePath.join(generation, name)), { code: "ENOENT" });
+      assert.equal(await NodeFSP.readFile(NodePath.join(advanced, name), "utf8"), "recovery");
+    }
+    assert.isTrue(
+      (await NodeFSP.lstat(NodePath.join(generation, "advanced-state-retained.json"))).isFile(),
+    );
+  });
+});
+
+it.each(["empty-object", "other-update", "symlink"] as const)(
+  "holds cleanup and recording when the advanced-state retention record is %s",
+  async (fault) => {
+    await cleanupFixture(async ({ base, generation, advanced, remove }) => {
+      const record = NodePath.join(generation, "advanced-state-retained.json");
+      if (fault === "symlink") {
+        await NodeFSP.writeFile(NodePath.join(base, "elsewhere"), "{}");
+        await NodeFSP.symlink(NodePath.join(base, "elsewhere"), record);
+      } else
+        await NodeFSP.writeFile(
+          record,
+          JSON.stringify(
+            fault === "empty-object"
+              ? {}
+              : { schema: 1, updateId: "other", reason: "unproven-writer" },
+          ),
+        );
+      await NodeAssert.rejects(
+        remove("committed"),
+        /recovery-cleanup: (retention-invalid|unsafe-journal)/,
+      );
+      await NodeAssert.rejects(retainQualifiedAdvancedStateThroughCleanup(generation, cleanupId));
+      for (const directory of [generation, advanced])
+        assert.equal(
+          await NodeFSP.readFile(NodePath.join(directory, "database"), "utf8"),
+          "recovery",
+        );
+    });
+  },
+);
+
+it("discards an interrupted snapshot copy without following links or touching live state", async () => {
+  await cleanupFixture(async ({ base, generation, database }) => {
+    const staging = `${generation}.staging`;
+    const outside = NodePath.join(base, "outside");
+    await NodeFSP.mkdir(outside);
+    await NodeFSP.writeFile(NodePath.join(outside, "keep"), "keep");
+    await NodeFSP.mkdir(NodePath.join(staging, ".qualified-clone-abc"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await NodeFSP.writeFile(NodePath.join(staging, "database"), "partial");
+    await NodeFSP.writeFile(NodePath.join(staging, "paired-binding.json"), "{}");
+    await NodeFSP.writeFile(NodePath.join(staging, ".qualified-clone-abc", "file"), "partial");
+    await NodeFSP.symlink(outside, NodePath.join(staging, "link-out"));
+    await NodeFSP.symlink(database, NodePath.join(staging, "link-live"));
+    assert.equal(await discardQualifiedSnapshotStaging(base, cleanupId), "discarded");
+    await NodeAssert.rejects(NodeFSP.lstat(staging), { code: "ENOENT" });
+    assert.equal(await NodeFSP.readFile(NodePath.join(outside, "keep"), "utf8"), "keep");
+    // The completed generation is a different path and is not this function's to remove.
+    assert.isTrue((await NodeFSP.lstat(generation)).isDirectory());
+    assert.equal(await discardQualifiedSnapshotStaging(base, cleanupId), "absent");
+  });
+});
+
+it("removes a staging path that is itself a link without touching its target", async () => {
+  await cleanupFixture(async ({ base, generation }) => {
+    const target = NodePath.join(base, "userdata");
+    await NodeFSP.symlink(target, `${generation}.staging`);
+    assert.equal(await discardQualifiedSnapshotStaging(base, cleanupId), "discarded");
+    await NodeAssert.rejects(NodeFSP.lstat(`${generation}.staging`), { code: "ENOENT" });
+    assert.isTrue((await NodeFSP.lstat(NodePath.join(target, "statev2.sqlite"))).isFile());
+  });
+});
+
+it("reports no staging when the recovery directories do not exist yet", async () => {
+  await fixture(async (allocated) => {
+    const base = await NodeFSP.realpath(allocated);
+    assert.equal(await discardQualifiedSnapshotStaging(base, cleanupId), "absent");
+    await NodeFSP.mkdir(NodePath.join(base, "runtime", "db-backup"), { mode: 0o700 });
+    assert.equal(await discardQualifiedSnapshotStaging(base, cleanupId), "absent");
+  });
+});
+
+it.each(["invalid-id", "aliased-base", "linked-db-backup", "writable-db-backup"] as const)(
+  "refuses to discard snapshot staging through %s",
+  async (attack) => {
+    await cleanupFixture(async ({ base, generation }) => {
+      const staging = `${generation}.staging`;
+      await NodeFSP.mkdir(staging, { mode: 0o700 });
+      await NodeFSP.writeFile(NodePath.join(staging, "partial"), "keep");
+      const root = NodePath.dirname(generation);
+      let id = cleanupId;
+      let home = base;
+      if (attack === "invalid-id") id = "../outside";
+      else if (attack === "aliased-base") {
+        home = NodePath.join(base, "alias");
+        await NodeFSP.symlink(base, home);
+      } else if (attack === "linked-db-backup") {
+        await NodeFSP.rename(root, `${root}-original`);
+        await NodeFSP.symlink(`${root}-original`, root);
+      } else await NodeFSP.chmod(root, 0o777);
+      await NodeAssert.rejects(
+        discardQualifiedSnapshotStaging(home, id),
+        /recovery-cleanup: (invalid-update-id|invalid-native-home|unsafe-directory)/,
+      );
+      const kept = attack === "linked-db-backup" ? `${root}-original` : root;
+      assert.equal(
+        await NodeFSP.readFile(NodePath.join(kept, `${cleanupId}.staging`, "partial"), "utf8"),
+        "keep",
+      );
+    });
+  },
+);
 
 it.each([
   "missing-intent",

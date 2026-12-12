@@ -13,6 +13,7 @@ interface OptimisticPreferences {
 type PreferencesUpdate =
   | Partial<MobilePreferences.Preferences>
   | {
+      readonly optimistic?: false;
       readonly transform: (
         current: MobilePreferences.Preferences,
       ) => Partial<MobilePreferences.Preferences>;
@@ -100,12 +101,27 @@ export function createMobilePreferencesState(
     registry: AtomRegistry.AtomRegistry,
   ) {
     const store = yield* MobilePreferences.MobilePreferencesStore;
-    const staged = yield* Effect.sync(() => stage(update, registry));
+    const staged =
+      "transform" in update && update.optimistic === false
+        ? null
+        : yield* Effect.sync(() => stage(update, registry));
     return yield* (
-      "transform" in update ? store.update(update.transform) : store.savePatch(staged.patch)
+      "transform" in update ? store.update(update.transform) : store.savePatch(update)
     ).pipe(
-      Effect.tap((saved) => Effect.sync(() => registry.set(confirmedPreferencesAtom, saved))),
-      Effect.ensuring(Effect.sync(() => settlePatch(registry, staged.patch, staged.version))),
+      Effect.tap((saved) =>
+        Effect.sync(() => {
+          registry.set(confirmedPreferencesAtom, {
+            ...saved,
+            // Every save reads the full store. Absence must mask an earlier hydrated override.
+            manualThreadOverride: saved.manualThreadOverride,
+          });
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (staged) settlePatch(registry, staged.patch, staged.version);
+        }),
+      ),
     );
   });
 

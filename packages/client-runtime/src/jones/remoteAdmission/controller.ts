@@ -1,5 +1,21 @@
+// @effect-diagnostics globalTimers:off - Review controller backoff runs in the client, outside an Effect runtime.
+import { mFallback, msg } from "gt-i18n";
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
-import type { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import type {
+  RemoteAdmissionDispatchResult,
+  RemoteAdmissionLaunchDiagnosis,
+  RemoteAdmissionLaunchResult,
+} from "@t3tools/contracts/jones/remoteAdmissionReview";
+
+const CONFLICT_ERROR = mFallback(
+  msg("State changed elsewhere. Review the exact current binding before deciding."),
+);
+const UNKNOWN_OUTCOME_ERROR = mFallback(
+  msg("Outcome unknown. Do not repeat this action; refresh its exact binding."),
+);
+const FEED_UNAVAILABLE_ERROR = mFallback(
+  msg("Receiver result updates are unavailable. Refresh Requests for current evidence."),
+);
 
 export type Duration = 3600 | 86400 | 172800 | 259200 | 604800;
 export type View = "current" | "blocked" | "done" | "unresolved" | "inflight" | "access";
@@ -28,7 +44,11 @@ export interface Item {
   blocked: boolean;
   accessId: string | null;
   grantEligible: boolean;
-  outcome: "awaiting" | "created" | "failed" | "unknown" | "not_created" | null;
+  /**
+   * `created` and `not_created` are launch-only. `succeeded` is a classified non-launch
+   * dispatch; `failed` and `unknown` come from either kind of evidence.
+   */
+  outcome: "awaiting" | "created" | "succeeded" | "failed" | "unknown" | "not_created" | null;
   availability: "available" | "unknown" | "deleted";
   threadId: string | null;
   messageStage: string | null;
@@ -37,6 +57,41 @@ export interface Item {
   canRecheck: boolean;
   launchResult?: RemoteAdmissionLaunchResult | null;
   originalLaunchResult?: RemoteAdmissionLaunchResult | null;
+  /** Classified outcome of a dispatched non-launch request; absent from older receivers. */
+  dispatchResult?: RemoteAdmissionDispatchResult | null;
+  /** Why current evidence still cannot classify a dispatched launch; absent when none applies. */
+  launchDiagnosis?: RemoteAdmissionLaunchDiagnosis | null;
+}
+/** A launch's own creation evidence, as opposed to another operation's dispatch result. */
+export const isLaunchResultItem = (item: Item) =>
+  Boolean(item.launchResult) || item.record.envelope.operation === "t3_thread_launch";
+/**
+ * The one Request view that holds this item, mirroring the receiver's disjoint tab rules.
+ * Returns `null` when no tab can be derived, such as for a dispatched non-launch request
+ * whose receiver reported no dispatch result (older receivers), where its
+ * tab depends on a stored outcome this item does not carry.
+ */
+export function itemHomeView(item: Item): Exclude<View, "access"> | null {
+  switch (item.record.status) {
+    case "held":
+      return item.blocked ? "blocked" : "current";
+    case "evaluating":
+    case "passed":
+    case "approved":
+    case "dispatching":
+      return "inflight";
+    case "denied":
+    case "cancelled":
+      return "done";
+    case "dispatched": {
+      if (item.launchResult) return item.launchResult.outcome === "unknown" ? "unresolved" : "done";
+      if (isLaunchResultItem(item)) return "unresolved";
+      if (!item.dispatchResult) return null;
+      return item.dispatchResult.outcome === "unknown" ? "unresolved" : "done";
+    }
+    default:
+      return null;
+  }
 }
 export interface Page {
   revision: string;
@@ -54,6 +109,14 @@ export interface Page {
   }[];
   diagnosticCounts?: { logicalEvents: number; repeatArrivals: number; summaryRows: number };
 }
+/** What the owner's last Recheck of one exact request said when it stayed inconclusive. */
+export interface RecheckNotice {
+  /** The attempt the diagnosis describes; a different attempt makes it stale. */
+  attempt: string;
+  diagnosis: RemoteAdmissionLaunchDiagnosis | null;
+}
+const withoutNotice = (notices: Readonly<Record<string, RecheckNotice>>, key: string) =>
+  Object.fromEntries(Object.entries(notices).filter(([noticeKey]) => noticeKey !== key));
 export interface Capabilities {
   canDecide: boolean;
   features: ReadonlySet<
@@ -86,6 +149,12 @@ export type Mutation =
       commandId: string;
       durationSeconds?: Duration;
     };
+export interface MutationResult {
+  item?: Item;
+  access?: Access;
+  /** Set when a Recheck completed without a conclusive result. It is not an error. */
+  inconclusiveRecheck?: { diagnosis: RemoteAdmissionLaunchDiagnosis | null };
+}
 export interface ChangeBatch {
   cursor: string;
   revision: string;
@@ -98,12 +167,15 @@ export interface ReviewClient {
   lookup(id: string, bindingDigest?: string): Promise<Item>;
   lookupAccess(id: string): Promise<Access>;
   lookupRestore?(predecessorId: string, originalCommandId: string): Promise<Access>;
-  mutate(input: Mutation): Promise<{ item?: Item; access?: Access }>;
+  mutate(input: Mutation): Promise<MutationResult>;
   head(): Promise<string>;
   changes(after: string, signal: AbortSignal): Promise<ChangeBatch>;
 }
 export const bindingKey = (item: Pick<RemoteAdmissionRecord, "id" | "bindingDigest">) =>
   JSON.stringify([item.id, item.bindingDigest]);
+type RequestBinding = { id: string; digest?: string };
+const matchesRequest = (item: Item, { id, digest }: RequestBinding) =>
+  item.record.id === id && (digest === undefined || item.record.bindingDigest === digest);
 export const attentionKey = (receiver: string, item: Item) =>
   JSON.stringify([receiver, item.record.id, item.record.bindingDigest, item.attempt]);
 export interface AttentionSnapshot {
@@ -125,41 +197,77 @@ export interface ReviewState {
   authorityRevision: number;
   view: View;
   page: Page | null;
+  policyRevision: string | null;
   loading: boolean;
   error: string | null;
   pending: ReadonlySet<string>;
   uncertain: ReadonlySet<string>;
+  /** Inconclusive Recheck explanations by exact binding key; they never lock the action. */
+  recheckNotices: Readonly<Record<string, RecheckNotice>>;
   results: readonly Item[];
   policyBarrier: boolean;
   loadFailed: boolean;
   incoming: readonly Item[];
   currentHeldCount: number;
   selectedItem: Item | null;
+  unavailableItem: RequestBinding | null;
   selectedAccess: Access | null;
   selectedAccessFromId: string | null;
   accessSelectionRevision: number;
 }
-export function createReviewController(client: ReviewClient) {
+export interface BulkDecisionResult {
+  readonly succeeded: number;
+  readonly skipped: number;
+  readonly failed: number;
+}
+export interface ClearOlderResult extends BulkDecisionResult {
+  readonly matched: number;
+}
+function waitForAbortOrDelay(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+export function createReviewController(
+  client: ReviewClient,
+  options?: { readonly feedRetryBaseMs?: number; readonly feedRetryMaxMs?: number },
+) {
+  const feedRetryBaseMs = options?.feedRetryBaseMs ?? 2_000;
+  const feedRetryMaxMs = options?.feedRetryMaxMs ?? 30_000;
   let state: ReviewState = {
     capabilities: null,
     authorityRevision: 0,
     view: "current",
     page: null,
+    policyRevision: null,
     loading: false,
     error: null,
     pending: new Set(),
     uncertain: new Set(),
+    recheckNotices: {},
     results: [],
     policyBarrier: false,
     loadFailed: false,
     incoming: [],
     currentHeldCount: 0,
     selectedItem: null,
+    unavailableItem: null,
     selectedAccess: null,
     selectedAccessFromId: null,
     accessSelectionRevision: 0,
   };
   let readOrdinal = 0;
+  let pageReadEpoch = 0;
+  let latestPageItems: readonly Item[] = [];
   let mutationEpoch = 0;
   let policyWriting = false;
   let cursor: string | null = null;
@@ -188,14 +296,18 @@ export function createReviewController(client: ReviewClient) {
     ++readOrdinal;
     ++requestReadOrdinal;
     ++accessReadOrdinal;
+    latestPageItems = [];
     publish({
       capabilities,
       authorityRevision: state.authorityRevision + 1,
       page: null,
+      policyRevision: null,
       selectedItem: null,
+      unavailableItem: null,
       selectedAccess: null,
       selectedAccessFromId: null,
       incoming: [],
+      recheckNotices: {},
       currentHeldCount: 0,
       loading: false,
       loadFailed: capabilities !== null,
@@ -213,13 +325,22 @@ export function createReviewController(client: ReviewClient) {
       uncertainAccess: [...unknownAccess].map(([id, value]) => ({ id, ...value })),
     });
   const acceptItem = (item: Item) => {
+    const key = bindingKey(item.record);
     const uncertain = new Set(state.uncertain);
-    if (item.record.status !== "held") uncertain.delete(bindingKey(item.record));
+    if (item.record.status !== "held") uncertain.delete(key);
+    // A diagnosis explains one attempt's evidence; new evidence makes it stale.
+    const notice = state.recheckNotices[key];
     const page = state.page;
     publish({
       uncertain,
+      ...(notice && notice.attempt !== item.attempt
+        ? { recheckNotices: withoutNotice(state.recheckNotices, key) }
+        : {}),
       ...(state.selectedItem && bindingKey(state.selectedItem.record) === bindingKey(item.record)
         ? { selectedItem: item }
+        : {}),
+      ...(state.unavailableItem && matchesRequest(item, state.unavailableItem)
+        ? { unavailableItem: null }
         : {}),
       incoming: state.incoming.map((old) =>
         bindingKey(old.record) === bindingKey(item.record) ? item : old,
@@ -256,6 +377,19 @@ export function createReviewController(client: ReviewClient) {
           }
         : {}),
     });
+  };
+  const observePageItems = (items: readonly Item[]) => {
+    latestPageItems = items;
+    ++pageReadEpoch;
+    const selectedKey = state.selectedItem && bindingKey(state.selectedItem.record);
+    const selectedItem = items.find((item) => bindingKey(item.record) === selectedKey);
+    const unavailable = state.unavailableItem;
+    return {
+      ...(selectedItem ? { selectedItem } : {}),
+      ...(unavailable && items.some((item) => matchesRequest(item, unavailable))
+        ? { unavailableItem: null }
+        : {}),
+    };
   };
   const lookupAccess = async (id: string) => {
     const ordinal = ++accessReadOrdinal;
@@ -345,7 +479,9 @@ export function createReviewController(client: ReviewClient) {
       )
         acceptAccess(refreshedAccess);
       publish({
+        ...observePageItems(observed),
         page: { ...page, records, access },
+        policyRevision: page.policyRevision,
         uncertain,
         loadFailed: false,
         currentHeldCount: page.counts.currentHeldAdmissions,
@@ -381,6 +517,8 @@ export function createReviewController(client: ReviewClient) {
     const attention = await client.page("current");
     if (signal.aborted || ordinal !== readOrdinal || epoch !== mutationEpoch) return;
     publish({
+      ...observePageItems(attention.records),
+      policyRevision: attention.policyRevision,
       incoming: attention.records.filter((item) => !item.blocked && item.record.status === "held"),
       currentHeldCount: attention.counts.currentHeldAdmissions,
     });
@@ -409,7 +547,8 @@ export function createReviewController(client: ReviewClient) {
       if (!item || item.record.status !== "held" || state.loadFailed) return;
       if (
         input.input.decision === "approve" &&
-        item.record.envelope.receiverPolicy.revision !== state.page?.policyRevision
+        item.record.envelope.receiverPolicy.revision !==
+          (state.policyRevision ?? state.page?.policyRevision)
       )
         return;
       if (input.input.grant && (!item.grantEligible || !state.capabilities.features.has("grants")))
@@ -441,6 +580,23 @@ export function createReviewController(client: ReviewClient) {
       if (result.item) {
         committed.set(bindingKey(result.item.record), result.item);
         acceptItem(result.item);
+      }
+      if (input.action === "recheck") {
+        // Inconclusive evidence is a normal answer. It explains why the request is still
+        // unresolved; it is neither an unknown mutation outcome nor a reason to lock Recheck.
+        const others = withoutNotice(state.recheckNotices, key);
+        publish({
+          recheckNotices:
+            result.inconclusiveRecheck && result.item
+              ? {
+                  ...others,
+                  [key]: {
+                    attempt: result.item.attempt,
+                    diagnosis: result.inconclusiveRecheck.diagnosis,
+                  },
+                }
+              : others,
+        });
       }
       if (result.access) {
         acceptAccess(result.access, input.action === "decide" ? result.access.id : input.id);
@@ -509,6 +665,155 @@ export function createReviewController(client: ReviewClient) {
     }
     await load();
   };
+  const decideMany = async (
+    items: readonly Item[],
+    decision: "approve" | "deny",
+    duration?: Duration | "once",
+  ): Promise<BulkDecisionResult> => {
+    if (
+      !state.capabilities?.canDecide ||
+      !state.capabilities.features.has("reviewV2") ||
+      state.loadFailed ||
+      state.policyBarrier
+    ) {
+      return { succeeded: 0, skipped: items.length, failed: 0 };
+    }
+    const grantsSupported = state.capabilities.features.has("grants");
+    const activePolicyRevision = state.policyRevision ?? state.page?.policyRevision ?? null;
+    const seen = new Set<string>();
+    const eligible: Item[] = [];
+    let skipped = 0;
+    for (const item of items) {
+      const key = bindingKey(item.record);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (
+        item.record.status !== "held" ||
+        state.pending.has(key) ||
+        state.uncertain.has(key) ||
+        (decision === "approve" &&
+          item.record.envelope.receiverPolicy.revision !== activePolicyRevision)
+      ) {
+        skipped += 1;
+        continue;
+      }
+      eligible.push(item);
+    }
+    if (eligible.length === 0) {
+      return { succeeded: 0, skipped, failed: 0 };
+    }
+    ++mutationEpoch;
+    const keys = eligible.map((item) => bindingKey(item.record));
+    publish({ pending: new Set([...state.pending, ...keys]), error: null });
+    let succeeded = 0;
+    let failed = 0;
+    let nextIndex = 0;
+    const concurrency = Math.min(4, eligible.length);
+    const worker = async () => {
+      while (nextIndex < eligible.length) {
+        const index = nextIndex++;
+        const item = eligible[index]!;
+        const key = bindingKey(item.record);
+        const grant =
+          decision === "approve" &&
+          duration !== undefined &&
+          duration !== "once" &&
+          grantsSupported &&
+          item.grantEligible
+            ? { durationSeconds: duration }
+            : undefined;
+        const input: Mutation = {
+          action: "decide",
+          input: {
+            id: item.record.id,
+            bindingDigest: item.record.bindingDigest,
+            decision,
+            ...(grant ? { grant } : {}),
+          },
+        };
+        try {
+          const result = await client.mutate(input);
+          if (result.item) {
+            committed.set(bindingKey(result.item.record), result.item);
+            acceptItem(result.item);
+          }
+          if (result.access) {
+            acceptAccess(result.access, result.access.id);
+          }
+          succeeded += 1;
+        } catch (error) {
+          failed += 1;
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "conflict"
+          ) {
+            publish({
+              uncertain: new Set([...state.uncertain, key]),
+              error: CONFLICT_ERROR,
+            });
+            const current = await client
+              .lookup(item.record.id, item.record.bindingDigest)
+              .catch(() => null);
+            if (current && bindingKey(current.record) === key) acceptItem(current);
+          } else {
+            publish({
+              uncertain: new Set([...state.uncertain, key]),
+              error: UNKNOWN_OUTCOME_ERROR,
+            });
+          }
+        } finally {
+          const pending = new Set(state.pending);
+          pending.delete(key);
+          publish({ pending });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    await load();
+    return { succeeded, skipped, failed };
+  };
+  const denyOlderThan = async (
+    cutoffMs: number,
+    view: "current" | "blocked" = "current",
+  ): Promise<ClearOlderResult> => {
+    if (
+      !Number.isFinite(cutoffMs) ||
+      !state.capabilities?.canDecide ||
+      !state.capabilities.features.has("reviewV2") ||
+      state.loadFailed ||
+      state.policyBarrier
+    ) {
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+    }
+    const collected = new Map<string, Item>();
+    let pageCursor: string | undefined;
+    const maxPages = 25;
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      let currentPage: Page;
+      try {
+        currentPage = await client.page(view, pageCursor);
+      } catch {
+        break;
+      }
+      for (const item of currentPage.records) {
+        if (item.record.status !== "held") continue;
+        const createdMs = Date.parse(item.record.createdAt);
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          collected.set(bindingKey(item.record), item);
+        }
+      }
+      if (!currentPage.nextCursor || currentPage.nextCursor === pageCursor) break;
+      pageCursor = currentPage.nextCursor;
+    }
+    const targets = [...collected.values()];
+    if (targets.length === 0) {
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+    }
+    const result = await decideMany(targets, "deny");
+    return { matched: targets.length, ...result };
+  };
   return {
     getSnapshot: () => state,
     subscribe: (notify: () => void) => {
@@ -519,6 +824,8 @@ export function createReviewController(client: ReviewClient) {
     },
     load,
     mutate,
+    decideMany,
+    denyOlderThan,
     lookupAccess,
     setAttentionPersistence(value: AttentionPersistence) {
       if (persistence) return;
@@ -533,7 +840,7 @@ export function createReviewController(client: ReviewClient) {
             ...(entry.restoreCommandId ? { restoreCommandId: entry.restoreCommandId } : {}),
           });
         publish({
-          results: retained.results,
+          results: retained.results.filter(isLaunchResultItem),
           uncertain: new Set([
             ...state.uncertain,
             ...[...unknownAccess.keys()].map((id) => `access:${id}`),
@@ -544,13 +851,50 @@ export function createReviewController(client: ReviewClient) {
     async lookup(id: string, digest?: string) {
       const ordinal = ++requestReadOrdinal;
       const epoch = mutationEpoch;
-      const item = await client.lookup(id, digest);
-      if (item.record.id !== id || (digest !== undefined && item.record.bindingDigest !== digest))
-        throw new Error("Request binding mismatch");
-      if (ordinal !== requestReadOrdinal || epoch !== mutationEpoch) return;
-      publish({ selectedItem: item });
-      acceptItem(item);
-      return item;
+      const binding = { id, ...(digest === undefined ? {} : { digest }) };
+      const matches = (item: Item) => matchesRequest(item, binding);
+      const isCurrent = () => ordinal === requestReadOrdinal && epoch === mutationEpoch;
+      while (isCurrent()) {
+        const pageEpoch = pageReadEpoch;
+        let item: Item;
+        try {
+          item = await client.lookup(id, digest);
+          if (!matches(item)) throw new Error("Request binding mismatch");
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (pageEpoch !== pageReadEpoch) continue;
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "item_unavailable"
+          ) {
+            const page = state.page;
+            publish({
+              unavailableItem: binding,
+              ...(state.selectedItem && matches(state.selectedItem) ? { selectedItem: null } : {}),
+              incoming: state.incoming.filter((entry) => !matches(entry)),
+              ...(page
+                ? { page: { ...page, records: page.records.filter((entry) => !matches(entry)) } }
+                : {}),
+            });
+          }
+          throw error;
+        }
+        if (!isCurrent()) return;
+        if (pageEpoch !== pageReadEpoch) {
+          const refreshed = latestPageItems.find(
+            (entry) => bindingKey(entry.record) === bindingKey(item.record),
+          );
+          // Where the newer page has no copy, repeat the exact read for that snapshot.
+          if (!refreshed) continue;
+          publish({ selectedItem: refreshed, unavailableItem: null });
+          return refreshed;
+        }
+        publish({ selectedItem: item, unavailableItem: null });
+        acceptItem(item);
+        return item;
+      }
     },
     async withPolicyBarrier(write: () => Promise<void>) {
       if (policyWriting || state.pending.size > 0 || state.uncertain.size > 0) return;
@@ -585,26 +929,40 @@ export function createReviewController(client: ReviewClient) {
         // The head cursor still prevents first-load replay of old creation results.
         await reconcileFeed(owner.signal);
         let historyReset = false;
+        let retryDelayMs = feedRetryBaseMs;
         while (!owner.signal.aborted) {
           let batch: ChangeBatch;
           try {
             batch = await client.changes(cursor, owner.signal);
+            retryDelayMs = feedRetryBaseMs;
+            if (state.error === FEED_UNAVAILABLE_ERROR) {
+              publish({ error: null });
+            }
           } catch (error) {
+            if (owner.signal.aborted) break;
             const expiredHistory =
               typeof error === "object" &&
               error !== null &&
               "code" in error &&
               error.code === "history_unavailable";
-            if (!expiredHistory || historyReset || owner.signal.aborted) throw error;
-            // A rejected retained cursor is unavailable history, never evidence
-            // that a decision or launch had no effect. Preserve attention and
-            // uncertainty, restart once at head, and reconcile the current pages.
-            historyReset = true;
-            const head = await client.head();
-            if (owner.signal.aborted) break;
-            cursor = head;
-            persistAttention();
-            await reconcileFeed(owner.signal);
+            if (expiredHistory) {
+              if (historyReset) throw error;
+              // A rejected retained cursor is unavailable history, never evidence
+              // that a decision or launch had no effect. Preserve attention and
+              // uncertainty, restart once at head, and reconcile the current pages.
+              historyReset = true;
+              const head = await client.head();
+              if (owner.signal.aborted) break;
+              cursor = head;
+              persistAttention();
+              await reconcileFeed(owner.signal);
+              continue;
+            }
+            publish({ error: FEED_UNAVAILABLE_ERROR });
+            const shouldRetry = await waitForAbortOrDelay(retryDelayMs, owner.signal);
+            if (!shouldRetry || owner.signal.aborted) break;
+            retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
+            await reconcileFeed(owner.signal).catch(() => undefined);
             continue;
           }
           if (owner.signal.aborted) break;
@@ -615,8 +973,10 @@ export function createReviewController(client: ReviewClient) {
               item,
             ]),
           );
+          // Only a launch's creation result is a "thread created" notification. A message
+          // delivery or other operation result belongs to its request, never to this feed.
           for (const item of batch.results)
-            if (item.outcome && item.outcome !== "awaiting")
+            if (isLaunchResultItem(item) && item.outcome && item.outcome !== "awaiting")
               results.set(JSON.stringify([bindingKey(item.record), item.attempt]), item);
           publish({ results: [...results.values()] });
           persistAttention();
@@ -639,6 +999,19 @@ export function createReviewController(client: ReviewClient) {
   };
 }
 
+/**
+ * Keeps a pinned list's membership and order while showing each still-present row's latest
+ * value. A row that left `live` keeps its last pinned value.
+ */
+export function refreshPinnedRows<T>(
+  pinned: readonly T[],
+  live: readonly T[],
+  key: (item: T) => string,
+): readonly T[] {
+  const current = new Map(live.map((item) => [key(item), item]));
+  return pinned.map((item) => current.get(key(item)) ?? item);
+}
+
 /** Pin membership and order until BOTH pointer and keyboard focus leave the action area. */
 export function createActionFreeze<T>(key: (item: T) => string) {
   let pointer = false;
@@ -652,11 +1025,7 @@ export function createActionFreeze<T>(key: (item: T) => string) {
       focus = value;
     },
     reconcile(next: readonly T[]) {
-      if (!pointer && !focus) shown = next;
-      else {
-        const current = new Map(next.map((item) => [key(item), item]));
-        shown = shown.map((item) => current.get(key(item)) ?? item);
-      }
+      shown = !pointer && !focus ? next : refreshPinnedRows(shown, next, key);
       return shown;
     },
   };

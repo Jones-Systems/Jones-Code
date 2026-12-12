@@ -7,6 +7,13 @@ their service definition or select their own replacement. Local service commands
 may replace the launcher and state, optionally deferring the restart. Foreground
 CLI processes do not self-update.
 
+The [host and system adoption receipts](../operations/persistent-hosts.md) retain
+the launcher and child identity observed during adoption. A later qualified update
+can leave those versions, PIDs and capability observations historical. The system
+adoption receipt still identifies the unit it owns. To check the running build,
+compare the effective service definition and the durable active selection with a
+fresh server identity and a capability receipt bound to the current child PID.
+
 Both writers serialize state and unit writes through
 [file leases](../../apps/server/src/cloud/serviceSelectionLock.ts). The installer
 takes the state lease before the unit lease; the launcher never holds both, so a
@@ -73,6 +80,19 @@ ready to commit.
 
 A failed or timed-out trial returns to the old version. After commit, the target
 is authoritative and the service manager's ordinary restart policy applies.
+
+The retained migration plan lists the upstream and Jones migrations that were
+pending when preflight checked the selected target. Committed and rolled-back
+records can both carry nonzero counts. The counts describe the attempted build
+at preflight time. Check the live database's migration ledgers for current state.
+
+The qualified trial's startup receipt keeps `resumeHeld: true` as evidence that
+the child was parked when it reported `prepared`. The launcher records the
+committed selection before sending the bound `committed` grant over IPC. Use
+the child's matching `resume-dispatched.json` reservation as evidence that it
+accepted the grant, and the ready signal for the current runtime's readiness.
+The reservation records a dispatch claim. Individual resumptions have their own
+outcomes.
 
 The prepared deadline is long because migrations can scale with the database
 and block the trial's main thread, so it cannot report progress. A missed
@@ -187,6 +207,15 @@ evidence live beside the [operation ledger](../../apps/server/src/jones/updates/
 so older receipt readers and historical `reconciliation.state` retain their
 meaning. A rolled-back trial and an unknown handoff are not no-effect evidence.
 
+A trial child that another server's ownership refuses (`state-dir-owned`, exit 78)
+exits before it opens any state, so it is a pre-trial failure too. The launcher
+records the attempt as failed, writes an `ownership` cause, keeps the snapshot,
+and resumes the previous server once the other owner leaves; it never restores.
+Reconcile settles it by the evidence rules below, and refuses while the snapshot
+directory holds a trial, retained-state, trial-end or restore marker. The receipt
+keeps the `launcher-restarted` evidence schema, so the cause names the refusal.
+`intervening-writer` is not settleable: another writer's state stays held.
+
 For a proved pre-trial failure, launcher recovery records the failed outcome,
 removes only its owned pre-trial recovery payload, publishes settlement, then
 records native failure. Interrupted recovery repeats these steps idempotently
@@ -260,6 +289,12 @@ A later different published leader source restores ordinary following. An
 unselected enrolled host is not implicitly a plan member. Builds outside a plan
 retain the ordinary follower path.
 
+The retained directive's target and issue time describe the manual review that
+was requested. The last enrolled Laptop publication has its own source and
+publication time, which can advance while the directive is retained. The host's
+policy uses the leader recorded at issue. The status payload exposes the directive
+target and time alongside the last reported publication.
+
 A server-only plan for the verified running Laptop generation adds no disposition
 for that source. It holds publication and legacy campaign dispatch for its
 selected hosts and hosts with outstanding recovery. The renderer must opt into
@@ -322,6 +357,24 @@ Completion covers Laptop and every chosen device with no outstanding operation;
 staging, supersession, handoff and unknown results do not settle a plan. Dismissing
 it retains a read-only last result and the dispositions that prevent legacy work
 from restarting the target.
+
+### Read-only diagnostics
+
+Install Status copies the rendered plan view with schema-1 JSON. Keep a focused
+Recovery history attempt and its cleanup inspection distinct from the latest
+stage summary. Host diagnostics use the same allowlisted receipt and plan
+projections through `updates inspect`, the diagnostics HTTP route and
+`t3_install_status`. Treat free text as untrusted. Staged handles, recovery
+tokens, credentials, signed URLs and raw request or review bodies stay outside
+the projection.
+
+Desktop diagnostics use a snapshot request that skips rollout reconciliation.
+Older servers supply basic update state over HTTP and fleet evidence from
+disk. Read persisted files without taking writer locks. A preparation PID probe
+reports process presence at capture time. Cleanup and release continue to use
+their existing proof and authorization paths. A linked read is bound to the
+exact active link and stays within one hop. Retained evidence carries an
+explicit fallback source when live or Desktop state is unavailable.
 
 ## Off-process preparation
 
@@ -443,6 +496,17 @@ record for the launcher's reported operation finishes at `confirm-restart` as
 `done`, or `failed` with `rolled-back` or `launcher-failed`. Any other unfinished
 record belongs to an exited process and fails as `interrupted`, or as
 `outcome-unavailable` after a handoff the launcher reported nothing for.
+
+A finished or replaced record is also archived to
+`runtime/jones-update-progress-history.json`, a separate file so startup
+settling of the active record and older hosts are unchanged. It keeps the
+newest four records by `operationId` within 12 KiB, dropping the oldest and
+then step lists, under the same owner-only, no-symlink, atomic-write rules; an
+unreadable entry is skipped on its own. The state serves them as optional
+`progressHistory`, excluding the active operation, and advertises
+`capability.progressHistory: 1`. Clients match an entry to a plan operation by
+`operationId`, so a stale or unrelated entry never renders, and a host without
+the capability leaves only the ledger's receipt summary for a finished stage.
 
 The record rides the authenticated read-scope long-poll. `reportedAt` is the
 host clock when the long-poll answered, so a client can compare it with

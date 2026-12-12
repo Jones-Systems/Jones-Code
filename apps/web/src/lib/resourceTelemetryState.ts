@@ -10,7 +10,7 @@ import { msg, useMessages } from "gt-react";
 
 import { m } from "../i18n/messages";
 import { usePrimaryEnvironment } from "../state/environments";
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -33,7 +33,7 @@ export function useResourceTelemetry(
       : targetEnvironmentId;
   const canReadDiagnostics = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
   const resolve = useMessages();
-  const query = useEnvironmentQuery(
+  const query = useEnvironmentSubscription(
     environmentId === null || !canReadDiagnostics
       ? null
       : serverEnvironment.resourceTelemetry({ environmentId, input: {} }),
@@ -60,9 +60,7 @@ export function useResourceTelemetry(
     return result.value.snapshot;
   };
 
-  // The live subscription keeps waiting for updates after its first snapshot.
-  const isPending = query.isPending && query.data === null && query.error === null;
-  return { ...query, isPending, retry };
+  return { ...query, retry };
 }
 
 export function useResourceTelemetryHistory(

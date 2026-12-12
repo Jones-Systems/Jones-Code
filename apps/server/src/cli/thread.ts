@@ -1,4 +1,6 @@
+import { AutoRoutingFamily, type AutoRoutingFamily as RoutingFamily } from "@t3tools/contracts";
 import {
+  ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
@@ -32,6 +34,7 @@ import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
@@ -189,6 +192,16 @@ const ThreadLaunchResult = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
   runId: Schema.NullOr(RunId),
+});
+const AutoThreadLaunchResult = Schema.Struct({
+  ...ThreadLaunchResult.fields,
+  modelSelection: ModelSelection,
+});
+const AccountRoutingCapabilities = Schema.Struct({
+  features: Schema.Struct({
+    accountAutoRouting: Schema.optional(Schema.Boolean),
+    accountRoutingFamilyLaunch: Schema.optional(Schema.Boolean),
+  }),
 });
 
 const toolFailureDetail = (result: typeof ToolResult.Type) => {
@@ -619,7 +632,7 @@ const runResultText = Effect.fn("cli.thread.runResultText")(function* (
 });
 
 /** The latest run's last error once it ended without completing, else null. */
-export const latestRunError = Effect.fn("cli.thread.latestRunError")(function* (
+const latestRunError = Effect.fn("cli.thread.latestRunError")(function* (
   tools: ThreadTools,
   thread: Pick<OrchestratorMcpThreadDetail, "threadId" | "status" | "latestRunId">,
 ) {
@@ -828,23 +841,40 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
   }
 });
 
-export const titleFromMessage = (message: string) => {
+const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+const titleFromMessage = (message: string) => {
   const firstLine =
     message
       .trim()
       .split(/[\r\n\u2028\u2029]/, 1)[0]
       ?.trim() ?? "";
   if (firstLine.length <= TITLE_MAX_CHARS) return firstLine;
-  let end = TITLE_MAX_CHARS - 1;
-  // Never cut a combining mark off its letter.
-  while (end > 0 && /\p{M}/u.test(firstLine.charAt(end))) end -= 1;
-  const previous = firstLine.charCodeAt(end - 1);
-  const next = firstLine.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
+  const kept: string[] = [];
+  let length = 0;
+  let next = "";
+  for (const { segment } of titleGraphemes.segment(firstLine)) {
+    if (length + segment.length > TITLE_MAX_CHARS - 1) {
+      next = segment;
+      break;
+    }
+    kept.push(segment);
+    length += segment.length;
   }
-  return `${firstLine.slice(0, end).trimEnd()}…`;
+  // Some marks, such as Myanmar vowel signs, start their own grapheme; never cut one off its letter.
+  while (kept.length > 0 && /^\p{M}/u.test(next)) next = kept.pop() ?? "";
+  return `${kept.join("").trimEnd()}…`;
 };
+
+/** A title read off a `/compact` message was not chosen, so the next real message names the thread. */
+const launchTitle = (title: Option.Option<string>, message: string) =>
+  Option.match(title, {
+    onSome: (title) => ({ title, generateTitle: false }),
+    onNone: () => ({
+      title: titleFromMessage(message),
+      generateTitle: isNativeMaintenanceCommand({ text: message, attachments: [] }),
+    }),
+  });
 
 const launchWorkspaceStrategy = (input: {
   readonly worktree: Option.Option<string>;
@@ -870,13 +900,16 @@ const launchWorkspaceStrategy = (input: {
  */
 export const launchModelSelection = Effect.fn("cli.thread.launchModelSelection")(function* (input: {
   readonly provider: Option.Option<string>;
+  readonly family?: Option.Option<RoutingFamily>;
   readonly model: Option.Option<string>;
   readonly option: ReadonlyArray<string>;
 }) {
-  if (Option.isSome(input.provider) !== Option.isSome(input.model)) {
-    return yield* new ThreadUsageError({ detail: "--provider and --model go together." });
-  }
-  if (Option.isNone(input.provider) || Option.isNone(input.model)) {
+  const family = input.family ?? Option.none();
+  if (Option.isSome(input.provider) && Option.isSome(family))
+    return yield* new ThreadUsageError({ detail: "Choose either --provider or --family." });
+  if ((Option.isSome(input.provider) || Option.isSome(family)) !== Option.isSome(input.model))
+    return yield* new ThreadUsageError({ detail: "--model goes with --provider or --family." });
+  if (Option.isNone(input.model)) {
     if (input.option.length > 0) {
       return yield* new ThreadUsageError({ detail: "--option needs --provider and --model." });
     }
@@ -896,7 +929,9 @@ export const launchModelSelection = Effect.fn("cli.thread.launchModelSelection")
     options.push({ id, value: value === "true" ? true : value === "false" ? false : value });
   }
   return {
-    instanceId: input.provider.value,
+    ...(Option.isSome(family)
+      ? { family: family.value }
+      : { instanceId: Option.getOrThrow(input.provider) }),
     model: input.model.value,
     ...(options.length === 0 ? {} : { options }),
   };
@@ -921,7 +956,7 @@ const outputSchemaFlag = Flag.String("output-schema").pipe(
 const decodeOutputSchema = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
-export const readOutputSchema = Effect.fn("cli.thread.readOutputSchema")(function* (
+const readOutputSchema = Effect.fn("cli.thread.readOutputSchema")(function* (
   path: Option.Option<string>,
 ) {
   if (Option.isNone(path)) return {};
@@ -1007,6 +1042,16 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Model slug. Defaults to the project's default model."),
     Flag.optional,
   ),
+  family: Flag.Literals("family", AutoRoutingFamily.literals).pipe(
+    Flag.withDescription("Choose an account automatically in this family. Pass with --model."),
+    Flag.optional,
+  ),
+  accountRouting: Flag.Literals("account-routing", ["auto"]).pipe(
+    Flag.withDescription(
+      "Choose an eligible account in the family of --provider. Needs --provider and --model.",
+    ),
+    Flag.optional,
+  ),
   option: Flag.String("option").pipe(
     Flag.withDescription(
       "Model option as id=value (Codex: reasoningEffort=high; Claude: effort=high). Ids depend on the model. Repeat for more. Needs --provider and --model.",
@@ -1030,29 +1075,63 @@ const threadStartCommand = Command.make("start", {
   Command.withDescription("Start a thread in a project and print its id."),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
+      const accountRouting = Option.isSome(flags.accountRouting)
+        ? { mode: flags.accountRouting.value }
+        : undefined;
+      if (
+        accountRouting !== undefined &&
+        (Option.isNone(flags.provider) || Option.isNone(flags.model))
+      )
+        return yield* new ThreadUsageError({
+          detail: "--account-routing auto needs --provider and --model.",
+        });
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
-      const workspaceStrategy = yield* launchWorkspaceStrategy(flags);
+      const workspaceStrategy =
+        (yield* launchWorkspaceStrategy(flags)) ??
+        (accountRouting === undefined ? undefined : { type: "root" });
       const modelSelection = yield* launchModelSelection(flags);
-      const title = yield* decodeTitle(
-        Option.getOrElse(flags.title, () => titleFromMessage(message)),
-      ).pipe(Effect.mapError(() => new ThreadUsageError({ detail: "The title is empty." })));
+      const launch = launchTitle(flags.title, message);
+      const title = yield* decodeTitle(launch.title).pipe(
+        Effect.mapError(() => new ThreadUsageError({ detail: "The title is empty." })),
+      );
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.start")(function* (tools) {
+          const familyOnly = Option.isSome(flags.family);
+          if (accountRouting !== undefined || familyOnly) {
+            const { features } = yield* tools.call(
+              "orchestrator_capabilities",
+              {},
+              AccountRoutingCapabilities,
+            );
+            if (
+              features.accountAutoRouting !== true ||
+              ((familyOnly || Option.isSome(flags.worktree)) &&
+                features.accountRoutingFamilyLaunch !== true)
+            )
+              return yield* new ThreadToolFailedError({
+                tool: "orchestrator_capabilities",
+                detail:
+                  "This T3 Code server does not support Auto account routing. Update T3 Code, then retry.",
+              });
+          }
           const project = yield* resolveProject(tools, flags.project);
           const launched = yield* tools.call(
             "t3_thread_launch",
             {
               projectId: project.id,
               title,
-              ...(flags.generateTitle ? { generateTitle: true } : {}),
+              ...(flags.generateTitle || launch.generateTitle ? { generateTitle: true } : {}),
               message,
               ...output,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(modelSelection === undefined ? {} : { modelSelection }),
+              ...(accountRouting === undefined ? {} : { accountRouting }),
             },
-            ThreadLaunchResult,
+            accountRouting === undefined && !familyOnly
+              ? ThreadLaunchResult
+              : AutoThreadLaunchResult,
           );
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);

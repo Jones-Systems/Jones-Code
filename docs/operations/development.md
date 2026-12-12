@@ -393,6 +393,19 @@ for the security model.
 
 ## Checks
 
+On a MacBook, delegate tests to a linked environment or use GitHub CI.
+The [test guard](../../scripts/jones/laptop-test-guard.ts) checks the macOS
+product name before Vitest or Playwright starts. If that probe is unavailable,
+the guard lets the run proceed. A Mac user can also create
+`~/.config/jones-code/block-local-tests` to block runs independently of the probe.
+CI bypasses the guard. The [agent testing rules](../../AGENTS.md) still apply.
+
+For an explicitly approved single non-browser test, prefix
+`vp test run path/to/file.test.ts` with `JONES_ALLOW_LAPTOP_TESTS=1`.
+Use a literal file path and no extra flags. Vitest treats paths as substring
+filters, so the guard rejects ambiguous names. Only the owner should use
+`JONES_ALLOW_LAPTOP_TESTS=all` for a manual run. Keep overrides local to one command.
+
 `vp run check:changed` runs CI's fast checks for your branch's changes: format and lint of the
 changed files, `knip:check` when code or a manifest changes, the generated GraphQL checks, typecheck
 of the affected packages and their dependents, and the test files beside the changed files. It maps
@@ -495,13 +508,27 @@ The baseline and candidate measure the same thing: both flush the fixture
 before the first window, pace writer transactions by compute progress across
 the window, and run the same periodic process sampler. Churn is compared with
 the baseline's capped windows, a per-key LRU at the candidate's total residency
-cap; its uncapped windows remain in the report.
+cap. The uncapped windows run afterwards without eviction and are not a
+comparator. A churn comparison missing a reference working set stays unknown.
 
 Every profile runs a second unchanged baseline as an A/A calibration. It is
 scored as if it were the candidate and reported as ineligible evidence. Its
 writer and churn comparisons must pass for qualification. By owner decision,
 the loop p99 comparison is informational: it is reported for the candidate and
-the calibration, with per-window counts, but gates neither.
+the calibration, with per-window counts, but gates neither. When a comparison
+fails its own A/A in a run, the candidate's result for it is `inconclusive`,
+which never passes and is reported apart from failures.
+
+Reports also score alternative statistic forms at the unchanged ratios: writer
+p95 as median window or pooled over every transaction, churn duration as the
+median of its three passes, and churn latency p99 alone. These forms are report
+only. Adopting one is an owner decision.
+
+The manual `scope: calibration` dispatch runs six unchanged Linux baselines per
+profile and scores all 30 ordered pairings in `calibration-matrix-<profile>.json`.
+Each statistic's recommendation is the first form, current form first, that
+passes at least 19 of 20 pairings as a rate. An incomplete matrix is
+inconclusive. The scope is ineligible and gates nothing.
 
 The advisory `Server parallel qualification` workflow defaults to bounded
 `source-evidence`: two unchanged baselines and one real source run for each

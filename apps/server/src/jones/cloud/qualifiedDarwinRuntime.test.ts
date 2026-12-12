@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -7,8 +7,10 @@ import * as NodePath from "node:path";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { vi } from "vite-plus/test";
 import {
+  darwinCleanupTimeoutMs,
   extractQualifiedDarwinRuntime,
   readQualifiedAsarMetadata,
+  resolveDarwinDetachTimeoutMs,
   type DarwinStageCommand,
   type DarwinStageRunner,
 } from "./qualifiedDarwinRuntime.ts";
@@ -25,6 +27,26 @@ vi.mock(import("node:timers"), async (importOriginal) => ({
     return globalThis.clearTimeout;
   },
 }));
+
+it.each([
+  [undefined, 15_000, 45_000],
+  ["25000", 25_000, 65_000],
+  ["1000", 5_000, 25_000],
+  ["120000", 60_000, 135_000],
+  ["9".repeat(400), 60_000, 135_000],
+  ["", 15_000, 45_000],
+  ["abc", 15_000, 45_000],
+  ["-5000", 15_000, 45_000],
+  ["15000.5", 15_000, 45_000],
+  ["25000\n", 15_000, 45_000],
+  ["0", 15_000, 45_000],
+])("resolves detach and cleanup budgets for %j", (value, detach, cleanup) => {
+  const timeout = resolveDarwinDetachTimeoutMs(
+    value === undefined ? {} : { JONES_DMG_DETACH_TIMEOUT_MS: value },
+  );
+  assert.strictEqual(timeout, detach);
+  assert.strictEqual(darwinCleanupTimeoutMs(timeout), cleanup);
+});
 
 const version = "0.0.44-preview.20261002.100.1";
 const source = "a".repeat(40);
@@ -396,14 +418,16 @@ it("retains the exact mount and both staging and cleanup failures when forced de
 });
 
 it.each([
-  [false, false],
-  [true, false],
-  [false, true],
-  [true, true],
+  [false, false, undefined, 15_000],
+  [true, false, undefined, 15_000],
+  [false, true, undefined, 15_000],
+  [true, true, undefined, 15_000],
+  [true, true, "120000", 60_000],
 ])(
-  "bounds each detach attempt after a forced deadline (timeout=%s, no job signal=%s)",
-  async (forceTimesOut, omitSignal) => {
+  "bounds detach attempts (forced timeout=%s, no job signal=%s, override=%s)",
+  async (forceTimesOut, omitSignal, override, detachTimeoutMs) => {
     await fixture(async (root) => {
+      vi.stubEnv("JONES_DMG_DETACH_TIMEOUT_MS", override);
       vi.useFakeTimers();
       try {
         const ordinaryStarted = Promise.withResolvers<void>();
@@ -426,14 +450,27 @@ it.each([
           omitSignal,
         );
         await ordinaryStarted.promise;
-        await vi.advanceTimersByTimeAsync(5_000);
+        // The bound sits above DiskArbitration's ~10.6s approval timeout, so nothing ends early.
+        await vi.advanceTimersByTimeAsync(detachTimeoutMs - 1);
+        assert.equal(detached.length, 1);
+        assert.isFalse(detached[0]!.signal!.aborted);
+        await vi.advanceTimersByTimeAsync(1);
         await forcedStarted.promise;
         assert.isTrue(detached[0]!.signal!.aborted);
         assert.isFalse(detached[1]!.signal!.aborted);
-        await vi.advanceTimersByTimeAsync(5_000);
+        if (forceTimesOut) {
+          await vi.advanceTimersByTimeAsync(detachTimeoutMs - 1);
+          assert.isFalse(detached[1]!.signal!.aborted);
+          await vi.advanceTimersByTimeAsync(1);
+        }
         const result = await pending;
         if (forceTimesOut) {
           assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
+          const blocked = result.failure as QualifiedRuntimeBlockedError;
+          assert.equal(blocked.reason, "busy");
+          // Two full detach bounds leave the cleanup deadline able to run the proving inventory.
+          assert.include(blocked.message, "cleanup=after-forced-detach/attachment-remains");
+          assert.include(blocked.message, "failed-detach=ordinary,forced");
           assert.isTrue((await NodeFSP.lstat(result.mount)).isDirectory());
         } else {
           assert.equal(result.failure, result.primary);
@@ -444,10 +481,187 @@ it.each([
         assert.equal(vi.getTimerCount(), 0);
       } finally {
         vi.useRealTimers();
+        vi.unstubAllEnvs();
       }
     });
   },
 );
+
+// macOS DiskArbitration proceeds with an unmount about 10.6s after an unresponsive approval client.
+// An ordinary detach that is killed before then leaves the unmounted image attached and holds the
+// stage as cleanup-unconfirmed, so a detach of this length must finish without falling to force.
+it.each([11_000, 14_999])(
+  "lets an ordinary detach that takes %sms finish without force or a held cleanup",
+  async (duration) => {
+    await fixture(async (root) => {
+      vi.useFakeTimers();
+      try {
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        const detached: DarwinStageCommand[] = [];
+        const pending = cancellationFixture(root, async (command) => {
+          detached.push(command);
+          started.resolve();
+          // hdiutil finishes only when the test lets it, after the clock has run `duration`.
+          await new Promise<void>((resolve, reject) => {
+            void finish.promise.then(resolve);
+            command.signal!.addEventListener("abort", () => reject(command.signal!.reason), {
+              once: true,
+            });
+          });
+          return { code: 0, stdout: "" };
+        });
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(duration);
+        assert.isFalse(detached[0]!.signal!.aborted);
+        finish.resolve();
+        const result = await pending;
+        assert.deepEqual(
+          detached.map(({ args }) => args),
+          [["detach", "/dev/disk123"]],
+        );
+        assert.isFalse(detached[0]!.signal!.aborted);
+        assert.equal(result.failure, result.primary);
+        assert.equal(result.provedClean, 1);
+        await NodeAssert.rejects(NodeFSP.lstat(NodePath.dirname(result.mount)), { code: "ENOENT" });
+        assert.equal(vi.getTimerCount(), 0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  },
+);
+
+describe("attachment inventory keeps its own short bound", () => {
+  async function inventoryFixture(root: string) {
+    const baseDir = NodePath.join(root, "home");
+    const destination = NodePath.join(root, "payload");
+    await NodeFSP.mkdir(NodePath.join(baseDir, "runtime"), { recursive: true });
+    await NodeFSP.mkdir(destination);
+    return { baseDir, destination, artifact: stagedArtifact(root) };
+  }
+  const hang = (command: DarwinStageCommand): Promise<never> =>
+    new Promise((_, reject) => {
+      command.signal!.addEventListener("abort", () => reject(command.signal!.reason), {
+        once: true,
+      });
+    });
+
+  it("ends a hung baseline inventory at 5s, before any attachment", async () => {
+    await fixture(async (root) => {
+      vi.useFakeTimers();
+      try {
+        const { baseDir, destination, artifact } = await inventoryFixture(root);
+        const started = Promise.withResolvers<void>();
+        const calls: DarwinStageCommand[] = [];
+        const pending = extractQualifiedDarwinRuntime({
+          artifact,
+          baseDir,
+          destination,
+          run: async (command) => {
+            calls.push(command);
+            started.resolve();
+            return hang(command);
+          },
+        }).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+        await started.promise;
+        // The baseline deadline is measured on the real clock, so the fake timer lands a hair
+        // under 5s; the bound is well below the 15s a detach may take.
+        await vi.advanceTimersByTimeAsync(4_000);
+        assert.isFalse(calls[0]!.signal!.aborted);
+        await vi.advanceTimersByTimeAsync(1_000);
+        assert.isTrue(calls[0]!.signal!.aborted);
+        assert.match(String(((await pending) as Error).message), /command deadline expired/);
+        assert.isFalse(calls.some(({ args }) => ["attach", "detach"].includes(args[0]!)));
+        assert.equal(vi.getTimerCount(), 0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("ends the inventory that proves a slow detach at 5s and retains the mount", async () => {
+    await fixture(async (root) => {
+      vi.useFakeTimers();
+      try {
+        const { baseDir, destination, artifact } = await inventoryFixture(root);
+        const detachStarted = Promise.withResolvers<void>();
+        const detachFinish = Promise.withResolvers<void>();
+        const proofStarted = Promise.withResolvers<void>();
+        let attached = false;
+        let detachedOnce = false;
+        let mount = "";
+        let proof: DarwinStageCommand | undefined;
+        const pending = extractQualifiedDarwinRuntime({
+          artifact,
+          baseDir,
+          destination,
+          run: async (command) => {
+            if (command.command === "/usr/bin/plutil")
+              return { code: 0, stdout: command.stdin ?? "" };
+            if (command.args[0] === "info") {
+              if (detachedOnce) {
+                proof = command;
+                proofStarted.resolve();
+                return hang(command);
+              }
+              return {
+                code: 0,
+                stdout: JSON.stringify({
+                  images: attached
+                    ? [
+                        {
+                          "image-path": artifact.payloadPath,
+                          "system-entities": [
+                            { "dev-entry": "/dev/disk123" },
+                            { "dev-entry": "/dev/disk123s1" },
+                          ],
+                        },
+                      ]
+                    : [],
+                }),
+              };
+            }
+            if (command.args[0] === "attach") {
+              mount = command.args[command.args.indexOf("-mountpoint") + 1]!;
+              attached = true;
+              return { code: 1, stdout: "", stderr: "synthetic partial attach diagnostic" };
+            }
+            assert.equal(command.args[0], "detach");
+            detachStarted.resolve();
+            // The test lets it finish after 11s, slower than DiskArbitration's ~10.6s.
+            await detachFinish.promise;
+            attached = false;
+            detachedOnce = true;
+            return { code: 0, stdout: "" };
+          },
+        }).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+        await detachStarted.promise;
+        await vi.advanceTimersByTimeAsync(11_000);
+        detachFinish.resolve();
+        await proofStarted.promise;
+        await vi.advanceTimersByTimeAsync(4_999);
+        assert.isFalse(proof!.signal!.aborted);
+        await vi.advanceTimersByTimeAsync(1);
+        assert.isTrue(proof!.signal!.aborted);
+        const failure = await pending;
+        assert.instanceOf(failure, QualifiedRuntimeBlockedError);
+        assert.equal((failure as QualifiedRuntimeBlockedError).reason, "busy");
+        assert.include((failure as Error).message, "cleanup=after-ordinary-detach/hdiutil-info");
+        assert.isTrue((await NodeFSP.lstat(mount)).isDirectory());
+        assert.equal(vi.getTimerCount(), 0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+});
 
 it("reconciles a failed attach that created a unique device without a mount point", async () => {
   await fixture(async (root) => {
@@ -667,3 +881,115 @@ it.each(["preexisting image", "invalid baseline"] as const)(
     });
   },
 );
+
+describe("orphaned attachment reclamation and device journaling", () => {
+  async function reclaimFixture(
+    root: string,
+    orphan: { readonly mounted?: boolean; readonly survivesDetach?: boolean },
+  ) {
+    const baseDir = NodePath.join(root, "home");
+    const destination = NodePath.join(root, "payload");
+    await NodeFSP.mkdir(NodePath.join(baseDir, "runtime"), { recursive: true });
+    await NodeFSP.mkdir(destination);
+    const payload = await NodeFSP.realpath(NodePath.join(root, "candidate.dmg"));
+    const calls: DarwinStageCommand[] = [];
+    const journaled: string[] = [];
+    let orphanAttached = true;
+    let mount: string | undefined;
+    const copyFailure = new Error("Synthetic copy failure after attach.");
+    const failure = await extractQualifiedDarwinRuntime({
+      artifact: stagedArtifact(root),
+      baseDir,
+      destination,
+      reclaimOrphanedAttachment: true,
+      onAttached: async (device) => {
+        journaled.push(device);
+      },
+      run: async (command) => {
+        calls.push(command);
+        if (command.command === "/usr/bin/plutil" && command.args[0] === "-convert")
+          return { code: 0, stdout: command.stdin ?? "" };
+        if (command.command === "/usr/bin/hdiutil" && command.args[0] === "info")
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              images: [
+                ...(orphanAttached
+                  ? [
+                      {
+                        "image-path": payload,
+                        "system-entities": [
+                          { "dev-entry": "/dev/disk77" },
+                          {
+                            "dev-entry": "/dev/disk77s1",
+                            ...(orphan.mounted === true ? { "mount-point": "/Volumes/Jones" } : {}),
+                          },
+                        ],
+                      },
+                    ]
+                  : []),
+                ...(mount === undefined
+                  ? []
+                  : [
+                      {
+                        "image-path": payload,
+                        "system-entities": [
+                          { "dev-entry": "/dev/disk123" },
+                          { "dev-entry": "/dev/disk123s1", "mount-point": mount },
+                        ],
+                      },
+                    ]),
+              ],
+            }),
+          };
+        if (command.args[0] === "detach") {
+          if (command.args[1] === "/dev/disk77" && orphan.survivesDetach !== true)
+            orphanAttached = false;
+          if (command.args[1] === "/dev/disk123") mount = undefined;
+          return { code: 0, stdout: "" };
+        }
+        if (command.args[0] === "attach") {
+          mount = command.args[command.args.indexOf("-mountpoint") + 1]!;
+          await NodeFSP.mkdir(NodePath.join(mount, "Fixture.app"));
+          return { code: 0, stdout: "" };
+        }
+        if (command.command === "/usr/bin/ditto") throw copyFailure;
+        throw new Error(`Unexpected ${command.command} ${command.args.join(" ")}`);
+      },
+    }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    const effects = calls
+      .filter(({ args }) => args[0] === "attach" || args[0] === "detach")
+      .map(({ args }) => (args[0] === "attach" ? "attach" : args.join(" ")));
+    return { failure, copyFailure, effects, journaled };
+  }
+
+  it("detaches an unmounted orphan of the exact payload without force before attaching", async () => {
+    await fixture(async (root) => {
+      const result = await reclaimFixture(root, {});
+      assert.equal(result.failure, result.copyFailure);
+      assert.deepEqual(result.effects, ["detach /dev/disk77", "attach", "detach /dev/disk123"]);
+      assert.deepEqual(result.journaled, ["/dev/disk123"]);
+    });
+  });
+
+  it("refuses a mounted orphan without detaching it", async () => {
+    await fixture(async (root) => {
+      const result = await reclaimFixture(root, { mounted: true });
+      assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
+      assert.match(String((result.failure as Error).message), /already has an attachment/);
+      assert.deepEqual(result.effects, []);
+    });
+  });
+
+  it("refuses when the orphan survives an ordinary detach and never forces it", async () => {
+    await fixture(async (root) => {
+      const result = await reclaimFixture(root, { survivesDetach: true });
+      assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
+      assert.match(String((result.failure as Error).message), /remains after an ordinary detach/);
+      assert.deepEqual(result.effects, ["detach /dev/disk77"]);
+    });
+  });
+});

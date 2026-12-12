@@ -1,6 +1,7 @@
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { RemoteSubagentRow, RemoteParentRow } from "../remoteAgentLineage/RemoteRows";
 import { groupLineageRows } from "../remoteAgentLineage/model";
+import { computeDescendantTreeStats } from "../remoteAgentLineage/subagentSummary";
 import { useMachineLocation } from "../remoteAgentLineage/useMachineLocation";
 import { useParentLink } from "../remoteAgentLineage/useParentLink";
 import { LinkedThreadsSection, LinkedContinuationFocusContext } from "./LinkedThreadsSection";
@@ -70,6 +71,7 @@ import {
   useProjects,
   useThreadProjection,
   useThreadRelationshipShells,
+  useThreadShells,
 } from "../../components/../state/entities";
 import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
 import { threadEnvironment } from "../../components/../state/threads";
@@ -272,6 +274,7 @@ export function JonesLinkedRelationshipsPanel(props: {
   const environment = useEnvironment(props.environmentId);
   const machine = useMachineLocation(props.environmentId);
   const relationshipShells = useThreadRelationshipShells(ref);
+  const allThreadShells = useThreadShells();
   const allProjects = useProjects();
   const archived = useArchivedThreadSnapshots([props.environmentId]);
   const archivedShells = archived.snapshots.find(
@@ -537,11 +540,32 @@ export function JonesLinkedRelationshipsPanel(props: {
       ? null
       : (graph.nodes.get(mergeTargetThreadId)?.thread?.title ?? null);
 
+  const directSubagentRoots: ScopedThreadRef[] = [];
+  for (const row of visibleRelationships) {
+    if (row.edge.kind === "subagent" && !isParentThreadRelationship(row.edge, props.threadId)) {
+      directSubagentRoots.push(scopeThreadRef(props.environmentId, row.threadId));
+    }
+  }
+  for (const agent of projected) {
+    if (agent.remoteChild !== undefined) {
+      directSubagentRoots.push(
+        scopeThreadRef(agent.remoteChild.environmentId, agent.remoteChild.threadId),
+      );
+    } else if (agent.childThreadId !== null) {
+      directSubagentRoots.push(scopeThreadRef(props.environmentId, agent.childThreadId));
+    }
+  }
+  const descendantStats = computeDescendantTreeStats(directSubagentRoots, allThreadShells);
+  const treeRunningCount = runningCount + descendantStats.nestedRunningCount;
+  const totalSpawnedCount = entries.length + descendantStats.nestedSpawnedCount;
+
   return (
     <LinkedThreadsSection
       key={scopedThreadKey(ref)}
       runningCount={runningCount}
+      treeRunningCount={treeRunningCount}
       count={entries.length}
+      totalSpawnedCount={totalSpawnedCount}
       incomplete={linked.incomplete}
       continued={linked.hasSuccessor}
       onExpand={linked.onExpand}

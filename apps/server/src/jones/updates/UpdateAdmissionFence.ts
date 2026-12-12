@@ -126,6 +126,11 @@ export class UpdateAdmissionFence extends Context.Service<
      * or is still in its final check. Once the launcher accepts, only this process's exit ends it.
      */
     readonly awaitAdmission: Effect.Effect<void>;
+    readonly isOpen: Effect.Effect<boolean>;
+    readonly awaitOpen: Effect.Effect<void>;
+    readonly activeProviderUpdateCount: Effect.Effect<number>;
+    /** Protects the command and subsequent verification while the installer holds its lock. */
+    readonly providerUpdateUse: Effect.Effect<void, UpdateAdmissionRefused, Scope.Scope>;
     /** Called by each event sink that consults the fence. */
     readonly attach: Effect.Effect<void>;
     /** Whether any event sink consults the fence; automatic installations hold without one. */
@@ -151,6 +156,7 @@ export const make = Effect.gen(function* () {
   const sinks = yield* Ref.make(0);
   let tickets = 0;
   let terminalUses = 0;
+  let providerUpdates = 0;
   let nativeEpoch = 0;
   const uses = new Set<{ epoch: number; invalidated: Deferred.Deferred<void> }>();
   let nativeDrained = Deferred.makeUnsafe<void>();
@@ -245,14 +251,40 @@ export const make = Effect.gen(function* () {
         terminalUses--;
       }),
   );
+  const isOpen = Ref.get(state).pipe(Effect.map((current) => current.phase === "open"));
+  const providerUpdateUse = Effect.acquireRelease(
+    Ref.modify(state, (current) => {
+      if (current.phase === "open") {
+        providerUpdates++;
+        return [Option.none(), current] as const;
+      }
+      return [
+        Option.some(refused(current).pipe(Option.getOrElse(() => "installing" as const))),
+        current,
+      ] as const;
+    }).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (phase) => Effect.fail(new UpdateAdmissionRefused({ phase })),
+        }),
+      ),
+    ),
+    () =>
+      Effect.sync(() => {
+        providerUpdates--;
+      }),
+  );
   const signalReopened = Ref.getAndSet(reopenedSignal, Deferred.makeUnsafe<void>()).pipe(
     Effect.flatMap((signal) => Deferred.succeed(signal, undefined)),
   );
-  const awaitAdmission: Effect.Effect<void> = Effect.gen(function* () {
+  const awaitReopen = Effect.fn("UpdateAdmissionFence.awaitReopen")(function* (
+    check: Effect.Effect<boolean>,
+  ) {
     for (;;) {
       // The signal is read first, so a release between the two reads has already completed it.
       const signal = yield* Ref.get(reopenedSignal);
-      if (Option.isNone(refused(yield* Ref.get(state)))) return;
+      if (yield* check) return;
       yield* Deferred.await(signal);
     }
   });
@@ -286,7 +318,7 @@ export const make = Effect.gen(function* () {
         const ready = yield* Ref.modify(state, (current): readonly [boolean, FenceState] =>
           !holds(current) || current.phase !== "raised"
             ? [holds(current), current]
-            : current.tripped
+            : current.tripped || providerUpdates > 0
               ? [false, current]
               : [true, { phase: "handing-off", ticket, refused: current.refused }],
         );
@@ -368,7 +400,13 @@ export const make = Effect.gen(function* () {
     });
   return UpdateAdmissionFence.of({
     admit,
-    awaitAdmission,
+    awaitAdmission: awaitReopen(
+      Ref.get(state).pipe(Effect.map((current) => Option.isNone(refused(current)))),
+    ),
+    isOpen,
+    awaitOpen: awaitReopen(isOpen),
+    activeProviderUpdateCount: Effect.sync(() => providerUpdates),
+    providerUpdateUse,
     attach: Ref.update(sinks, (count) => count + 1),
     attached: Ref.get(sinks).pipe(Effect.map((count) => count > 0)),
     raise,
@@ -391,9 +429,21 @@ export function isUpdateAdmissionRefusal(error: unknown): boolean {
 }
 
 /**
+ * What a scheduled dispatch does when the fence refuses it. A webhook delivery has no retry
+ * loop of its own, so it waits (`"wait"`, the default). A timed run is found again by the next
+ * scan, so it must not park a worker for the length of an installation: it fails with the
+ * refusal (`"refuse"`) and its caller restores the task untouched.
+ */
+export class ScheduledDispatchRefusal extends Context.Reference<"wait" | "refuse">(
+  "t3/jones/updates/ScheduledDispatchRefusal",
+  { defaultValue: () => "wait" },
+) {}
+
+/**
  * Hold scheduled dispatch without recording a failure or dropping an accepted webhook delivery.
  * Retry under the same command id when admission reopens. An accepted handoff interrupts the hold
- * externally, leaving its durable delivery for the next server.
+ * externally, leaving its durable delivery for the next server. A timed run asks to be refused
+ * instead through {@link ScheduledDispatchRefusal}.
  */
 export const holdScheduledDispatch = <A, E, R>(
   fence: Option.Option<UpdateAdmissionFence["Service"]>,
@@ -401,10 +451,16 @@ export const holdScheduledDispatch = <A, E, R>(
 ): Effect.Effect<A, E, R> => {
   if (Option.isNone(fence)) return dispatch;
   const attempt: Effect.Effect<A, E, R> = dispatch.pipe(
-    Effect.catchIf(isUpdateAdmissionRefusal, () =>
-      Effect.logInfo("Scheduled task dispatch held while this host hands off to an update").pipe(
-        Effect.andThen(fence.value.awaitAdmission),
-        Effect.andThen(Effect.suspend(() => attempt)),
+    Effect.catchIf(isUpdateAdmissionRefusal, (refusal) =>
+      Effect.flatMap(ScheduledDispatchRefusal, (policy) =>
+        policy === "refuse"
+          ? Effect.fail(refusal)
+          : Effect.logInfo(
+              "Scheduled task dispatch held while this host hands off to an update",
+            ).pipe(
+              Effect.andThen(fence.value.awaitAdmission),
+              Effect.andThen(Effect.suspend(() => attempt)),
+            ),
       ),
     ),
   );
@@ -457,6 +513,13 @@ export const fencedInstall = <A>(options: {
       launcherBinding.ticket = ticket;
       const reason = options.finalCheck === undefined ? undefined : yield* options.finalCheck;
       if (reason !== undefined) return yield* withdrawn(reason);
+      if ((yield* options.fence.activeProviderUpdateCount) > 0) {
+        const reason =
+          "Wait for active provider installations to finish before restarting this host.";
+        return yield* options.mode === "automatic"
+          ? withdrawn(reason)
+          : new ServerSelfUpdateError({ reason });
+      }
       yield* capture;
       if (!(yield* ticket.handOff))
         return yield* withdrawn("New work started on this host after its final check.");

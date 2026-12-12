@@ -1,0 +1,874 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Synthetic replica files are inspected byte for byte.
+import * as NodeFS from "node:fs";
+import { NodeServices } from "@effect/platform-node";
+import { it } from "@effect/vitest";
+import {
+  AuthSessionId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadReadResult,
+  PeerLinkError,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  HISTORY_MIRROR_SYNC_ROUTE,
+  THREAD_HISTORY_MIRROR_VERSION,
+} from "@t3tools/contracts/jones/historyMirror";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import { describe, expect } from "vite-plus/test";
+
+import * as Auth from "../../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as Config from "../../config.ts";
+import * as Environment from "../../environment/ServerEnvironment.ts";
+import * as Links from "../../peer/PeerLinks.ts";
+import { runMigrations } from "../../persistence/Migrations.ts";
+import * as Settings from "../../serverSettings.ts";
+import { peerTransportFailures } from "../peerTransport/PeerMcpTransport.ts";
+import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
+import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
+import { makeHistoryMirrorControl } from "./controlStore.ts";
+import * as HistoryMirror from "./HistoryMirror.ts";
+import { routeLayer } from "./http.ts";
+import { isMirrorReadTool, routeRead } from "./mcp.ts";
+import { replicaPath } from "./replica.ts";
+import * as Signals from "./signals.ts";
+import { mirrorKeyName, SOURCE_EPOCH_NAME } from "./tickets.ts";
+
+const START = Date.parse("2026-03-01T00:00:00.000Z");
+const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+const DAY = 24 * 60 * 60 * 1000;
+const P1 = ProjectId.make("project-alpha");
+const P2 = ProjectId.make("project-private");
+const WEBHOOK_SECRET = "SyntheticHookToken123";
+const SIDECHAT_CANARY = "SIDECHAT_CANARY_TEXT";
+
+interface Network {
+  readonly handlers: Map<
+    string,
+    (request: Request, context: Context.Context<never>) => Promise<Response>
+  >;
+  readonly offline: Set<string>;
+  readonly hits: Array<{ readonly origin: string; readonly path: string }>;
+  clock: Context.Context<never>;
+}
+
+const makeNetwork = (): Network => ({
+  handlers: new Map(),
+  offline: new Set(),
+  hits: [],
+  clock: Context.empty(),
+});
+
+type NodeServicesR =
+  | SqlClient.SqlClient
+  | ServerSecretStore.ServerSecretStore
+  | Environment.ServerEnvironment
+  | HistoryMirror.HistoryMirror
+  | Signals.HistoryMirrorSignals
+  | Config.ServerConfig;
+
+interface Node {
+  readonly id: EnvironmentId;
+  readonly origin: string;
+  readonly stateDir: string;
+  /** Tokens other environments present here, by token. */
+  readonly sessions: Map<string, AuthSessionId>;
+  /** Links from this environment, by peer, with the token it presents there. */
+  readonly links: Map<string, string>;
+  readonly secrets: Map<string, Uint8Array>;
+  readonly context: Context.Context<NodeServicesR>;
+  readonly mirror: HistoryMirror.HistoryMirror["Service"];
+  readonly run: <A, E>(effect: Effect.Effect<A, E, NodeServicesR>) => Effect.Effect<A, E>;
+}
+
+const memorySecrets = (store: Map<string, Uint8Array>) =>
+  ServerSecretStore.ServerSecretStore.of({
+    get: (name) => Effect.sync(() => Option.fromNullishOr(store.get(name))),
+    set: (name, value) => Effect.sync(() => void store.set(name, new Uint8Array(value))),
+    create: (name, value) => Effect.sync(() => void store.set(name, new Uint8Array(value))),
+    getOrCreateRandom: (name, bytes) =>
+      Effect.sync(() => {
+        const existing = store.get(name);
+        if (existing !== undefined) return existing;
+        const created = crypto.getRandomValues(new Uint8Array(bytes));
+        store.set(name, created);
+        return created;
+      }),
+    remove: (name) => Effect.sync(() => void store.delete(name)),
+  });
+
+const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Network) {
+  const id = EnvironmentId.make(`synthetic-${name}`);
+  const origin = `https://${name}.invalid`;
+  const sessions = new Map<string, AuthSessionId>();
+  const links = new Map<string, string>();
+  const secrets = new Map<string, Uint8Array>();
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    network.hits.push({ origin: url.origin, path: url.pathname });
+    const handler = network.handlers.get(url.origin);
+    if (handler === undefined || network.offline.has(url.origin))
+      return Promise.reject(new TypeError("fetch failed"));
+    return handler(request, network.clock);
+  };
+  const services = Layer.mergeAll(
+    Layer.succeed(ServerSecretStore.ServerSecretStore, memorySecrets(secrets)),
+    Layer.mock(Environment.ServerEnvironment)({ getEnvironmentId: Effect.succeed(id) }),
+    Layer.mock(Settings.ServerSettingsService)({
+      getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, linkedEnvironmentsEnabled: true }),
+    }),
+    Layer.mock(Auth.EnvironmentAuth)({
+      authenticateMcpClient: (request) => {
+        const token = (request.headers.authorization ?? "").replace(/^Bearer /, "");
+        const sessionId = sessions.get(token);
+        return sessionId === undefined
+          ? Effect.fail(new Auth.ServerAuthMissingCredentialError({}))
+          : Effect.succeed({ sessionId, label: "Synthetic", access: "read-only", peerLink: true });
+      },
+    }),
+    Layer.mock(Links.PeerLinks)({
+      get: (peer) => Effect.succeed(links.has(peer) ? Option.some({} as never) : Option.none()),
+      resolve: (peer) => {
+        const token = links.get(peer);
+        return token === undefined
+          ? Effect.fail(new PeerLinkError({ reason: "unknown_link", message: "Not linked." }))
+          : Effect.succeed({
+              url: `https://${peer.replace("synthetic-", "")}.invalid`,
+              token,
+              generation: "generation",
+              capabilities: { threadHistoryMirrorVersion: THREAD_HISTORY_MIRROR_VERSION },
+            } as unknown as Links.ResolvedPeerLink);
+      },
+    }),
+    FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch))),
+    Signals.layer,
+  );
+  const base = Layer.mergeAll(
+    Config.layerTest("/unused", { prefix: `jones-history-mirror-${name}-` }),
+    NodeSqliteClient.layer({ filename: ":memory:" }),
+  ).pipe(Layer.provideMerge(NodeServices.layer));
+  const context = yield* Layer.build(
+    HistoryMirror.layer.pipe(Layer.provideMerge(services), Layer.provideMerge(base)),
+  );
+  const run = <A, E>(effect: Effect.Effect<A, E, NodeServicesR>) =>
+    Effect.provideContext(effect, context);
+  yield* run(runMigrations());
+  yield* run(runJonesMigrations());
+  const web = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
+        routeLayer.pipe(
+          Layer.provide(Layer.succeedContext(context)),
+          Layer.provide(HttpServer.layerServices),
+        ),
+        { disableLogger: true },
+      ),
+    ),
+    ({ dispose }) => Effect.promise(dispose),
+  );
+  network.handlers.set(origin, (request, clock) => web.handler(request, clock));
+  const config = Context.get(context, Config.ServerConfig);
+  return {
+    id,
+    origin,
+    stateDir: config.stateDir,
+    sessions,
+    links,
+    secrets,
+    context,
+    mirror: Context.get(context, HistoryMirror.HistoryMirror),
+    run,
+  } satisfies Node;
+});
+
+/** `from` links to `to`: `to` records a peer-link session `from` authenticates with. */
+let linkCount = 0;
+const link = Effect.fn("test.link")(function* (from: Node, to: Node) {
+  linkCount++;
+  const sessionId = AuthSessionId.make(`${from.id}-at-${to.id}-${linkCount}`);
+  const token = `token-${from.id}-${to.id}-${linkCount}`;
+  yield* to.run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO auth_sessions
+        (session_id, subject, scopes, method, client_label, client_device_type, issued_at, expires_at)
+        VALUES (${sessionId}, 'mcp-client', '[]', 'bearer-access-token', 'Synthetic', 'bot',
+          ${iso(START - DAY)}, '2099-01-01T00:00:00.000Z')`;
+      yield* makePeerLinkSourceReadGrants(sql).record(sessionId);
+    }),
+  );
+  to.sessions.set(token, sessionId);
+  from.links.set(to.id, token);
+  return sessionId;
+});
+
+const setGrant = Effect.fn("test.setGrant")(function* (
+  source: Node,
+  sessionId: AuthSessionId,
+  grant: {
+    readonly allowMirrorSync?: boolean;
+    readonly allowOfflineMirrorRead?: boolean;
+    readonly excludedProjectIds?: ReadonlyArray<ProjectId>;
+    readonly offlineRetentionDays?: number;
+  },
+) {
+  return yield* source.run(
+    Effect.gen(function* () {
+      const control = makeHistoryMirrorControl(yield* SqlClient.SqlClient);
+      const current = yield* control.activeGrant(sessionId);
+      const result = yield* control.setGrant({
+        sessionId,
+        expectedRevision: current?.revision ?? 0,
+        allowMirrorSync: grant.allowMirrorSync ?? false,
+        allowOfflineMirrorRead: grant.allowOfflineMirrorRead ?? false,
+        excludedProjectIds: [...(grant.excludedProjectIds ?? [])],
+        offlineRetentionDays: grant.offlineRetentionDays ?? 7,
+      });
+      expect(result).not.toBe("conflict");
+      return result;
+    }),
+  );
+});
+
+const revokeSession = Effect.fn("test.revoke")(function* (node: Node, sessionId: AuthSessionId) {
+  for (const [token, session] of node.sessions)
+    if (session === sessionId) node.sessions.delete(token);
+  yield* node.run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE auth_sessions SET revoked_at = ${iso(START)} WHERE session_id = ${sessionId}`;
+    }),
+  );
+});
+
+const sourceSql = <A, E>(node: Node, use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
+  node.run(Effect.flatMap(SqlClient.SqlClient, use));
+
+const json = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const insertProject = (node: Node, projectId: ProjectId, title: string) =>
+  sourceSql(
+    node,
+    (sql) => sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES (${projectId}, ${title}, ${"/synthetic/" + projectId}, '[]', ${iso(START)}, ${iso(START)})`,
+  );
+
+const insertThread = (
+  node: Node,
+  input: {
+    readonly id: string;
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly at: number;
+    readonly payload?: Record<string, unknown>;
+    readonly deletedAt?: string | null;
+    readonly archivedAt?: string | null;
+  },
+) =>
+  sourceSql(
+    node,
+    (sql) => sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+       created_at, updated_at, archived_at, deleted_at, payload_json)
+      VALUES (${input.id}, ${input.projectId}, ${input.title}, 'codex', 'full-access', 'default',
+        ${iso(START)}, ${iso(input.at)}, ${input.archivedAt ?? null}, ${input.deletedAt ?? null},
+        ${json({ createdBy: "user", creationSource: "web", modelSelection: { model: "synthetic" }, ...input.payload })})`,
+  );
+
+const insertMessage = (
+  node: Node,
+  input: {
+    readonly id: string;
+    readonly threadId: string;
+    readonly role: "user" | "assistant" | "system";
+    readonly text: string;
+    readonly at: number;
+  },
+) =>
+  sourceSql(node, (sql) =>
+    Effect.gen(function* () {
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${input.id}, ${input.threadId}, 'run-1', ${input.role}, 0, ${iso(input.at)},
+          ${iso(input.at)}, ${json({ text: input.text, attachments: [] })})`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET updated_at = ${iso(input.at)}
+        WHERE thread_id = ${input.threadId}`;
+    }),
+  );
+
+const touchThread = (node: Node, threadId: string, at: number, set: "deleted" | "touch") =>
+  sourceSql(node, (sql) =>
+    set === "deleted"
+      ? sql`UPDATE orchestration_v2_projection_threads
+            SET deleted_at = ${iso(at)}, updated_at = ${iso(at)} WHERE thread_id = ${threadId}`
+      : sql`UPDATE orchestration_v2_projection_threads SET updated_at = ${iso(at)}
+            WHERE thread_id = ${threadId}`,
+  );
+
+const LONG_REPLY = Array.from({ length: 120 }, (_, index) => `line ${index} of a long reply.`).join(
+  "\n",
+);
+
+/** Laptop's history: two projects, a side chat, an already-deleted thread. */
+const seedLaptop = Effect.fn("test.seedLaptop")(function* (laptop: Node) {
+  yield* insertProject(laptop, P1, "Alpha");
+  yield* insertProject(laptop, P2, "Private");
+  yield* insertThread(laptop, { id: "t-alpha", projectId: P1, title: "Needle plan", at: START });
+  yield* insertMessage(laptop, {
+    id: "m-alpha-1",
+    threadId: "t-alpha",
+    role: "user",
+    text: "Plan the needle migration.",
+    at: START + 1000,
+  });
+  yield* insertMessage(laptop, {
+    id: "m-alpha-2",
+    threadId: "t-alpha",
+    role: "assistant",
+    text: `Hook: https://example.invalid/api/hooks/task-1/${WEBHOOK_SECRET}\n${LONG_REPLY}`,
+    at: START + 2000,
+  });
+  yield* insertMessage(laptop, {
+    id: "m-alpha-3",
+    threadId: "t-alpha",
+    role: "system",
+    text: "SYSTEM_ONLY_TEXT",
+    at: START + 2500,
+  });
+  yield* insertThread(laptop, { id: "t-private", projectId: P2, title: "Private work", at: START });
+  yield* insertMessage(laptop, {
+    id: "m-private-1",
+    threadId: "t-private",
+    role: "user",
+    text: "private needle",
+    at: START + 3000,
+  });
+  yield* insertThread(laptop, { id: "t-beta", projectId: P1, title: "Beta notes", at: START });
+  yield* insertMessage(laptop, {
+    id: "m-beta-1",
+    threadId: "t-beta",
+    role: "user",
+    text: "Beta question",
+    at: START + 4000,
+  });
+  yield* insertThread(laptop, {
+    id: "t-side",
+    projectId: P1,
+    title: "Side chat",
+    at: START,
+    payload: { lineage: { sideChat: true } },
+  });
+  yield* insertMessage(laptop, {
+    id: "m-side-1",
+    threadId: "t-side",
+    role: "user",
+    text: SIDECHAT_CANARY,
+    at: START + 5000,
+  });
+  yield* insertThread(laptop, {
+    id: "t-gone",
+    projectId: P1,
+    title: "Deleted earlier",
+    at: START,
+    deletedAt: iso(START),
+  });
+});
+
+const world = Effect.fn("test.world")(function* () {
+  yield* TestClock.setTime(START + 10_000);
+  const network = makeNetwork();
+  network.clock = Context.make(Clock.Clock, yield* Clock.Clock) as Context.Context<never>;
+  const laptop = yield* makeNode("laptop", network);
+  const mirror = yield* makeNode("mirror", network);
+  const mini = yield* makeNode("mini", network);
+  const peerD = yield* makeNode("peerd", network);
+  const mirrorSession = yield* link(mirror, laptop);
+  const miniSession = yield* link(mini, laptop);
+  const peerDSession = yield* link(peerD, laptop);
+  yield* link(mini, mirror);
+  yield* link(peerD, mirror);
+  yield* seedLaptop(laptop);
+  const subscribe = (maxBytes?: number) =>
+    mirror.mirror.setSubscription({
+      sourceEnvironmentId: laptop.id,
+      enabled: true,
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    });
+  return {
+    network,
+    laptop,
+    mirror,
+    mini,
+    peerD,
+    mirrorSession,
+    miniSession,
+    peerDSession,
+    subscribe,
+  };
+});
+
+const subscription = (node: Node, source: Node) =>
+  node.mirror.listSubscriptions.pipe(
+    Effect.map((rows) => rows.find((row) => row.sourceEnvironmentId === source.id)),
+  );
+
+const listLocal = (node: Node, source: Node) =>
+  node.mirror.mirrorRead(source.id, { type: "list", input: { limit: 50 } }) as Effect.Effect<
+    OrchestratorMcpThreadListResult,
+    OrchestratorMcpFailure
+  >;
+
+const readLocal = (
+  node: Node,
+  source: Node,
+  input: Record<string, unknown> & { readonly threadId: string },
+) =>
+  node.mirror.mirrorRead(source.id, {
+    type: "read",
+    input: { ...input, threadId: ThreadId.make(input.threadId) },
+  }) as Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+
+const threadIds = (result: OrchestratorMcpThreadListResult) =>
+  result.threads.map((thread) => thread.threadId as string).toSorted();
+
+const replicaBytes = (node: Node, source: Node) => {
+  const path = replicaPath(node.stateDir, source.id);
+  return ["", "-wal"]
+    .map((suffix) =>
+      NodeFS.existsSync(path + suffix) ? NodeFS.readFileSync(path + suffix) : Buffer.alloc(0),
+    )
+    .reduce((all, part) => Buffer.concat([all, part]));
+};
+
+// oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- a zero-delay macrotask boundary that lets the in-memory HTTP hops finish, not a wait for time
+const settle = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+const eventually = Effect.fn("test.eventually")(function* (
+  check: () => boolean,
+  label = "condition",
+) {
+  for (let attempt = 0; attempt < 2000 && !check(); attempt++) yield* settle;
+  expect(check(), label).toBe(true);
+});
+
+const syncHits = (network: Network) =>
+  network.hits.filter(
+    (hit) => hit.origin === "https://laptop.invalid" && hit.path === HISTORY_MIRROR_SYNC_ROUTE,
+  ).length;
+
+describe("thread history mirror across synthetic environments", () => {
+  it.effect(
+    "is off until granted, honours exclusions, then syncs snapshots, deltas and rollbacks",
+    () =>
+      Effect.gen(function* () {
+        const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+        yield* subscribe();
+        // Default off: the source refuses, and nothing is stored.
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("revoked");
+        expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+        expect((yield* subscription(mirror, laptop))?.syncState).toBe("revoked");
+
+        yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, excludedProjectIds: [P2] });
+        yield* subscribe();
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        expect(threadIds(yield* listLocal(mirror, laptop))).toEqual(["t-alpha", "t-beta"]);
+        expect(mirror.secrets.has(mirrorKeyName(laptop.id))).toBe(true);
+
+        // Delta: a new message arrives and only it needs fetching.
+        yield* TestClock.adjust("5 minutes");
+        const later = (yield* Clock.currentTimeMillis) - 1000;
+        yield* insertMessage(laptop, {
+          id: "m-beta-2",
+          threadId: "t-beta",
+          role: "assistant",
+          text: "Beta answer arrives later",
+          at: later,
+        });
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        const beta = yield* readLocal(mirror, laptop, { threadId: "t-beta" });
+        expect(beta.items.map((entry) => entry.text)).toContain("Beta answer arrives later");
+
+        // Rollback: the source is restored from a backup (new epoch) without t-beta's row.
+        yield* sourceSql(
+          laptop,
+          (sql) => sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 't-beta'`,
+        );
+        laptop.secrets.delete(SOURCE_EPOCH_NAME);
+        yield* TestClock.adjust("5 minutes");
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        expect(threadIds(yield* listLocal(mirror, laptop))).toEqual(["t-alpha"]);
+      }),
+  );
+
+  it.effect("applies tombstones, purges by inventory and tightens exclusions", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([
+        "t-alpha",
+        "t-beta",
+        "t-private",
+      ]);
+
+      yield* TestClock.adjust("5 minutes");
+      yield* touchThread(laptop, "t-beta", (yield* Clock.currentTimeMillis) - 1000, "deleted");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).not.toContain("t-beta");
+
+      // A row the tombstone window missed is reconciled by the next inventory.
+      yield* sourceSql(
+        laptop,
+        (sql) => sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 't-private'`,
+      );
+      yield* TestClock.adjust("25 hours");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual(["t-alpha"]);
+
+      // Tightening the grant removes the newly excluded project on the next sync.
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, excludedProjectIds: [P1] });
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([]);
+    }),
+  );
+
+  it.effect("never stores webhook tokens, side chats or system messages", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const bytes = replicaBytes(mirror, laptop);
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(bytes.includes(Buffer.from("needle migration"))).toBe(true);
+      for (const secret of [WEBHOOK_SECRET, SIDECHAT_CANARY, "SYSTEM_ONLY_TEXT"])
+        expect(bytes.includes(Buffer.from(secret))).toBe(false);
+      const alpha = yield* readLocal(mirror, laptop, {
+        threadId: "t-alpha",
+        maxCharsPerItem: 20000,
+      });
+      expect(alpha.items.some((entry) => entry.text?.includes("[withheld]") === true)).toBe(true);
+    }),
+  );
+
+  it.effect("falls back only when the peer is unreachable, with provenance and paging", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const service = Option.some(mirror.mirror);
+      const readParams = { threadId: "t-alpha" };
+      const liveAnswer = { thread: { threadId: "t-alpha" }, items: [] };
+      const unreachable = peerTransportFailures.unreachable("The synthetic laptop is asleep.");
+
+      const live = yield* routeRead({
+        name: "t3_thread_read",
+        target: laptop.id,
+        params: readParams,
+        mirror: service,
+        live: () => Effect.succeed(liveAnswer),
+      });
+      expect(live).toMatchObject({ historyProvenance: { source: "live", readOnly: false } });
+
+      const fallback = (yield* routeRead({
+        name: "t3_thread_read",
+        target: laptop.id,
+        params: readParams,
+        mirror: service,
+        live: () => Effect.fail(unreachable),
+      })) as OrchestratorMcpThreadReadResult;
+      expect(fallback.historyProvenance).toMatchObject({
+        source: "mirror",
+        readOnly: true,
+        authoritativeEnvironmentId: laptop.id,
+        mirrorEnvironmentId: mirror.id,
+      });
+      const long = fallback.items.find((entry) => entry.textTruncated)!;
+      expect(long).toBeDefined();
+      const next = (yield* routeRead({
+        name: "t3_thread_read",
+        target: laptop.id,
+        params: { ...readParams, itemId: long.itemId, textOffset: long.nextTextOffset },
+        mirror: service,
+        live: () => Effect.fail(unreachable),
+      })) as OrchestratorMcpThreadReadResult;
+      expect(next.items).toHaveLength(1);
+      expect(next.items[0]!.itemId).toBe(long.itemId);
+      const full = `Hook: https://example.invalid/api/hooks/task-1/[withheld]\n${LONG_REPLY}`;
+      const offset = long.nextTextOffset!;
+      expect(next.items[0]!.text).toBe(full.slice(offset, offset + 500));
+
+      // `live` never falls back, and online refusals are the source's answer.
+      const liveOnly = yield* Effect.flip(
+        routeRead({
+          name: "t3_thread_read",
+          target: laptop.id,
+          params: { ...readParams, historySource: "live" },
+          mirror: service,
+          live: () => Effect.fail(unreachable),
+        }),
+      );
+      expect(liveOnly).toBe(unreachable);
+      for (const refusal of [
+        new OrchestratorMcpFailure({ code: "capability_denied", message: "denied" }),
+        new OrchestratorMcpFailure({ code: "thread_not_found", message: "missing" }),
+      ]) {
+        const failure = yield* Effect.flip(
+          routeRead({
+            name: "t3_thread_read",
+            target: laptop.id,
+            params: readParams,
+            mirror: service,
+            live: () => Effect.fail(refusal),
+          }),
+        );
+        expect(failure).toBe(refusal);
+      }
+      // `mirror` never asks the source; activity is not mirrored.
+      let asked = false;
+      const forced = (yield* routeRead({
+        name: "t3_thread_list",
+        target: laptop.id,
+        params: { historySource: "mirror" },
+        mirror: service,
+        live: () => Effect.sync(() => ((asked = true), {})),
+      })) as OrchestratorMcpThreadListResult;
+      expect(asked).toBe(false);
+      expect(forced.historyProvenance?.source).toBe("mirror");
+      const activity = yield* Effect.flip(
+        routeRead({
+          name: "t3_thread_read",
+          target: laptop.id,
+          params: { ...readParams, view: "activity", historySource: "mirror" },
+          mirror: service,
+          live: () => Effect.succeed({}),
+        }),
+      );
+      expect(activity.code).toBe("invalid_request");
+      const searched = (yield* routeRead({
+        name: "t3_thread_search",
+        target: laptop.id,
+        params: { query: "needle" },
+        mirror: service,
+        live: () => Effect.fail(unreachable),
+      })) as { readonly matches: ReadonlyArray<{ readonly threadId: string }> };
+      expect(searched.matches.map((match) => match.threadId)).toContain("t-alpha");
+      // Writes never reach the mirror.
+      for (const tool of [
+        "t3_thread_send",
+        "t3_thread_update",
+        "t3_thread_wait",
+        "t3_thread_launch",
+      ])
+        expect(isMirrorReadTool(tool)).toBe(false);
+      // An unknown source with no mirror keeps the original transport failure.
+      const other = yield* Effect.flip(
+        routeRead({
+          name: "t3_thread_list",
+          target: EnvironmentId.make("synthetic-unmirrored"),
+          params: {},
+          mirror: service,
+          live: () => Effect.fail(unreachable),
+        }),
+      );
+      expect(other).toBe(unreachable);
+    }),
+  );
+
+  it.effect("purges on revocation, unlink and lease expiry", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, offlineRetentionDays: 2 });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+
+      // Lease expiry: offline past the retention the source granted.
+      network.offline.add(laptop.origin);
+      yield* TestClock.adjust("1 day");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("offline_source");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toContain("t-alpha");
+      yield* TestClock.adjust("2 days");
+      expect((yield* Effect.flip(listLocal(mirror, laptop))).code).toBe("orchestration_error");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      expect(mirror.secrets.has(mirrorKeyName(laptop.id))).toBe(false);
+
+      // Revocation: the source answers 401 and the mirror purges.
+      network.offline.delete(laptop.origin);
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      yield* revokeSession(laptop, mirrorSession);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("revoked");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+
+      // Unlink: the link is gone here, so is the replica.
+      const again = yield* link(mirror, laptop);
+      yield* setGrant(laptop, again, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      mirror.links.delete(laptop.id);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("purged");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+    }),
+  );
+
+  it.effect("serves an authorized third peer through a source-signed ticket only", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mini, peerD, mirrorSession, miniSession, subscribe } =
+        yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* setGrant(laptop, miniSession, {
+        allowOfflineMirrorRead: true,
+        excludedProjectIds: [P2],
+      });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      for (const reader of [mini, peerD]) yield* reader.mirror.setRoute(laptop.id, mirror.id, true);
+      expect(yield* mini.mirror.refreshTicket(laptop.id)).toBe(true);
+      // Peer D has a link but no offline-read grant: no ticket.
+      expect(yield* peerD.mirror.refreshTicket(laptop.id)).toBe(false);
+
+      network.offline.add(laptop.origin);
+      const viaRoute = yield* listLocal(mini, laptop);
+      expect(threadIds(viaRoute)).toEqual(["t-alpha", "t-beta"]);
+      expect(viaRoute.historyProvenance).toMatchObject({ source: "mirror", readOnly: true });
+      expect((yield* Effect.flip(listLocal(peerD, laptop))).code).toBe("capability_denied");
+
+      // Revoking Mini at the source reaches the mirror on its next sync; the old ticket fails.
+      network.offline.delete(laptop.origin);
+      yield* revokeSession(laptop, miniSession);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      network.offline.add(laptop.origin);
+      expect((yield* Effect.flip(listLocal(mini, laptop))).code).toBe("capability_denied");
+    }),
+  );
+
+  it.effect("evicts within the byte budget and rebuilds a corrupt replica", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      for (let index = 0; index < 6; index++) {
+        const id = `t-archived-${index}`;
+        yield* insertThread(laptop, {
+          id,
+          projectId: P1,
+          title: `Archived ${index}`,
+          at: START,
+          archivedAt: iso(START),
+        });
+        yield* insertMessage(laptop, {
+          id: `${id}-1`,
+          threadId: id,
+          role: "user",
+          text: "q",
+          at: START + 6000,
+        });
+        yield* insertMessage(laptop, {
+          id: `${id}-2`,
+          threadId: id,
+          role: "assistant",
+          text: "archived body ".repeat(4000),
+          at: START + 7000,
+        });
+      }
+      yield* subscribe(256 * 1024);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const state = yield* subscription(mirror, laptop);
+      expect(threadIds(yield* listLocal(mirror, laptop))).toContain("t-alpha");
+      const archivedRead = yield* readLocal(mirror, laptop, { threadId: "t-archived-5" }).pipe(
+        Effect.option,
+      );
+      const evicted =
+        (state?.evictedThreadCount ?? 0) > 0 ||
+        (archivedRead._tag === "Some" &&
+          archivedRead.value.historyProvenance?.bodyEvicted === true);
+      expect(evicted).toBe(true);
+
+      // Corruption: a fresh service finds garbage and rebuilds from a full resync.
+      const path = replicaPath(mirror.stateDir, laptop.id);
+      const rebuilt = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fresh = yield* HistoryMirror.make.pipe(Effect.provideContext(mirror.context));
+          NodeFS.writeFileSync(path, Buffer.alloc(16_384, 0x5a));
+          for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+          yield* fresh.syncOnce(laptop.id);
+          return threadIds(
+            (yield* fresh.mirrorRead(laptop.id, {
+              type: "list",
+              input: { limit: 50 },
+            })) as OrchestratorMcpThreadListResult,
+          );
+        }),
+      );
+      expect(rebuilt).toContain("t-alpha");
+    }),
+  );
+
+  it.effect("polls on cadence, backs off while offline and wakes on reconnect", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      yield* eventually(() => syncHits(network) >= 1);
+      // The wake queued when the subscription was enabled runs once after its 2 s debounce.
+      yield* TestClock.adjust("3 seconds");
+      yield* eventually(() => syncHits(network) >= 2);
+      yield* settle;
+      const afterFirst = syncHits(network);
+      // 240 s ± 15%: nothing before 204 s, a sync by 276 s.
+      yield* TestClock.adjust("200 seconds");
+      for (let turn = 0; turn < 20; turn++) yield* settle;
+      expect(syncHits(network)).toBe(afterFirst);
+      yield* TestClock.adjust("80 seconds");
+      yield* eventually(() => syncHits(network) > afterFirst);
+
+      // Offline: attempts back off 15, 30, 60 s. Step the clock 5 s at a time and time them.
+      network.offline.add(laptop.origin);
+      const attempts = () => syncHits(network);
+      const times: number[] = [];
+      let seen = attempts();
+      for (let step = 0; step < 150 && times.length < 4; step++) {
+        yield* TestClock.adjust("5 seconds");
+        for (let turn = 0; turn < 20; turn++) yield* settle;
+        if (attempts() > seen) {
+          expect(attempts()).toBe(seen + 1);
+          seen = attempts();
+          times.push(yield* Clock.currentTimeMillis);
+        }
+      }
+      expect(times).toHaveLength(4);
+      const gaps = times.slice(1).map((at, index) => (at - times[index]!) / 1000);
+      expect(gaps).toEqual([15, 30, 60]);
+      expect((yield* subscription(mirror, laptop))?.syncState).toBe("offline_source");
+      const offlineAttempts = attempts();
+
+      // Reconnect: a successful peer call wakes the worker well before the 60 s backoff.
+      network.offline.delete(laptop.origin);
+      const signals = Context.get(mirror.context, Signals.HistoryMirrorSignals);
+      yield* signals.publish({ _tag: "reachable", environmentId: laptop.id });
+      yield* settle;
+      yield* TestClock.adjust("3 seconds");
+      yield* eventually(() => attempts() === offlineAttempts + 1, "reconnect");
+      expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
+      yield* Fiber.interrupt(worker);
+    }),
+  );
+});

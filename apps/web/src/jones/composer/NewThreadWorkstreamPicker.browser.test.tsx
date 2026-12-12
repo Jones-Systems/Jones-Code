@@ -1,28 +1,81 @@
 import "~/index.css";
+import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type {
-  PersonalWorkstreamView,
-  PersonalWorkstreamsState,
+import {
+  personalThreadKey,
+  type PersonalThreadRef,
+  type PersonalWorkstreamsController,
+  type PersonalWorkstreamView,
+  type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
+import { ComposerAttachButton } from "../../components/chat/ComposerAttachmentStrip";
+import { toastManager } from "../../components/ui/toast";
+import { WorkstreamNativeSidebar } from "../../components/workstreams/WorkstreamNativeSidebar";
 import {
   DraftId,
   partializeComposerDraftStoreState,
   useComposerDraftStore,
 } from "../../composerDraftStore";
-import { NewThreadWorkstreamPicker } from "./NewThreadWorkstreamPicker";
+import {
+  finishWorkstreamReferenceDrag,
+  insertWorkstreamReference,
+  workstreamDragType,
+  workstreamReferenceDropHandlers,
+  type WorkstreamReference,
+} from "../workstreams/workstreamReferenceDrop";
+import type { WorkstreamNameIconProject } from "../workstreams/WorkstreamNameIconPicker";
+import { ComposerLayoutActions } from "./ComposerLayout";
+import { ComposerWorkstreamStyleRow } from "./ComposerWorkstreamStyleRow";
+import {
+  resetComposerWorkstreamStyle,
+  setComposerWorkstreamStyle,
+} from "./composerWorkstreamStyle";
+import { NewThreadWorkstreamPicker, ThreadWorkstreamPicker } from "./NewThreadWorkstreamPicker";
 
 vi.mock("../../state/workstreamsPersonal", () => ({
-  usePersonalWorkstreams: () => ({ state: personalState }),
+  usePersonalWorkstreams: () => ({ state: pickerState, controller: pickerController }),
   personalWorkstreamsController: {},
 }));
 
+let mockNameIconProjects: readonly WorkstreamNameIconProject[] = [];
+const mockFaviconUrls = new Map<string, string>();
+const mockFaviconAtoms = new Map<string, Atom.Atom<string | null>>();
+vi.mock("../../state/assets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/assets")>();
+  return {
+    ...actual,
+    projectFaviconUrlAtom: (target: { readonly cwd: string }) => {
+      const url = mockFaviconUrls.get(target.cwd);
+      if (url === undefined) return actual.projectFaviconUrlAtom(target as never);
+      let atom = mockFaviconAtoms.get(url);
+      if (!atom) {
+        atom = Atom.make(url);
+        mockFaviconAtoms.set(url, atom);
+      }
+      return atom;
+    },
+  };
+});
+vi.mock("../workstreams/workstreamNameIconMenuImages", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../workstreams/workstreamNameIconMenuImages")>();
+  return {
+    ...actual,
+    useWorkstreamNameIconProjects: () => mockNameIconProjects,
+  };
+});
+
 const environmentId = EnvironmentId.make("picker-test-environment");
+const unconfirmedEnvironmentId = EnvironmentId.make("picker-unconfirmed-environment");
+const offlineEnvironmentId = EnvironmentId.make("picker-offline-environment");
 const project = scopeProjectRef(environmentId, ProjectId.make("picker-test-project"));
 const draftId = DraftId.make("picker-test-draft");
+const mainThread: PersonalThreadRef = { environmentId, id: ThreadId.make("picker-main-thread") };
 const timestamp = "2026-11-17T12:00:00.000Z";
 const workstream: PersonalWorkstreamView = {
   id: "alpha",
@@ -37,23 +90,78 @@ const personalState: PersonalWorkstreamsState = {
   workstreams: [
     workstream,
     { ...workstream, id: "paused", name: "Paused", lifecycle: "paused" },
+    { ...workstream, id: "closed", name: "Closed", lifecycle: "completed" },
     { ...workstream, id: "snoozed", name: "Snoozed", snoozedUntil: "2099-01-01T00:00:00.000Z" },
   ],
-  environments: [{ environmentId, status: "ready", confirmed: true, workstreamCount: 3 }],
+  environments: [
+    { environmentId, status: "ready", confirmed: true, workstreamCount: 4 },
+    {
+      environmentId: unconfirmedEnvironmentId,
+      status: "ready",
+      confirmed: false,
+      workstreamCount: 4,
+    },
+    {
+      environmentId: offlineEnvironmentId,
+      status: "offline",
+      confirmed: true,
+      workstreamCount: 4,
+    },
+  ],
   assignmentsByThreadKey: new Map(),
   pendingThreadKeys: new Set(),
   canCreate: true,
 };
 
-function DraftPicker() {
+let pickerState = personalState;
+const pickerController = {
+  canAssign: vi.fn<PersonalWorkstreamsController["canAssign"]>(() => true),
+  assign: vi.fn<PersonalWorkstreamsController["assign"]>(async () => ({
+    ok: true,
+    value: undefined,
+  })),
+  create: vi.fn<PersonalWorkstreamsController["create"]>(async ({ name }) => ({
+    ok: true,
+    value: { ...workstream, id: `created:${name}`, name },
+  })),
+};
+
+function setAssignment(thread: PersonalThreadRef, workstreamId: string) {
+  pickerState = {
+    ...pickerState,
+    assignmentsByThreadKey: new Map([
+      [
+        personalThreadKey(thread),
+        { threadId: thread.id, workstreamId, revision: 1, updatedAt: null },
+      ],
+    ]),
+  };
+}
+
+function resetPickerState() {
+  pickerState = personalState;
+  mockNameIconProjects = [];
+  mockFaviconUrls.clear();
+  pickerController.canAssign.mockClear().mockReturnValue(true);
+  pickerController.assign.mockClear();
+  pickerController.create.mockClear();
+}
+
+function DraftPicker({
+  targetEnvironmentId = environmentId,
+  disabled = false,
+}: {
+  targetEnvironmentId?: EnvironmentId;
+  disabled?: boolean;
+}) {
   const selected = useComposerDraftStore(
     (store) => store.getDraftSession(draftId)?.newThreadWorkstreamId,
   );
   return (
     <NewThreadWorkstreamPicker
-      environmentId={environmentId}
+      environmentId={targetEnvironmentId}
       value={selected ?? null}
-      disabled={false}
+      disabled={disabled}
       onChange={(id) => useComposerDraftStore.getState().setNewThreadWorkstream(draftId, id)}
     />
   );
@@ -79,7 +187,7 @@ it("selects, persists, and clears an eligible Workstream on the current draft", 
     ).toBe("alpha");
 
     await page.getByRole("button", { name: "Workstream: Alpha" }).click();
-    await page.getByRole("menuitemradio", { name: "No Workstream" }).click();
+    await page.getByRole("menuitemradio", { name: "Unassigned" }).click();
     await expect
       .element(page.getByRole("button", { name: "Workstream for new thread" }))
       .toBeVisible();
@@ -87,4 +195,848 @@ it("selects, persists, and clears an eligible Workstream on the current draft", 
   } finally {
     drafts.clearDraftThread(draftId);
   }
+});
+
+function dragFixture({
+  sourceId = workstream.id,
+  selected = null,
+  targetEnvironmentId = environmentId,
+  disabled = false,
+  inline = false,
+  rightGap = 48,
+  canOperate = true,
+}: {
+  sourceId?: string;
+  selected?: string | null;
+  targetEnvironmentId?: EnvironmentId;
+  disabled?: boolean;
+  inline?: boolean;
+  rightGap?: number;
+  canOperate?: boolean;
+} = {}) {
+  const registry = AtomRegistry.make();
+  const source = personalState.workstreams.find(({ id }) => id === sourceId)!;
+  const controller: PersonalWorkstreamsController = {
+    // Keep the drag source visible when its definition in the picker is closed or snoozed.
+    state: Atom.make<PersonalWorkstreamsState>({
+      ...personalState,
+      workstreams: [{ ...source, lifecycle: "active", snoozedUntil: null }],
+    }),
+    canAssign: () => true,
+    create: vi.fn(),
+    rename: vi.fn(),
+    setColor: vi.fn(),
+    setLifecycle: vi.fn(),
+    reorder: vi.fn(),
+    remove: vi.fn(),
+    assign: vi.fn(),
+    createAndAssign: vi.fn(),
+  };
+  const drafts = useComposerDraftStore.getState();
+  drafts.setProjectDraftThreadId(project, draftId, {
+    threadId: ThreadId.make("picker-drag-test-thread"),
+  });
+  drafts.setNewThreadWorkstream(draftId, selected);
+  const onDropWorkstream = vi.fn((reference: WorkstreamReference) => {
+    const prompt = drafts.getComposerDraft(draftId)?.prompt ?? "";
+    return insertWorkstreamReference({
+      target: draftId,
+      reference,
+      prompt,
+      insertAtEnd: (text) => {
+        drafts.setPrompt(draftId, prompt + text);
+        return true;
+      },
+    });
+  });
+  const onUnclaimedDrag = vi.fn();
+  return {
+    ui: () => (
+      <RegistryContext.Provider value={registry}>
+        <WorkstreamNativeSidebar
+          controller={controller}
+          threads={[]}
+          renderThread={() => null}
+          canOperate={() => false}
+          canReorder={() => false}
+          reorder={async () => {}}
+        />
+        <div
+          data-chat-column
+          className={inline ? "min-h-96" : undefined}
+          {...workstreamReferenceDropHandlers(onDropWorkstream)}
+          onDragOver={onUnclaimedDrag}
+          onDrop={onUnclaimedDrag}
+        >
+          <div data-conversation>Timeline</div>
+          {inline ? (
+            <form data-slot="composer-host" className="my-8 ms-24 w-96">
+              <textarea aria-label="Prompt" className="block h-12 w-full" />
+              <ComposerLayoutActions>
+                <div className="me-1.5 flex shrink-0 items-center">
+                  <ComposerAttachButton onOpenPicker={() => {}} />
+                </div>
+                <ThreadWorkstreamPicker
+                  thread={{ ...mainThread, environmentId: targetEnvironmentId }}
+                  canOperate={canOperate}
+                />
+                <div data-chat-composer-actions="right" style={{ marginLeft: rightGap }}>
+                  <button type="button">Model</button>
+                </div>
+              </ComposerLayoutActions>
+            </form>
+          ) : (
+            <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
+          )}
+        </div>
+      </RegistryContext.Provider>
+    ),
+    onDropWorkstream,
+    onUnclaimedDrag,
+    assignment: () => drafts.getDraftSession(draftId)?.newThreadWorkstreamId ?? null,
+    draft: () => drafts.getComposerDraft(draftId),
+    [Symbol.dispose]() {
+      finishWorkstreamReferenceDrag();
+      drafts.clearDraftThread(draftId);
+      registry.dispose();
+      if (inline) resetPickerState();
+    },
+  };
+}
+
+function dragTargets(container: HTMLElement) {
+  const column = container.querySelector("[data-chat-column]")!;
+  const timeline = column.querySelector("[data-conversation]")!;
+  const picker = column.querySelector("[data-workstream-assign-drop-target]")!;
+  const header = container.querySelector<HTMLDivElement>("[data-workstream-header]")!;
+  const transfer = new DataTransfer();
+  // Chromium ignores dropEffect writes on a DataTransfer created outside a native drag.
+  Object.defineProperty(transfer, "dropEffect", { value: "none", writable: true });
+  const drag = (
+    target: Element,
+    type: string,
+    relatedTarget?: Element,
+    coords?: { readonly clientX: number; readonly clientY: number },
+  ) =>
+    target.dispatchEvent(
+      new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+        relatedTarget: relatedTarget ?? null,
+        ...coords,
+      }),
+    );
+  return {
+    column,
+    timeline,
+    picker,
+    transfer,
+    drag,
+    assignOver: () => picker.hasAttribute("data-workstream-assign-over"),
+    referenceOver: () => column.hasAttribute("data-workstream-reference-over"),
+    start: () => {
+      expect(header.draggable).toBe(true);
+      drag(header.querySelector("[data-personal-group-title]")!, "dragstart");
+      expect(transfer.types).toContain(workstreamDragType);
+    },
+    end: () => drag(header, "dragend"),
+  };
+}
+
+it.each([
+  { scenario: "assigns an empty draft", selected: null },
+  { scenario: "reassigns a draft", selected: "paused" },
+  { scenario: "keeps the same assignment", selected: "alpha" },
+])("$scenario when a sidebar Workstream is dropped on the picker", async ({ selected }) => {
+  using fixture = dragFixture({ selected });
+  await using screen = await render(fixture.ui(), { router: false });
+  const target = dragTargets(screen.container);
+  const button = target.picker.querySelector("button")!;
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.timeline, "dragover")).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.drag(button, "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(true);
+    expect(target.referenceOver()).toBe(false);
+    expect(target.transfer.dropEffect).toBe("move");
+    target.drag(button, "dragleave", target.picker);
+    expect(target.assignOver()).toBe(true);
+    expect(target.drag(button, "drop")).toBe(false);
+  });
+
+  await expect.element(page.getByRole("button", { name: "Workstream: Alpha" })).toBeVisible();
+  expect(fixture.assignment()).toBe("alpha");
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  expect(target.assignOver()).toBe(false);
+});
+
+it("returns to copying a context reference when the drag moves back onto the chat column", async () => {
+  using fixture = dragFixture({ selected: "paused" });
+  await using screen = await render(fixture.ui(), { router: false });
+  const target = dragTargets(screen.container);
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.picker, "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(true);
+    expect(target.drag(target.timeline, "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.transfer.dropEffect).toBe("copy");
+    expect(target.drag(target.timeline, "drop")).toBe(false);
+  });
+
+  expect(fixture.assignment()).toBe("paused");
+  expect(fixture.onDropWorkstream).toHaveBeenCalledExactlyOnceWith({ id: "alpha", name: "Alpha" });
+  expect(fixture.draft()?.workstreamContexts).toMatchObject([{ workstreamId: "alpha" }]);
+  expect(fixture.draft()?.prompt).toContain("[Alpha](t3-context://v1/workstream/");
+  expect(target.referenceOver()).toBe(false);
+});
+
+it("clears assignment feedback on leave and when the sidebar drag ends", async () => {
+  using fixture = dragFixture();
+  await using screen = await render(fixture.ui(), { router: false });
+  const target = dragTargets(screen.container);
+
+  await act(() => {
+    target.start();
+    target.drag(target.picker, "dragover");
+    expect(target.assignOver()).toBe(true);
+    target.drag(target.picker, "dragleave", target.timeline);
+    expect(target.assignOver()).toBe(false);
+    target.drag(target.picker, "dragover");
+    expect(target.assignOver()).toBe(true);
+    target.end();
+    expect(target.assignOver()).toBe(false);
+    expect(target.drag(target.picker, "drop")).toBe(true);
+  });
+
+  expect(fixture.assignment()).toBeNull();
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+});
+
+it.each([
+  { scenario: "a closed Workstream", sourceId: "closed" },
+  { scenario: "a snoozed Workstream", sourceId: "snoozed" },
+  { scenario: "a disabled picker", disabled: true },
+  { scenario: "an unconfirmed environment", targetEnvironmentId: unconfirmedEnvironmentId },
+  { scenario: "an offline environment", targetEnvironmentId: offlineEnvironmentId },
+])("blocks assignment and context insertion for $scenario", async ({ scenario: _, ...options }) => {
+  using fixture = dragFixture({ ...options, selected: "paused" });
+  await using screen = await render(fixture.ui(), { router: false });
+  const target = dragTargets(screen.container);
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.timeline, "dragover")).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.drag(target.picker, "dragover")).toBe(true);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(target.drag(target.picker, "drop")).toBe(false);
+  });
+
+  expect(fixture.assignment()).toBe("paused");
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+});
+
+it.each(["Files", "text/plain", workstreamDragType])(
+  "lets an unrelated %s drag pass through the picker",
+  async (type) => {
+    using fixture = dragFixture();
+    await using screen = await render(fixture.ui(), { router: false });
+    const target = dragTargets(screen.container);
+    if (type === "Files") {
+      target.transfer.items.add(new File(["example"], "example.txt"));
+    } else {
+      target.transfer.setData(type, "alpha");
+    }
+
+    expect(target.drag(target.picker, "dragover")).toBe(true);
+    expect(target.drag(target.picker, "drop")).toBe(true);
+    expect(fixture.onUnclaimedDrag).toHaveBeenCalledTimes(2);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(fixture.assignment()).toBeNull();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  {
+    side: "left",
+    point: (r: DOMRect) => ({ clientX: r.left - 36, clientY: r.top + r.height / 2 }),
+  },
+  {
+    side: "right",
+    point: (r: DOMRect) => ({ clientX: r.right + 36, clientY: r.top + r.height / 2 }),
+  },
+  {
+    side: "below",
+    point: (r: DOMRect) => ({ clientX: r.left + r.width / 2, clientY: r.bottom + 36 }),
+  },
+])(
+  "assigns the Workstream when dropped in the forgiving zone $side of the picker",
+  async ({ point }) => {
+    using fixture = dragFixture({ selected: null });
+    await using screen = await render(
+      <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
+      { router: false },
+    );
+    const target = dragTargets(screen.container);
+    const rect = target.picker.getBoundingClientRect();
+    const coords = point(rect);
+
+    await act(() => {
+      target.start();
+      expect(target.drag(target.column, "dragover", undefined, coords)).toBe(false);
+      expect(target.assignOver()).toBe(true);
+      expect(target.referenceOver()).toBe(false);
+      expect(target.transfer.dropEffect).toBe("move");
+      expect(target.drag(target.column, "drop", undefined, coords)).toBe(false);
+    });
+
+    await expect.element(page.getByRole("button", { name: "Workstream: Alpha" })).toBeVisible();
+    expect(fixture.assignment()).toBe("alpha");
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(target.assignOver()).toBe(false);
+  },
+);
+
+it("does not expand the assignment zone upward into the composer above the picker", async () => {
+  using fixture = dragFixture({ selected: "paused" });
+  await using screen = await render(
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const rect = target.picker.getBoundingClientRect();
+  const above = { clientX: rect.left + rect.width / 2, clientY: rect.top - 4 };
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.column, "dragover", undefined, above)).toBe(false);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.transfer.dropEffect).toBe("copy");
+    expect(target.drag(target.column, "drop", undefined, above)).toBe(false);
+  });
+
+  expect(fixture.assignment()).toBe("paused");
+  expect(fixture.onDropWorkstream).toHaveBeenCalledExactlyOnceWith({ id: "alpha", name: "Alpha" });
+});
+
+it("blocks ineligible drops inside the forgiving zone and clears highlight on column leave", async () => {
+  using fixture = dragFixture({ sourceId: "closed", selected: "paused" });
+  await using screen = await render(
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const rect = target.picker.getBoundingClientRect();
+  const below = { clientX: rect.left + rect.width / 2, clientY: rect.bottom + 24 };
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.column, "dragover", undefined, below)).toBe(true);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(target.drag(target.column, "drop", undefined, below)).toBe(false);
+  });
+
+  expect(fixture.assignment()).toBe("paused");
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+});
+
+it("keeps assign highlight steady when moving from picker into the forgiving zone and clears on column leave", async () => {
+  using fixture = dragFixture({ selected: null });
+  await using screen = await render(
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const rect = target.picker.getBoundingClientRect();
+  const below = { clientX: rect.left + rect.width / 2, clientY: rect.bottom + 24 };
+
+  await act(() => {
+    target.start();
+    target.drag(target.picker, "dragover", undefined, {
+      clientX: rect.left + 10,
+      clientY: rect.top + 10,
+    });
+    expect(target.assignOver()).toBe(true);
+    // Moving from picker into the forgiving zone below should keep the highlight active.
+    target.drag(target.picker, "dragleave", target.column, below);
+    expect(target.assignOver()).toBe(true);
+    // Leaving the chat column entirely clears the highlight.
+    target.drag(target.column, "dragleave", document.body);
+    expect(target.assignOver()).toBe(false);
+  });
+});
+
+it("selects, reassigns, and clears the persisted thread's Workstream", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  const picker = <ThreadWorkstreamPicker thread={mainThread} canOperate />;
+  await using screen = await render(picker, { router: false });
+  for (const [from, to, id] of [
+    ["Workstream for thread", "Alpha", "alpha"],
+    ["Workstream: Alpha", "Paused", "paused"],
+    ["Workstream: Paused", "Unassigned", null],
+  ] as const) {
+    await page.getByRole("button", { name: from }).click();
+    await page.getByRole("menuitemradio", { name: to }).click();
+    expect(pickerController.assign).toHaveBeenLastCalledWith(mainThread, id);
+    if (id === null) pickerState = personalState;
+    else setAssignment(mainThread, id);
+    await screen.rerender(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  }
+  await expect.element(page.getByRole("button", { name: "Workstream for thread" })).toBeEnabled();
+  expect(pickerController.assign).toHaveBeenCalledTimes(3);
+});
+
+it("consumes a same-Workstream drop without another assignment or toast", async () => {
+  setAssignment(mainThread, "alpha");
+  const notify = vi.spyOn(toastManager, "add");
+  try {
+    using fixture = dragFixture({ inline: true });
+    await using screen = await render(fixture.ui(), { router: false });
+    const target = dragTargets(screen.container);
+    const button = target.picker.querySelector("button")!;
+
+    await act(() => {
+      target.start();
+      expect(target.drag(button, "dragover")).toBe(false);
+      expect(target.assignOver()).toBe(true);
+      expect(target.transfer.dropEffect).toBe("move");
+      expect(target.drag(button, "drop")).toBe(false);
+    });
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(pickerController.assign).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  } finally {
+    notify.mockRestore();
+  }
+});
+
+it.each([
+  { scenario: "unconfirmed", targetEnvironmentId: unconfirmedEnvironmentId },
+  { scenario: "offline", targetEnvironmentId: offlineEnvironmentId },
+  { scenario: "read-only", canOperate: false },
+  { scenario: "controller-denied", controllerAllows: false },
+])(
+  "hides empty and disables assigned $scenario thread controls",
+  async ({ targetEnvironmentId = environmentId, canOperate = true, controllerAllows = true }) => {
+    const thread = { ...mainThread, environmentId: targetEnvironmentId };
+    pickerController.canAssign.mockReturnValue(controllerAllows);
+    using fixture = dragFixture({ inline: true, targetEnvironmentId, canOperate });
+    await using screen = await render(fixture.ui(), { router: false });
+    expect(screen.container.querySelector("[data-workstream-assign-drop-target]")).toBeNull();
+
+    setAssignment(thread, "paused");
+    await screen.rerender(fixture.ui());
+    await expect.element(page.getByRole("button", { name: "Workstream: Paused" })).toBeDisabled();
+    const target = dragTargets(screen.container);
+    const rect = target.picker.getBoundingClientRect();
+    const near = { clientX: rect.left - 2, clientY: rect.top + 2 };
+    await act(() => {
+      target.start();
+      expect(target.drag(target.column, "dragover", undefined, near)).toBe(true);
+      expect(target.assignOver()).toBe(false);
+      expect(target.referenceOver()).toBe(false);
+      expect(target.drag(target.column, "drop", undefined, near)).toBe(false);
+    });
+    expect(pickerController.assign).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  },
+);
+
+it("blocks a drop when the thread becomes pending during a drag", async () => {
+  using fixture = dragFixture({ inline: true });
+  await using screen = await render(fixture.ui(), { router: false });
+  const target = dragTargets(screen.container);
+  await act(() => {
+    target.start();
+    target.drag(target.picker, "dragover");
+    expect(target.assignOver()).toBe(true);
+  });
+  pickerState = { ...personalState, pendingThreadKeys: new Set([personalThreadKey(mainThread)]) };
+  await screen.rerender(fixture.ui());
+  await expect.element(page.getByRole("button", { name: "Workstream for thread" })).toBeDisabled();
+  await act(() => {
+    expect(target.drag(target.picker, "dragover")).toBe(true);
+    expect(target.assignOver()).toBe(false);
+    expect(target.drag(target.picker, "drop")).toBe(false);
+  });
+  expect(pickerController.assign).not.toHaveBeenCalled();
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+});
+
+it("switches from Plain to Pill live in Appearance and restores the default", async () => {
+  using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
+  await using screen = await render(
+    <>
+      <ComposerWorkstreamStyleRow />
+      <ThreadWorkstreamPicker thread={mainThread} canOperate />
+    </>,
+    { router: false },
+  );
+  const style = page.getByRole("combobox", { name: "Composer Workstream style" });
+  const reset = page.getByRole("button", { name: "Reset Composer Workstream style to default" });
+  const button = page.getByRole("button", { name: "Workstream for thread" }).element();
+  const background = () => getComputedStyle(button).backgroundColor;
+  const divider = () => screen.container.querySelector("[data-orientation=vertical]");
+  await expect.element(style).toHaveTextContent("Plain (default)");
+  await expect.element(reset).not.toBeInTheDocument();
+  expect(background()).toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).not.toBeNull();
+
+  await style.click();
+  await page.getByRole("option", { name: "Pill" }).click();
+  await expect.element(style).toHaveTextContent("Pill");
+  expect(background()).not.toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).toBeNull();
+  expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBe('"pill"');
+
+  await reset.click();
+  await expect.element(style).toHaveTextContent("Plain (default)");
+  expect(background()).toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).not.toBeNull();
+  expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBeNull();
+});
+
+it("highlights the plain inline control on hover and shares the footer drag outline in both styles", async () => {
+  using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
+  using fixture = dragFixture({ inline: true });
+  await using screen = await render(
+    <>
+      {fixture.ui()}
+      <DraftPicker />
+    </>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const inline = page.getByRole("button", { name: "Workstream for thread" });
+  const footer = page.getByRole("button", { name: "Workstream for new thread" });
+  const footerTarget = footer.element().closest('[data-workstream-assign-drop-target="footer"]')!;
+  const inlineButtonStyle = getComputedStyle(inline.element());
+  const footerButtonStyle = getComputedStyle(footer.element());
+  const inlineTargetStyle = getComputedStyle(target.picker);
+  const footerTargetStyle = getComputedStyle(footerTarget);
+  const transparent = "rgba(0, 0, 0, 0)";
+
+  expect(inlineButtonStyle.backgroundColor).toBe(transparent);
+  expect(inlineTargetStyle.backgroundColor).toBe(transparent);
+  expect(inlineButtonStyle.boxShadow).toBe("none");
+  expect(inlineTargetStyle.boxShadow).toBe("none");
+
+  await footer.hover();
+  const hoverBackground = footerButtonStyle.backgroundColor;
+  expect(hoverBackground).not.toBe(transparent);
+  target.start();
+  expect(target.drag(footer.element(), "dragover")).toBe(false);
+  expect(footerTarget).toHaveAttribute("data-workstream-assign-over");
+  const dragBackground = footerTargetStyle.backgroundColor;
+  const dragRing = footerTargetStyle.boxShadow;
+  expect(dragBackground).not.toBe(transparent);
+  expect(dragRing).toContain("inset");
+  expect(footerButtonStyle.backgroundColor).toBe(transparent);
+  target.end();
+
+  await inline.hover();
+  expect(inlineButtonStyle.backgroundColor).toBe(hoverBackground);
+  expect(inlineButtonStyle.boxShadow).toBe("none");
+  expect(inlineTargetStyle.boxShadow).toBe("none");
+
+  for (const style of ["subtle", "pill"] as const) {
+    if (style === "pill") await act(() => setComposerWorkstreamStyle(style));
+    target.start();
+    expect(target.drag(inline.element(), "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(true);
+    expect(inlineTargetStyle.backgroundColor).toBe(dragBackground);
+    expect(inlineTargetStyle.boxShadow).toBe(dragRing);
+    expect(inlineButtonStyle.backgroundColor).toBe(transparent);
+    target.end();
+  }
+});
+
+it.each([390, 1120])(
+  "centers and truncates the inline control at a %dpx viewport",
+  async (width) => {
+    const previous = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(width, 740);
+    try {
+      const longName = "A very long Workstream name ".repeat(12).trim();
+      pickerState = { ...personalState, workstreams: [{ ...workstream, name: longName }] };
+      setAssignment(mainThread, workstream.id);
+      using fixture = dragFixture({ inline: true });
+      await using screen = await render(fixture.ui(), { router: false });
+      const target = dragTargets(screen.container);
+      const attach = page.getByRole("button", { name: "Attach files" }).element();
+      const pill = page.getByRole("button", { name: `Workstream: ${longName}` }).element();
+      const label = pill.querySelector("[data-composer-label-motion]")!;
+      const rect = pill.getBoundingClientRect();
+      const attachRect = attach.getBoundingClientRect();
+
+      expect(rect.height).toBe(28);
+      expect(attachRect.height).toBe(rect.height);
+      expect(attachRect.top).toBe(rect.top);
+      expect(attachRect.right).toBeLessThan(rect.left);
+      expect(pill.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
+      expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+      expect(
+        target.column.querySelector("[data-chat-composer-actions] button")!.getBoundingClientRect()
+          .left,
+      ).toBeGreaterThan(rect.right);
+    } finally {
+      await page.viewport(previous.width, previous.height);
+    }
+  },
+);
+
+function inlineGeometry(container: HTMLElement) {
+  const target = dragTargets(container);
+  const pill = target.picker.getBoundingClientRect();
+  const card = target.column.querySelector("form")!.getBoundingClientRect();
+  const attach = page
+    .getByRole("button", { name: "Attach files" })
+    .element()
+    .getBoundingClientRect();
+  const model = page.getByRole("button", { name: "Model" }).element().getBoundingClientRect();
+  return {
+    target,
+    pill,
+    card,
+    model,
+    attachX: Math.round(attach.left + attach.width / 2),
+    centerX: Math.round(pill.left + pill.width / 2),
+    centerY: Math.round(pill.top + pill.height / 2),
+    rightEdge: pill.right + Math.max(pill.width * 0.25, 24),
+    bottomEdge: pill.bottom + Math.max(pill.height * 1.5, 48),
+  };
+}
+
+it.each<{
+  area: string;
+  effect: "copy" | "move";
+  rightGap?: number;
+  point: (geometry: ReturnType<typeof inlineGeometry>) => [number, number];
+}>([
+  { area: "one pixel above the pill", effect: "copy", point: (g) => [g.centerX, g.pill.top - 1] },
+  { area: "at the card's left edge", effect: "move", point: (g) => [g.card.left, g.centerY] },
+  { area: "over the paperclip", effect: "move", point: (g) => [g.attachX, g.centerY] },
+  { area: "left of the card", effect: "copy", point: (g) => [g.card.left - 1, g.centerY] },
+  {
+    area: "at the right halo edge",
+    effect: "move",
+    point: (g) => [Math.floor(g.rightEdge), g.centerY],
+  },
+  {
+    area: "beyond the right halo",
+    effect: "copy",
+    point: (g) => [Math.floor(g.rightEdge) + 1, g.centerY],
+  },
+  {
+    area: "just before the model picker",
+    effect: "move",
+    rightGap: 4,
+    point: (g) => [Math.ceil(g.model.left) - 1, g.centerY],
+  },
+  {
+    area: "on the model picker's left edge",
+    effect: "copy",
+    rightGap: 4,
+    point: (g) => [Math.ceil(g.model.left), g.centerY],
+  },
+  {
+    area: "at the bottom halo edge",
+    effect: "move",
+    point: (g) => [g.centerX, Math.floor(g.bottomEdge)],
+  },
+  {
+    area: "beyond the bottom halo",
+    effect: "copy",
+    point: (g) => [g.centerX, Math.floor(g.bottomEdge) + 1],
+  },
+])("routes drops $area to $effect", async ({ effect, rightGap = 48, point }) => {
+  using fixture = dragFixture({ inline: true, rightGap });
+  await using screen = await render(fixture.ui(), { router: false });
+  const geometry = inlineGeometry(screen.container);
+  const { target } = geometry;
+  const [clientX, clientY] = point(geometry);
+  const element = document.elementFromPoint(clientX, clientY)!;
+  expect(target.column.contains(element)).toBe(true);
+  const coords = { clientX, clientY };
+
+  await act(() => {
+    target.start();
+    expect(target.drag(element, "dragover", undefined, coords)).toBe(false);
+    expect(target.transfer.dropEffect).toBe(effect);
+    expect(target.assignOver()).toBe(effect === "move");
+    expect(target.referenceOver()).toBe(effect === "copy");
+    expect(target.drag(element, "drop", undefined, coords)).toBe(false);
+  });
+
+  if (effect === "move") {
+    expect(pickerController.assign).toHaveBeenCalledExactlyOnceWith(mainThread, "alpha");
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  } else {
+    expect(pickerController.assign).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).toHaveBeenCalledExactlyOnceWith({
+      id: "alpha",
+      name: "Alpha",
+    });
+  }
+  expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  expect(target.assignOver()).toBe(false);
+  expect(target.referenceOver()).toBe(false);
+});
+
+it.each(["Files", "text/plain"])("passes %s through the entire inline hit-zone", async (type) => {
+  using fixture = dragFixture({ inline: true });
+  await using screen = await render(fixture.ui(), { router: false });
+  const { target, card, attachX, centerX, centerY } = inlineGeometry(screen.container);
+  if (type === "Files") {
+    target.transfer.items.add(new File(["example"], "example.txt"));
+  } else {
+    target.transfer.setData(type, "example");
+  }
+  for (const clientX of [card.left, attachX, centerX]) {
+    const element = document.elementFromPoint(clientX, centerY)!;
+    expect(target.column.contains(element)).toBe(true);
+    const coords = { clientX, clientY: centerY };
+    expect(target.drag(element, "dragover", undefined, coords)).toBe(true);
+    expect(target.drag(element, "drop", undefined, coords)).toBe(true);
+  }
+
+  expect(target.transfer.dropEffect).toBe("none");
+  expect(fixture.onUnclaimedDrag).toHaveBeenCalledTimes(6);
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  expect(pickerController.assign).not.toHaveBeenCalled();
+  expect(target.assignOver()).toBe(false);
+  expect(target.referenceOver()).toBe(false);
+});
+
+it("renders the normal workstream menu structure with inline icons, checkmarks, and search/create", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  const imageDataUrl =
+    "data:image/svg+xml;base64," +
+    btoa(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#2563eb"/></svg>',
+    );
+  const imageProjectKey = `${environmentId}:/workspace/t3`;
+  const monogramProjectKey = `${environmentId}:/workspace/fm`;
+  mockNameIconProjects = [
+    {
+      projectKey: imageProjectKey,
+      environmentId,
+      workspaceRoot: "/workspace/t3",
+      title: "Jones Code",
+      faviconPath: "/workspace/t3/favicon.svg",
+      projectIcon: null,
+      displayName: "Jones Code",
+    },
+    {
+      projectKey: monogramProjectKey,
+      environmentId,
+      workspaceRoot: "/workspace/fm",
+      title: "App Flow",
+      faviconPath: null,
+      projectIcon: { kind: "monogram", color: "amber", text: "FM" },
+      displayName: "App Flow",
+    },
+  ];
+  pickerState = {
+    ...personalState,
+    workstreams: [
+      {
+        ...workstream,
+        id: "t3",
+        name: "Install Flow Work",
+        nameIcon: { projectKey: imageProjectKey, updatedAt: timestamp },
+      },
+      {
+        ...workstream,
+        id: "fm",
+        name: "App Flow Setup",
+        nameIcon: { projectKey: monogramProjectKey, updatedAt: timestamp },
+      },
+      { ...workstream, id: "plain", name: "Long Running Work" },
+    ],
+  };
+
+  mockFaviconUrls.set("/workspace/t3", imageDataUrl);
+
+  const onChange = vi.fn();
+  await using _screen = await render(
+    <NewThreadWorkstreamPicker
+      environmentId={environmentId}
+      value={null}
+      onChange={onChange}
+      disabled={false}
+    />,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: "Workstream for new thread" }).click();
+
+  const popup = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
+  const items = [
+    ...popup.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]'),
+  ];
+  expect(items.map((el) => el.textContent?.trim())).toEqual([
+    "Search or create Workstream…",
+    "Install Flow Work",
+    "FMApp Flow Setup",
+    "Long Running Work",
+    "Unassigned",
+  ]);
+  expect(popup.querySelector('[data-slot="menu-separator"]')).not.toBeNull();
+
+  // Unassigned is checked and displays a checkmark indicator.
+  const unassigned = page.getByRole("menuitemradio", { name: "Unassigned" }).element();
+  expect(unassigned.getAttribute("aria-checked")).toBe("true");
+  expect(unassigned.querySelector('[data-slot="menu-radio-item-indicator"]')).not.toBeNull();
+
+  // Image favicon (<img>) sits horizontally inline beside the label with a positive gap (never stacked above).
+  const imageRow = page.getByRole("menuitemradio", { name: "Install Flow Work" }).element();
+  const img = imageRow.querySelector("img")!;
+  const imageLabel = [...imageRow.querySelectorAll("span")].find(
+    (span) => span.children.length === 0 && span.textContent === "Install Flow Work",
+  )!;
+  const imgRect = img.getBoundingClientRect();
+  const imageLabelRect = imageLabel.getBoundingClientRect();
+  expect(imageLabelRect.left).toBeGreaterThanOrEqual(imgRect.right + 6);
+  expect(
+    Math.abs((imgRect.top + imgRect.bottom) / 2 - (imageLabelRect.top + imageLabelRect.bottom) / 2),
+  ).toBeLessThan(4);
+
+  // Monogram favicon (FM) also sits inline with a positive gap before the label.
+  const monogramRow = page.getByRole("menuitemradio", { name: /App Flow Setup/ }).element();
+  const monogram = monogramRow.querySelector('[data-slot="project-monogram"]')!;
+  const monogramLabel = [...monogramRow.querySelectorAll("span")].find(
+    (span) => span.children.length === 0 && span.textContent === "App Flow Setup",
+  )!;
+  const monoRect = monogram.getBoundingClientRect();
+  const monoLabelRect = monogramLabel.getBoundingClientRect();
+  expect(monoLabelRect.left).toBeGreaterThanOrEqual(monoRect.right + 6);
+  expect(
+    Math.abs((monoRect.top + monoRect.bottom) / 2 - (monoLabelRect.top + monoLabelRect.bottom) / 2),
+  ).toBeLessThan(4);
+
+  // Clicking "Search or create Workstream…" opens the search/create dialog and lets drafts create & select one.
+  await page.getByRole("menuitem", { name: "Search or create Workstream…" }).click();
+  const searchInput = page.getByRole("textbox", { name: "Search Workstreams" });
+  await expect.element(searchInput).toBeVisible();
+  await searchInput.fill("Fresh Stream");
+  await page.getByRole("button", { name: "Create “Fresh Stream”" }).click();
+  expect(pickerController.create).toHaveBeenCalledExactlyOnceWith({ name: "Fresh Stream" });
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("created:Fresh Stream");
 });

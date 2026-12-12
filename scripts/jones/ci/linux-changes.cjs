@@ -27,17 +27,83 @@ function packageBatch(packages) {
 }
 
 // These scripts control selection, execution and sharding across packages.
+// Every workspace Vite config imports the typecheck task cache, and the root
+// Vite config, which every vp task loads, imports the remote cache and laptop test guard.
 function requiresFullQualification(files) {
   return (
     files === null ||
-    files.some((file) =>
-      /^scripts\/jones\/(ci\/|server-shard-weights\/|ci-test-progress-reporter\.ts$)/.test(file),
+    files.some(
+      (file) =>
+        file.startsWith("scripts/jones/ci/") ||
+        file.startsWith("scripts/jones/server-shard-weights/") ||
+        file === "scripts/jones/ci-test-progress-reporter.ts" ||
+        file === "scripts/jones/laptop-test-guard.ts" ||
+        file === "scripts/jones/tsrs/task-cache.ts" ||
+        file === "infra/task-cache/src/remoteCache.ts",
     )
   );
 }
 
+// Workspaces whose tests, fixtures or configs import another workspace's
+// files without a package.json dependency. The reads join the dependency
+// graph decide() walks, so a reader also follows the read workspace's own
+// dependencies. linux-changes.diff.node-test.mjs derives them from imports.
+const UNDECLARED_READS = {
+  // Install rehearsal tests drive the desktop install coordinator, and server
+  // tests import client-runtime state reducers and fixtures.
+  t3: ["@t3tools/desktop", "@t3tools/client-runtime"],
+  // The Install status rehearsal browser command runs the server's fleet
+  // rehearsal and install closeout CLI, about half of the server's files.
+  "@t3tools/web": ["t3"],
+  // The MCP tool-use, workflow-authoring and voice-cleanup graders import
+  // server, client-runtime and provider-testing sources.
+  "@t3tools/evals": ["t3", "@t3tools/client-runtime", "@t3tools/provider-testing"],
+};
+
+// Narrower reads, where a whole-workspace dependency would select far more.
+const UNDECLARED_PATH_READS = [
+  // The mobile app config test checks the universal-link files web serves.
+  [/^apps\/web\/public\/\.well-known\//, ["@t3tools/mobile"]],
+  // Desktop native helper and retention tests load these server sources and
+  // what they import.
+  [
+    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/migrationPlan|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|stageStorage|runtimeStagingRetention)|jones\/persistence\/migrationHistory)\.ts$/,
+    ["@t3tools/desktop"],
+  ],
+  // The server Vite config and server tests import these Jones scripts and fixtures.
+  [
+    /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|updates)\//,
+    ["t3"],
+  ],
+  // Desktop update tests import the native update fixtures.
+  [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
+  // apps/web/scripts imports the local typecheck capacity helpers and the Mac
+  // admission check they use.
+  [/^scripts\/jones\/(tsrs\/|worktree-setup\/local-mac-admission\.ts$)/, ["@t3tools/web"]],
+];
+
+// The decide() arguments with the undeclared reads applied. decide() owns a
+// path by the workspace directory containing it, so a stand-in path inside
+// each reader carries a path read. Workspaces absent from `packages` are
+// skipped, which keeps fixture workspaces usable.
+function selectionInputs(files, packages) {
+  const readers = packages.map((pkg) => ({
+    ...pkg,
+    deps: [...new Set([...pkg.deps, ...(UNDECLARED_READS[pkg.name] ?? [])])],
+  }));
+  if (files === null) return [null, readers, true];
+  const standIns = new Set();
+  for (const [pattern, names] of UNDECLARED_PATH_READS) {
+    if (!files.some((file) => pattern.test(file))) continue;
+    for (const pkg of packages) {
+      if (names.includes(pkg.name)) standIns.add(`${pkg.dir}/(undeclared read)`);
+    }
+  }
+  return [[...files, ...standIns], readers, requiresFullQualification(files)];
+}
+
 function select(files, packages) {
-  const { affected, outputs } = decide(files, packages, requiresFullQualification(files));
+  const { affected, outputs } = decide(...selectionInputs(files, packages));
   const selected = new Set(affected);
   return {
     ...Object.fromEntries(
@@ -200,6 +266,8 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
     ]);
     if (paths && !paths.endsWith("\0")) throw new Error("Incomplete changed-path output");
     const files = paths.split("\0").filter(Boolean);
+    // Distinct exact revisions always differ somewhere; no paths is no evidence.
+    if (files.length === 0) throw new Error("Empty changed-path evidence");
     if (
       files.some(
         (file) => /[\r\n]/.test(file) || file.startsWith("/") || file.split("/").includes(".."),
@@ -300,5 +368,6 @@ module.exports = {
   packageBatch,
   requiresFullQualification,
   select,
+  selectionInputs,
 };
 if (require.main === module) main();

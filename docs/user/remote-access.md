@@ -27,7 +27,7 @@ Free T3 Connect accounts can link up to **3 host machines** (phones and browsers
 
 ### Reach one machine several ways
 
-A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connect). T3 Code automatically learns LAN and Tailscale routes when network access is enabled, connects over the fastest working route, and switches back to higher-priority routes when you return home. Reorder or add routes in **Settings → Environments** (**Add route**).
+A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connect). T3 Code automatically learns LAN and Tailscale routes when network access is enabled, connects over the fastest working route, and switches back to higher-priority routes when you return home. On Android, connections follow the saved order. For example, placing LAN and Tailscale above T3 Connect gives both direct routes time to respond before the app tries the relay. Reorder or add routes in **Settings → Environments** (**Add route**).
 
 ### Tailscale HTTPS
 
@@ -131,6 +131,34 @@ ends, as for any delegated task. It keeps following the task across restarts.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
 
+### Share thread worktrees with a linked machine
+
+On the machine that holds the worktrees, open **Settings → Environments →
+Linked environments → Inbound worktree access**. Find the paired machine.
+Choose **Excluded projects** to keep particular projects private, then turn on
+**Allow reading thread worktrees (read-only)**. An existing pairing appears
+after it next connects.
+
+The peer can then ask for a thread's Git status, changes, or files, including
+checkouts used by its subagents. For example, ask your VPS agent to show the
+uncommitted changes for a specific thread on your laptop. The laptop applies its
+Git ignore rules and withholds protected file paths. Turn the switch off to
+revoke access. A new pairing starts with worktree reading off.
+
+From the destination, an agent with local full access in Default mode can use
+`t3_work_fetch` to copy a linked thread's snapshot into a new local Git
+worktree. The destination project must have the same origin repository and
+already contain the shared base commit. Pick a descendant checkout with its
+`checkoutId` from `t3_work_status`. The copy keeps the original commits and
+restores staged and unstaged changes separately. Set `includeWorkingTree` to
+`false` for a committed-only copy. The source thread and checkout stay live.
+
+The transfer reports exclusions and supports bundles up to 50 MiB. Protected
+names are redacted. Excluded files already tracked at the shared base can
+appear as staged removals in the copy. If an unpushed commit contains an
+excluded or unsupported file, the snapshot is refused so the original
+history remains intact.
+
 ### Jones Code: evaluate and review incoming requests
 
 On the receiving machine, open **Settings → Connections → Background remote
@@ -187,9 +215,9 @@ You can also tell the agent to move it, for example "I need to wrap up, move thi
 
 If you choose a machine this app is connected to and it still needs a link, you can set up that link from the move card. If the project is missing, choose **Add project and move** to clone it on the destination as part of the move.
 
-The thread continues there in a new worktree of the project with the same repository, and the copy here becomes read-only with a way to open it there. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Thread moves require a repository without Git submodules.
+The thread continues there in a new worktree of the project with the same repository, and the copy here becomes read-only with a way to open it there. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Submodules are checked out on the other machine from their remotes according to its worktree submodule setting (a move with uncommitted submodule or parent gitlink changes is refused if that setting is **Skip**—commit the parent gitlink change or choose another submodule setting on the other machine), so commit and push any changes inside a submodule first; run `git submodule init -- <path>` there if you later run Git submodule commands in the moved worktree.
 
-If the other machine's branch has commits this one lacks, the move is refused and nothing changes on either side. Repositories with Git LFS files stay on the source machine.
+If the other machine's branch has commits this one lacks, the move is refused and nothing changes on either side. Repositories with Git LFS files stay on the source machine, and a thread whose folder is not a Git repository with at least one commit cannot move.
 
 Over a link with less than full access, the thread arrives limited the way that link's delegated work is: it runs at most in the link's mode, and its agent cannot change your other threads there or use that machine's links. Moving it from an app that is also connected to the other machine lifts this. Otherwise open the thread there and choose **Make it a normal thread**.
 

@@ -2,6 +2,23 @@ import { generateSpreadPinOrderKeys, pinOrderKeyBetween } from "../pinOrderKey.t
 
 export { pinOrderKeyBetween };
 
+/**
+ * Key for a newly pinned thread at the bottom of the keyed pinned run: after
+ * the largest existing key, or a fresh key when there is none. Null when the
+ * largest key is corrupt; callers then send no key (the pin sorts below every
+ * keyed pin, still at the bottom).
+ */
+export function bottomOfPinnedRunOrderKey(
+  existingKeys: Iterable<string | null | undefined>,
+): string | null {
+  let lastKey: string | null = null;
+  for (const key of existingKeys) {
+    if (key == null) continue;
+    if (lastKey === null || key > lastKey) lastKey = key;
+  }
+  return pinOrderKeyBetween(lastKey, null);
+}
+
 export function toSortableTimestamp(iso: string | undefined): number | null {
   if (!iso) return null;
   const ms = Date.parse(iso);

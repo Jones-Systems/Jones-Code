@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
+import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -1103,7 +1104,7 @@ export class JonesActionsClient {
       throw new JonesActionsError("unqualified");
     }
     const stagedHandle = jonesCandidateHandle(candidate);
-    await NodeFSP.mkdir(NodePath.resolve(cacheRoot), { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(NodePath.resolve(cacheRoot), { recursive: true });
     const root = await NodeFSP.realpath(NodePath.resolve(cacheRoot));
     try {
       const completed = await findJonesCompletedStage(

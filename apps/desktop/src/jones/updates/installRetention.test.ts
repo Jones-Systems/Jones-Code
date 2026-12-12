@@ -2,9 +2,13 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import * as NodeProcess from "node:process";
+import * as NodeUtil from "node:util";
 import { describe, it } from "vite-plus/test";
 
-// Keep serial subprocess groups inside the desktop test budget. The final
+const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
+
+// Keep subprocess groups inside the desktop test budget. Cases stay serial within a
+// group; the groups use separate temporary roots and run concurrently. The final
 // group covers every case that the named database groups did not select.
 const databaseGroups = [
   { group: "database admission", pattern: "^DBR T[134]:" },
@@ -14,7 +18,7 @@ const databaseGroups = [
   { group: "database retirement CLI", pattern: "^DBR T2/T9:" },
 ];
 
-describe("install and runtime retention protocol", () => {
+describe("install and runtime retention protocol", { concurrent: true }, () => {
   it.each([
     ...databaseGroups.map(({ group, pattern }) => ({
       group,
@@ -24,8 +28,8 @@ describe("install and runtime retention protocol", () => {
       group: "install and runtime retention",
       filter: `--test-skip-pattern=${databaseGroups.map(({ pattern }) => pattern).join("|")}`,
     },
-  ])("preserves recovery closure and refuses destructive drift ($group)", ({ filter }) => {
-    NodeChildProcess.execFileSync(
+  ])("preserves recovery closure and refuses destructive drift ($group)", async ({ filter }) => {
+    await execFile(
       NodeProcess.execPath,
       [
         "--test",
@@ -38,7 +42,7 @@ describe("install and runtime retention protocol", () => {
           ),
         ),
       ],
-      { encoding: "utf8", timeout: 45000, stdio: "pipe" },
+      { encoding: "utf8", timeout: 45000 },
     );
   });
 });

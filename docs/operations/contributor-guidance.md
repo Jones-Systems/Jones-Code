@@ -182,6 +182,13 @@ owned backend, snapshot the database, and trial-start before committing.
   Release the task's snapshot after commit or durably recorded rollback;
   do not copy browser caches or retain a second failed database indefinitely.
   Existing historical backups are outside routine update cleanup.
+- Restart recovery must not guess. Restore the snapshot over live state only
+  when the launcher recorded that the trial child was the last writer. When
+  another writer, such as the desktop app, changed that state, hold with an
+  explicit outcome and leave both copies. When nothing proves who wrote last,
+  keep what the rollback replaces through every later cleanup. Settlement
+  discards an interrupted snapshot copy; a leftover must never stop the
+  previous server from starting.
 - Make a refusal actionable: identify what failed and how to recover. Optional
   fleet bookkeeping must not prevent a local app update.
 - Preserve launcher and startup-gate protocols when possible. A necessary
@@ -493,7 +500,9 @@ workflow and fails on failed or cancelled jobs, failed change detection, and
 unexplained skips. A skip is intentional only when a successful classifier
 explicitly selects that job out. Linux selection preserves full runs for main
 pushes, unknown or unreadable changes, and complete-stack qualification; the
-macOS enrollment and native-source gates remain independent. No branch
+macOS enrollment and native-source gates remain independent. The macOS
+`Jones Darwin Server Tests` job is one of them: it fails when a Darwin-only
+retirement or zsh case skips instead of passing. No branch
 protection or ruleset enforces it today; this contract does.
 
 Every other check is advisory:
@@ -529,15 +538,26 @@ result archive is scoped to the experiment.
 
 Set the repository Actions variable `JONES_SERVER_RESULT_CACHE=on` to enable
 per-file result reuse on every selected Linux server shard of eligible
-same-repository pull requests to the default branch. Each PR and shard has
-its own archives. A cache hit needs matching inputs and recorded producer
-evidence. Each shard with hits reruns one of them fresh as an audit. The
-transfer-budget and service-control tests always run fresh. Shards using the
-cache path do not contribute timings. Main pushes run fresh and supply the
-shard weights. Manual, stacked, fork and unknown-scope runs also stay fresh.
+same-repository pull requests to the default branch. Each shard prefers the
+PR's own archive. On a miss it can try a small sample from main when there
+is room to save the PR's results. Shard weights move files between runs, so
+each PR shard can use the same main sample. Only files in the current shard
+are considered. Each hit must pass Vite+'s input checks and match its
+producer's report digest. Each shard with hits reruns one fresh as an audit.
+The transfer-budget and service-control tests always run fresh. Shards using
+the cache path do not contribute timings.
+
+Main pushes always run the full fresh command and supply the shard weights.
+Main never downloads test results. When the sample is absent for the current
+toolchain and runner image, the first Linux shard can spend up to two extra
+minutes replaying up to 48 short files as individual tasks. It saves at most
+4 MiB and only if every case agrees with the fresh run. The sample is reused
+until the key changes or GitHub evicts it. Manual, stacked, fork and
+unknown-scope runs stay fresh and cannot produce this sample.
+
 New archives require headroom within GitHub's included cache allowance. The
 [Jones PR cache capacity workflow](../../.github/workflows/jones-pr-cache-capacity.yml)
-checks usage during and after PR CI. Above 9 GiB, it deletes PR-scoped
+checks usage after each CI run completes. Above 9 GiB, it deletes PR-scoped
 archives in order of oldest access until usage returns to 9 GiB or the PR
 archives run out. Shared branch caches stay outside this cleanup. GitHub's own
 repository-wide eviction still applies at its limit. When headroom is low or

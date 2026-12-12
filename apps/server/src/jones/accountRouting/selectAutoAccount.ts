@@ -1,0 +1,416 @@
+import {
+  resolveProjectProviderInstanceEnabled,
+  textGeneratorForSelection,
+  type RoutingLaunchSelection,
+  type ModelSelection,
+  type ProjectId,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
+import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
+import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
+import { readRoutingEvidence } from "./policy.ts";
+import { evaluateRoutingPolicy } from "./routingPolicy.ts";
+import { RoutingPolicyStore, type makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+
+export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRoutingError>()(
+  "AccountAutoRoutingError",
+  {
+    code: Schema.Literals([
+      "reuse_existing_thread",
+      "unsupported_workspace",
+      "unsupported_provider",
+      "no_verified_account",
+      "no_available_allowance",
+      "verification_unavailable",
+      "previously_rejected",
+    ]),
+    message: Schema.String,
+    nextResetAt: Schema.optionalKey(Schema.String),
+  },
+) {}
+
+export const unsupportedAccountRoutingWorkspace = () =>
+  new AccountAutoRoutingError({
+    code: "unsupported_workspace",
+    message: "Auto account routing could not verify the project or worktree directory.",
+  });
+
+const verificationUnavailable = () =>
+  new AccountAutoRoutingError({
+    code: "verification_unavailable",
+    message:
+      "Auto account routing could not verify current launch settings. Try again or select a specific account.",
+  });
+
+const resetDisplay = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+
+export interface SelectAutoAccountInput {
+  readonly projectId: ProjectId;
+  readonly modelSelection: RoutingLaunchSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
+  /** Resolved launch directory. When omitted, use the expected checkout or project root. */
+  readonly cwd?: string;
+  readonly expectedWorkspace?: AutoLaunchWorkspace;
+  readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
+  readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
+  readonly agentPinHint?: ModelSelection["instanceId"];
+  readonly preferredInstanceId?: ModelSelection["instanceId"];
+  readonly routingPolicyStore?: Pick<ReturnType<typeof makeRoutingPolicyStore>, "evaluate">;
+}
+
+interface CandidateObservation {
+  readonly instance: ProviderInstance;
+  readonly snapshot: ServerProvider;
+  readonly observation: AccountObservation;
+}
+
+export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAccounts")(function* (
+  input: SelectAutoAccountInput,
+) {
+  const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const settingsService = yield* ServerSettings.ServerSettingsService;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const project = yield* projects
+    .get(input.projectId)
+    .pipe(Effect.mapError(verificationUnavailable));
+  if (Option.isNone(project) || project.value.deletedAt != null)
+    return yield* unsupportedAccountRoutingWorkspace();
+  const projectRoot = project.value.workspaceRoot;
+  const expected = input.expectedWorkspace;
+  if (expected !== undefined && expected.projectRoot !== projectRoot)
+    return yield* unsupportedAccountRoutingWorkspace();
+  const cwd = input.cwd ?? expected?.worktreePath ?? projectRoot;
+  const cwdIdentity = (directory: string) =>
+    fs.realPath(directory).pipe(
+      Effect.flatMap((physical) =>
+        fs
+          .stat(physical)
+          .pipe(Effect.map((stat) => (stat.type === "Directory" ? physical : undefined))),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+  if (!path.isAbsolute(cwd)) return yield* unsupportedAccountRoutingWorkspace();
+  const physicalCwd = yield* cwdIdentity(cwd);
+  if (physicalCwd === undefined) return yield* unsupportedAccountRoutingWorkspace();
+  const rootCwd = cwd === projectRoot ? physicalCwd : yield* cwdIdentity(projectRoot);
+  if (
+    rootCwd === undefined ||
+    (expected?.physicalRoot !== undefined && expected.physicalRoot !== rootCwd)
+  )
+    return yield* unsupportedAccountRoutingWorkspace();
+  if (expected !== undefined) {
+    const expectedCwd = expected.worktreePath ?? projectRoot;
+    if (expectedCwd !== cwd && (yield* cwdIdentity(expectedCwd)) !== physicalCwd)
+      return yield* unsupportedAccountRoutingWorkspace();
+  }
+  const useWorktree =
+    expected === undefined ? physicalCwd !== rootCwd : expected.worktreePath !== null;
+  if (physicalCwd === rootCwd) {
+    if (yield* managedFolders.isScratchProject(input.projectId))
+      return yield* unsupportedAccountRoutingWorkspace();
+  } else {
+    const git = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
+    if (Option.isNone(git)) return yield* unsupportedAccountRoutingWorkspace();
+    const registered = yield* git.value
+      .listWorktreePaths(projectRoot)
+      .pipe(Effect.mapError(unsupportedAccountRoutingWorkspace));
+    const found = yield* Effect.findFirst(registered, (candidate) =>
+      cwdIdentity(candidate).pipe(Effect.map((physical) => physical === physicalCwd)),
+    );
+    if (Option.isNone(found)) return yield* unsupportedAccountRoutingWorkspace();
+  }
+
+  const { modelSelection } = input;
+  const instances = yield* registry.listInstances;
+  const requestedInstance =
+    "instanceId" in modelSelection
+      ? yield* registry.getInstance(modelSelection.instanceId)
+      : undefined;
+  const family =
+    "family" in modelSelection
+      ? instances
+          .map(familyAdapterFor)
+          .find((adapter) => adapter?.driverKind === modelSelection.family)
+      : requestedInstance && familyAdapterFor(requestedInstance);
+  if (family === undefined) {
+    return yield* new AccountAutoRoutingError({
+      code: "unsupported_provider",
+      message: "Auto account routing requires a configured provider family that supports it.",
+    });
+  }
+
+  const initialSettings = yield* settingsService.getSettings.pipe(
+    Effect.mapError(verificationUnavailable),
+  );
+  const projectEnabled = (
+    instanceId: ModelSelection["instanceId"],
+    settings: typeof initialSettings,
+  ) =>
+    resolveProjectProviderInstanceEnabled(settings, input.projectId, instanceId) &&
+    textGeneratorForSelection(settings, instanceId) === undefined;
+  const candidates = instances.filter(
+    (instance) =>
+      instance.driverKind === family.driverKind &&
+      instance.enabled &&
+      projectEnabled(instance.instanceId, initialSettings),
+  );
+  // One fresh observation per candidate and one deadline for the whole pool.
+  // Scoped observations never consult cached usage merges or start a conversation.
+  // Each verified observation is kept as it completes, so a lagging candidate that hits the
+  // deadline cannot discard the others; only completed, verified observations are ever evaluated.
+  const completed = yield* Ref.make<
+    ReadonlyArray<{ readonly index: number; readonly entry: CandidateObservation }>
+  >([]);
+  const traversal = yield* Effect.forEach(
+    candidates,
+    Effect.fnUntraced(function* (instance, index) {
+      const adapter = familyAdapterFor(instance);
+      if (!adapter) return;
+      const snapshot = yield* instance.snapshot.getSnapshot;
+      if (
+        snapshot.availability === "unavailable" ||
+        snapshot.supportedRuntimeModes?.includes(input.runtimeMode) === false ||
+        (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
+      )
+        return;
+      const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
+      if (observation === undefined) return;
+      const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
+      if (limits.some((limit) => limit.mode === input.runtimeMode)) return;
+      yield* Ref.update(completed, (entries) => [
+        ...entries,
+        { index, entry: { instance, snapshot, observation } },
+      ]);
+    }),
+    { concurrency: 4, discard: true },
+  ).pipe(Effect.timeoutOption("45 seconds"));
+  const deadlineReached = Option.isNone(traversal);
+  // Candidate order, not completion order, keeps the evaluation below deterministic.
+  const observations = (yield* Ref.get(completed))
+    .toSorted((a, b) => a.index - b.index)
+    .map(({ entry }) => entry);
+
+  const latestProject = yield* projects
+    .get(input.projectId)
+    .pipe(Effect.mapError(verificationUnavailable));
+  if (
+    Option.isNone(latestProject) ||
+    latestProject.value.deletedAt != null ||
+    latestProject.value.workspaceRoot !== projectRoot ||
+    (yield* cwdIdentity(projectRoot)) !== rootCwd ||
+    (yield* cwdIdentity(cwd)) !== physicalCwd
+  )
+    return yield* unsupportedAccountRoutingWorkspace();
+  const settings = yield* settingsService.getSettings.pipe(
+    Effect.mapError(verificationUnavailable),
+  );
+  const now = yield* Clock.currentTimeMillis;
+  const members = [];
+  const accounts = [];
+  for (const { instance, snapshot, observation } of observations) {
+    if (
+      !projectEnabled(instance.instanceId, settings) ||
+      !Object.is(registry.getCatalogSource(instance.instanceId), instance)
+    )
+      continue;
+    const provider: ServerProvider = {
+      ...snapshot,
+      installed: true, // The contextual native probe started this exact executable.
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: observation.models.filter((model) => !model.isCustom),
+    };
+    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
+    accounts.push({ instanceId: instance.instanceId, digest });
+    const selection = input.selectionForCandidate?.(provider) ?? {
+      instanceId: instance.instanceId,
+      model: modelSelection.model,
+      ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
+    };
+    if (
+      selectionAdmissionReason({
+        providers: [provider],
+        selection,
+        settings,
+        projectId: input.projectId,
+      }) ||
+      input.candidateAllowed?.(provider, selection) === false
+    )
+      continue;
+    const allowance = observation.allowance(selection.model, now);
+    if (allowance !== undefined) {
+      const evidence = readRoutingEvidence(allowance);
+      members.push({
+        instanceId: instance.instanceId,
+        allowance,
+        accountIdentityDigest: digest,
+        ...(observation.billingSafety === undefined
+          ? {}
+          : { billingSafety: observation.billingSafety }),
+        allowanceKey: selection.model,
+        ...(evidence === undefined ? {} : { evidence }),
+        selection,
+      });
+    }
+  }
+
+  return {
+    accounts,
+    members,
+    family: family.driverKind,
+    traits: family,
+    deadlineReached,
+    observedCount: observations.length,
+    candidateCount: candidates.length,
+    workspace: {
+      projectRoot,
+      physicalRoot: rootCwd,
+      worktreePath: useWorktree ? physicalCwd : null,
+    },
+  };
+});
+
+const assess = Effect.fn("AccountRouting.assess")(function* (
+  input: SelectAutoAccountInput,
+  mode: "launch" | "preview",
+) {
+  const observed = yield* observeRoutingAccounts(input);
+  const service = yield* Effect.serviceOption(RoutingPolicyStore);
+  const store = Option.getOrUndefined(service);
+  const evaluationInput = {
+    family: observed.family,
+    traits: observed.traits,
+    candidates: observed.members,
+    ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
+    ...(input.preferredInstanceId === undefined
+      ? {}
+      : { preferredInstanceId: input.preferredInstanceId }),
+  };
+  const now = yield* Clock.currentTimeMillis;
+  const persisted =
+    mode === "preview"
+      ? yield* (store?.peek(observed.family) ?? Effect.undefined).pipe(
+          Effect.mapError(verificationUnavailable),
+        )
+      : undefined;
+  const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const live =
+    mode === "launch"
+      ? yield* (
+          (input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore)?.evaluate(
+            evaluationInput,
+          ) ?? Effect.undefined
+        ).pipe(Effect.mapError(verificationUnavailable))
+      : undefined;
+  const evaluation =
+    live ??
+    evaluateRoutingPolicy({
+      ...evaluationInput,
+      ...(persisted === undefined ? {} : persisted),
+      now,
+    });
+  const provenance = {
+    policyRevision: live?.policyRevision ?? persisted?.policy.revision ?? 0,
+    familyEpoch: live?.familyEpoch ?? persisted?.policy.epoch ?? 0,
+    ruleId: evaluation.ruleId,
+    phaseIndex: evaluation.phaseIndex,
+    ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
+  };
+  const winner = evaluation.decision;
+  if (observed.deadlineReached) {
+    if ("instanceId" in winner && winner.allowanceVerified) {
+      yield* Effect.logWarning(
+        "Auto account routing chose among completed verified observations after its deadline",
+        { completed: observed.observedCount, candidates: observed.candidateCount },
+      );
+    } else if ("instanceId" in winner || winner.reason !== "ruleComplete") {
+      return yield* verificationUnavailable();
+    }
+  }
+  return { observed, evaluation, provenance, previewPolicy: persisted?.policy };
+});
+
+export const previewRoutingPolicy = (input: SelectAutoAccountInput) => assess(input, "preview");
+
+/** Bind a fresh launch to an existing native instance without creating any launch state. */
+export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(function* (
+  input: SelectAutoAccountInput,
+) {
+  const { observed, evaluation, provenance } = yield* assess(input, "launch");
+  const winner = evaluation.decision;
+  if ("instanceId" in winner) {
+    const selected = observed.members.find((member) => member.instanceId === winner.instanceId);
+    if (selected === undefined) return yield* verificationUnavailable();
+    return {
+      modelSelection: selected.selection,
+      binding: {
+        instanceId: winner.instanceId,
+        digest: selected.accountIdentityDigest,
+        provenance,
+      },
+      workspace: observed.workspace,
+    };
+  }
+  if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {
+    return yield* new AccountAutoRoutingError({
+      code: "no_verified_account",
+      message:
+        "Auto account routing could not verify an account for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly.",
+    });
+  }
+  const nextResetAt =
+    winner.nextReset === null
+      ? undefined
+      : DateTime.formatIso(DateTime.makeUnsafe(winner.nextReset));
+  if (winner.reason !== "noAllowance") {
+    const reason =
+      winner.reason === "ruleComplete"
+        ? "Auto account routing is on hold because its active rule has completed."
+        : "Auto account routing is waiting for an available account in its active phase.";
+    return yield* new AccountAutoRoutingError({
+      code: "no_available_allowance",
+      message:
+        winner.nextReset === null
+          ? reason
+          : `${reason} The next known reset is ${resetDisplay.format(winner.nextReset)}.`,
+      ...(nextResetAt === undefined ? {} : { nextResetAt }),
+    });
+  }
+  return yield* new AccountAutoRoutingError({
+    code: "no_available_allowance",
+    message:
+      winner.nextReset === null
+        ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
+        : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
+    ...(nextResetAt === undefined ? {} : { nextResetAt }),
+  });
+});

@@ -1,4 +1,4 @@
-import { CommandId, RunId, ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -6,9 +6,15 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
-import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import { type QueueHold, RESTART_CONTINUATION_MESSAGE_PREFIX } from "./QueueHold.ts";
-import { makeQueueHoldStore } from "./QueueHoldStore.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
+import {
+  HeldQueueExpiryCancel,
+  heldQueueExpiryCommandId,
+  heldSinceMs,
+  isExpiredAutomaticHold,
+  readHeldQueuedRuns,
+  staleHeldQueueExpiry,
+} from "./HeldQueueExpiryPrecondition.ts";
 
 /** Hours a held automatic message waits before the sweep cancels it. */
 const HELD_QUEUE_EXPIRY_HOURS_ENV = "T3CODE_HELD_QUEUE_EXPIRY_HOURS";
@@ -22,99 +28,6 @@ export function heldQueueExpiryMs(configured: string | undefined): number {
   return (Number.isFinite(hours) && hours > 0 ? hours : DEFAULT_HELD_QUEUE_EXPIRY_HOURS) * HOUR_MS;
 }
 
-/** One held queued run and the markers of the message it would deliver. */
-export interface HeldQueuedRunRow {
-  readonly run_id: string;
-  readonly thread_id: string;
-  readonly requested_at: string;
-  readonly message_id: string | null;
-  readonly message_role: string | null;
-  readonly created_by: string | null;
-  readonly creation_source: string | null;
-  readonly has_notification: number | null;
-  readonly has_delegated_completion: number | null;
-  readonly has_sender_thread: number | null;
-  readonly has_scheduled_task: number | null;
-  readonly has_idle_compaction: number | null;
-}
-
-/**
- * A person typed this message into a client. Anything without that evidence, including a
- * missing message row, counts as human so the sweep never discards words it cannot classify;
- * only positive machine markers make a message automatic.
- */
-export function isHumanTypedHeldMessage(row: HeldQueuedRunRow): boolean {
-  if (row.message_id === null) return true;
-  const automatic =
-    row.message_id.startsWith(RESTART_CONTINUATION_MESSAGE_PREFIX) ||
-    row.has_notification === 1 ||
-    row.has_delegated_completion === 1 ||
-    row.has_sender_thread === 1 ||
-    row.has_scheduled_task === 1 ||
-    row.has_idle_compaction === 1 ||
-    row.message_role !== "user" ||
-    row.created_by !== "user" ||
-    (row.creation_source !== "web" && row.creation_source !== "mobile");
-  return !automatic;
-}
-
-/** A held queued run with its recorded hold, when Jones recorded one. */
-interface HeldQueuedRun extends HeldQueuedRunRow {
-  readonly hold: QueueHold | undefined;
-}
-
-/** Held age starts at the recorded hold, or at the request for holds recorded without a time. */
-function heldSinceMs(run: HeldQueuedRun): number {
-  return run.hold === undefined
-    ? Date.parse(run.requested_at)
-    : DateTime.toEpochMillis(run.hold.heldAt);
-}
-
-function expiredHeldRuns(
-  runs: ReadonlyArray<HeldQueuedRun>,
-  nowMs: number,
-  expiryMs: number,
-): ReadonlyArray<HeldQueuedRun> {
-  return runs.filter((run) => {
-    const since = heldSinceMs(run);
-    return Number.isFinite(since) && nowMs - since >= expiryMs && !isHumanTypedHeldMessage(run);
-  });
-}
-
-const heldQueueExpiryCommandId = (runId: string) =>
-  CommandId.make(`command:held-queue-expiry:${runId}`);
-
-// The partial recovery index on (status, thread_id) bounds this to queued runs; each message is
-// read by its primary key. Recorded holds come from the Jones table by run ID.
-const readHeldQueuedRuns = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<HeldQueuedRunRow>`
-    SELECT
-      run.run_id AS run_id,
-      run.thread_id AS thread_id,
-      run.requested_at AS requested_at,
-      message.message_id AS message_id,
-      message.role AS message_role,
-      json_extract(message.payload_json, '$.createdBy') AS created_by,
-      json_extract(message.payload_json, '$.creationSource') AS creation_source,
-      json_type(message.payload_json, '$.notification') IS NOT NULL AS has_notification,
-      json_type(message.payload_json, '$.delegatedCompletion') IS NOT NULL
-        AS has_delegated_completion,
-      json_type(message.payload_json, '$.senderThreadId') IS NOT NULL AS has_sender_thread,
-      json_type(message.payload_json, '$.scheduledTaskId') IS NOT NULL AS has_scheduled_task,
-      json_type(message.payload_json, '$.idleCompaction') IS NOT NULL AS has_idle_compaction
-    FROM orchestration_v2_projection_runs AS run
-    LEFT JOIN orchestration_v2_projection_messages AS message
-      ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
-    WHERE run.status = 'queued'
-      AND json_extract(run.payload_json, '$.queueHeld') = 1
-  `;
-  const holds = yield* makeQueueHoldStore(sql, makeJonesTablePresence(sql)).get(
-    rows.map((row) => RunId.make(row.run_id)),
-  );
-  return rows.map((row): HeldQueuedRun => ({ ...row, hold: holds.get(RunId.make(row.run_id)) }));
-});
-
 export interface HeldQueueExpiryResult {
   readonly cancelled: ReadonlyArray<{
     readonly runId: string;
@@ -122,32 +35,53 @@ export interface HeldQueueExpiryResult {
     readonly reason: string | null;
     readonly heldHours: number;
   }>;
+  /** Runs resumed, held again or otherwise no longer expired when their cancel would commit. */
+  readonly kept: number;
   readonly failed: number;
 }
 
 /**
- * Cancels held automatic messages older than `expiryMs` through `queued-run.cancel`, the same
- * path a person's cancel takes, so delegated-completion cohorts are disposed as usual. A second
- * sweep finds nothing: cancelled runs are no longer queued.
+ * Cancels held automatic messages older than `expiryMs` through `queued-run.cancel`, as a
+ * person's cancel does. Each cancel commits only while the run keeps the expired hold the sweep
+ * read, so a resume or newer hold in between keeps the run.
  */
 export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (options: {
   readonly expiryMs: number;
 }) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sql = yield* SqlClient.SqlClient;
   const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-  const expired = expiredHeldRuns(yield* readHeldQueuedRuns, nowMs, options.expiryMs);
+  const expired = (yield* readHeldQueuedRuns(sql)).filter((run) =>
+    isExpiredAutomaticHold(run, nowMs, options.expiryMs),
+  );
   const cancelled: Array<HeldQueueExpiryResult["cancelled"][number]> = [];
+  let kept = 0;
   let failed = 0;
   for (const row of expired) {
+    const commandId = heldQueueExpiryCommandId(row.run_id);
+    const threadId = ThreadId.make(row.thread_id);
+    const runId = RunId.make(row.run_id);
     const outcome = yield* orchestrator
-      .dispatch({
-        type: "queued-run.cancel",
-        commandId: heldQueueExpiryCommandId(row.run_id),
-        threadId: ThreadId.make(row.thread_id),
-        runId: RunId.make(row.run_id),
-      })
+      .dispatch({ type: "queued-run.cancel", commandId, threadId, runId })
       .pipe(
-        Effect.as(true),
+        Effect.provideService(HeldQueueExpiryCancel, {
+          commandId,
+          threadId,
+          runId,
+          hold: row.hold,
+          expiryMs: options.expiryMs,
+        }),
+        Effect.as("cancelled" as const),
+        Effect.catch((error) => {
+          const stale = staleHeldQueueExpiry(error);
+          return stale === undefined
+            ? Effect.fail(error)
+            : Effect.logInfo("jones.held-queue-expiry.kept", {
+                runId: row.run_id,
+                threadId: row.thread_id,
+                reason: stale.message,
+              }).pipe(Effect.as("kept" as const));
+        }),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -155,10 +89,14 @@ export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (opti
                 runId: row.run_id,
                 threadId: row.thread_id,
                 cause: Cause.pretty(cause),
-              }).pipe(Effect.as(false)),
+              }).pipe(Effect.as("failed" as const)),
         ),
       );
-    if (!outcome) {
+    if (outcome === "kept") {
+      kept += 1;
+      continue;
+    }
+    if (outcome === "failed") {
       failed += 1;
       continue;
     }
@@ -169,15 +107,16 @@ export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (opti
       heldHours: Math.floor((nowMs - heldSinceMs(row)) / HOUR_MS),
     });
   }
-  if (cancelled.length > 0 || failed > 0) {
+  if (cancelled.length > 0 || kept > 0 || failed > 0) {
     yield* Effect.logInfo("jones.held-queue-expiry.cancelled", {
       count: cancelled.length,
+      kept,
       failed,
       expiryHours: options.expiryMs / HOUR_MS,
       runs: cancelled,
     });
   }
-  return { cancelled, failed } satisfies HeldQueueExpiryResult;
+  return { cancelled, kept, failed } satisfies HeldQueueExpiryResult;
 });
 
 /**
@@ -185,6 +124,7 @@ export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (opti
  */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    yield* bootWorkerStarted("held-queue-expiry");
     const scheduler = yield* Scheduler.Scheduler;
     const expiryMs = heldQueueExpiryMs(process.env[HELD_QUEUE_EXPIRY_HOURS_ENV]);
     let lastSweepMs: number | undefined;

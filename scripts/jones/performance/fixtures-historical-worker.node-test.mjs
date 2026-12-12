@@ -26,6 +26,7 @@ import {
   assertSyntheticDatabaseSource,
   sourceParentEnvironment,
   syntheticDatabaseSource,
+  syntheticSourcePins,
 } from "./sources.mjs";
 
 function historicalTest(name, ...args) {
@@ -1283,17 +1284,26 @@ historicalTest(
   },
 );
 
-historicalTest(
+NodeTest.test(
   "source binding keeps pinned names and rejects substituted descriptors",
-  async () => {
-    await withInvocation(async ({ outer }) => {
-      const environment = { [sourceParentEnvironment]: outer };
-      const source = syntheticDatabaseSource(oldSource.sourceRevision, environment);
-      NodeAssert.equal(source.worktreePath, NodePath.join(outer, "baseline"));
-      NodeAssert.equal(source.repository, oldSource.repository);
-      NodeAssert.equal(source.sourceRevision, oldSource.sourceRevision);
+  async (t) => {
+    const parent = await NodeFSP.realpath(NodePath.dirname(worktree));
+    const outer = await NodeFSP.mkdtemp(NodePath.join(parent, ".historical-source-binding-"));
+    t.after(() => NodeFSP.rmdir(outer));
+    const environment = { [sourceParentEnvironment]: outer };
+    NodeAssert.deepEqual(
+      syntheticSourcePins.map(({ directory }) => directory),
+      ["baseline", "live-baseline"],
+    );
+    for (const pin of syntheticSourcePins) {
+      const source = syntheticDatabaseSource(pin.sourceRevision, environment);
+      NodeAssert.deepEqual(source, {
+        worktreePath: NodePath.join(outer, pin.directory),
+        repository: "Jones-Systems/Jones-Code",
+        sourceRevision: pin.sourceRevision,
+      });
       for (const changed of [
-        { ...source, worktreePath: oldSource.worktreePath },
+        { ...source, worktreePath: worktree },
         { ...source, sourceRevision: "0000000000000000000000000000000000000000" },
         { ...source, repository: "other/repository" },
         { ...source, extra: true },
@@ -1301,7 +1311,7 @@ historicalTest(
         NodeAssert.throws(() => assertSyntheticDatabaseSource(changed, environment), {
           code: "invalid_source",
         });
-    });
+    }
   },
 );
 
@@ -1373,7 +1383,7 @@ for (const [worker, probe] of [["fixture", (source, options) => probeHistoricalF
   const source = { repository: "synthetic", sourceRevision: "414bb8da204c3275cd0b76b2ec4d74dfb09a97e4", worktreePath: root };
   const receivingRoot = Path.resolve(directory, "../../..");
   const hash = (path) => Crypto.createHash("sha256").update(FS.readFileSync(path)).digest("hex");
-  const guard = installHistoricalResolutionGuard({ receivingRoot, historicalRoots: [root], sourceInputs: [receivingRoot, root].map((root) => ({ root, lockSha256: hash(Path.join(root, "pnpm-lock.yaml")) })), maxRecords: 128, maxFileBytes: 1048576 });
+  const guard = installHistoricalResolutionGuard({ receivingRoot, historicalRoots: [root], sourceInputs: [receivingRoot, root].map((root) => ({ root, lockSha256: hash(Path.join(root, "pnpm-lock.yaml")) })), maxRecords: 128, maxFileBytes: 8388608 });
   // Bind ahead of launch to isolate draining from the separate bridge regression.
   const importerURL = URL.pathToFileURL(Path.join(directory, worker === "fixture" ? "fixtures-historical-worker.mjs" : "migration-restore-worker.mjs")).href;
   for (const specifier of ["effect/Effect", "effect/Layer", "effect/ManagedRuntime", "effect/Schema", "effect/Option", "effect/Stream", "effect/Logger", "effect/unstable/sql/SqlClient", "@effect/platform-node/NodeServices"])

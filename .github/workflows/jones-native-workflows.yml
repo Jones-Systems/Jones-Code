@@ -167,7 +167,7 @@ jobs:
 
       - name: Setup pinned Vite+ and dependencies
         id: dependencies
-        uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15 # v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           version: 1.3.0
           node-version: 26.13.1
@@ -182,11 +182,17 @@ jobs:
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
+          import { createRequire } from 'node:module';
+          import path from 'node:path';
           const pkg = JSON.parse(fs.readFileSync('apps/desktop/package.json'));
           const electron = pkg.dependencies.electron;
           assert.match(electron, /^\d+\.\d+\.\d+$/);
           fs.appendFileSync(process.env.GITHUB_ENV, `JCUE_ELECTRON_VERSION=${electron}\n`);
-          assert.equal(pkg.dependencies['playwright-core'], '1.60.0');
+          const playwright = pkg.dependencies['playwright-core'];
+          assert.match(playwright, /^\d+\.\d+\.\d+$/, 'Desktop playwright-core must be pinned to an exact version');
+          const requireDesktop = createRequire(path.resolve('apps/desktop/package.json'));
+          assert.equal(requireDesktop('playwright-core/package.json').version, playwright,
+            'Installed playwright-core must match the desktop manifest pin');
           const root = JSON.parse(fs.readFileSync('package.json'));
           assert.equal(process.version, `v${root.engines.node}`);
           NODE

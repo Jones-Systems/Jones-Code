@@ -77,6 +77,9 @@ export class DesktopUpdates extends Context.Service<
     readonly installPlan?: (
       request: JonesInstallPlanRequest,
     ) => Effect.Effect<JonesInstallPlanResult>;
+    readonly inspectInstallPlan?: (
+      planId: string | undefined,
+    ) => Effect.Effect<JonesInstallPlanResult | null>;
     readonly fleetUpdates?: (request: FleetDesktopRequest) => Effect.Effect<FleetDesktopState>;
     readonly installPrepared: (
       expectedVersion: string,

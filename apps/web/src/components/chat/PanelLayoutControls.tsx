@@ -10,6 +10,7 @@ import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
+import { FocusModeToggle } from "../../jones/focusMode/FocusModeToggle";
 import { MonitorToggle } from "../../jones/threadMonitor/MonitorToggle";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
@@ -23,6 +24,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 const THREAD_PANEL_HEADER_INSET_PX = 12;
 
 export interface PanelLayoutControlsProps {
+  showWorkspaceControls?: boolean;
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
@@ -43,6 +45,7 @@ export interface PanelLayoutControlsProps {
 }
 
 export const PanelLayoutControls = memo(function PanelLayoutControls({
+  showWorkspaceControls = true,
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
@@ -68,7 +71,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="relative shrink-0 [-webkit-app-region:no-drag]"
       pressed={threadPanelOpen}
       onPressedChange={threadPanelPresentation === "popover" ? undefined : onToggleThreadPanel}
-      aria-label={gt("Toggle thread details panel")}
+      aria-label={gt`Toggle thread details panel`}
       variant="ghost"
       size="sm"
     >
@@ -80,8 +83,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       render={<span className="flex shrink-0" data-thread-panel-toggle />}
       label={
         threadPanelShortcutLabel
-          ? gt("Toggle thread details ({shortcut})", { shortcut: threadPanelShortcutLabel })
-          : gt("Toggle thread details")
+          ? gt`Toggle thread details (${{ shortcut: threadPanelShortcutLabel }})`
+          : gt`Toggle thread details`
       }
       side="bottom"
     >
@@ -98,7 +101,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
-      {showRightPanelControl ? <MonitorToggle /> : null}
+      {showWorkspaceControls && showRightPanelControl ? <MonitorToggle /> : null}
+      {showWorkspaceControls && showRightPanelControl ? <FocusModeToggle /> : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
@@ -106,9 +110,9 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           label={
             terminalAvailable
               ? terminalShortcutLabel
-                ? gt("Toggle terminal drawer ({shortcut})", { shortcut: terminalShortcutLabel })
-                : gt("Toggle terminal drawer")
-              : gt("Terminal drawer is unavailable")
+                ? gt`Toggle terminal drawer (${{ shortcut: terminalShortcutLabel }})`
+                : gt`Toggle terminal drawer`
+              : gt`Terminal drawer is unavailable`
           }
           side="bottom"
         >
@@ -116,7 +120,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             className="shrink-0 [-webkit-app-region:no-drag]"
             pressed={terminalOpen}
             onPressedChange={onToggleTerminal}
-            aria-label={gt("Toggle terminal drawer")}
+            aria-label={gt`Toggle terminal drawer`}
             variant="ghost"
             size="sm"
             disabled={!terminalAvailable}
@@ -131,9 +135,9 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           label={
             rightPanelAvailable
               ? rightPanelShortcutLabel
-                ? gt("Toggle right panel ({shortcut})", { shortcut: rightPanelShortcutLabel })
-                : gt("Toggle right panel")
-              : (rightPanelUnavailableLabel ?? gt("Right panel is unavailable"))
+                ? gt`Toggle right panel (${{ shortcut: rightPanelShortcutLabel }})`
+                : gt`Toggle right panel`
+              : (rightPanelUnavailableLabel ?? gt`Right panel is unavailable`)
           }
           side="bottom"
         >
@@ -151,10 +155,10 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
               const shouldFocusChat = isPointerClick && closeFromPanelByPointer.current;
               closeFromPanelByPointer.current = false;
               onToggleRightPanel();
-              if (shouldFocusChat) requestWorkspaceContentFocus();
+              if (showWorkspaceControls && shouldFocusChat) requestWorkspaceContentFocus();
             }}
-            aria-label={gt("Toggle right panel")}
-            data-right-panel-toggle
+            aria-label={gt`Toggle right panel`}
+            data-right-panel-toggle={showWorkspaceControls || undefined}
             variant="ghost"
             size="sm"
             disabled={!rightPanelAvailable}
@@ -177,11 +181,11 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
   shortcutLabel: string | null;
 }) {
   const gt = useGT();
-  const label = maximized ? gt("Restore panel size") : gt("Maximize panel");
+  const label = maximized ? gt`Restore panel size` : gt`Maximize panel`;
   const tooltipLabel = shortcutLabel
     ? maximized
-      ? gt("Restore panel size ({shortcut})", { shortcut: shortcutLabel })
-      : gt("Maximize panel ({shortcut})", { shortcut: shortcutLabel })
+      ? gt`Restore panel size (${{ shortcut: shortcutLabel }})`
+      : gt`Maximize panel (${{ shortcut: shortcutLabel }})`
     : label;
   return (
     <SharedTooltipTrigger

@@ -7,11 +7,16 @@ export function useTimedClick(scope?: string) {
     target: HTMLElement;
     scope: string | undefined;
     at: number;
-    consumed: boolean;
+    count: number;
   } | null>(null);
 
-  return (event: MouseEvent<HTMLElement>, onSingle: () => void, onDouble?: () => void) => {
-    if (event.detail === 0 || !onDouble) {
+  return (
+    event: MouseEvent<HTMLElement>,
+    onSingle: () => void,
+    onDouble?: () => void,
+    onTriple?: () => void,
+  ) => {
+    if (event.detail === 0 || (!onDouble && !onTriple)) {
       sequence.current = null;
       onSingle();
       return;
@@ -23,13 +28,15 @@ export function useTimedClick(scope?: string) {
       previous.scope === scope &&
       event.timeStamp >= previous.at &&
       event.timeStamp - previous.at <= DOUBLE_CLICK_WINDOW_MS;
+    const count = rapid ? previous.count + 1 : 1;
     sequence.current = {
       target: event.currentTarget,
       scope,
       at: event.timeStamp,
-      consumed: rapid,
+      count,
     };
-    if (!rapid) onSingle();
-    else if (!previous.consumed) onDouble();
+    if (count === 1) onSingle();
+    else if (count === 2) onDouble?.();
+    else if (count === 3) onTriple?.();
   };
 }

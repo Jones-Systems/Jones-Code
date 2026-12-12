@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, select } from "gt-react";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import type {
@@ -56,6 +56,7 @@ import {
   requestInstallPlan,
   revisionFor,
   type InstallPlanBinding,
+  type InstallPlanServices,
 } from "./services";
 import { operationAdmissionMessage } from "./copy";
 
@@ -217,14 +218,10 @@ async function routeLaptop(
   assertLaptopRoute(read.state, expected);
   const current = read.state.current;
   if (current?.target.sourceSha !== target.sourceSha) {
-    const overlap =
-      retainedRecoveryIssue(read.state, read.state.laptop.environmentId) ??
-      store
-        .get()
-        .previewSelection.map((device) => retainedRecoveryIssue(read.state, device.environmentId))
-        .find((issue) => issue !== undefined);
+    const overlap = retainedRecoveryIssue(read.state, read.state.laptop.environmentId);
     if (overlap !== undefined) throw new Error(overlap);
   }
+  const previewSelection = store.get().previewSelection;
   const request =
     current?.target.sourceSha === target.sourceSha
       ? {
@@ -238,7 +235,7 @@ async function routeLaptop(
           type: "start" as const,
           origin,
           target,
-          select: store.get().previewSelection,
+          select: previewSelection,
           laptop: { action, ...(review === undefined ? {} : { review }) },
         };
   const result = await (dispatch === undefined
@@ -246,9 +243,30 @@ async function routeLaptop(
       ? bridge.installPlan(request)
       : requestInstallPlan(request, binding)
     : dispatch(request, read.state));
+  const skipped =
+    request.type === "start" && result.refused === undefined
+      ? (result.applied ?? []).flatMap(({ environmentId, result: outcome, reason }) => {
+          if (outcome !== "not-selectable") return [];
+          const device = previewSelection.find(
+            (selection) => selection.environmentId === environmentId,
+          );
+          if (device === undefined) return [];
+          return [
+            m(
+              msg`Skipped ${{ label: device.label }}. ${{ reason: reason ?? m(msg("An earlier plan still needs recovery on this device.")) }}`,
+            ),
+          ];
+        })
+      : [];
+  const skippedMessage =
+    skipped.length === 0
+      ? null
+      : m(
+          msg`${select({ action }, { download: "Laptop download started.", other: "Laptop installation started." })} ${{ skipped: skipped.join(" ") }} Review Recovery history for the skipped devices.`,
+        );
   store.update({
     native: result.state,
-    error: result.refused?.message ?? null,
+    error: result.refused?.message ?? skippedMessage,
     showLast: false,
     ...(result.refused === undefined ? { previewSelection: [] } : {}),
   });
@@ -271,6 +289,10 @@ export async function routeLaptopInstall(
   review?: JonesReviewedInstall,
   dispatch?: NativeJonesDispatch,
   expected?: LaptopRouteTarget,
+  overrides?: {
+    readonly confirm?: InstallPlanServices["confirm"];
+    readonly chooseRecovery?: InstallPlanServices["chooseRecovery"];
+  },
 ) {
   let reviewed = review;
   if (reviewed === undefined) {
@@ -316,7 +338,7 @@ export async function routeLaptopInstall(
         throw new Error("Laptop installs use the native plan.");
       },
       confirm: async () => {
-        const confirmed = await binding.services.confirm(
+        const confirmed = await (overrides?.confirm ?? binding.services.confirm)(
           `Install update${(latest.downloadedVersion ?? latest.availableVersion) ? ` ${latest.downloadedVersion ?? latest.availableVersion}` : ""} and restart Jones Code?\n\nAny running tasks will be interrupted. Make sure you are ready before continuing.`,
         );
         latest = await binding.services.bridge.getUpdateState();
@@ -331,7 +353,7 @@ export async function routeLaptopInstall(
           throw new Error(result.refused?.message ?? "Recovery preflight is unavailable.");
         return result.preflight;
       },
-      chooseRecovery: binding.services.chooseRecovery,
+      chooseRecovery: overrides?.chooseRecovery ?? binding.services.chooseRecovery,
     };
     const result = await prepareReviewedInstall({
       environmentId,
@@ -547,7 +569,7 @@ export async function handOffJonesTargets(
   });
 }
 
-function retainedRecoveryIssue(
+export function retainedRecoveryIssue(
   state: JonesInstallPlanState,
   environmentId: EnvironmentId | undefined,
 ) {
@@ -569,6 +591,32 @@ function retainedRecoveryIssue(
           )));
   return pending
     ? "Review this device's outstanding work in Install status recovery history first."
+    : undefined;
+}
+
+/**
+ * The saved plan holding a device's outstanding recovery, for a direct jump from a held row.
+ * Commands from missing plans have no plan to open, so they return undefined.
+ */
+export function retainedRecoveryPlan(
+  state: JonesInstallPlanState,
+  environmentId: EnvironmentId,
+): string | undefined {
+  const laptop = state.laptop.environmentId === environmentId;
+  const entry = state.recoveryHistory?.find((item) =>
+    laptop
+      ? item.pendingLaptop
+      : item.pendingDevices.some((d) => d.environmentId === environmentId),
+  );
+  if (entry !== undefined) return entry.planId;
+  const older = state.last;
+  if (older === null) return undefined;
+  return (
+    laptop
+      ? older.laptop.environmentId === environmentId && planHasLaptopRecoveryDuty(older)
+      : older.devices.some((d) => d.environmentId === environmentId && deviceHasRecoveryDuty(d))
+  )
+    ? older.planId
     : undefined;
 }
 

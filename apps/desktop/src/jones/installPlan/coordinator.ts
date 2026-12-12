@@ -33,6 +33,7 @@ import {
   hasUnconfirmedLauncherOutcome,
   canFenceExpiredOperation,
   isProvisionalUnsupportedReceipt,
+  deviceHasPriorInstallForLatestDownload,
   deviceHasRecoveryDuty,
   planHasLaptopRecoveryDuty,
   deviceActiveOperations,
@@ -40,6 +41,10 @@ import {
   canRecordRunningTarget,
   operationOutstanding,
 } from "@t3tools/client-runtime/jones/install-plan/model";
+import {
+  isPlanManagedDisposition,
+  reconcileVerifiedManualInstall,
+} from "@t3tools/shared/jones/installPlanCloseout";
 import { RecoveryPreflightRefused } from "../updates/recoveryPreflight.ts";
 import type { JonesDesktopUpdateController } from "../updates/JonesDesktopUpdates.ts";
 import {
@@ -424,6 +429,7 @@ export function createInstallPlanCoordinator(options: {
               orphanRecovery: 1 as const,
               boundAdmission: 1 as const,
               matchRunningLaptop: 1 as const,
+              autoInstall: 1 as const,
             }
           : {}),
         ...(manualClose === undefined ? {} : { manualClose }),
@@ -752,6 +758,37 @@ export function createInstallPlanCoordinator(options: {
           dispositions = markLaptopStopped(dispositions, next);
       }
       if (next !== plan) document = replaceRetainedPlan(document, next);
+    }
+    // A verified manual install (manifest, launched receipt, ready backend) newer than an open
+    // plan's target supersedes it. The archived plan keeps its history and obligations, and the
+    // loop above still reconciles it while it has a Laptop recovery duty.
+    const manual = ordinaryProof(evidence);
+    if (
+      manual !== undefined &&
+      active.size === 0 &&
+      options.controller.busy === null &&
+      !verificationBlocked(evidence) &&
+      evidence.environmentId !== undefined &&
+      evidence.activeVersion !== undefined &&
+      evidence.activeSource !== undefined &&
+      evidence.activeTree !== undefined &&
+      document.current !== null
+    ) {
+      const reconciled = reconcileVerifiedManualInstall(
+        { document, dispositions },
+        {
+          environmentId: evidence.environmentId,
+          version: evidence.activeVersion,
+          sourceSha: evidence.activeSource,
+          sourceTree: evidence.activeTree,
+          generation: manual.activeGeneration,
+        },
+        { now: now(), planId: options.uuid },
+      );
+      if (reconciled.decision.kind === "supersede") {
+        document = reconciled.document;
+        dispositions = reconciled.dispositions;
+      }
     }
     return { document: refreshCommands(document), dispositions };
   };
@@ -1477,7 +1514,9 @@ export function createInstallPlanCoordinator(options: {
                 evidence.environmentId !== environmentId
               ? "unavailable"
               : dispositions.targets.some(
-                    (target) => target.targetSource === evidence.activeSource,
+                    (target) =>
+                      target.targetSource === evidence.activeSource &&
+                      isPlanManagedDisposition(target),
                   ) ||
                   (heldEnvironments.length > 0 && req.acceptHostOnlyHolds !== 1)
                 ? "plan-managed"
@@ -1651,12 +1690,15 @@ export function createInstallPlanCoordinator(options: {
             "The plan changed. Refresh the exact operation before trying again.",
           );
         else if (req.type === "edit") {
+          const autoInstallIds = req.autoInstall?.map((entry) => entry.environmentId) ?? [];
           if (
             req.select.some(
               (s) =>
                 s.environmentId === plan!.laptop.environmentId ||
                 (s.route === "follower-operations" && s.enrollmentId === undefined),
-            )
+            ) ||
+            autoInstallIds.some((id) => id === plan!.laptop.environmentId) ||
+            new Set(autoInstallIds).size !== autoInstallIds.length
           )
             refuse("not-selectable", "The selected device route is invalid.");
           else {
@@ -2445,7 +2487,17 @@ export function createInstallPlanCoordinator(options: {
                 );
               else if (
                 req.step === "install" &&
-                (!req.explicit ||
+                !req.explicit &&
+                device.autoInstall === true &&
+                deviceHasPriorInstallForLatestDownload(device)
+              )
+                refuse(
+                  "outstanding-operation",
+                  "Another install requires an explicit retry after a proved terminal result.",
+                );
+              else if (
+                req.step === "install" &&
+                ((!req.explicit && device.autoInstall !== true) ||
                   req.review === undefined ||
                   action.kind !== "install" ||
                   downloaded?.receipt?.phase !== "completed" ||
@@ -2808,7 +2860,9 @@ export function createInstallPlanCoordinator(options: {
           disposed ||
           snapshot.readOnly !== undefined ||
           hasLaptopHold(snapshot.document) ||
-          snapshot.dispositions.targets.some((target) => target.targetSource === sourceSha)
+          snapshot.dispositions.targets.some(
+            (target) => target.targetSource === sourceSha && isPlanManagedDisposition(target),
+          )
         )
           throw new Error("This build is managed by the update plan.");
         return { ...snapshot, result: await work() };
@@ -2843,7 +2897,9 @@ export function createInstallPlanCoordinator(options: {
         result:
           disposed ||
           snapshot.readOnly !== undefined ||
-          snapshot.dispositions.targets.some((target) => target.targetSource === sourceSha),
+          snapshot.dispositions.targets.some(
+            (target) => target.targetSource === sourceSha && isPlanManagedDisposition(target),
+          ),
       })),
     backgroundSuppressed: async (sourceSha: string): Promise<boolean> =>
       transact(async (snapshot) => ({

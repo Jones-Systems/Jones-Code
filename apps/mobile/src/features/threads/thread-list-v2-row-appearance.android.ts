@@ -3,6 +3,7 @@ import type { ViewStyle } from "react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
+import { getRoutedThreadRowSurface } from "../../jones/threadVisits/routedThreadRowSurface";
 
 export const THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME = "px-3 py-2.5";
 export const THREAD_LIST_V2_ROW_DIVIDERS = false;
@@ -26,18 +27,24 @@ export const selectedThreadRowColors = {
 };
 
 export function getThreadListV2NewBranchMenuTitle(branch: string, resolve: MessageResolver = m) {
-  return resolve(msg("New thread on {branch}", { branch }));
+  return resolve(msg`New thread on ${{ branch }}`);
 }
 
 export function getThreadListV2RowAppearance(
   theme: MobileThemeVariables,
   sidebarPane: boolean,
   selected: boolean,
+  routedUnseen?: boolean,
+  routedAccentColor?: string | null,
 ) {
-  const selectedBackgroundColor = theme["--color-thread-selected"];
   const backgroundColor = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
+  const rowSurfaceColor = selected
+    ? theme["--color-thread-selected"]
+    : routedUnseen
+      ? getRoutedThreadRowSurface(theme, sidebarPane, routedAccentColor)
+      : backgroundColor;
   const style: ViewStyle = {
-    backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+    backgroundColor: rowSurfaceColor,
     borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
   };
   const swipeContainerStyle = THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE;
@@ -63,6 +70,6 @@ export function getThreadListV2RowAppearance(
     cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_V2_SIDEBAR_ROW_STYLE } : style,
     swipeContainerStyle,
     swipeBackgroundColor: backgroundColor,
-    providerIconSurfaceColor: selected ? selectedBackgroundColor : backgroundColor,
+    providerIconSurfaceColor: rowSurfaceColor,
   };
 }

@@ -5,58 +5,42 @@ import { msg, T, useGT } from "gt-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import {
+  FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
   FILE_SURFACE_SUBHEADER_CLASS,
 } from "./fileSurfaceChrome";
-import { OFFICE_PREVIEW_MAX_BYTES, type OfficeWorkerResult } from "./officePreviewProtocol";
+import {
+  officePreviewDownloadLimit,
+  type OfficeFileSource,
+  type OfficeWorkerResult,
+  OFFICE_PREVIEW_MAX_BYTES,
+} from "./officePreviewProtocol";
+import { readBoundedDocument } from "./readBoundedDocument";
+import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
 const Presentation = lazy(() => import("./office/Presentation"));
-async function readOfficeFile(src: string, signal: AbortSignal) {
-  const response = await fetch(src, { signal });
-  if (!response.ok)
-    throw new Error(m(msg("The file could not be loaded. Close it and try again.")));
-  if (Number(response.headers.get("content-length")) > OFFICE_PREVIEW_MAX_BYTES)
-    throw new Error(m(msg("Preview limited to files under 50 MB.")));
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error(m(msg("The file is unavailable.")));
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > OFFICE_PREVIEW_MAX_BYTES)
-        throw new Error(m(msg("Preview limited to files under 50 MB.")));
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel();
-  }
-  return new Blob(chunks).arrayBuffer();
-}
-
-export default function OfficeViewer(props: {
-  readonly src: string;
-  readonly name: string;
-  readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
-  readonly sizeBytes?: number;
-}) {
+export default function OfficeViewer(
+  props: OfficeFileSource & {
+    readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
+  },
+) {
   const gt = useGT();
   const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [downloadTooLarge, setDownloadTooLarge] = useState<PreviewFailure | null>(null);
   const [prepared, setPrepared] = useState<Extract<OfficeWorkerResult, { bytes: ArrayBuffer }>>();
   const submitPassword = useRef<((password: string) => void) | null>(null);
   const [details, setDetails] = useState("");
+  const exceedsSizeLimit = (props.sizeBytes ?? 0) > OFFICE_PREVIEW_MAX_BYTES;
   const fail = useStableCallback((cause: unknown) =>
     setError(previewErrorText(cause, m(msg("Could not render this Office document.")))),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Open XML fetch, preparation worker, and timeout for this source and release them on cleanup.
   useEffect(() => {
-    if ((props.sizeBytes ?? 0) > OFFICE_PREVIEW_MAX_BYTES) {
+    if (exceedsSizeLimit) {
       // Metadata bounds are checked before fetching or starting an engine.
       // oxlint-disable-next-line react/set-state-in-effect
       setError(m(msg("Preview limited to files under 50 MB.")));
@@ -79,7 +63,7 @@ export default function OfficeViewer(props: {
           ),
         30_000,
       );
-    let timer = startTimeout();
+    let timer = props.allowLargeFile ? undefined : startTimeout();
     submitPassword.current = (password) => {
       timer = startTimeout();
       worker.postMessage({ type: "unlock", password }, []);
@@ -100,19 +84,38 @@ export default function OfficeViewer(props: {
         worker.terminate();
       }
     });
-    void readOfficeFile(props.src, controller.signal)
+    void readBoundedDocument(
+      props.src,
+      controller.signal,
+      props.allowLargeFile ? Infinity : officePreviewDownloadLimit(props.kind),
+      { sizeBytes: props.sizeBytes },
+    )
       .then((bytes) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          if (timer === undefined) timer = startTimeout();
           worker.postMessage({ type: "open", kind: props.kind, bytes }, [bytes]);
+        }
       })
-      .catch(failure);
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        setDownloadTooLarge(previewDownloadFailure(cause));
+        failure(cause);
+      });
     return () => {
       submitPassword.current = null;
       controller.abort();
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [props.src, props.kind, props.sizeBytes, fail]);
+  }, [props.src, props.kind, props.sizeBytes, exceedsSizeLimit, props.allowLargeFile, fail]);
+  if (error && downloadTooLarge)
+    return (
+      <FileSurfaceFailure
+        message={error}
+        downloadSize={{ src: props.src, sizeBytes: downloadTooLarge?.sizeBytes }}
+        onLoadAnyway={props.allowLargeFile ? undefined : props.onLoadAnyway}
+      />
+    );
   if (error)
     return (
       <div
@@ -123,7 +126,7 @@ export default function OfficeViewer(props: {
           <T>No preview for this file</T>
         </p>
         <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-          {gt("{error} Save it or open it in another app.", { error })}
+          {gt`${{ error }} Save it or open it in another app.`}
         </p>
       </div>
     );
@@ -137,34 +140,38 @@ export default function OfficeViewer(props: {
         }}
       />
     );
-  if (!prepared) return <FileSurfaceLoading />;
-  const Viewer = props.kind === "docx" ? WordDocument : Presentation;
+  // A Word document's viewer starts its engine before the file is prepared, so the engine's WebAssembly compiles
+  // while the file is fetched and prepared. Its place in the tree stays the same once the bytes arrive, or the viewer
+  // would start over. Other viewers start with their bytes.
+  if (!prepared && (props.kind !== "docx" || exceedsSizeLimit)) return <FileSurfaceLoading />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {details ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS}>
           <span className="text-xs text-muted-foreground" aria-live="polite">
             {details}
-            {props.kind !== "xlsx" ? ` · ${gt("Fit to width")}` : ""}
+            {props.kind !== "xlsx" ? ` · ${gt`Fit to width`}` : ""}
           </span>
         </div>
       ) : null}
-      {prepared.truncated ? (
+      {prepared?.truncated ? (
         <FileSurfaceNotice>
           <T>Preview limited. Save it or open it in another app to read the full document.</T>
         </FileSurfaceNotice>
       ) : null}
       <Suspense fallback={<FileSurfaceLoading />}>
-        {prepared.view ? (
+        {prepared?.view ? (
           <Spreadsheet
             bytes={prepared.bytes}
             view={prepared.view}
             onDetails={setDetails}
             onError={fail}
           />
-        ) : (
-          <Viewer bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
-        )}
+        ) : props.kind === "docx" ? (
+          <WordDocument bytes={prepared?.bytes} onDetails={setDetails} onError={fail} />
+        ) : prepared ? (
+          <Presentation bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
+        ) : null}
       </Suspense>
     </div>
   );

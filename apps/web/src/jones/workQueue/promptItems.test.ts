@@ -74,6 +74,31 @@ const voice = (
 const pendingDraft = voiceReviewRecentFixture.entries[1]!.draft;
 
 describe("Prompts item model", () => {
+  it("places a direct acceptance in Sent and keeps a blocked delivery visible for recovery", () => {
+    const accepted = voice([], {
+      direct_delivery_receipts: [
+        {
+          environmentId: "linked-host",
+          threadId: "dispatcher:fixture",
+          commandId: "native-command",
+          messageId: "native-message",
+          acceptedSequence: 42,
+        },
+      ],
+    });
+    const blocked = voice([], {
+      draft: { ...accepted.draft, id: "blocked" },
+      direct_delivery_receipts: [{ failureCategory: "dispatcher_needs_reset" }],
+    });
+    const items = buildPromptItems({
+      drafts: [],
+      recent: [accepted, blocked],
+      snapshot: null,
+      nativeEnvironmentId: null,
+    });
+    expect(items.sent.map(({ entry }) => entry)).toEqual([accepted]);
+    expect(items.queued.map(({ entry }) => entry)).toEqual([blocked]);
+  });
   it("places non-terminal drafts in Pending and released voice prompts in Queued", () => {
     const deleted = voiceReviewRecentFixture.entries[2]!.draft;
     const result = buildPromptItems({
@@ -170,6 +195,23 @@ describe("Prompts item model", () => {
         result.queued[0]!.destinations.every((destination) => destination.queueItem === null),
       ).toBe(true);
     }
+  });
+
+  it("degrades duplicate delivery IDs to an invalid receipt without attributing handoff", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [voice([delivery("same", "request"), delivery("same", "sibling")])],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.sent).toMatchObject([{ key: queueItemKey("request"), origin: "queue" }]);
+    expect(result.queued).toMatchObject([
+      {
+        key: "voice:released-1",
+        destinations: [],
+        entry: { queue_delivery_links: { status: "unavailable", reason: "invalid_receipt" } },
+      },
+    ]);
   });
 
   it("does not attach voice text when the queue source is bound to another environment", () => {

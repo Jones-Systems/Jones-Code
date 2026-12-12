@@ -13,6 +13,13 @@ import { threadGoalHandler } from "../../../jones/goals/tool.ts";
 import { goalContinuityHandler } from "../../../jones/goals/continuity/tool.ts";
 import { documentSectionsHandler } from "../../../jones/documentSections/tool.ts";
 import { taskContinueHandler } from "../../../jones/taskContinuation/tool.ts";
+import { taskListHandler } from "../../../jones/taskRoster/tool.ts";
+import {
+  poolCreateHandler,
+  poolDrainHandler,
+  poolSetTargetHandler,
+  poolStatusHandler,
+} from "../../../jones/slotPool/tools.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -36,16 +43,23 @@ export const handlers = {
   t3_thread_dependency_release: threadDependencyReleaseHandler,
   t3_thread_request_observe: threadRequestObserveHandler,
   t3_task_continue: taskContinueHandler,
+  task_list: taskListHandler,
+  pool_create: poolCreateHandler,
+  pool_status: poolStatusHandler,
+  pool_set_target: poolSetTargetHandler,
+  pool_drain: poolDrainHandler,
   t3_thread_links: threadLinksHandler,
   t3_thread_link: threadLinkHandler,
   t3_thread_handoff: threadHandoffHandler,
   t3_thread_goal: threadGoalHandler,
-  t3_thread_settle: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.settleThread(scope, input);
-    }),
+  t3_thread_settle: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.settleThread(scope, input);
+      }),
+    { allowUnattachedConversation: true },
   ),
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -54,26 +68,45 @@ export const handlers = {
       return yield* service.capabilities(scope, input);
     }),
   ),
-  delegate_task: McpToolAccess.actsAsCaller((input) =>
+  delegate_task: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.delegateTask(scope, input);
+      }),
+    {
+      // A new checkout cannot share the parent's pending worktree. Existing
+      // worktree paths and implicit sharing still require attachment.
+      allowUnattachedConversation: (input) =>
+        (input.workspaceStrategy?.type === "worktree" && input.isolation === undefined) ||
+        (input.isolation === "worktree" && input.workspaceStrategy === undefined),
+    },
+  ),
+  task_status: McpToolAccess.actsAsCaller(
+    ({ taskId }) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.taskStatus(scope, taskId);
+      }),
+    { allowUnattachedConversation: true },
+  ),
+  t3_delegate_task_lookup: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.delegateTask(scope, input);
+      return yield* service.lookupDelegatedTask(scope, input);
     }),
   ),
-  task_status: McpToolAccess.actsAsCaller(({ taskId }) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.taskStatus(scope, taskId);
-    }),
-  ),
-  task_cancel: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.cancelTask(scope, input);
-    }),
+  task_cancel: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.cancelTask(scope, input);
+      }),
+    { allowUnattachedConversation: true },
   ),
   t3_workflow_stop: McpToolAccess.writesThreads(
     (input) => [input.threadId],
@@ -111,9 +144,11 @@ export const handlers = {
             (cause) =>
               new OrchestratorMcpFailure({
                 code:
-                  cause.reason === "unsupported" || cause.reason === "unmatched"
-                    ? "invalid_request"
-                    : "orchestration_error",
+                  cause.reason === "unmatched"
+                    ? "task_not_found"
+                    : cause.reason === "unsupported"
+                      ? "invalid_request"
+                      : "orchestration_error",
                 message: cause.message,
               }),
           ),
@@ -201,14 +236,14 @@ export const handlers = {
       return yield* service.createThreads(scope, input);
     }),
   ),
-  t3_thread_list: McpToolAccess.reads((input) =>
+  t3_thread_list: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.listThreads(scope, input);
     }),
   ),
-  t3_thread_read: McpToolAccess.reads((input) =>
+  t3_thread_read: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;

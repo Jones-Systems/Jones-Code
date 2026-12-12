@@ -9,6 +9,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import type { Nodes } from "hast";
 
+import { isOwnerTimelineMinimapMessage } from "~/jones/timelineMinimap/filter";
 import { markdownTree } from "~/markdown/wordsHast";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
@@ -26,7 +27,7 @@ export function deriveTimelineMinimapItems(
   const items: TimelineMinimapItem[] = [];
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
-    if (row?.kind !== "message" || row.message.role !== "user") {
+    if (row?.kind !== "message" || !isOwnerTimelineMinimapMessage(row.message)) {
       continue;
     }
 
@@ -103,15 +104,16 @@ function markdownNodeText(node: Nodes): string {
 }
 
 /** Markdown as one line of the text it renders, without markup or link targets. */
-export function markdownPlainText(markdown: string): string {
-  return markdownNodeText(markdownTree(markdown)).replace(/\s+/g, " ").trim();
+export function markdownPlainText(markdown: string, options?: { escapeHtml?: boolean }): string {
+  return markdownNodeText(markdownTree(markdown, options)).replace(/\s+/g, " ").trim();
 }
 
 // The tooltip shows a few lines; bound parsing work for long messages and streaming responses.
-function markdownMinimapPreview(markdown: string | null) {
+function markdownMinimapPreview(markdown: string | null, options?: { escapeHtml?: boolean }) {
   if (markdown === null) return null;
   const compact = markdownPlainText(
     markdown.slice(0, splitsSurrogatePair(markdown, 1_500) ? 1_499 : 1_500),
+    options,
   );
   return compact.length > 0 ? compact : null;
 }
@@ -130,6 +132,7 @@ export function resolveTimelineMinimapPreview(
             : assistantCitationsToPlainText(
                 replaceComposerContextReferences(item.userText, (reference) => reference.label),
               ),
+          { escapeHtml: true },
         ),
         assistantText: markdownMinimapPreview(item.assistantText),
       };

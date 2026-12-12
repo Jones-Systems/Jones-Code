@@ -8,6 +8,7 @@ import {
   type GitHubWorkflowRunApproval,
 } from "../server/gitHubPullRequestJson.ts";
 import { GitHubRest } from "../server/GitHubRest.ts";
+import { makeConditionalRestRead } from "./conditionalRestRead.ts";
 import { expectedRequiredChecks, requiredCheckState } from "./pullRequestCheckExpectations.ts";
 
 const CheckRun = Schema.Struct({
@@ -86,6 +87,9 @@ function latest<T>(
   return [...selected.values()];
 }
 
+const checkKey = (check: typeof CheckRun.Type) =>
+  `check:${check.check_suite.id}:${check.app?.id ?? 0}:${check.name}`;
+
 function checkStatus(status: string, conclusion: string | null): PullRequestCheck["status"] {
   if (status !== "completed") return "pending";
   switch (conclusion) {
@@ -105,26 +109,33 @@ function checkStatus(status: string, conclusion: string | null): PullRequestChec
   }
 }
 
-/** Uses the API's existing REST policy; partial pages can prove failure, never completion. */
+/**
+ * Uses the API's existing REST policy; partial pages can prove failure, never completion.
+ * Every page is revalidated with its last ETag, so a watched pull request whose checks have not
+ * changed costs no primary quota however often it is read.
+ */
 export const makeCheckObservationReader = Effect.gen(function* () {
   const api = yield* GitHubRest;
+  const conditional = makeConditionalRestRead(api);
   return (input: CheckObservationInput) =>
     Effect.gen(function* () {
       const root = `repos/${input.repository}`;
       const read = <A>(path: string, schema: Schema.Decoder<A>) =>
-        api.rest({ host: input.host, operation: "getPullRequestCheckObservation", path }).pipe(
-          Effect.map((response) =>
-            response.status === 200 && !response.truncated && !response.invalidUtf8
-              ? Schema.decodeOption(Schema.fromJsonString(schema))(response.body)
-              : Option.none<A>(),
-          ),
-          Effect.catchIf(
-            (error) =>
-              error._tag !== "GitHubApiRateLimitError" &&
-              error._tag !== "SourceControlRateLimitPausedError",
-            () => Effect.succeed(Option.none<A>()),
-          ),
-        );
+        conditional
+          .read({ host: input.host, operation: "getPullRequestCheckObservation", path })
+          .pipe(
+            Effect.map((response) =>
+              response.status === 200 && !response.truncated && !response.invalidUtf8
+                ? Schema.decodeOption(Schema.fromJsonString(schema))(response.body)
+                : Option.none<A>(),
+            ),
+            Effect.catchIf(
+              (error) =>
+                error._tag !== "GitHubApiRateLimitError" &&
+                error._tag !== "SourceControlRateLimitPausedError",
+              () => Effect.succeed(Option.none<A>()),
+            ),
+          );
       const head = yield* read(`${root}/pulls/${input.number}`, Head);
       if (
         Option.isNone(head) ||
@@ -139,7 +150,10 @@ export const makeCheckObservationReader = Effect.gen(function* () {
       }
       const pinned = head.value;
       const sha = pinned.head.sha;
-      const collect = Effect.fn("GitHubCheckObservation.collect")(function* <A, B>(
+      const collect = Effect.fn("GitHubCheckObservation.collect")(function* <
+        A extends { readonly id: number },
+        B,
+      >(
         path: string,
         schema: Schema.Decoder<B>,
         rows: (page: B) => ReadonlyArray<A>,
@@ -147,6 +161,7 @@ export const makeCheckObservationReader = Effect.gen(function* () {
         cap: number,
       ) {
         const all: Array<A> = [];
+        let firstCount: number | null = null;
         for (let page = 1; page <= cap; page++) {
           const result = yield* read(
             `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`,
@@ -156,10 +171,15 @@ export const makeCheckObservationReader = Effect.gen(function* () {
           const items = rows(result.value);
           all.push(...items);
           const count = total(result.value);
+          // A push is not needed to shift a page boundary. A new job can displace an older one.
+          if (page === 1) firstCount = count;
+          if (count !== firstCount || items.length > 100) return { rows: all, complete: false };
           if (items.length < 100 || (count !== null && all.length >= count))
             return {
               rows: all,
-              complete: count === null || (count < cap * 100 && all.length === count),
+              complete:
+                (count === null || (count < cap * 100 && all.length === count)) &&
+                new Set(all.map((row) => row.id)).size === all.length,
             };
         }
         return { rows: all, complete: false };
@@ -212,7 +232,7 @@ export const makeCheckObservationReader = Effect.gen(function* () {
             check.head_sha === sha &&
             (!allSuites.has(check.check_suite.id) || currentSuites.has(check.check_suite.id)),
         ),
-        (check) => `${check.check_suite.id}:${check.app?.id ?? 0}:${check.name}`,
+        checkKey,
         (check) => check.id,
       );
       const ambiguousWorkflow = currentChecks.some(
@@ -231,6 +251,7 @@ export const makeCheckObservationReader = Effect.gen(function* () {
         const gql = input.checks.find((candidate) => candidate.name === check.name);
         return {
           name,
+          jonesWatchKey: checkKey(check),
           status: checkStatus(check.status, check.conclusion),
           description: null,
           url: check.details_url,
@@ -244,6 +265,7 @@ export const makeCheckObservationReader = Effect.gen(function* () {
       )) {
         checkRows.push({
           name: counts.has(status.context) ? `${status.context} (commit status)` : status.context,
+          jonesWatchKey: `status:${status.context}`,
           status:
             status.state === "success"
               ? "success"

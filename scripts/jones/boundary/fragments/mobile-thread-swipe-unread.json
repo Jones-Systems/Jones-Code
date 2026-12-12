@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mobile-thread-swipe-unread",
+  "jonesOwnedPaths": ["apps/mobile/src/jones/threadSwipeUnread/"],
+  "hookPaths": ["apps/mobile/src/features/home/thread-swipe-actions.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/home/thread-swipe-actions.tsx",
+      "to": "apps/mobile/src/jones/threadSwipeUnread/gesture.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+      "to": "apps/mobile/src/jones/threadSwipeUnread/useThreadMarkUnread.ts"
+    }
+  ]
+}

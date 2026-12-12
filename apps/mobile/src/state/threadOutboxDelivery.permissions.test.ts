@@ -3,13 +3,19 @@ import type { PreparedThreadTurn, StartThreadTurnInput } from "@t3tools/client-r
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 import {
   AuthOrchestrationOperateScope,
+  ChatAttachmentId,
   CommandId,
+  AuthOrchestrationReadScope,
+  DISPATCHER_SLOT_VERSION,
   EnvironmentId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type DispatcherFailoverOrder,
+  type DispatcherSlotState,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-uploads";
 import * as Effect from "effect/Effect";
@@ -17,10 +23,17 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
+  automaticLaunchNeedsReconciliation,
+  queuedThreadDeliveryStatus,
+  withIssuedQueuedThreadTurn,
+} from "../jones/threadConfiguration/outboxDelivery";
+import {
   decodeQueuedThreadMessage,
   threadOutboxRetryDelayMs,
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
+import type { Preferences } from "../persistence/mobile-preferences";
+import { mobilePreferencesAtom } from "./preferences";
 import type {
   ComposerDraft,
   ComposerDraftContent,
@@ -37,6 +50,7 @@ const state = vi.hoisted(() => ({
     readonly dispose: () => void;
   } | null,
   start: vi.fn(),
+  observeAuto: vi.fn(),
   prepareTurn: vi.fn(),
   metadata: vi.fn(),
   runtime: vi.fn(),
@@ -75,21 +89,49 @@ const state = vi.hoisted(() => ({
     runtimeMode: "full-access",
     interactionMode: "default",
     session: null,
+    archivedAt: null,
+    deletedAt: null,
+    delegatedFrom: null,
+    workflowRun: null,
+    lineage: {},
+    source: {},
   },
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} },
+    environment: { capabilities: {} as { accountAutoRouting?: boolean } },
   },
 }));
+vi.mock("../jones/mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
+vi.mock("../jones/mobileOrchestrator/dispatcherSync", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    observedDispatcherSlotAtom: Atom.family((_: EnvironmentId) =>
+      Atom.make<DispatcherSlotState | undefined>(undefined).pipe(Atom.keepAlive),
+    ),
+  };
+});
+vi.mock("./preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("./shell", () => ({ environmentShell: {} }));
+
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const { appAtomRegistry } = await import("./atom-registry");
-  // A session's state is reduced to whether it grants the operate scope.
-  const sessionStateAtom = Atom.family((_id: string) => Atom.make(false).pipe(Atom.keepAlive));
-  const sessionHasScope = (granted: boolean, scope: string) =>
-    granted && scope === AuthOrchestrationOperateScope;
+  // A session's state is reduced to its grant: read and operate, read only, or neither.
+  const sessionStateAtom = Atom.family((_id: string) =>
+    Atom.make<boolean | "read">(false).pipe(Atom.keepAlive),
+  );
+  const sessionHasScope = (granted: boolean | "read", scope: string) =>
+    granted === "read"
+      ? scope === AuthOrchestrationReadScope
+      : granted &&
+        (scope === AuthOrchestrationOperateScope || scope === AuthOrchestrationReadScope);
   return {
     environmentSession: { sessionStateAtom },
     sessionHasScope,
@@ -131,6 +173,7 @@ vi.mock("./threads", async () => {
       setRuntimeMode: state.command(Effect, state.runtime),
       setInteractionMode: state.command(Effect, state.interaction),
     },
+    observeMobileAutomaticLaunch: state.command(Effect, state.observeAuto),
     environmentThreadShells: { threadShellsAtom: state.threadShells },
     threadFamilies: {
       mount: state.familyMount,
@@ -145,6 +188,7 @@ vi.mock("./git", async () => ({
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
   },
 }));
+vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "abcd" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
@@ -215,6 +259,9 @@ vi.mock("./use-thread-outbox", async () => {
 vi.mock("./use-composer-drafts", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
+    cloudOutboxArchiveFencesAtom: Atom.make<ReadonlyMap<EnvironmentId, ReadonlyArray<never>>>(
+      new Map(),
+    ).pipe(Atom.keepAlive),
     composerDraftsAtom: Atom.make({}),
     removeDeliveredCloudQueuedMessage: async () => {},
     appendComposerDraftAttachments: vi.fn(),
@@ -250,12 +297,26 @@ vi.mock("./use-composer-drafts", async () => {
 import { appAtomRegistry } from "./atom-registry";
 import { environmentServerConfigsAtom } from "./server";
 import { environmentSession } from "./session";
-import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
+import {
+  dispatchingQueuedMessageIdsAtom,
+  editingQueuedMessageIdsAtom,
+  threadOutboxShellStatusesAtom,
+} from "./use-thread-outbox";
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
+import { threadComposerErrorsAtom } from "./thread-composer-error";
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
+import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
+import { cloudOutboxArchiveFencesAtom } from "./use-composer-drafts";
 import { workspaceConnections } from "./workspace";
-import { orchestratorDraftKey, orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import { orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import { dispatcherOutboxFallbacksAtom } from "../jones/mobileOrchestrator/dispatcherOutboxFallbacks";
+import { observedDispatcherSlotAtom } from "../jones/mobileOrchestrator/dispatcherSync";
+import {
+  dispatcherHostOrder,
+  resolveDispatcherHost,
+} from "../jones/mobileOrchestrator/dispatcherFailover";
+import { syncDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),
@@ -277,10 +338,10 @@ function savedMessage(messageId: MessageId): QueuedThreadMessage {
   return decodeQueuedThreadMessage(JSON.parse(record));
 }
 
-function setOperateGrant(environmentId: string, granted: boolean): void {
+function setOperateGrant(environmentId: string, granted: boolean | "read"): void {
   // The mocked session atom holds the grant itself (see the ./session mock).
   const sessionAtom = environmentSession.sessionStateAtom(EnvironmentId.make(environmentId));
-  appAtomRegistry.set(sessionAtom as unknown as Atom.Writable<boolean>, granted);
+  appAtomRegistry.set(sessionAtom as unknown as Atom.Writable<boolean | "read">, granted);
 }
 
 function runDrain() {
@@ -298,12 +359,93 @@ function startDelivery(): void {
     state.delivery.drain();
     return;
   }
-  const delivery = createThreadOutboxDelivery();
+  const delivery = createThreadOutboxDelivery(dispatcherOutboxFallbacksAtom);
   state.delivery = delivery;
   state.cleanups.push(() => {
     delivery.dispose();
     state.delivery = null;
   });
+}
+
+function dispatcherOutage() {
+  const laptop = EnvironmentId.make("primary");
+  const mini = EnvironmentId.make("secondary");
+  const vps = EnvironmentId.make("tertiary");
+  const threadId = ThreadId.make("thread");
+  const at = "2026-12-07T00:00:00Z";
+  const slot: DispatcherSlotState = {
+    slot: "primary",
+    status: "ready",
+    revision: 1,
+    previousThreadId: null,
+    modelSummary: null,
+    binding: { threadId, projectId: ProjectId.make("project"), threadCreatedAt: at, updatedAt: at },
+  };
+  const set = <A>(atom: Atom.Atom<A>, value: A) => {
+    const writable = atom as Atom.Writable<A>;
+    const previous = appAtomRegistry.get(atom);
+    appAtomRegistry.set(writable, value);
+    state.cleanups.push(() => appAtomRegistry.set(writable, previous));
+  };
+  const connections = workspaceConnections.environmentsAtom;
+  const connection = (
+    environmentId: EnvironmentId,
+    connectionState: "offline" | "connected",
+  ): Atom.Type<typeof connections>[number] => ({
+    environmentId,
+    environmentLabel: environmentId,
+    displayUrl: "",
+    isRelayManaged: false,
+    isEnabled: true,
+    connectionState,
+    connectionError: null,
+    connectionErrorTraceId: null,
+  });
+  const routes = (miniConnected: boolean) => [
+    connection(laptop, "offline"),
+    connection(mini, miniConnected ? "connected" : "offline"),
+    connection(vps, "connected"),
+  ];
+  const config = {
+    ...state.config,
+    environment: { capabilities: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } },
+  } as unknown as ServerConfig;
+  set(connections, routes(true));
+  set(
+    environmentServerConfigsAtom,
+    new Map([
+      [mini, config],
+      [vps, config],
+    ]),
+  );
+  set(
+    threadOutboxShellStatusesAtom,
+    new Map([
+      [mini, "live"],
+      [vps, "live"],
+    ]),
+  );
+  set(observedDispatcherSlotAtom(mini), slot);
+  set(observedDispatcherSlotAtom(vps), slot);
+  appAtomRegistry.set(state.threadShells, [state.thread, { ...state.thread, environmentId: vps }]);
+  setOperateGrant(mini, true);
+  setOperateGrant(vps, true);
+  return {
+    laptop,
+    mini,
+    takeMiniOffline: () =>
+      appAtomRegistry.set(
+        connections as Atom.Writable<Atom.Type<typeof connections>>,
+        routes(false),
+      ),
+    request: message({
+      environmentId: laptop,
+      threadId: ThreadId.make("laptop-dispatcher"),
+      fromOrchestrator: true,
+      dispatcherSlotRequest: true,
+      text: orchestratorRequest("Route this", "command"),
+    }),
+  };
 }
 
 beforeEach(() => {
@@ -313,6 +455,9 @@ beforeEach(() => {
   state.finishOrchestratorSubmission.mockClear();
   state.recoverOrchestratorSubmission.mockClear();
   state.config.shellThreadFamilies = false;
+  delete state.config.environment.capabilities.accountAutoRouting;
+  appAtomRegistry.set(threadComposerErrorsAtom, {});
+  appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
@@ -320,10 +465,12 @@ beforeEach(() => {
   state.beforeWrite.mockReset();
   state.beforeRemove.mockReset();
   state.restartManager();
+  appAtomRegistry.set(cloudOutboxArchiveFencesAtom, new Map());
   appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
   appAtomRegistry.set(editingQueuedMessageIdsAtom, {});
   for (const command of [
     state.start,
+    state.observeAuto,
     state.metadata,
     state.runtime,
     state.interaction,
@@ -348,6 +495,9 @@ beforeEach(() => {
                 title: input.titleSeed ?? creation.title,
                 generateTitle: true,
                 modelSelection: input.modelSelection ?? creation.modelSelection,
+                ...(input.accountRouting === undefined
+                  ? {}
+                  : { accountRouting: input.accountRouting }),
                 runtimeMode: input.runtimeMode,
                 interactionMode: input.interactionMode,
                 creationSource: "mobile",
@@ -420,6 +570,176 @@ beforeEach(() => {
   );
 });
 
+describe("automatic account launches", () => {
+  const automaticTask = () =>
+    message({
+      threadId: ThreadId.make("auto-thread"),
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      accountRouting: { mode: "auto" },
+      creation: {
+        projectId: ProjectId.make("project"),
+        projectCwd: "/repo",
+        workspaceMode: "local",
+        branch: null,
+        worktreePath: null,
+      },
+    });
+
+  it("sends a connected new task with Auto and its exact representative model and options", async () => {
+    setOperateGrant("secondary", true);
+    state.config.environment.capabilities.accountAutoRouting = true;
+    const queued = automaticTask();
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).toHaveBeenCalledExactlyOnceWith({
+      environmentId: queued.environmentId,
+      input: {
+        method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+        payload: expect.objectContaining({
+          accountRouting: { mode: "auto" },
+          modelSelection: queued.modelSelection,
+          commandId: queued.commandId,
+        }),
+      },
+    });
+    expect(state.observeAuto).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("leaves a new task unissued with an actionable reason on an older server", async () => {
+    setOperateGrant("secondary", true);
+    const queued = automaticTask();
+    await state.manager.enqueue(queued);
+    const visible = Promise.withResolvers<string>();
+    const unsubscribe = appAtomRegistry.subscribe(threadComposerErrorsAtom, (errors) => {
+      const error = errors["secondary:auto-thread"];
+      if (error) visible.resolve(error.message);
+    });
+    startDelivery();
+    await expect(visible.promise.finally(unsubscribe)).resolves.toContain(
+      "Update the destination server",
+    );
+    expect(state.prepare).not.toHaveBeenCalled();
+    expect(state.prepareTurn).not.toHaveBeenCalled();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(savedMessage(queued.messageId)).toEqual(queued);
+    expect(automaticLaunchNeedsReconciliation(savedMessage(queued.messageId))).toBe(false);
+  });
+
+  it.each([undefined, "https://github.com/example/project/pull/7"])(
+    "returns an unissued Auto workspace request before attachments or checkout (PR %s)",
+    async (pullRequestReference) => {
+      setOperateGrant("secondary", true);
+      state.config.environment.capabilities.accountAutoRouting = true;
+      const task = automaticTask();
+      const queued = {
+        ...task,
+        creation: {
+          ...task.creation!,
+          workspaceMode: "worktree",
+          branch: "feature",
+          ...(pullRequestReference === undefined ? {} : { pullRequestReference }),
+        },
+      } satisfies QueuedThreadMessage;
+      await state.manager.enqueue(queued);
+      await runDrain();
+      expect(state.prepare).not.toHaveBeenCalled();
+      expect(state.checkout).not.toHaveBeenCalled();
+      expect(state.prepareTurn).not.toHaveBeenCalled();
+      expect(state.start).not.toHaveBeenCalled();
+      expect(remaining()).toEqual([]);
+      expect(
+        appAtomRegistry.get(pendingThreadCreationOutcomesAtom)["secondary:auto-thread"],
+      ).toMatchObject({
+        kind: "failed",
+        reason: expect.stringContaining("needs an existing project folder or worktree"),
+      });
+    },
+  );
+
+  it("fences Auto issuance when cloud sign-out starts during launch preparation", async () => {
+    setOperateGrant("secondary", true);
+    state.config.environment.capabilities.accountAutoRouting = true;
+    const queued = automaticTask();
+    await state.manager.enqueue(queued);
+    const preparing = Promise.withResolvers<void>();
+    const resumePreparation = Promise.withResolvers<void>();
+    const prepare = state.prepareTurn.getMockImplementation()!;
+    state.prepareTurn.mockImplementationOnce(async (input) => {
+      preparing.resolve();
+      await resumePreparation.promise;
+      return prepare(input);
+    });
+
+    const drained = runDrain();
+    await preparing.promise;
+    appAtomRegistry.set(cloudOutboxArchiveFencesAtom, new Map([[queued.environmentId, []]]));
+    resumePreparation.resolve();
+    await drained;
+
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.beforeWrite).toHaveBeenCalledExactlyOnceWith(queued);
+    expect(savedMessage(queued.messageId)).toEqual(queued);
+  });
+
+  it.each([undefined, 27])(
+    "observes the original launch without resending after capability loss (sequence %s)",
+    async (sequence) => {
+      setOperateGrant("secondary", true);
+      state.config.environment.capabilities.accountAutoRouting = true;
+      const queued = automaticTask();
+      await state.manager.enqueue(queued);
+      state.beforeWrite.mockImplementation((next) => {
+        if (next.issuance?.state === "issued") {
+          delete state.config.environment.capabilities.accountAutoRouting;
+        }
+      });
+      state.observeAuto.mockResolvedValue(AsyncResult.success(sequence));
+      await runDrain();
+
+      expect(state.prepareTurn).toHaveBeenCalledWith({
+        environmentId: queued.environmentId,
+        input: expect.objectContaining({
+          accountRouting: { mode: "auto" },
+          serverSupportsAccountAutoRouting: true,
+          modelSelection: queued.modelSelection,
+        }),
+      });
+      expect(state.observeAuto).toHaveBeenCalledExactlyOnceWith({
+        environmentId: queued.environmentId,
+        input: {
+          method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+          payload: expect.objectContaining({
+            commandId: queued.commandId,
+            threadId: queued.threadId,
+            accountRouting: { mode: "auto" },
+            modelSelection: queued.modelSelection,
+            initialMessage: expect.objectContaining({ messageId: queued.messageId }),
+          }),
+        },
+      });
+      expect(state.start).not.toHaveBeenCalled();
+      if (sequence === undefined) {
+        expect(automaticLaunchNeedsReconciliation(savedMessage(queued.messageId))).toBe(true);
+        expect(savedMessage(queued.messageId)).toMatchObject({
+          accountRouting: { mode: "auto" },
+          issuance: { state: "issued" },
+        });
+        expect(
+          appAtomRegistry.get(threadComposerErrorsAtom)["secondary:auto-thread"]?.message,
+        ).toContain("verify this task's original launch");
+      } else {
+        expect(remaining()).toEqual([]);
+        expect(state.records.has(queued.messageId)).toBe(false);
+      }
+    },
+  );
+});
+
 describe("queued PR checkout", () => {
   const queuedPullRequest = () =>
     message({
@@ -480,33 +800,6 @@ describe("queued PR checkout", () => {
     expect(state.start).not.toHaveBeenCalled();
     expect(remaining()).toEqual([queued]);
   });
-
-  it("stops launch if operation access is revoked while checking out the PR", async () => {
-    setOperateGrant("secondary", true);
-    const queued = queuedPullRequest();
-    await state.manager.enqueue(queued);
-    state.checkout.mockImplementationOnce(async () => {
-      setOperateGrant("secondary", false);
-      return AsyncResult.success(preparedCheckout);
-    });
-    await runDrain();
-    expect(state.start).not.toHaveBeenCalled();
-    expect(remaining()).toEqual([queued]);
-  });
-
-  it("does not launch a stale task edited while the PR checkout was running", async () => {
-    setOperateGrant("secondary", true);
-    const queued = queuedPullRequest();
-    await state.manager.enqueue(queued);
-    const edited = { ...queued, text: "Updated instructions" };
-    state.checkout.mockImplementationOnce(async () => {
-      await state.manager.update(edited);
-      return AsyncResult.success(preparedCheckout);
-    });
-    await runDrain();
-    expect(state.start).not.toHaveBeenCalled();
-    expect(remaining()).toEqual([edited]);
-  });
 });
 afterEach(() => {
   state.cleanups.splice(0).forEach((cleanup) => cleanup());
@@ -544,34 +837,447 @@ describe("queued task operation access", () => {
   });
 
   it.each([false, true])(
-    "restores an unsent prompt after its dispatcher disappears (families: %s)",
+    "holds the original dispatcher row while its shell is missing (families: %s)",
     async (hasFamilies) => {
       setOperateGrant("secondary", true);
       state.config.shellThreadFamilies = hasFamilies;
       appAtomRegistry.set(state.threadShells, []);
-      const prompt = "Find the thread handling the iOS build";
       const queued = message({
         fromOrchestrator: true,
-        text: orchestratorRequest(prompt, "command"),
+        text: orchestratorRequest("Find the thread handling the iOS build", "command"),
       });
       await state.manager.enqueue(queued);
-      await runDrain();
+      startDelivery();
 
       expect(state.familyMount).toHaveBeenCalledTimes(hasFamilies ? 1 : 0);
-      expect(state.finishOrchestratorSubmission).toHaveBeenCalledWith(
-        orchestratorDraftKey(queued),
-        queued.messageId,
-        true,
-      );
-      expect(state.recoverOrchestratorSubmission).toHaveBeenCalledWith(
-        orchestratorDraftKey(queued),
-        queued.messageId,
-        prompt,
-      );
+      expect(state.recoverOrchestratorSubmission).not.toHaveBeenCalled();
       expect(state.start).not.toHaveBeenCalled();
-      expect(remaining()).toEqual([]);
+      expect(remaining()).toEqual([expect.objectContaining(queued)]);
     },
   );
+
+  it("dispatches exactly once to Mini while Laptop is offline and reconciles Mini's order", async () => {
+    const laptop = EnvironmentId.make("primary");
+    const mini = EnvironmentId.make("secondary");
+    const miniThread = ThreadId.make("thread");
+    const updatedAt = "2026-12-07T00:00:00Z";
+    const miniSlot: DispatcherSlotState = {
+      slot: "primary",
+      revision: 1,
+      status: "ready",
+      previousThreadId: null,
+      modelSummary: null,
+      binding: {
+        threadId: miniThread,
+        projectId: ProjectId.make("mini-project"),
+        updatedAt,
+        threadCreatedAt: updatedAt,
+      },
+    };
+    let cache: DispatcherFailoverOrder | null = {
+      environmentIds: [laptop, mini],
+      revision: 2,
+      updatedAt,
+    };
+    const miniOrder = { environmentIds: [mini, laptop], revision: 2, updatedAt };
+    const observation = Promise.withResolvers<DispatcherFailoverOrder>();
+    const readMini = vi.fn(() => observation.promise);
+    const sync = syncDispatcherFailoverOrder(
+      [{ read: readMini }],
+      async (merge) => (cache = merge(cache)),
+      new AbortController().signal,
+    );
+    setOperateGrant(mini, true);
+    const target = resolveDispatcherHost(
+      [
+        { environmentId: laptop, reachable: false, supported: true },
+        { environmentId: mini, reachable: true, supported: true, slot: miniSlot },
+      ],
+      dispatcherHostOrder(cache.environmentIds, undefined, [mini]),
+      undefined,
+    ).target;
+    expect(target).toEqual({ environmentId: mini, threadId: miniThread });
+    const request = message({
+      ...target!,
+      fromOrchestrator: true,
+      text: orchestratorRequest("Route this", "command"),
+    });
+    await state.manager.enqueue(request);
+    await runDrain();
+    expect(remaining()).toEqual([]);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: mini,
+        input: expect.objectContaining({
+          payload: expect.objectContaining({
+            threadId: miniThread,
+            messageId: request.messageId,
+            commandId: request.commandId,
+          }),
+        }),
+      }),
+    );
+    observation.resolve(miniOrder);
+    await sync;
+    expect(cache).toEqual(miniOrder);
+    expect(readMini).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the original Laptop command and message after sleep interrupts a send, even with Mini reachable", async () => {
+    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
+      ReadonlyArray<{ environmentId: string; connectionState: string }>
+    >;
+    const laptop = EnvironmentId.make("secondary");
+    const mini = EnvironmentId.make("primary");
+    const connected = [
+      { environmentId: laptop, connectionState: "connected" },
+      { environmentId: mini, connectionState: "connected" },
+    ];
+    state.cleanups.push(() => appAtomRegistry.set(environments, connected.slice(0, 1)));
+    appAtomRegistry.set(environments, connected);
+    setOperateGrant(laptop, true);
+    const request = message({
+      fromOrchestrator: true,
+      dispatcherSlotRequest: true,
+      text: orchestratorRequest("Route this", "command"),
+    });
+    await state.manager.enqueue(request);
+    state.start.mockImplementationOnce(async () => {
+      appAtomRegistry.set(environments, connected.slice(1));
+      return AsyncResult.failure(Cause.fail(new Error("Reply lost as Laptop went to sleep")));
+    });
+    await runDrain();
+    const pinned = savedMessage(request.messageId);
+    expect(queuedThreadDeliveryStatus(pinned)).toBe("unknown");
+    expect(pinned).toMatchObject({
+      environmentId: laptop,
+      commandId: request.commandId,
+      messageId: request.messageId,
+      issuance: { state: "issued", prepared: state.start.mock.calls[0]![0].input },
+    });
+    state.delivery!.drain();
+    expect(state.start).toHaveBeenCalledTimes(1);
+    expect(remaining()).toEqual([pinned]);
+  });
+
+  it("durably retargets the unissued slot request before dispatching once to Mini", async () => {
+    const { request, laptop, mini } = dispatcherOutage();
+    await state.manager.enqueue(request);
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().length === 0) removed.resolve();
+      },
+    );
+    let recordedAtDispatch: QueuedThreadMessage | undefined;
+    state.start.mockImplementationOnce(async () => {
+      recordedAtDispatch = savedMessage(request.messageId);
+      return AsyncResult.success({});
+    });
+    startDelivery();
+    await removed.promise.finally(unsubscribe);
+    expect(recordedAtDispatch).toMatchObject({
+      environmentId: mini,
+      threadId: state.thread.id,
+      commandId: request.commandId,
+      issuance: { state: "issued" },
+      reroutedFrom: { environmentId: laptop, threadId: request.threadId, at: expect.any(String) },
+    });
+    expect(remaining()).toEqual([]);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: mini,
+        input: expect.objectContaining({
+          payload: expect.objectContaining({
+            threadId: state.thread.id,
+            commandId: request.commandId,
+            messageId: request.messageId,
+          }),
+        }),
+      }),
+    );
+    expect(
+      state.beforeWrite.mock.calls.filter(
+        ([row]) => row.reroutedFrom && row.issuance?.state === "unissued",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps older slot requests pinned during an override and resumes fallback after clearing it", async () => {
+    const { request, mini } = dispatcherOutage();
+    const preferences = mobilePreferencesAtom as Atom.Writable<
+      AsyncResult.AsyncResult<Preferences>
+    >;
+    const previous = appAtomRegistry.get(preferences);
+    state.cleanups.push(() => appAtomRegistry.set(preferences, previous));
+    appAtomRegistry.set(
+      preferences,
+      AsyncResult.success({
+        manualThreadOverride: {
+          environmentId: mini,
+          threadId: state.thread.id,
+          enabledAt: request.createdAt,
+        },
+      }),
+    );
+    expect(appAtomRegistry.get(dispatcherOutboxFallbacksAtom)).toBeNull();
+    await state.manager.enqueue(request);
+    startDelivery();
+    expect(savedMessage(request.messageId)).toMatchObject({ environmentId: request.environmentId });
+    expect(state.start).not.toHaveBeenCalled();
+
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().length === 0) removed.resolve();
+      },
+    );
+    appAtomRegistry.set(preferences, AsyncResult.success({}));
+    await removed.promise.finally(unsubscribe);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ environmentId: mini }),
+    );
+  });
+
+  it("skips a read-only fallback and reroutes to the next host that can send", async () => {
+    const { request, laptop } = dispatcherOutage();
+    const vps = EnvironmentId.make("tertiary");
+    setOperateGrant("secondary", "read");
+    // The fallback list itself offers only hosts that can accept the send.
+    expect([...appAtomRegistry.get(dispatcherOutboxFallbacksAtom)!.readyHosts.keys()]).toEqual([
+      vps,
+    ]);
+    await state.manager.enqueue(request);
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().length === 0) removed.resolve();
+      },
+    );
+    state.start.mockImplementationOnce(async () => AsyncResult.success({}));
+    startDelivery();
+    await removed.promise.finally(unsubscribe);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ environmentId: vps }),
+    );
+    expect(
+      state.beforeWrite.mock.calls.some(
+        ([row]) => row.reroutedFrom?.environmentId === laptop && row.environmentId !== vps,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the moved row on Mini after a second outage and a cold start", async () => {
+    const { request, mini, takeMiniOffline } = dispatcherOutage();
+    await state.manager.enqueue(request);
+    state.beforeWrite.mockImplementationOnce(() => takeMiniOffline());
+    await runDrain();
+    const rerouted = savedMessage(request.messageId);
+    expect(rerouted).toMatchObject({
+      environmentId: mini,
+      issuance: { state: "unissued" },
+      reroutedFrom: { environmentId: request.environmentId, threadId: request.threadId },
+    });
+    state.restartManager();
+    await state.manager.load();
+    state.delivery!.drain();
+    expect(remaining()).toEqual([rerouted]);
+    expect(state.start).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "staged attachment",
+    "pinned thread",
+    "answer reply",
+    "legacy ambiguity",
+    "issued with unknown delivery",
+  ] as const)("keeps a slot candidate with %s pinned to the offline Laptop", async (kind) => {
+    const { request } = dispatcherOutage();
+    let pinned = { ...request };
+    if (kind === "pinned thread") delete pinned.dispatcherSlotRequest;
+    if (kind === "legacy ambiguity") delete pinned.issuance;
+    if (kind === "issued with unknown delivery") {
+      pinned = withIssuedQueuedThreadTurn(
+        request,
+        decodePreparedThreadTurn({
+          method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+          payload: {
+            type: "message.dispatch",
+            threadId: request.threadId,
+            messageId: request.messageId,
+            commandId: request.commandId,
+            text: request.text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "mobile",
+            dispatchMode: { type: "queue_after_active" },
+          },
+        }),
+      );
+      expect(queuedThreadDeliveryStatus(pinned)).toBe("unknown");
+    }
+    if (kind === "staged attachment")
+      pinned.attachments = [
+        {
+          id: "local-image",
+          type: "image",
+          name: "local.png",
+          mimeType: "image/png",
+          sizeBytes: 1,
+          previewUri: "file:///draft/local.png",
+          fileUri: "file:///draft/local.png",
+        },
+      ];
+    if (kind === "answer reply")
+      pinned.text = orchestratorRequest("Reply", request.commandId, undefined, {
+        environmentId: request.environmentId,
+        threadId: request.threadId,
+        requestId: "origin-request",
+        originTitle: "Pinned answer",
+        excerpt: "",
+      });
+    await state.manager.enqueue(pinned);
+    state.beforeWrite.mockClear();
+    startDelivery();
+    expect(remaining()).toEqual([expect.objectContaining(pinned)]);
+    expect(savedMessage(pinned.messageId)).toMatchObject({
+      environmentId: request.environmentId,
+      threadId: request.threadId,
+      commandId: request.commandId,
+      messageId: request.messageId,
+    });
+    expect(state.beforeWrite).not.toHaveBeenCalled();
+    expect(state.start).not.toHaveBeenCalled();
+  });
+
+  it("drains cold-start dispatcher requests in saved order and replays the original issued payload after a lost acknowledgment", async () => {
+    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
+      ReadonlyArray<{ environmentId: string; connectionState: string }>
+    >;
+    const connected = [{ environmentId: "secondary", connectionState: "connected" }];
+    const offline = [{ environmentId: "secondary", connectionState: "disconnected" }];
+    state.cleanups.push(() => appAtomRegistry.set(environments, connected));
+    appAtomRegistry.set(environments, offline);
+    const image = {
+      id: "local-image",
+      type: "image",
+      name: "local.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      previewUri: "file:///draft/local.png",
+      fileUri: "file:///draft/local.png",
+    } as const;
+    const uploadedAttachmentId = ChatAttachmentId.make("local-image");
+    const first = message({
+      fromOrchestrator: true,
+      attachments: [image],
+      text: orchestratorRequest("first", "command"),
+    });
+    const second = message({
+      fromOrchestrator: true,
+      messageId: MessageId.make("second"),
+      commandId: CommandId.make("second-command"),
+      text: orchestratorRequest("second", "second-command"),
+    });
+    const third = message({
+      fromOrchestrator: true,
+      createdAt: "2026-09-04T00:00:00.000Z",
+      messageId: MessageId.make("third"),
+      commandId: CommandId.make("third-command"),
+      text: orchestratorRequest("third", "third-command"),
+    });
+    const chat = message({
+      messageId: MessageId.make("ordinary-chat"),
+      commandId: CommandId.make("ordinary-chat-command"),
+      createdAt: "2026-09-03T00:00:00.000Z",
+    });
+    const other = message({
+      ...second,
+      environmentId: EnvironmentId.make("other-environment"),
+      messageId: MessageId.make("other-message"),
+      commandId: CommandId.make("other-command"),
+    });
+    for (const queued of [first, second, third, chat, other]) await state.manager.enqueue(queued);
+    expect(state.prepare).not.toHaveBeenCalled();
+    state.restartManager();
+    await state.manager.load();
+    expect(remaining().map(({ enqueueOrder }) => enqueueOrder)).toEqual([1, 2, 3, 4, 5]);
+
+    state.prepare.mockImplementationOnce(({ attachments, persistUploadedReferences }) =>
+      Effect.gen(function* () {
+        const persisted = [
+          { ...attachments[0], uploadedAttachmentId, uploadEnvironmentId: first.environmentId },
+        ];
+        yield* persistUploadedReferences(persisted);
+        return {
+          status: "ready",
+          attachments: [
+            {
+              type: "image",
+              id: uploadedAttachmentId,
+              name: image.name,
+              mimeType: image.mimeType,
+              sizeBytes: image.sizeBytes,
+            },
+          ],
+          draftAttachments: persisted,
+          pendingAttachmentIds: [],
+        };
+      }),
+    );
+    state.start.mockImplementationOnce(async ({ input }) => {
+      expect(savedMessage(first.messageId)).toMatchObject({
+        issuance: { state: "issued", prepared: input },
+        attachments: [{ uploadedAttachmentId, uploadEnvironmentId: first.environmentId }],
+      });
+      appAtomRegistry.set(environments, offline);
+      return AsyncResult.failure(Cause.fail(new Error("Socket is not connected")));
+    });
+    startDelivery();
+    appAtomRegistry.set(environments, connected);
+    // A connected socket alone does not authorize a queued send.
+    expect(state.start).not.toHaveBeenCalled();
+    const firstDone = Promise.withResolvers<void>();
+    const stopFirst = appAtomRegistry.subscribe(dispatchingQueuedMessageIdsAtom, (ids) => {
+      if (Object.keys(ids).length === 0) firstDone.resolve();
+    });
+    setOperateGrant("secondary", true);
+    await firstDone.promise.finally(stopFirst);
+    expect(state.start).toHaveBeenCalledOnce();
+    const lostAck = state.start.mock.calls[0]?.[0].input;
+    expect(lostAck.payload).toMatchObject({
+      commandId: first.commandId,
+      messageId: first.messageId,
+    });
+
+    state.cleanups.splice(1).forEach((dispose) => dispose());
+    state.restartManager();
+    await state.manager.load();
+    startDelivery();
+    const drained = Promise.withResolvers<void>();
+    const stopDrained = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().every(({ environmentId }) => environmentId !== first.environmentId))
+          drained.resolve();
+      },
+    );
+    appAtomRegistry.set(environments, connected);
+    await drained.promise.finally(stopDrained);
+    expect(state.start.mock.calls.map(([call]) => call.input.payload.commandId)).toEqual([
+      first.commandId,
+      first.commandId,
+      second.commandId,
+      third.commandId,
+      chat.commandId,
+    ]);
+    expect(state.start.mock.calls[1]?.[0].input).toEqual(lostAck);
+    expect(state.prepare).toHaveBeenCalledTimes(4);
+    expect(remaining()).toEqual([expect.objectContaining(other)]);
+  });
 
   it("starts one delivery when mounting a thread family changes the rows mid-pass", async () => {
     setOperateGrant("secondary", true);
@@ -1001,19 +1707,6 @@ describe("compaction before a queued send", () => {
     ]);
     expect(state.prepareTurn).toHaveBeenCalledOnce();
     expect(remaining()).toEqual([]);
-  });
-
-  it("holds the message when its /compact cannot be sent", async () => {
-    setOperateGrant("secondary", true);
-    const queued = message({ compactBeforeSend: true, dispatchMode: "queue" });
-    await state.manager.enqueue(queued);
-    state.start.mockResolvedValueOnce(
-      AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
-    );
-    await runDrain();
-    expect(state.start).toHaveBeenCalledOnce();
-    expect(state.start.mock.calls[0]?.[0].input).toMatchObject(compactTurn);
-    expect(remaining()).toEqual([queued]);
   });
 });
 

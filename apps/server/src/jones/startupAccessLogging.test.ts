@@ -13,10 +13,14 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
+import { HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
+import { headlessServeOutput } from "../startupAccess.ts";
 import {
   formatHeadlessStartupOutput,
   logStartupPairingIssued,
@@ -78,6 +82,41 @@ it("does not echo malformed connection input", () => {
   );
   expect(formatHeadlessStartupOutput("SYNTHETIC_INVALID_TOKEN")).not.toContain("SYNTHETIC_");
 });
+
+it.effect("prints foreground readiness even when pairing credential creation would fail", () =>
+  Effect.gen(function* () {
+    let issueAttempts = 0;
+    const output = yield* headlessServeOutput({ serviceManaged: false }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+            issueStartupPairingCredential: () =>
+              Effect.suspend(() => {
+                issueAttempts += 1;
+                return Effect.fail(
+                  new EnvironmentAuth.ServerAuthPairingLinkCreationError({
+                    cause: "SYNTHETIC_PAIRING_WRITE_FAILURE",
+                  }),
+                );
+              }),
+          }),
+          Layer.mock(HttpServer.HttpServer)({
+            address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 4801),
+          }),
+          browserConfigLayer(true),
+          Layer.succeed(HostProcess.Platform, "darwin"),
+        ),
+      ),
+    );
+
+    expect(issueAttempts).toBe(0);
+    expect(output).toContain("T3 Code server is ready.");
+    expect(output).toContain("Connection string: http://localhost:4801");
+    expect(output).toContain("Run `t3 pair`");
+    expect(output).toContain("--base-dir");
+    expect(output).not.toMatch(/credential issued|SYNTHETIC_|#token=|[█▀▄]/);
+  }),
+);
 
 it.effect.each(["success", "failure", "disabled"] as const)(
   "keeps startup logs credential-free when browser launch is %s",

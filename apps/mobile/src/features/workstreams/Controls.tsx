@@ -117,18 +117,16 @@ export function MobileWorkstreamControls(props: {
           <View>
             <Text accessibilityLiveRegion="polite">
               {closeRequest.status === "stale"
-                ? gt("Close requested · environment list changed")
+                ? gt`Close requested · environment list changed`
                 : closeRequest.reason === "unsettled_threads"
-                  ? gt("Close requested · settle or move active threads on the authority")
+                  ? gt`Close requested · settle or move active threads on the authority`
                   : waitingOn?.length
-                    ? gt("Close requested · waiting for {environments}", {
-                        environments: waitingOn.join(", "),
-                      })
-                    : gt("Close requested")}
+                    ? gt`Close requested · waiting for ${{ environments: waitingOn.join(", ") }}`
+                    : gt`Close requested`}
             </Text>
             {controller.cancelOperation
               ? button(
-                  gt("Cancel close request"),
+                  gt`Cancel close request`,
                   () => void run(() => controller.cancelOperation!(closeRequest.requestId)),
                   !props.state.canCreate,
                 )

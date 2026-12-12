@@ -1,6 +1,19 @@
-import { dispatcherBlockReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
-import { orchestratorDraftKey, recoverOrchestratorDraft } from "../jones/mobileOrchestrator/draft";
-import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
+import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
+import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
+import {
+  type DispatcherOutboxFallbacks,
+  mayRerouteDispatcherRequest,
+  retargetDispatcherRequest,
+} from "../jones/mobileOrchestrator/dispatcherOutboxFailover";
+import { revalidateDispatcherPreamble } from "../jones/mobileOrchestrator/dispatcherPreamble";
+import {
+  queuedOrchestratorDraft,
+  orchestratorRecoveryDraftKey,
+} from "../jones/mobileOrchestrator/draft";
+import {
+  reconcileOrchestratorDraftSubmissions,
+  recoverRejectedOrchestratorRequest,
+} from "../jones/mobileOrchestrator/draftSubmission";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -13,6 +26,7 @@ import {
   type StartThreadTurnInput,
 } from "@t3tools/client-runtime/operations";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -20,6 +34,7 @@ import type {
 import {
   type AtomCommand,
   type AtomCommandResult,
+  awaitAtomResult,
   reportAtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
@@ -30,7 +45,9 @@ import {
   DEFAULT_RUNTIME_MODE,
   MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type EnvironmentId,
+  type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -40,10 +57,16 @@ import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { msg, select } from "gt-react-native";
 
 import * as Dialog from "../components/ui/Dialog";
 import { m } from "../i18n/messages";
+import {
+  automaticAccountHoldReason,
+  automaticAccountWorkspaceError,
+  preparedUsesAutomaticAccounts,
+} from "../jones/accountRouting/outbox";
+import { canUseAutomaticAccounts } from "../jones/accountRouting/selection";
 import { legacyQueuedThreadMessageAccepted } from "../jones/threadConfiguration/legacyOutbox";
 import {
   acceptedQueuedThreadDelivery,
@@ -83,6 +106,7 @@ import {
   pendingThreadCreationOutcomesAtom,
   recordPendingThreadCreationOutcome,
 } from "./pending-thread-creation";
+import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { uploadComposerAttachmentShared } from "./composer-attachment-uploads";
@@ -113,18 +137,19 @@ import {
 import {
   environmentThreadDetails,
   environmentThreadShells,
+  observeMobileAutomaticLaunch,
   threadEnvironment,
   threadFamilies,
 } from "./threads";
 import {
   appendComposerDraftAttachments,
+  cloudOutboxArchiveFencesAtom,
   composerDraftsAtom,
   finishOrchestratorSubmission,
   flushComposerDrafts,
   type ComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
-  recoverOrchestratorSubmission,
   replaceComposerDraftAttachments,
   removeDeliveredCloudQueuedMessage,
   undoComposerDraftMerge,
@@ -264,6 +289,8 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
     operation: Schema.Literals([
       "forget-sign-out-snapshot",
       "persist-issued-request",
+      "reroute-dispatcher-request",
+      "refresh-dispatcher-preamble",
       "persist-delivery-evidence",
       "remove-delivered",
       "remove-unsendable",
@@ -273,6 +300,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
       "load-drafts",
       "flush-drafts",
       "finalize-orchestrator-draft",
+      "retain-dispatcher-recovery",
       "remove-recovered",
       "remove-restored",
     ]),
@@ -385,7 +413,7 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
   if (!canComplete()) return "failed" as const;
   clearThreadComposerError(
     queuedMessage.fromOrchestrator
-      ? orchestratorDraftKey(queuedMessage)
+      ? queuedOrchestratorDraft(queuedMessage).key
       : scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
     queuedMessage.messageId,
   );
@@ -397,6 +425,20 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
     queuedThreadContentChanged(queuedMessage)
   ) {
     return "edited" as const;
+  }
+  if (queuedMessage.fromOrchestrator) {
+    const saved = yield* storage("retain-dispatcher-recovery", queuedMessage.messageId, () =>
+      retainAcceptedDispatcherRequest(queuedMessage),
+    ).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "[thread-outbox] could not retain the accepted dispatcher request",
+          error,
+        ).pipe(Effect.as(false)),
+      ),
+    );
+    if (!saved || !canComplete()) return "failed" as const;
   }
   retainAcknowledgedThreadMessage(
     sequence === undefined ? queuedMessage : { ...queuedMessage, sequence },
@@ -426,6 +468,20 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
     messageId: queuedMessage.messageId,
   });
   return "edited" as const;
+});
+
+export const queuedMessageThreadExists = Effect.fn("ThreadOutbox.threadExists")(function* (
+  queuedMessage: QueuedThreadMessage,
+) {
+  const threads = yield* awaitAtomResult(
+    appAtomRegistry,
+    orchestrationEnvironment.threadLinkMetadata({
+      environmentId: queuedMessage.environmentId,
+      input: { threadIds: [queuedMessage.threadId] },
+    }),
+    { refresh: true },
+  ).pipe(Effect.catch(() => retryDelivery));
+  return threads[queuedMessage.threadId] !== undefined;
 });
 
 /** Hands edits made after issuance back to the composer before dropping their queued copy. */
@@ -545,22 +601,10 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (!canTransfer() || !isQueuedMessagePayloadCurrent(queuedMessage, revision)) {
         return "deferred" as const;
       }
-      if (queuedMessage.fromOrchestrator) {
-        recoverOrchestratorSubmission(
-          draftKey,
-          queuedMessage.messageId,
-          recoverOrchestratorDraft(queuedMessage.text),
-        );
-        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
-        if (!canTransfer()) return "deferred" as const;
-        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
-          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
-        );
-        if (!removed) return "deferred" as const;
-        setThreadComposerError(errorKey, message, queuedMessage.messageId);
-        return "restored" as const;
-      }
       const originalDraft = getComposerDraftSnapshot(draftKey);
+      if (queuedMessage.fromOrchestrator && originalDraft.orchestratorSubmission) {
+        return "retry" as const;
+      }
       const existingAttachmentIds = new Set(
         originalDraft.attachments.map((attachment) => attachment.id),
       );
@@ -571,14 +615,22 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         setThreadComposerError(
           errorKey,
           m(
-            msg(
-              "Remove attachments from the draft before restoring this message. Messages can contain at most {max} attachments.",
-              { max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS },
-            ),
+            msg`Remove attachments from the draft before restoring this message. Messages can contain at most ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} attachments.`,
           ),
           queuedMessage.messageId,
         );
         return "blocked" as const;
+      }
+      if (queuedMessage.fromOrchestrator) {
+        recoverRejectedOrchestratorRequest(queuedMessage, message);
+        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
+        if (!canTransfer()) return "deferred" as const;
+        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
+          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
+        );
+        if (!removed) return "deferred" as const;
+        setThreadComposerError(errorKey, message, queuedMessage.messageId);
+        return "restored" as const;
       }
 
       const withdraw = (merged: ComposerDraft) =>
@@ -618,7 +670,13 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         currentDraft,
       );
       const settings = {
-        ...selectionSettings,
+        ...(queuedMessage.accountRouting === undefined
+          ? selectionSettings
+          : creation &&
+              selectionSettings.modelSelection &&
+              currentDraft.automaticAccountModel === undefined
+            ? { automaticAccountModel: selectionSettings.modelSelection }
+            : {}),
         ...(queuedMessage.runtimeMode && currentDraft.runtimeMode === mergedDraft.runtimeMode
           ? { runtimeMode: queuedMessage.runtimeMode }
           : {}),
@@ -653,11 +711,13 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           ...mergedDraft,
           ...settings,
           modelSelection:
-            selectionSettings.modelSelection === undefined
-              ? mergedDraft.modelSelection
-              : restoredDraft.modelSelection,
+            "modelSelection" in settings
+              ? restoredDraft.modelSelection
+              : mergedDraft.modelSelection,
         },
-        selectionSettings.modelSelection === undefined ? originalDraft : restoredDraft,
+        "modelSelection" in settings || "automaticAccountModel" in settings
+          ? restoredDraft
+          : originalDraft,
       );
       rollback = { snapshot: originalDraft, merged: rollbackDraft };
       yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
@@ -717,7 +777,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
 
 /** Derive keys from message ids so failed recovery retries reuse the same draft. */
 function recoveryDraftKey(queuedMessage: QueuedThreadMessage): string {
-  if (queuedMessage.fromOrchestrator) return orchestratorDraftKey(queuedMessage);
+  if (queuedMessage.fromOrchestrator) return queuedOrchestratorDraft(queuedMessage).key;
   return queuedThreadRecoveryCreation(queuedMessage)
     ? restoredNewTaskDraftKey(queuedMessage.messageId)
     : scopedThreadKey(
@@ -775,7 +835,10 @@ const preserveUploadedAttachmentsForEditor = Effect.fn(
 // Everything delivery decides from. Each queued environment's session is read
 // here so a granted or revoked operate scope wakes delivery.
 
-const deliveryInputsAtom = Atom.make((get) => {
+function readDeliveryInputs(
+  get: Atom.AtomContext,
+  dispatcherFallbacksAtom: Atom.Atom<DispatcherOutboxFallbacks | null> | undefined,
+) {
   const connectedEnvironments = get(workspaceConnections.environmentsAtom);
   const operableEnvironments = new Set<EnvironmentId>();
   for (const { environmentId } of connectedEnvironments) {
@@ -789,6 +852,21 @@ const deliveryInputsAtom = Atom.make((get) => {
     }
   }
   const queuedMessagesByThreadKey = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  const offline = new Set(
+    connectedEnvironments
+      .filter(
+        ({ isEnabled, connectionState }) =>
+          isEnabled && (connectionState === "offline" || connectionState === "reconnecting"),
+      )
+      .map(({ environmentId }) => environmentId),
+  );
+  const dispatcherFallbacks =
+    dispatcherFallbacksAtom &&
+    Object.values(queuedMessagesByThreadKey).some(
+      ([head]) => head && offline.has(head.environmentId) && mayRerouteDispatcherRequest(head),
+    )
+      ? get(dispatcherFallbacksAtom)
+      : null;
   const legacyStates = new Map<MessageId, ReturnType<typeof getLegacyThreadState>>();
   function getLegacyThreadState(message: QueuedThreadMessage) {
     return get(
@@ -815,6 +893,7 @@ const deliveryInputsAtom = Atom.make((get) => {
     }
   }
   return {
+    cloudOutboxArchiveFences: get(cloudOutboxArchiveFencesAtom),
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
     queuedMessagesByThreadKey,
     legacyStates,
@@ -824,8 +903,10 @@ const deliveryInputsAtom = Atom.make((get) => {
     serverConfigs: get(environmentServerConfigsAtom),
     connectedEnvironments,
     operableEnvironments,
+    offline,
+    dispatcherFallbacks,
   };
-}).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
+}
 
 // Read through the shell atom, not once: the shell often lands before the
 // outcome is recorded, and that entry must still be collected when it does.
@@ -905,7 +986,7 @@ type ThreadDeliveryStep =
   /** The head failed without a send; back off before trying it again. */
   | { readonly _tag: "Backoff"; readonly messageId: MessageId }
   | {
-      readonly _tag: "Dispatch";
+      readonly _tag: "Dispatch" | "Reroute";
       readonly messageId: MessageId;
       /** Succeeds once the message is handled (sent, removed or handed back). */
       readonly run: Effect.Effect<void, DeliveryRetry>;
@@ -917,10 +998,15 @@ type ThreadDeliveryStep =
  * failure, and otherwise waits until an input changes (outbox, locks, shells, projects,
  * configs, connections, scopes).
  */
-export function createThreadOutboxDelivery(): {
+export function createThreadOutboxDelivery(
+  dispatcherFallbacksAtom?: Atom.Atom<DispatcherOutboxFallbacks | null>,
+): {
   readonly drain: () => void;
   readonly dispose: () => void;
 } {
+  const deliveryInputsAtom = Atom.make((get) =>
+    readDeliveryInputs(get, dispatcherFallbacksAtom),
+  ).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
   let disposed = false;
   const retries = new Map<MessageId, ThreadOutboxRetry>();
   let readyEnvironmentIds = new Set<EnvironmentId>();
@@ -986,6 +1072,68 @@ export function createThreadOutboxDelivery(): {
     blockedRecoveries.set(queuedMessage.messageId, { message: queuedMessage, unsubscribe });
   });
 
+  const autoRoutingSupported = (message: QueuedThreadMessage) =>
+    canUseAutomaticAccounts(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(message.environmentId)),
+    );
+  const holdAutomaticLaunch = (message: QueuedThreadMessage, issued: boolean) =>
+    setThreadComposerError(
+      scopedThreadKey(message.environmentId, message.threadId),
+      automaticAccountHoldReason(issued),
+      message.messageId,
+    );
+
+  function canDeliverDispatcherMessage(message: QueuedThreadMessage): boolean {
+    const { connectedEnvironments, operableEnvironments, serverConfigs, threads, shellStatuses } =
+      appAtomRegistry.get(deliveryInputsAtom);
+    const config = serverConfigs.get(message.environmentId);
+    const thread = findThread(threads, message);
+    return (
+      dispatcherWaitReason({
+        connected: connectedEnvironments.some(
+          (environment) =>
+            environment.environmentId === message.environmentId &&
+            environment.connectionState === "connected",
+        ),
+        permitted: operableEnvironments.has(message.environmentId),
+        config,
+        thread: shellStatuses.get(message.environmentId) === "live" ? thread : undefined,
+        selection: thread
+          ? resolveQueuedThreadSettings(message, thread, config?.providers).modelSelection
+          : null,
+      }) === null
+    );
+  }
+
+  function findDispatcherFallback(
+    message: QueuedThreadMessage,
+    {
+      offline,
+      dispatcherFallbacks,
+      operableEnvironments,
+      cloudOutboxArchiveFences,
+    }: Atom.Type<typeof deliveryInputsAtom>,
+  ) {
+    if (
+      !dispatcherFallbacks ||
+      !offline.has(message.environmentId) ||
+      !mayRerouteDispatcherRequest(message)
+    )
+      return;
+    const { order, readyHosts } = dispatcherFallbacks;
+    const origin = order.indexOf(message.environmentId);
+    if (origin < 0) return;
+    for (const environmentId of order.slice(origin + 1)) {
+      const thread = readyHosts.get(environmentId);
+      if (
+        thread &&
+        operableEnvironments.has(environmentId) &&
+        !cloudOutboxArchiveFences.has(environmentId)
+      )
+        return thread;
+    }
+  }
+
   const deliverPreparedMessage = Effect.fn("ThreadOutbox.deliverPreparedMessage")(
     function* (
       queuedMessage: QueuedThreadMessage,
@@ -995,7 +1143,10 @@ export function createThreadOutboxDelivery(): {
       const hasAccess = () =>
         readEnvironmentScope(queuedMessage.environmentId, AuthOrchestrationOperateScope);
       const canDispatch = () =>
-        !disposed && !isEditingQueuedMessage(queuedMessage.messageId) && hasAccess();
+        !disposed &&
+        !appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(queuedMessage.environmentId) &&
+        !isEditingQueuedMessage(queuedMessage.messageId) &&
+        hasAccess();
       if (
         !canDispatch() ||
         !(yield* confirmQueued(queuedMessage)) ||
@@ -1005,12 +1156,37 @@ export function createThreadOutboxDelivery(): {
         return;
       }
 
+      if (
+        queuedMessage.fromOrchestrator &&
+        queuedThreadDeliveryStatus(queuedMessage) !== "accepted" &&
+        !canDeliverDispatcherMessage(queuedMessage)
+      )
+        return yield* retryDelivery;
+
       let message = queuedMessage;
       if (message.issuance?.state === "unissued" && prepared !== undefined) {
+        if (
+          message.fromOrchestrator &&
+          (yield* Effect.promise(() => revalidateDispatcherPreamble(message))) !== message.text
+        ) {
+          // Reprepare from the current queue after this prerequisite changed.
+          return;
+        }
+        if (message.accountRouting !== undefined && !autoRoutingSupported(message)) {
+          holdAutomaticLaunch(message, false);
+          return;
+        }
         const issued = withIssuedQueuedThreadTurn(message, prepared);
         // The request, including its resolved attachments and workspace, is durable before the RPC starts.
+        // Sign-out can acquire its fence while this write waits in the outbox queue.
         const persisted = yield* storage("persist-issued-request", message.messageId, () =>
-          updateThreadOutboxMessage(issued, revision),
+          modifyThreadOutboxMessage(message.messageId, (current) =>
+            current === message &&
+            threadOutboxRevision(message.messageId) === revision &&
+            canDispatch()
+              ? issued
+              : null,
+          ),
         );
         const current = currentQueuedMessage(message);
         if (
@@ -1026,15 +1202,40 @@ export function createThreadOutboxDelivery(): {
       if (issuance?.state !== "issued" || !canDispatch()) return;
 
       let sequence: number | undefined;
+      let acceptedLaunch: OrchestrationV2AppThread | undefined;
       let rejection: unknown;
       let evidence = queuedThreadDeliveryEvidence(message);
+      if (
+        (evidence === undefined || threadTurnDeliveryStatus(evidence) === "unknown") &&
+        preparedUsesAutomaticAccounts(issuance.prepared) &&
+        !autoRoutingSupported(message)
+      ) {
+        holdAutomaticLaunch(message, true);
+        const observed = yield* deliveryCommand(observeMobileAutomaticLaunch, {
+          environmentId: message.environmentId,
+          input: issuance.prepared,
+        });
+        if (!AsyncResult.isSuccess(observed) || observed.value === undefined) {
+          return yield* retryDelivery;
+        }
+        sequence = observed.value;
+        evidence = acceptedQueuedThreadDelivery(message);
+      }
       if (evidence === undefined || threadTurnDeliveryStatus(evidence) === "unknown") {
+        if (message.fromOrchestrator && !canDeliverDispatcherMessage(message))
+          return yield* retryDelivery;
         const result = yield* deliveryCommand(threadEnvironment.dispatchPreparedTurn, {
           environmentId: message.environmentId,
           input: issuance.prepared,
         });
         if (AsyncResult.isSuccess(result)) {
           sequence = result.value?.sequence;
+          if (
+            result.value &&
+            "projection" in result.value &&
+            result.value.threadId === message.threadId
+          )
+            acceptedLaunch = result.value.projection.thread;
           evidence = acceptedQueuedThreadDelivery(message);
         } else {
           rejection = Cause.squash(result.cause);
@@ -1090,6 +1291,27 @@ export function createThreadOutboxDelivery(): {
 
       if (current.creation !== undefined) {
         recordPendingThreadCreationOutcome({ kind: "delivered", message: current });
+        if (
+          preparedUsesAutomaticAccounts(issuance.prepared) &&
+          isSkillReloadCommand(current.text) &&
+          canDispatch()
+        ) {
+          const thread =
+            acceptedLaunch ??
+            appAtomRegistry.get(
+              environmentThreadShells.threadShellAtom({
+                environmentId: current.environmentId,
+                threadId: current.threadId,
+              }),
+            );
+          const cwd = thread?.worktreePath ?? current.creation.projectCwd;
+          if (thread && cwd) {
+            yield* deliveryCommand(serverEnvironment.refreshProviders, {
+              environmentId: current.environmentId,
+              input: { instanceId: thread.providerInstanceId, cwd, fresh: true },
+            }).pipe(Effect.forkDetach);
+          }
+        }
       }
       const outcome = yield* completeQueuedMessageDelivery(current, currentRevision, sequence);
       if (outcome === "removed" || isEditingQueuedMessage(current.messageId)) return;
@@ -1125,12 +1347,20 @@ export function createThreadOutboxDelivery(): {
       !isQueuedMessagePayloadCurrent(message, revision)
     )
       return;
+    if (message.accountRouting !== undefined && !autoRoutingSupported(message)) {
+      holdAutomaticLaunch(message, false);
+      return;
+    }
     const result = yield* deliveryCommand(threadEnvironment.prepareTurn, {
       environmentId: message.environmentId,
       input,
     });
     if (AsyncResult.isFailure(result)) {
       if (!readEnvironmentScope(message.environmentId, AuthOrchestrationOperateScope)) return;
+      if (message.accountRouting !== undefined && !autoRoutingSupported(message)) {
+        holdAutomaticLaunch(message, false);
+        return;
+      }
       const failure = reportCommandFailure(message, result, "start-turn");
       if (failure?.action === "restore")
         return yield* restoreQueuedMessage(message, failure.message);
@@ -1182,9 +1412,8 @@ export function createThreadOutboxDelivery(): {
     );
     if (!serverConfig) return yield* retryDelivery;
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
-    if (queuedMessage.fromOrchestrator) {
-      const block = dispatcherBlockReason(thread, settings.modelSelection, serverConfig);
-      if (block) return yield* restoreQueuedMessage(queuedMessage, m(block));
+    if (queuedMessage.fromOrchestrator && !canDeliverDispatcherMessage(queuedMessage)) {
+      return yield* retryDelivery;
     }
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
@@ -1254,9 +1483,8 @@ export function createThreadOutboxDelivery(): {
       liveThread,
       currentConfig.providers,
     );
-    if (persistedMessage.fromOrchestrator) {
-      const block = dispatcherBlockReason(liveThread, sendSettings.modelSelection, currentConfig);
-      if (block) return yield* restoreQueuedMessage(persistedMessage, m(block));
+    if (persistedMessage.fromOrchestrator && !canDeliverDispatcherMessage(persistedMessage)) {
+      return yield* retryDelivery;
     }
     if (isModelSelectionUnavailable(currentConfig, sendSettings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
@@ -1265,6 +1493,23 @@ export function createThreadOutboxDelivery(): {
         thread.projectId,
       );
       return yield* restoreQueuedMessage(persistedMessage, `${title}. ${detail}`);
+    }
+    if (persistedMessage.fromOrchestrator) {
+      const text = yield* Effect.promise(() => revalidateDispatcherPreamble(persistedMessage));
+      if (text !== persistedMessage.text) {
+        if (!hasAccess() || isEditingQueuedMessage(persistedMessage.messageId)) return;
+        if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+          return yield* restoreQueuedMessage(
+            persistedMessage,
+            m(msg("This request is too long to send. Shorten it and try again.")),
+          );
+        }
+        yield* storage("refresh-dispatcher-preamble", persistedMessage.messageId, () =>
+          updateThreadOutboxMessage({ ...persistedMessage, text }, deliveryRevision),
+        ).pipe(Effect.catch(() => retryDelivery));
+        // The durable update wakes the worker with the new payload and revision.
+        return;
+      }
     }
     if (queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return;
@@ -1320,6 +1565,14 @@ export function createThreadOutboxDelivery(): {
     const hasAccess = () =>
       readEnvironmentScope(queuedMessage.environmentId, AuthOrchestrationOperateScope);
     if (!hasAccess()) return;
+    if (queuedMessage.accountRouting !== undefined) {
+      const workspaceError = automaticAccountWorkspaceError({
+        mode: creation.workspaceMode,
+        pullRequestReference: creation.pullRequestReference,
+      });
+      if (workspaceError !== undefined)
+        return yield* restoreQueuedMessage(queuedMessage, workspaceError);
+    }
     const modelSelection = queuedMessage.modelSelection;
     if (modelSelection === undefined) {
       return yield* retryDelivery;
@@ -1328,6 +1581,10 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!serverConfig) return yield* retryDelivery;
+    if (queuedMessage.accountRouting !== undefined && !canUseAutomaticAccounts(serverConfig)) {
+      holdAutomaticLaunch(queuedMessage, false);
+      return;
+    }
     const settings = resolveQueuedThreadSettings(
       queuedMessage,
       {
@@ -1337,7 +1594,10 @@ export function createThreadOutboxDelivery(): {
       },
       serverConfig.providers,
     );
-    if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, creation.projectId)) {
+    if (
+      queuedMessage.accountRouting === undefined &&
+      isModelSelectionUnavailable(serverConfig, settings.modelSelection, creation.projectId)
+    ) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
         settings.modelSelection,
@@ -1360,7 +1620,14 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return yield* retryDelivery;
-    if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, creation.projectId)) {
+    if (queuedMessage.accountRouting !== undefined && !canUseAutomaticAccounts(currentConfig)) {
+      holdAutomaticLaunch(persistedMessage, false);
+      return;
+    }
+    if (
+      queuedMessage.accountRouting === undefined &&
+      isModelSelectionUnavailable(currentConfig, settings.modelSelection, creation.projectId)
+    ) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
         settings.modelSelection,
@@ -1396,10 +1663,15 @@ export function createThreadOutboxDelivery(): {
         return yield* restoreQueuedMessage(
           persistedMessage,
           m(
-            msg(
-              "{term, select, mr {The MR worktree has local changes and could not update to the MR head. Resolve them before trying again.} cr {The change request worktree has local changes and could not update to the change request head. Resolve them before trying again.} other {The PR worktree has local changes and could not update to the PR head. Resolve them before trying again.}}",
+            msg`${select(
               { term },
-            ),
+              {
+                mr: "The MR worktree has local changes and could not update to the MR head. Resolve them before trying again.",
+                cr: "The change request worktree has local changes and could not update to the change request head. Resolve them before trying again.",
+                other:
+                  "The PR worktree has local changes and could not update to the PR head. Resolve them before trying again.",
+              },
+            )}`,
           ),
         );
       }
@@ -1421,6 +1693,7 @@ export function createThreadOutboxDelivery(): {
         attachments: prepared.attachments,
         settings: sendSettings,
         serverResolvesWorktreeBase: true,
+        serverSupportsAccountAutoRouting: canUseAutomaticAccounts(currentConfig),
         serverSupportsRepoFreshness:
           "repoFreshness" in currentConfig.environment.capabilities &&
           currentConfig.environment.capabilities.repoFreshness === true,
@@ -1436,6 +1709,7 @@ export function createThreadOutboxDelivery(): {
     inputs: Atom.Type<typeof deliveryInputsAtom>,
   ): ThreadDeliveryStep {
     const {
+      cloudOutboxArchiveFences,
       editingQueuedMessageIds,
       shellStatuses,
       threads,
@@ -1446,11 +1720,17 @@ export function createThreadOutboxDelivery(): {
       legacyStates,
     } = inputs;
     const nextQueuedMessage = queuedMessages[0];
-    if (!nextQueuedMessage) {
+    if (!nextQueuedMessage || cloudOutboxArchiveFences.has(nextQueuedMessage.environmentId)) {
       return { _tag: "Wait" };
     }
     const messageId = nextQueuedMessage.messageId;
     if (editingQueuedMessageIds[messageId]) {
+      return { _tag: "Wait" };
+    }
+    if (
+      nextQueuedMessage.reroutedFrom &&
+      appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[messageId]
+    ) {
       return { _tag: "Wait" };
     }
     const blockedRecovery = blockedRecoveries.get(messageId);
@@ -1460,6 +1740,29 @@ export function createThreadOutboxDelivery(): {
       }
       blockedRecoveries.delete(messageId);
       blockedRecovery.unsubscribe();
+    }
+    if (
+      findDispatcherFallback(nextQueuedMessage, inputs) &&
+      retryNotBefore(messageId) <= Date.now()
+    ) {
+      return {
+        _tag: "Reroute",
+        messageId,
+        run: storage("reroute-dispatcher-request", messageId, () =>
+          modifyThreadOutboxMessage(messageId, (current) => {
+            if (current !== nextQueuedMessage || isEditingQueuedMessage(messageId)) return null;
+            const live = appAtomRegistry.get(deliveryInputsAtom);
+            if (live.cloudOutboxArchiveFences.has(current.environmentId)) return null;
+            const fallback = findDispatcherFallback(current, live);
+            return fallback
+              ? retargetDispatcherRequest(current, fallback, new Date().toISOString())
+              : null;
+          }),
+        ).pipe(
+          Effect.asVoid,
+          Effect.catch(() => retryDelivery),
+        ),
+      };
     }
     if (retryNotBefore(messageId) > Date.now()) {
       return { _tag: "Wait", until: retryNotBefore(messageId) };
@@ -1501,7 +1804,9 @@ export function createThreadOutboxDelivery(): {
         };
       }
       setThreadComposerError(
-        nextQueuedMessage.fromOrchestrator ? orchestratorDraftKey(nextQueuedMessage) : threadKey,
+        nextQueuedMessage.fromOrchestrator
+          ? queuedOrchestratorDraft(nextQueuedMessage).key
+          : threadKey,
         m(
           msg(
             "This saved message may already have been delivered. Its original request is unavailable, so automatic retry is paused.",
@@ -1511,7 +1816,11 @@ export function createThreadOutboxDelivery(): {
       );
       return { _tag: "Wait" };
     }
-    if (nextQueuedMessage.issuance.state === "issued") {
+    if (
+      nextQueuedMessage.issuance.state === "issued" &&
+      (!nextQueuedMessage.fromOrchestrator ||
+        queuedThreadDeliveryStatus(nextQueuedMessage) === "accepted")
+    ) {
       // The recorded request can reconcile through its receipt before the shell or catalog catches up.
       if (
         environment?.connectionState !== "connected" ||
@@ -1533,6 +1842,15 @@ export function createThreadOutboxDelivery(): {
     const creation = nextQueuedMessage.creation;
     const shellStatus = shellStatuses.get(nextQueuedMessage.environmentId) ?? "empty";
     const serverConfig = serverConfigs.get(nextQueuedMessage.environmentId);
+    if (
+      nextQueuedMessage.accountRouting !== undefined &&
+      environment?.connectionState === "connected" &&
+      serverConfig &&
+      !canUseAutomaticAccounts(serverConfig)
+    ) {
+      holdAutomaticLaunch(nextQueuedMessage, false);
+      return { _tag: "Wait" };
+    }
     let familyRead: ThreadFamilyRead | undefined;
     if (
       thread === undefined &&
@@ -1571,6 +1889,21 @@ export function createThreadOutboxDelivery(): {
         );
       }
     }
+    if (
+      nextQueuedMessage.fromOrchestrator &&
+      queuedThreadDeliveryStatus(nextQueuedMessage) !== "accepted" &&
+      !canDeliverDispatcherMessage(nextQueuedMessage)
+    ) {
+      return familyRead === "failed" ? { _tag: "Backoff", messageId } : { _tag: "Wait" };
+    }
+    if (nextQueuedMessage.issuance.state === "issued") {
+      return {
+        _tag: "Dispatch",
+        messageId,
+        run: deliverPreparedMessage(nextQueuedMessage, revision),
+      };
+    }
+
     const deliveryAction = resolveThreadOutboxDeliveryAction({
       isCreation: creation !== undefined,
       threadExists: thread !== undefined,
@@ -1677,15 +2010,19 @@ export function createThreadOutboxDelivery(): {
         if (liveDeliveryAction !== "send") return;
       }
       if (deliveryAction === "remove") {
-        // A reserved creation that now has a thread can hand its unsent text to that composer.
-        return yield* creation !== undefined
-          ? recoverEditedCreationAfterDelivery(nextQueuedMessage)
-          : nextQueuedMessage.fromOrchestrator
-            ? restoreQueuedMessage(
-                nextQueuedMessage,
-                m(msg("The dispatcher is unavailable. The unsent request is back in its draft.")),
-              )
-            : removeQueuedMessage("[thread-outbox] failed to remove message for a missing thread");
+        if (creation !== undefined) {
+          // A reserved creation that now has a thread can hand its unsent text to that composer.
+          return yield* recoverEditedCreationAfterDelivery(nextQueuedMessage);
+        }
+        if (yield* queuedMessageThreadExists(nextQueuedMessage)) {
+          return yield* restoreQueuedMessage(
+            nextQueuedMessage,
+            m(msg("Archived threads can't receive messages. Unarchive the thread to send this.")),
+          );
+        }
+        return yield* removeQueuedMessage(
+          "[thread-outbox] failed to remove message for a missing thread",
+        );
       }
       if (creation !== undefined) {
         return yield* creationProjectCwd !== null
@@ -1736,11 +2073,16 @@ export function createThreadOutboxDelivery(): {
         const run = head?.fromOrchestrator
           ? Effect.gen(function* () {
               if (!(yield* confirmQueued(head))) return;
-              const draftKey = orchestratorDraftKey(head);
+              const draftKey = queuedOrchestratorDraft(head).key;
               // Finish a cold-start handoff before this row can deliver or disappear.
               yield* storage("finalize-orchestrator-draft", head.messageId, async () => {
                 await waitForComposerDraftsLoaded();
                 finishOrchestratorSubmission(draftKey, head.messageId, true);
+                finishOrchestratorSubmission(
+                  orchestratorRecoveryDraftKey(head),
+                  head.messageId,
+                  true,
+                );
                 await flushComposerDrafts();
               }).pipe(Effect.catch(() => retryDelivery));
               if (
@@ -1769,6 +2111,8 @@ export function createThreadOutboxDelivery(): {
         );
         if (sent) clearRetry(step.messageId);
         else scheduleRetry(step.messageId);
+        // The replacement queue may have started while this fiber still owned the message.
+        if (step._tag === "Reroute") wakeThreads();
       }),
     );
 
@@ -1890,10 +2234,12 @@ function loadThreadOutbox(isActive: () => boolean): void {
 }
 
 /** App-lifetime: loads the persisted outbox and delivers queued messages. */
-export function installThreadOutboxDelivery(): () => void {
+export function installThreadOutboxDelivery(
+  dispatcherFallbacksAtom: Atom.Atom<DispatcherOutboxFallbacks | null>,
+): () => void {
   let active = true;
   loadThreadOutbox(() => active);
-  const delivery = createThreadOutboxDelivery();
+  const delivery = createThreadOutboxDelivery(dispatcherFallbacksAtom);
   return () => {
     active = false;
     delivery.dispose();

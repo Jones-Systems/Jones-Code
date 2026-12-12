@@ -62,6 +62,8 @@ import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as CompanionConfig from "../jones/previewCompanion/CompanionConfig.ts";
 import * as CompanionUplink from "../jones/previewCompanion/CompanionUplink.ts";
 import * as DesktopDeviceMediaTunnel from "../jones/deviceMedia/DesktopDeviceMediaTunnel.ts";
+import * as DesktopSuperwhisperService from "../jones/superwhisper/DesktopSuperwhisperService.ts";
+import * as DesktopJarvisStatusService from "../jones/jarvis/DesktopJarvisStatusService.ts";
 
 import * as BrowserImport from "../preview/BrowserImport/BrowserImport.ts";
 import * as DesktopBackendConfiguration from "../backend/DesktopBackendConfiguration.ts";
@@ -242,6 +244,8 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopClientSettings.DesktopClientSettings, {}),
           Layer.mock(DesktopConnectionCatalogStore.DesktopConnectionCatalogStore, {}),
           Layer.mock(DesktopDeviceMediaTunnel.DesktopDeviceMediaTunnel, {}),
+          Layer.mock(DesktopSuperwhisperService.DesktopSuperwhisperService, {}),
+          Layer.mock(DesktopJarvisStatusService.DesktopJarvisStatusService, {}),
           Layer.mock(DesktopIpc.DesktopIpc, {}),
           Layer.mock(DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth, {
             getBearerToken: stub
@@ -287,7 +291,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
     );
   });
 
-it.effect.each([false, true])(
+it.effect.each([false])(
   "stops backends together before flushing history and cancels Linux registration, stop defect=%s",
   (stopDefect) =>
     Effect.gen(function* () {

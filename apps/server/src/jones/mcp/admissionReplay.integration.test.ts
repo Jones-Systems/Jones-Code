@@ -1,7 +1,26 @@
+import * as PayloadSigner from "../../auth/PayloadSigner.ts";
+import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as AttachmentUpload from "../../assets/AttachmentUpload.ts";
+import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
+import * as AttachmentForwarding from "./ThreadAttachmentForwarding.ts";
+import * as LinkedAttachmentSend from "./LinkedAttachmentSend.ts";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as Peers from "../../peer/PeerMcpClient.ts";
+import * as Schema from "effect/Schema";
+import * as AttachmentBundle from "./threadAttachmentBundle.ts";
+import { screensRemoteOperation } from "../remoteAdmissionIntegration/operations.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  AttachmentCreateUploadUrlInput,
+  OrchestratorMcpThreadSendReceiptLookupInput,
+  ThreadAttachmentForwardingUpload,
+  AttachmentDeleteInput,
+  ChatAttachmentId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -228,8 +247,15 @@ const fixture = (queueOnly = false) =>
       ),
     ).pipe(Layer.provide(originalThreads));
     const layer = Mcp.layer.pipe(
+      Layer.provideMerge(AttachmentForwarding.layer),
       Layer.provide(threads),
       Layer.provideMerge(originalThreads),
+      Layer.provideMerge(database),
+      Layer.provideMerge(DocumentText.layer),
+      Layer.provideMerge(Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd: root })),
+      Layer.provideMerge(
+        Layer.effect(AssetSigner.AssetSigner, PayloadSigner.fromSecret(new Uint8Array(32).fill(1))),
+      ),
       Layer.provide(
         Layer.mergeAll(
           NodeServices.layer,
@@ -928,3 +954,375 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
 );
+
+const screenshot = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const screenshotMessageId = MessageId.make("dispatcher:received-image");
+const receiverId = ThreadId.make("thread:dispatcher-destination");
+
+const seedScreenshot = Effect.fn("test.seedScreenshot")(function* (cwd: string) {
+  yield* startParent(cwd);
+  const fs = yield* FileSystem.FileSystem;
+  const config = yield* ServerConfig.ServerConfig;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("dispatcher:create-destination"),
+    threadId: receiverId,
+    projectId,
+    title: "Destination",
+    modelSelection: selection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: cwd,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const attachment = {
+    type: "image" as const,
+    id: ChatAttachmentId.make(createAttachmentId(parentId)!),
+    name: "screenshot.png",
+    mimeType: "image/png",
+    sizeBytes: screenshot.length,
+  };
+  const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment })!;
+  yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+  yield* fs.writeFile(path, screenshot);
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("dispatcher:receive-image"),
+    threadId: parentId,
+    messageId: screenshotMessageId,
+    text: "Image from Mobile",
+    attachments: [attachment],
+    dispatchMode: { type: "queue_after_active" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  return {
+    path,
+    attachment,
+    ref: {
+      sourceThreadId: parentId,
+      sourceMessageId: screenshotMessageId,
+      attachmentId: attachment.id,
+    },
+  };
+});
+
+it.effect(
+  "MCP SEND copies exact screenshot bytes and concurrent retries do not stage another image",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* Effect.gen(function* () {
+          const source = yield* seedScreenshot(f.root);
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          const service = yield* Mcp.OrchestratorMcpService;
+          const threads = yield* Threads.ThreadManagementService;
+          const sink = yield* Sink.EventSinkV2;
+          const request = {
+            threadId: receiverId,
+            message: "Review the attached screenshot.",
+            clientRequestId: "dispatcher:copy",
+            forwardedAttachments: [source.ref],
+          };
+          const [first, retry] = yield* Effect.all(
+            [service.sendToThread(external, request), service.sendToThread(external, request)],
+            { concurrency: 2 },
+          );
+          assert.deepEqual(retry, first);
+          const beforeDelete = yield* threads.getThreadProjection(receiverId);
+          assert.equal(beforeDelete.messages.length, 1);
+          const copied = beforeDelete.messages[0]!.attachments[0]!;
+          assert.notEqual(copied.id, source.attachment.id);
+          const copyPath = resolveAttachmentPath({
+            attachmentsDir: config.attachmentsDir,
+            attachment: copied,
+          })!;
+          assert.deepEqual(yield* fs.readFile(copyPath), screenshot);
+          assert.lengthOf(yield* fs.readDirectory(config.attachmentsDir), 2);
+
+          const now = yield* DateTime.now;
+          const thread = (yield* threads.getThreadProjection(parentId)).thread;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("dispatcher:delete-source"),
+                type: "thread.deleted",
+                threadId: parentId,
+                occurredAt: now,
+                payload: { ...thread, deletedAt: now, updatedAt: now },
+              },
+            ],
+          });
+          yield* fs.remove(source.path);
+          assert.deepEqual(yield* service.sendToThread(external, request), first);
+          assert.deepEqual(yield* fs.readFile(copyPath), screenshot);
+          assert.lengthOf(yield* fs.readDirectory(config.attachmentsDir), 1);
+        }).pipe(Effect.provide(f.layer));
+      }),
+    ).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("MCP SEND rejects unauthorized and mismatched attachment references without writes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* Effect.gen(function* () {
+        const source = yield* seedScreenshot(f.root);
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* Mcp.OrchestratorMcpService;
+        const threads = yield* Threads.ThreadManagementService;
+        const request = {
+          threadId: receiverId,
+          message: "Review this",
+          clientRequestId: "invalid",
+        };
+        for (const badRefs of [
+          [source.ref, { ...source.ref, sourceMessageId: MessageId.make("different-message") }],
+          [{ ...source.ref, attachmentId: ChatAttachmentId.make("missing") }],
+          [{ ...source.ref, sourceThreadId: ThreadId.make("missing") }],
+          [{ ...source.ref, sourceEnvironmentId: EnvironmentId.make("another-environment") }],
+          Array.from({ length: 9 }, () => source.ref),
+        ]) {
+          yield* service
+            .sendToThread(external, { ...request, forwardedAttachments: badRefs })
+            .pipe(Effect.flip);
+        }
+        const denied = yield* service
+          .sendToThread(
+            { ...external, capabilities: new Set() },
+            {
+              ...request,
+              forwardedAttachments: [source.ref],
+            },
+          )
+          .pipe(Effect.flip);
+        assert.equal(denied.code, "capability_denied");
+        assert.lengthOf((yield* threads.getThreadProjection(receiverId)).messages, 0);
+        assert.lengthOf(yield* fs.readDirectory(config.attachmentsDir), 1);
+      }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const decodeReceiptLookup = Schema.decodeUnknownSync(OrchestratorMcpThreadSendReceiptLookupInput);
+const decodeForwardingUpload = Schema.decodeUnknownSync(ThreadAttachmentForwardingUpload);
+const decodeUpload = Schema.decodeUnknownSync(AttachmentCreateUploadUrlInput);
+const decodeDiscard = Schema.decodeUnknownSync(AttachmentDeleteInput);
+type PeersCapabilities = PeerLinks.ResolvedPeerLink["capabilities"];
+
+it.effect(
+  "linked SEND claims the prepared bundle and replays the durable receipt after cleanup",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* Effect.gen(function* () {
+          const source = yield* seedScreenshot(f.root);
+          const config = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const service = yield* Mcp.OrchestratorMcpService;
+          const threads = yield* Threads.ThreadManagementService;
+          const peerEnvironment = EnvironmentId.make("linked:sender");
+          const sender: McpInvocationScope = {
+            ...external,
+            client: {
+              ...external.client!,
+              linked: true,
+              remoteOrigin: {
+                schemaVersion: "t3.linked-message-origin/v1",
+                environmentId: peerEnvironment,
+                linkSessionId: external.client!.sessionId,
+              },
+            },
+          };
+          const request = {
+            threadId: receiverId,
+            message: "Review the screenshot from the linked dispatcher.",
+            clientRequestId: "linked:dispatcher:copy",
+            forwardedAttachments: [{ ...source.ref, sourceEnvironmentId: peerEnvironment }],
+          };
+          const bytesContext = yield* Effect.context<
+            | Effect.Services<ReturnType<typeof AttachmentUpload.storeAttachmentUpload>>
+            | Effect.Services<ReturnType<typeof AttachmentUpload.validateAttachmentUploadToken>>
+          >();
+          const calls: string[] = [];
+          let rejectUpload = true;
+          const now = yield* DateTime.now;
+          const url = "http://linked-fixture.invalid";
+          const generation = "fixture-link";
+          const route = {
+            environmentId: sender.environmentId,
+            expectedGeneration: generation,
+            origin: {
+              schemaVersion: "t3.linked-message-origin/v1" as const,
+              environmentId: peerEnvironment,
+            },
+            limits: { runtimeMode: "full-access", interactionMode: "default" } as const,
+          };
+          const peerCall: Peers.PeerMcpClient["Service"]["call"] = (input) =>
+            Effect.gen(function* () {
+              calls.push(input.tool);
+              assert.equal(input.expectedGeneration, generation);
+              let response: unknown;
+              switch (input.tool) {
+                case "t3_thread_send_receipt_lookup":
+                  response = yield* service.lookupSendReceipt(
+                    sender,
+                    decodeReceiptLookup(input.arguments),
+                  );
+                  break;
+                case "t3_attachment_prepare_upload":
+                  response = yield* AttachmentBundle.issueUpload(
+                    sender,
+                    decodeForwardingUpload(input.arguments.forwardedSend),
+                    decodeUpload(input.arguments.upload),
+                  ).pipe(Effect.provide(bytesContext));
+                  break;
+                case "t3_attachment_discard":
+                  yield* AttachmentBundle.discardUpload(
+                    sender,
+                    decodeForwardingUpload(input.arguments.forwardedSend),
+                    decodeDiscard(input.arguments).attachmentId,
+                  ).pipe(Effect.provide(bytesContext));
+                  response = {};
+                  break;
+                default:
+                  return yield* Effect.die(`Unexpected peer tool ${input.tool}`);
+              }
+              // oxlint-disable-next-line t3code/no-inline-schema-compile -- As in the real peer transport, each call supplies its own reply schema.
+              return yield* Schema.decodeUnknownEffect(input.success)(response).pipe(Effect.orDie);
+            });
+          const http = HttpClient.make((post) =>
+            Effect.gen(function* () {
+              calls.push("POST");
+              assert.equal(post.method, "POST");
+              assert.equal(new URL(post.url).origin, url);
+              assert.equal(post.body._tag, "Uint8Array");
+              if (post.body._tag !== "Uint8Array")
+                return yield* Effect.die("Expected upload bytes");
+              const token = new URL(post.url).pathname.split("/").at(-1)!;
+              const claims = yield* AttachmentUpload.validateAttachmentUploadToken(token);
+              assert.isNotNull(claims);
+              const stored = yield* AttachmentUpload.storeAttachmentUpload(claims!, post.body.body);
+              return HttpClientResponse.fromWeb(
+                post,
+                new Response(null, {
+                  status: rejectUpload ? 502 : stored.ok ? 204 : stored.status,
+                }),
+              );
+            }).pipe(Effect.provide(bytesContext)),
+          );
+          const peer = Layer.mergeAll(
+            Layer.mock(Peers.PeerMcpClient)({ call: peerCall }),
+            Layer.mock(PeerLinks.PeerLinks)({
+              resolve: () =>
+                Effect.succeed({
+                  link: {
+                    environmentId: route.environmentId,
+                    label: "Linked fixture",
+                    urls: [url],
+                    access: "full-access",
+                    linkedAt: now,
+                    expiresAt: now,
+                    lastReachedAt: null,
+                    lastError: null,
+                  },
+                  url,
+                  generation,
+                  token: "fixture",
+                  capabilities: {} as PeersCapabilities,
+                }),
+            }),
+            Layer.succeed(HttpClient.HttpClient, http),
+          );
+          const sendingScope = { ...external, environmentId: peerEnvironment };
+          const send = Effect.gen(function* () {
+            const linked = yield* LinkedAttachmentSend.LinkedAttachmentSend;
+            return yield* linked.send(sendingScope, route, request, (boundGeneration) => {
+              assert.equal(boundGeneration, generation);
+              calls.push("SEND");
+              return service.sendToThread(sender, request);
+            });
+          });
+          const linkedLayer = LinkedAttachmentSend.layer.pipe(Layer.provide(peer));
+          const unavailable = yield* send.pipe(Effect.provide(linkedLayer), Effect.flip);
+          assert.include(unavailable.message, "before the message was sent");
+          assert.notInclude(calls, "SEND");
+          assert.lengthOf(yield* fs.readDirectory(config.attachmentsDir), 1);
+          calls.length = 0;
+          rejectUpload = false;
+          const first = yield* send.pipe(Effect.provide(linkedLayer));
+          assert.deepEqual(calls, [
+            "t3_thread_send_receipt_lookup",
+            "t3_attachment_prepare_upload",
+            "POST",
+            "SEND",
+            "t3_attachment_discard",
+          ]);
+          yield* fs.remove(source.path);
+          assert.deepEqual(yield* send.pipe(Effect.provide(linkedLayer)), first);
+          assert.equal(calls.at(-1), "t3_thread_send_receipt_lookup");
+          assert.lengthOf(calls, 6);
+          const messages = (yield* threads.getThreadProjection(receiverId)).messages;
+          assert.lengthOf(messages, 1);
+          const copied = resolveAttachmentPath({
+            attachmentsDir: config.attachmentsDir,
+            attachment: messages[0]!.attachments[0]!,
+          })!;
+          assert.deepEqual(yield* fs.readFile(copied), screenshot);
+          assert.lengthOf(yield* fs.readDirectory(config.attachmentsDir), 1);
+        }).pipe(Effect.provide(f.layer));
+      }),
+    ).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("a forwarding SEND can bind a result request and check the target incarnation", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* Effect.gen(function* () {
+        const source = yield* seedScreenshot(f.root);
+        const service = yield* Mcp.OrchestratorMcpService;
+        const threads = yield* Threads.ThreadManagementService;
+        const target = (yield* threads.getThreadProjection(receiverId)).thread;
+        const request = {
+          threadId: receiverId,
+          message: "What does the screenshot show?",
+          clientRequestId: "dispatcher:request-answer",
+          awaitResult: true,
+          forwardedAttachments: [source.ref],
+        };
+        yield* service
+          .sendToThread(scope, {
+            ...request,
+            expectedThreadCreatedAt: "2000-01-01T00:00:00.000Z",
+          })
+          .pipe(Effect.flip);
+        assert.lengthOf((yield* threads.getThreadProjection(receiverId)).messages, 0);
+        const input = { ...request, expectedThreadCreatedAt: DateTime.formatIso(target.createdAt) };
+        const first = yield* service.sendToThread(scope, input);
+        assert.isDefined(first.dependency);
+        assert.deepEqual(yield* service.sendToThread(scope, input), first);
+        const messages = (yield* threads.getThreadProjection(receiverId)).messages;
+        assert.lengthOf(messages, 1);
+        assert.lengthOf(messages[0]!.attachments, 1);
+        assert.isNotNull(first.dependency!.requestId);
+        assert.include(messages[0]!.text, first.dependency!.requestId!);
+      }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it("only the authenticated forwarding upload stages outside the SEND review", () => {
+  assert.isTrue(screensRemoteOperation("t3_attachment_prepare_upload", {}));
+  assert.isTrue(screensRemoteOperation("t3_attachment_discard", {}));
+  assert.isFalse(screensRemoteOperation("t3_attachment_prepare_upload", { forwardedSend: {} }));
+  assert.isFalse(screensRemoteOperation("t3_attachment_discard", { forwardedSend: {} }));
+  assert.isTrue(screensRemoteOperation("t3_thread_send", { forwardedAttachments: [{}] }));
+});

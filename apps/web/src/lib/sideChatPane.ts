@@ -32,6 +32,15 @@ export interface SideChatParentPanel {
   readonly hostRef: ScopedThreadRef;
   readonly openToolDiff: (target: ToolCallDiffTarget) => void;
   readonly runShellCommand: (command: string) => void;
+  /** A pop-out owns its header and dock independently of the main workspace. */
+  readonly popout?: PopoutChatHost;
+}
+
+interface PopoutChatHost {
+  readonly header: HTMLElement | null;
+  readonly details: HTMLElement | null;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
 }
 
 /**

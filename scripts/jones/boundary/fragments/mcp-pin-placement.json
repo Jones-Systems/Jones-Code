@@ -4,14 +4,24 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/mcp/pinPlacement/pinPlacement.ts",
     "apps/server/src/jones/mcp/pinPlacement/pinPlacement.test.ts",
-    "packages/shared/src/jones/pinOrder.ts"
+    "packages/shared/src/jones/pinOrder.ts",
+    "packages/shared/src/jones/pinOrder.test.ts"
   ],
-  "hookPaths": ["packages/client-runtime/src/state/threadSort.ts"],
+  "hookPaths": [
+    "packages/client-runtime/src/state/threadSort.ts",
+    "packages/client-runtime/src/state/threadUndo.ts",
+    "apps/mobile-nitro/src/features/home/threadListActions.ts",
+    "packages/shared/src/pinOrderKey.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
       "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
       "to": "apps/server/src/jones/mcp/pinPlacement/pinPlacement.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "to": "packages/shared/src/jones/pinOrder.ts"
     },
     {
       "from": "apps/server/src/mcp/toolkits/thread/tools.ts",

@@ -102,28 +102,70 @@ def recovery_topology(expected, transaction, legacy_profile=False):
         finally: os.close(descriptor)
     return state_bytes
 
-def storage_preflight(expected, staged, transaction, clone_required=False):
-    state, profile, transaction = recovery_topology(expected, transaction)
+def storage_human(value):
+    for unit, size in (('GB', 1000 ** 3), ('MB', 1000 ** 2), ('KB', 1000)):
+        if value >= size: return ('%.1f ' % (value / size)) + unit
+    return str(value) + ' bytes'
+
+def storage_capacity_warning(volumes, candidate_bytes, candidate_device, clone_required=False):
+    # Plain-English operator warning; admission still compares exact budgets.
+    notes = []
+    for device, volume in volumes:
+        available, copy, clone = volume['availableBytes'], volume['copyRequiredBytes'], volume['cloneRequiredBytes']
+        where = 'the ' + volume['role'] + ' volume'
+        if available < clone:
+            notes.append('Not enough free space on ' + where + ': ' + storage_human(available) + ' free, but even clone-required recovery needs ' +
+                         storage_human(clone) + '. Free at least ' + storage_human(clone - available) + ' before installing.')
+        elif available < copy:
+            notes.append(storage_human(available) + ' free on ' + where + ' covers clone-required recovery (' + storage_human(clone) +
+                         ') but not the full-copy fallback (' + storage_human(copy) + '). ' +
+                         ('A clone can grow toward a full copy as the live database changes; ' if clone_required else 'If cloning is unavailable the backup copy fails; ') +
+                         'free at least ' + storage_human(copy - available) + ' to keep the copy fallback.')
+        elif device == candidate_device and available < 2 * candidate_bytes + RECOVERY_HEADROOM:
+            notes.append('Free space is tight on ' + where + ': ' + storage_human(available) + ' free. Keep at least twice the candidate app plus ' +
+                         storage_human(RECOVERY_HEADROOM) + ' headroom (' + storage_human(2 * candidate_bytes + RECOVERY_HEADROOM) +
+                         ') so this install, its rollback app and the next update fit.')
+    return ' '.join(notes) or None
+
+def storage_budget(expected, staged, recovery, clone_required=False):
+    # Exact per-volume budgets: copy mode copies the live state, clone mode only
+    # reserves headroom; the candidate app is always copied beside the stable app.
     state_bytes = recovery_state_bytes(expected)
     app_parent = pathlib.Path(expected['appPath']).parent.resolve(strict=True)
     candidate_bytes = tree_storage_size(staged['appPath'])
-    requirements = {}
-    for path, amount in ((transaction, 0 if clone_required else state_bytes), (app_parent, candidate_bytes)):
+    volumes = {}
+    for path, role, copy_bytes, clone_bytes in ((pathlib.Path(recovery), 'state', state_bytes, 0), (app_parent, 'candidate', candidate_bytes, candidate_bytes)):
         device = path.stat().st_dev
-        if device not in requirements: requirements[device] = [path, RECOVERY_HEADROOM]
-        requirements[device][1] += amount
+        if device not in volumes:
+            space = os.statvfs(path)
+            volumes[device] = {'path': str(path), 'device': str(device), 'role': role, 'availableBytes': space.f_bavail * space.f_frsize,
+                               'copyRequiredBytes': RECOVERY_HEADROOM, 'cloneRequiredBytes': RECOVERY_HEADROOM}
+        volumes[device]['copyRequiredBytes'] += copy_bytes
+        volumes[device]['cloneRequiredBytes'] += clone_bytes
+    for volume in volumes.values():
+        volume['requiredBytes'] = volume['cloneRequiredBytes' if clone_required else 'copyRequiredBytes']
+    result = {'stateBytes': state_bytes, 'liveDatabaseBytes': state_bytes, 'candidateBytes': candidate_bytes,
+              'requiredBytes': sum(volume['requiredBytes'] for volume in volumes.values()),
+              'copyRequiredBytes': sum(volume['copyRequiredBytes'] for volume in volumes.values()),
+              'cloneRequiredBytes': sum(volume['cloneRequiredBytes'] for volume in volumes.values()),
+              'headroomBytesPerVolume': RECOVERY_HEADROOM, 'volumes': list(volumes.values())}
+    warning = storage_capacity_warning(list(volumes.items()), candidate_bytes, app_parent.stat().st_dev, clone_required)
+    if warning is not None: result['warning'] = warning
+    if clone_required: result['stateRecovery'] = 'clone-required'
+    return result
+
+def storage_preflight(expected, staged, transaction, clone_required=False):
+    state, profile, transaction = recovery_topology(expected, transaction)
+    result = storage_budget(expected, staged, transaction, clone_required)
     # The candidate app may still copy. Default state recovery budgets a full
     # copy; strict clones retain headroom but can grow as the live state changes.
-    capacity = []
-    for device, (path, required) in requirements.items():
-        space = os.statvfs(path)
-        available = space.f_bavail * space.f_frsize
-        capacity.append({'path': str(path), 'device': str(device), 'requiredBytes': required, 'availableBytes': available})
-        if available < required:
-            raise RuntimeError('Insufficient free space for native installation and paired recovery: needed ' + str(required) + ' bytes, available ' + str(available) + ' bytes; installation held.')
-    result = {'stateBytes': state_bytes, 'candidateBytes': candidate_bytes,
-            'requiredBytes': sum(required for _, required in requirements.values()), 'headroomBytesPerVolume': RECOVERY_HEADROOM, 'volumes': capacity}
-    if clone_required: result['stateRecovery'] = 'clone-required'
+    for volume in result['volumes']:
+        if volume['availableBytes'] < volume['requiredBytes']:
+            raise RuntimeError('Insufficient free space for native installation and paired recovery: needed ' + str(volume['requiredBytes']) +
+                               ' bytes, available ' + str(volume['availableBytes']) + ' bytes on the ' + volume['role'] + ' volume (live database ' +
+                               str(result['liveDatabaseBytes']) + ' bytes, candidate app ' + str(result['candidateBytes']) + ' bytes, copy budget ' +
+                               str(volume['copyRequiredBytes']) + ' bytes, clone budget ' + str(volume['cloneRequiredBytes']) + ' bytes); free at least ' +
+                               str(volume['requiredBytes'] - volume['availableBytes']) + ' bytes. Installation held.')
     return result
 
 def allocate_recovery_file(path, size):

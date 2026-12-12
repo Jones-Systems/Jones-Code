@@ -422,7 +422,19 @@ approved plan.
 
 ## Pair and validate
 
-Use the guarded Jones artifact CLI under the route/pairing approval:
+Under the route and pairing approval, compare the recorded HTTPS port and
+loopback target with the live Serve configuration. Use the matching Jones CLI.
+
+```sh
+"$JONES_CLI" jones host status --base-dir "$JONES_BASE" --json
+tailscale serve status --json
+```
+
+Proceed only for an [absent or exact mapping](../../packages/tailscale/src/jones/serveOwnership.ts).
+Stop on a conflict, unknown ownership or a missing claim. An unreachable URL
+or 502 does not release a port. The [pair command](../../apps/server/src/cli/pair.ts)
+can reuse an answering URL or [repoint a dead loopback target](../../packages/tailscale/src/tailscale.ts).
+It can issue a pairing link before HTTPS answers. Keep the link private.
 
 ```sh
 "$JONES_CLI" pair --base-dir "$JONES_BASE" --tailscale \
@@ -430,30 +442,139 @@ Use the guarded Jones artifact CLI under the route/pairing approval:
 "$JONES_CLI" jones host status --base-dir "$JONES_BASE" --json
 ```
 
-Pairing uses the existing direct HTTP/WebSocket authentication protocol. Open
-the link on the intended desktop, web, or mobile client and retain the saved
-connection. The route persists in tailscaled independently of server restarts
-and client disconnects; setup and the host service do not own its teardown.
+Before using the link, validate the runtime, Jones unit, fixed loopback port
+and live environment ID in status. Check that the mapping is exact and the
+HTTPS descriptor matches that ID. Another writer can race the pairing command.
+If the result is uncertain, inspect it before retrying or clearing any route.
+The route persists in tailscaled across server restarts and client disconnects.
 
-Serve ownership is `absent`, `exact`, `conflicting`, or `unknown` for the chosen
-port and loopback target. Jones pairing writes only to an absent mapping or the
-existing same-environment development repoint case proven by an environment-ID
-probe. It reuses an exact mapping. Conflicts and unknown configuration stop
-writes, even when an endpoint is down or responds with 502. After a write,
-pairing requires exact configuration readback before minting the secret.
-There is no CLI compare-and-swap: another writer can race inspection and mutation.
-Readback detects variance after the effect, so an uncertain result is a hold for
-inspection, not permission to retry or clear the route.
-
-Validate the verified runtime, Jones unit, fixed loopback port, and live
-environment ID in status. Check that the route is exact and the HTTPS descriptor
-matches that ID. These checks prove the host side only. From the actual laptop,
+These checks prove the host side only. For a new pairing, open the link on the
+intended desktop, web or mobile client. From the actual laptop,
 verify the saved connection reaches that same environment and can submit work.
 Then close the laptop connection for the intended interval (for example, four
 hours), confirm host work progressed, and reconnect to current state. Record
 Linux boot-without-login coverage separately from Mac GUI-login coverage.
 Host sleep, logout, reboot, updates, and service restart can still interrupt
 provider work. No source test establishes these operational postconditions.
+
+## Replace a persistent macOS host
+
+For an independent environment, use [fresh setup](#stage-and-set-up) with an
+empty base and pair it separately. To keep the existing environment, **never
+serve both copies, even briefly**. [Clients and peers](../internals/remote.md#identity-is-independent-of-the-route)
+can accept either copy with the same ID and valid credentials. Each copy has
+its own [database lock](../../apps/server/src/serverOwnership.ts), so writes
+diverge. Both [managed tunnels](../../apps/server/src/cloud/ManagedEndpointRuntime.ts)
+can also start with the same connector token.
+
+Obtain [approval](#operator-effects-and-approval) for both Macs, the downtime,
+private transfer, service and route changes, verification and rollback. Keep
+the service and desktop off on the replacement, including at first login after
+Migration Assistant. If both copies might already have served at once, isolate
+both and reconcile their histories before proceeding.
+
+### Identify the service and the state to move
+
+On the old Mac, run `"$JONES_CLI" jones host status --base-dir "$JONES_BASE" --json`.
+Record the live environment ID, version, ports and Serve URL. Check the loaded
+job and its `T3CODE_HOME` against the exact base and service user. Keep job
+details private. The [Jones label](../../apps/server/src/jones/hostService/identity.ts) is
+`com.jones-systems.jones-code.service`. A [previously adopted job](../../apps/server/src/jones/hostService/adoption.ts)
+can retain `com.t3tools.t3code.service`. [Host status](../../apps/server/src/jones/hostService/HostService.ts)
+checks the Jones label and reports the other plist under `foreignUpstreamUnit`.
+Confirm legacy ownership from the adoption record and loaded job. Stop if both
+target this base, ownership is unclear, or an update or adoption is unsettled.
+
+Preserve the entire [base](../../apps/server/src/config.ts) in one offline
+copy, including the runtime, receipts and configuration. Check that the copy
+includes all of the following.
+
+- `userdata/environment-id` and any [recovery file](../../apps/server/src/environment/ServerEnvironment.ts).
+- `userdata/statev2.sqlite` with its sidecars, [sessions](../../apps/server/src/persistence/AuthSessions.ts)
+  and [outgoing peer records](../../apps/server/src/peer/PeerLinks.ts).
+- The private [`userdata/secrets/`](../../apps/server/src/auth/ServerSecretStore.ts)
+  directory with [server](../../apps/server/src/auth/SessionStore.ts),
+  [MCP OAuth](../../apps/server/src/auth/McpOAuth.ts) and [asset](../../apps/server/src/assets/AssetSigner.ts)
+  signing keys, peer tokens, and any [cloud key pair](../../apps/server/src/cloud/environmentKeys.ts)
+  and [relay and tunnel credentials](../../apps/server/src/cloud/CloudLink.ts).
+
+Check the [native authority location](../../apps/server/src/environment/nativeStoreAuthorityPersistence.ts)
+separately. It defaults to `native-store-authority/` under the base. If
+`T3CODE_NATIVE_AUTHORITY_STATE_DIR` points elsewhere, account for that exact
+directory in the approved transfer before starting. Never initialize missing
+authority to make the copy work.
+
+Do not infer a store from the legacy path
+`~/.t3-native-authority/v1/<hash>/native-store-authority-coordinator-v1.sqlite`.
+The [earlier writer](https://github.com/Jones-Systems/Jones-Code/blob/1f487224694c106c922a971ea784916a4074f522/apps/server/src/environment/nativeStoreAuthorityPersistence.ts#L62-L80)
+used `native-store-authority-v1.json` and a lock. The [later SQLite lock](https://github.com/Jones-Systems/Jones-Code/blob/cb481b9e727d6a4f4595528bcdc758b49d675c84/apps/server/src/environment/nativeStoreAuthorityPersistence.ts#L63-L82)
+is `native-store-authority-v1.lock.sqlite`. Neither defines that hash.
+Treat missing, inaccessible, symlinked, conflicting or unsupported evidence as
+[unknown](https://github.com/Jones-Systems/Jones-Code/issues/973). Leave these
+directories untouched until the writer and binding are proved. Age and absence
+from a current store list cannot establish that they are unused.
+
+### Cut over once
+
+1. Drain work and pause scheduled starts. Renew inbound links now or after
+   cutover. An authenticated call can [extend a session](../../apps/server/src/auth/EnvironmentAuth.ts)
+   in the [target database](../../apps/server/src/auth/SessionStore.ts). A renewal
+   on the old Mac after the final copy would be lost. Keep clients and peers
+   disconnected during the move.
+2. On the old Mac as the service user, set `DOMAIN=gui/$(id -u)`, `LABEL` to
+   the verified label and `PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"`.
+   Run `launchctl disable "$DOMAIN/$LABEL"` then
+   [`launchctl bootout --wait "$DOMAIN/$LABEL"`](../../apps/server/src/cloud/bootService.ts).
+   Check the [persistent disable](https://keith.github.io/xcode-man-pages/launchctl.1.html)
+   with `launchctl print-disabled "$DOMAIN"` and the job's absence with
+   `launchctl print "$DOMAIN/$LABEL"`. Verify that the launcher, server,
+   listener and managed connector have all stopped. Keep the agent disabled
+   and prevent other writers, including desktop and CLI, from reopening the
+   base. If any effect is uncertain, stop here.
+3. Withdraw the old Serve route using the [guarded removal procedure](#update-and-recovery).
+   A host without a [recorded claim](../../apps/server/src/jones/hostService/HostServiceConfig.ts)
+   needs a separately approved route handoff for removal and restoration.
+   Confirm the old route is gone. Make the final offline transfer to
+   the same absolute paths, preserving owners, modes, links and the exact
+   [LaunchAgent plist](../../apps/server/src/cloud/bootService.ts) outside the base.
+   Keep the original intact for rollback. Verify the copy and compatible
+   executable before allowing any startup.
+4. On the replacement, set the same variables for its service user and verify
+   the GUI domain, label and plist. With no job loaded and the port free, run
+   `launchctl enable "$DOMAIN/$LABEL"` then `launchctl bootstrap "$DOMAIN" "$PLIST"`.
+   Loading the job can start it immediately. **Do not run `jones host setup`
+   or `jones host adopt` on the copied home.** [Setup](../../apps/server/src/jones/hostService/privateRuntime.ts)
+   targets a private installation and can refuse qualified homes. [Adoption](../../apps/server/src/jones/hostService/adoption.ts)
+   requires a matching live server and its legacy Mac mode rejects a prior receipt.
+5. Repeat host status and verify the loaded job, version and port. Read
+   `GET /.well-known/t3/environment` on `http://127.0.0.1:$JONES_PORT` and
+   require the original `environmentId`. The [machine name](https://tailscale.com/docs/concepts/machine-names)
+   and [Serve mapping](https://tailscale.com/docs/features/tailscale-serve)
+   belong to Tailscale. Assign the old name only after the old Mac releases
+   it, or use the replacement's new name. [Recreate the mapping](#pair-and-validate)
+   on the approved HTTPS port under the recorded claim or use the approved
+   legacy handoff from step 3. Verify the exact target and require the same
+   ID at the Serve URL's descriptor from a client. If the URL changed, update
+   [saved routes](../user/remote-access.md#reach-one-machine-several-ways) and
+   [peer links](../user/remote-access.md#link-another-environment).
+6. Reconnect a saved client and check current state. If configured, verify
+   [T3 Connect](../user/t3-connect-troubleshooting.md) through the new tunnel.
+   Test each link in its own direction. [Reachable](../../apps/server/src/peer/PeerLinks.ts)
+   checks the descriptor only. Confirm an approved authenticated read, such as
+   [`t3_project_list`](../../apps/server/src/mcp/toolkits/project/tools.ts) with
+   the peer's `environmentId` and `limit: 1`. Resume work only after verification.
+
+### Roll back without splitting state
+
+Keep work paused. Disable and stop the replacement as in steps 2–3, withdraw
+its route and verify the connector is down. If the replacement never ran, use
+the intact original. Otherwise preserve both copies and reconcile all changes,
+including session renewals and revocations. Transfer the approved current
+generation back offline with its compatible runtime before restarting. Never
+merge database files or silently discard newer writes. If the authoritative
+generation is uncertain, keep both stopped. Repeat steps 4–6 on the old Mac
+with its original plist and Tailscale name. Reverse any route changes and
+verify the descriptors, client and peers with only the old Mac serving.
 
 ## Update and recovery
 
@@ -469,14 +590,36 @@ remote self-update refuse the default upstream origin. An explicitly configured
 `T3CODE_RELEASE_BASE_URL` permits checksum-checked network installation without
 Jones provenance; prefer local staging. Cached reuse without matching provenance
 is refused. A client update offer is not a verified Jones release.
+To put the Laptop and these hosts on one build, follow
+[update the fleet to one build](./fleet-update.md).
 
 Before a snapshot, restart recovery or rollback, the launcher acquires an
 exclusive SQLite transaction on `userdata/server-owner.sqlite`, matching the
 server's lifetime ownership. It waits for the captured old or trial child to exit
 before acquiring that lock, and releases it before starting the next server.
-A busy lock or a known live pre-lock server reports `state-dir-owned`: stop that
-server and retry Install. Exit 78 leaves the launcher idle without restoring over
-another owner. The ownership file is never unlinked, including after a crash.
+A busy lock or a known live pre-lock server reports `state-dir-owned`. The
+launcher never restores over another owner, and the ownership file is never
+unlinked, including after a crash. When the supervised server exits 78 because
+another server, typically the desktop app, holds the home, the launcher releases
+its serving claim and polls the lock. After two consecutive free probes, about a
+minute at the default 30-second interval, it starts the selected server again,
+whatever update record is retained. A held `intervening-writer` recovery waits
+for the other server the same way and then repeats its read-only compatibility
+check before serving. A refused compatibility check still holds; no other record
+waits for an operator or a service restart.
+
+If the refused server was an Install's trial child, the launcher records that
+attempt as failed with reason `state-dir-owned`, keeps its snapshot, and resumes
+the previous server under the same rule; it attempts no rollback, because the
+trial never opened any state. Do not retry Install yet: the failed attempt blocks
+admission until it is settled with `failed-operation-unsettled`. Once the previous
+server is serving, use Reconcile. It settles the attempt as a failure with no
+effect, removes the snapshot, and lets the next Install proceed, provided the
+snapshot directory holds no trial, retained-state, trial-end or restore marker;
+otherwise it refuses and leaves everything in place. An earlier launcher instead
+parked indefinitely after exit 78 when its update record was qualified, and
+refused to reconcile this reason. Restarting the service starts its server again,
+and refreshing the launcher to a version with this recovery makes both automatic.
 
 A compatible launcher lets Download keep its verified payload in private
 storage. Each service home can hold two private allocations, typically the

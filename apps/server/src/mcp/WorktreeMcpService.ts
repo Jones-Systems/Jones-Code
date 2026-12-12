@@ -1,7 +1,12 @@
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
-import { resolveSource } from "../jones/conversationWorkspace/SourceBroker.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
+import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
+import {
+  inspectHandoffCheckout,
+  resolveSource,
+} from "../jones/conversationWorkspace/SourceBroker.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
@@ -11,6 +16,7 @@ import {
   type GitCommandError,
   type TaskFolderError,
   MessageId,
+  type Project,
   ProjectId,
   ThreadId,
   WorktreeMcpFailure,
@@ -117,6 +123,7 @@ export const make = Effect.gen(function* () {
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const resolveIndependentBase = yield* RepoFreshnessLaunch.makeIndependent();
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
@@ -176,6 +183,15 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // Jones: a deleted project root is recreated before the handoff runs Git in it.
+  const ensureProjectRoot = (threadId: ThreadId, project: Project) =>
+    ProjectRootRecovery.ensureProjectRoot({
+      projectId: project.id,
+      runId: `worktree-handoff:${threadId}`,
+      workspaceRoot: project.workspaceRoot,
+      repositoryRemoteUrl: project.repositoryIdentity?.locator.remoteUrl ?? null,
+    }).pipe(Effect.asVoid);
+
   const readDefaultStartFromOrigin = (projectId: ProjectId) =>
     serverSettings.getSettings.pipe(
       Effect.map(
@@ -223,6 +239,7 @@ export const make = Effect.gen(function* () {
     }
 
     const project = yield* loadProject(scope, projection.thread.projectId);
+    yield* ensureProjectRoot(scope.thread.threadId, project);
     const projectCwd = project.workspaceRoot;
     // The agent asks, so its thread's modes decide what of the project's own code runs for it:
     // as they are when each piece is about to run, since the fetch in between can take a while.
@@ -252,6 +269,9 @@ export const make = Effect.gen(function* () {
     const taskPlan = yield* taskFolders
       .plan({ projectId: project.id })
       .pipe(asOperationFailed("Unable to read the project's repositories"));
+    yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
+      Effect.mapError((error) => failure("invalid_request", error.detail)),
+    );
     if (taskPlan !== null && input.continuationPrompt !== undefined)
       return yield* failure(
         "operation_failed",
@@ -293,7 +313,16 @@ export const make = Effect.gen(function* () {
       );
     }
 
-    let baseRef = input.baseRef;
+    yield* beforeWrite;
+    const startFromOrigin =
+      input.startFromOrigin ??
+      (input.baseRef === undefined && (yield* readDefaultStartFromOrigin(project.id)));
+    const freshness =
+      projectIsRepository && taskPlan?.hasCustomCreate !== true
+        ? yield* resolveIndependentBase(project.id, { baseRef: input.baseRef, startFromOrigin })
+        : undefined;
+    if (freshness?.status === "failed") return yield* failure("operation_failed", freshness.detail);
+    let baseRef = freshness?.status === "selected" ? freshness.baseRefName : input.baseRef;
     if (baseRef === undefined && !projectIsRepository) {
       // Each repository starts from its own default branch.
       baseRef = "HEAD";
@@ -307,14 +336,10 @@ export const make = Effect.gen(function* () {
       baseRef = localStatus.refName;
     }
 
-    const startFromOrigin =
-      input.startFromOrigin ?? (yield* readDefaultStartFromOrigin(project.id));
-
-    let worktreeBaseRef = baseRef;
+    let worktreeBaseRef = freshness?.status === "selected" ? freshness.startRef : baseRef;
     let baseRefName = baseRef;
-    let startedFromOrigin = false;
-    yield* beforeWrite;
-    if (startFromOrigin && projectIsRepository) {
+    let startedFromOrigin = freshness?.status === "selected";
+    if (startFromOrigin && projectIsRepository && !startedFromOrigin) {
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
@@ -519,16 +544,18 @@ export const make = Effect.gen(function* () {
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
         // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupWaitsForFullAccess =
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsForCurrentThread) !== "permitted";
-        if ((input.runSetupScript ?? true) && !setupWaitsForFullAccess) {
+        const setupPermission =
+          input.runSetupScript === false ? null : yield* projectCommandsForCurrentThread;
+        if (setupPermission === "permitted") {
           setupScript = yield* setupScriptRunner
             .runForThread({
               threadId: scope.thread.threadId,
               projectId: projection.thread.projectId,
               projectCwd,
               worktreePath,
+              canWriteCommand: projectCommandsNow.pipe(
+                Effect.map((policy) => policy === "permitted"),
+              ),
               project: {
                 id: project.id,
                 workspaceRoot: project.workspaceRoot,
@@ -573,7 +600,7 @@ export const make = Effect.gen(function* () {
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
               : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
           }${
-            setupWaitsForFullAccess
+            setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
               : ""
           }`,
@@ -619,7 +646,7 @@ export const make = Effect.gen(function* () {
     if (previous !== null && (previous.requestId !== requestId || previous.request !== request))
       return yield* failure(
         "invalid_request",
-        "Handoff request conflicts with the persisted original request.",
+        "A handoff already exists. Retry with the original clientRequestId, branch and other inputs.",
       );
     if (previous?.phase === "done")
       return previous.result ?? (yield* failure("operation_failed", "Handoff result is missing."));
@@ -631,6 +658,7 @@ export const make = Effect.gen(function* () {
         "operation_failed",
         "Task folder handoff is held because this handoff receipt only covers one checkout.",
       );
+    yield* ensureProjectRoot(threadId, project);
     yield* beforeWrite;
     let commit = previous?.commit;
     let baseRef = previous?.baseRef;
@@ -651,11 +679,24 @@ export const make = Effect.gen(function* () {
         const local = yield* gitWorkflow
           .localStatus({ cwd: project.workspaceRoot })
           .pipe(asOperationFailed("Unable to resolve handoff base"));
-        baseRef = input.baseRef ?? local.refName ?? undefined;
+        const startFromOrigin =
+          input.startFromOrigin ??
+          (input.baseRef === undefined && (yield* readDefaultStartFromOrigin(project.id)));
+        const freshness = yield* resolveIndependentBase(project.id, {
+          baseRef: input.baseRef,
+          startFromOrigin,
+        });
+        if (freshness?.status === "failed")
+          return yield* failure("operation_failed", freshness.detail);
+        baseRef =
+          freshness?.status === "selected"
+            ? freshness.baseRefName
+            : (input.baseRef ?? local.refName ?? undefined);
         if (baseRef === undefined)
           return yield* failure("invalid_request", "Select a base ref for the handoff.");
-        let revision = baseRef;
-        if (input.startFromOrigin ?? (yield* readDefaultStartFromOrigin(project.id))) {
+        let revision = freshness?.status === "selected" ? freshness.startRef : baseRef;
+        startedFromOrigin = freshness?.status === "selected";
+        if (startFromOrigin && !startedFromOrigin) {
           const remote = yield* gitWorkflow
             .fetchWorktreeBaseCommit({ cwd: project.workspaceRoot, refName: baseRef })
             .pipe(asOperationFailed("Unable to fetch handoff base"));
@@ -730,7 +771,10 @@ export const make = Effect.gen(function* () {
           "handoff_unknown: checkout result does not match the persisted allocation path.",
         );
       record = yield* step({ phase: "checkout_created", path: created.worktree.path });
-    } else if (record.phase === "checkout_issued") {
+    } else if (
+      record.phase === "checkout_issued" ||
+      (record.phase === "checkout_created" && binding !== null)
+    ) {
       const refs = yield* gitWorkflow
         .listRefs({ cwd: project.workspaceRoot, query: input.branch, refKind: "local" })
         .pipe(asOperationFailed("Unable to reconcile checkout"));
@@ -741,18 +785,20 @@ export const make = Effect.gen(function* () {
           "handoff_unknown: checkout issuance has no proved result; preserve the request and reconcile its original operation.",
         );
       const observed = yield* Effect.tryPromise({
-        try: () => resolveSource(found.worktreePath!, "HEAD"),
+        try: () => inspectHandoffCheckout(found.worktreePath!),
         catch: () => failure("operation_failed", "Unable to verify issued checkout."),
       });
       if (
+        observed.baseRef !== `refs/heads/${input.branch}` ||
         observed.commit !== record.commit ||
         (binding !== null && observed.commonDirectory !== binding.commonDirectory)
       )
         return yield* failure(
           "operation_failed",
-          "handoff_unknown: issued checkout does not match the recorded source commit.",
+          "handoff_unknown: issued checkout does not match the recorded repository, branch and commit.",
         );
-      record = yield* step({ phase: "checkout_created", path: found.worktreePath });
+      if (record.phase === "checkout_issued")
+        record = yield* step({ phase: "checkout_created", path: found.worktreePath });
     }
     const worktreePath = record.path;
     if (worktreePath === null)
@@ -771,13 +817,32 @@ export const make = Effect.gen(function* () {
               const fresh = yield* loadThread({ thread: { threadId: memberId } });
               if (
                 fresh.thread.projectId !== project.id ||
-                (fresh.thread.worktreePath !== null && fresh.thread.worktreePath !== worktreePath)
+                (fresh.thread.worktreePath !== null &&
+                  (fresh.thread.worktreePath !== worktreePath ||
+                    fresh.thread.branch !== input.branch))
               )
                 return yield* failure(
                   "already_in_worktree",
                   "A shared thread binding changed during handoff.",
                 );
-              const commandId = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+              const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+              let commandId = original;
+              if (previous?.phase === "checkout_created" && binding !== null) {
+                // Only the old background-work refusal is recoverable. Leave
+                // every original receipt intact, including accepted siblings.
+                const prior = yield* threadManagement
+                  .getCommandReceipt(original)
+                  .pipe(asOperationFailed("Unable to check the original handoff binding"));
+                if (
+                  Option.isSome(prior) &&
+                  prior.value.commandId === original &&
+                  prior.value.threadId === memberId &&
+                  prior.value.commandType === "thread.metadata.update" &&
+                  prior.value.status === "rejected" &&
+                  prior.value.error === ConversationPolicy.backgroundWorkRefusal
+                )
+                  commandId = CommandId.make(`${original}:resume`);
+              }
               yield* threadManagement
                 .dispatch({
                   type: "thread.metadata.update",
@@ -789,7 +854,24 @@ export const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId),
-                  asOperationFailed("Unable to bind shared handoff checkout"),
+                  Effect.mapError((error) =>
+                    error._tag === "OrchestratorDispatchError" &&
+                    ConversationPolicy.isHandoffBlocked(error.cause)
+                      ? failure("handoff_in_progress", error.cause.message)
+                      : failure(
+                          "operation_failed",
+                          `Unable to bind shared handoff checkout: ${errorMessage(error)}`,
+                        ),
+                  ),
+                );
+              const bound = yield* loadThread({ thread: { threadId: memberId } });
+              if (
+                bound.thread.worktreePath !== worktreePath ||
+                bound.thread.branch !== input.branch
+              )
+                return yield* failure(
+                  "operation_failed",
+                  "The recorded handoff no longer matches the thread checkout.",
                 );
               yield* policy
                 .markAttached(member)

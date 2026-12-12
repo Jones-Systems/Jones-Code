@@ -1,60 +1,115 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Link } from "@tanstack/react-router";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import {
   attentionKey,
   bindingKey,
   type Item,
   type ReviewState,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
-import { toastManager } from "../../components/ui/toast";
+import { msg, T, useGT } from "gt-react";
+import {
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  FolderCodeIcon,
+  ShieldAlertIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
+import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { useClientSettings } from "../../hooks/useSettings";
+import { toastManager } from "../../components/ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { m } from "../../i18n/messages";
+import { useProject, useThreadShell } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
-import { admissionBindingKey, actionableAdmissions } from "./store";
-import { RequestReviewRow } from "./RequestReviewRow";
-import { useAdmission } from "./useAdmission";
-import { reviewSupportKnownMissing, useReviewController } from "./reviewRuntime";
-import { useFrozenRows, useReview } from "./reviewHooks";
-import { requestLink, threadLink } from "./navigation";
-import { admissionPresentation } from "./presentation";
-import { ReviewControls } from "./ReviewControls";
-import { RequestThreadTitle, RequestThreadStatus } from "./RequestThreadStatus";
-
+import { resolveMachineIdentity } from "../remoteAgentLineage/model";
+import { WorktreePublishNotifications } from "../worktreePublish/WorktreePublishNotifications";
 import {
   attentionRevision,
-  subscribeAttention,
   dismissedIncoming,
   dismissedResults,
   receiverAttention,
+  subscribeAttention,
 } from "./attentionPersistence";
+import { requestLink, threadLink } from "./navigation";
+import { notificationResultDetail } from "./outcomePresentation";
+import { admissionPresentation } from "./presentation";
+import { RequestReviewRow } from "./RequestReviewRow";
+import { RequestThreadStatus, RequestThreadTitle } from "./RequestThreadStatus";
+import { ReviewControls } from "./ReviewControls";
+import { useFrozenRows, useReview } from "./reviewHooks";
+import { reviewSupportKnownMissing, useReviewController } from "./reviewRuntime";
+import { SenderProjectIcon } from "./SenderProjectIcon";
+import { actionableAdmissions, admissionBindingKey } from "./store";
+import { useAdmission } from "./useAdmission";
+
+const NOTIFICATION_CLASS =
+  "@container/notification flex max-h-[calc(100dvh-var(--toast-header-offset)-5rem)] min-w-0 flex-1 items-start gap-2.5 overflow-y-auto overscroll-contain";
+
+const REQUEST_LINK_CLASS =
+  "inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
 
 const canShowOwnerAttention = (state: ReviewState) =>
   state.capabilities?.canDecide === true && !state.loadFailed;
 
 // The explicit external revision invalidates compiler-cached persistence reads even
 // when the receiver's controller arrays have not changed (for example, dismissal).
+function undismissedResults(
+  receiver: EnvironmentId,
+  results: readonly Item[],
+  _attentionRevision: number,
+) {
+  return results.filter((item) => !dismissedResults.has(attentionKey(receiver, item)));
+}
+
 function receiverAttentionItems(
   receiver: EnvironmentId,
   incoming: readonly Item[],
   results: readonly Item[],
-  _attentionRevision: number,
+  attention: number,
 ) {
   return {
     hasIncoming: incoming.some((item) => !dismissedIncoming.has(attentionKey(receiver, item))),
-    results: results.filter((item) => !dismissedResults.has(attentionKey(receiver, item))),
+    results: undismissedResults(receiver, results, attention),
   };
 }
+
+function incomingStackAttention(
+  receiver: EnvironmentId,
+  incoming: readonly Item[],
+  _attentionRevision: number,
+) {
+  const records: Item[] = [];
+  let dismissedCount = 0;
+  for (const item of incoming) {
+    if (dismissedIncoming.has(attentionKey(receiver, item))) dismissedCount++;
+    else if (item.record.status === "held") records.push(item);
+  }
+  return { records, dismissedCount };
+}
+
 export function RemoteAdmissionNotifications() {
   const { environments } = useEnvironments();
-  return environments.map((environment) => (
-    <EnvironmentNotifications
-      key={environment.environmentId}
-      receiver={environment.environmentId}
-      label={environment.displayLabel}
-    />
-  ));
+  return (
+    <>
+      <WorktreePublishNotifications />
+      {environments.map((environment) => (
+        <EnvironmentNotifications
+          key={environment.environmentId}
+          receiver={environment.environmentId}
+          label={environment.displayLabel}
+        />
+      ))}
+    </>
+  );
 }
+
 function EnvironmentNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const controller = useReviewController(receiver);
   return controller ? (
@@ -63,11 +118,11 @@ function EnvironmentNotifications({ receiver, label }: { receiver: EnvironmentId
     <LegacyNotifications receiver={receiver} label={label} />
   );
 }
+
 function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
-  const inApp = useClientSettings((settings) => settings.inAppNotificationsEnabled);
-  const visible = inApp && canShowOwnerAttention(state);
+  const visible = canShowOwnerAttention(state);
   const { hasIncoming, results } = receiverAttentionItems(
     receiver,
     visible ? state.incoming : [],
@@ -94,8 +149,12 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile persistent attention with owned imperative incoming/result toasts; React renders their subscribed content while the toast manager owns their lifetime.
   useEffect(() => {
     if (hasIncoming && !incomingId.current) {
-      incomingId.current = toastManager.add({
+      let id: string | null = null;
+      id = toastManager.add({
         timeout: 0,
+        onRemove: () => {
+          if (incomingId.current === id) incomingId.current = null;
+        },
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
@@ -109,20 +168,23 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
               receiver={receiver}
               label={label}
               dismiss={() => {
-                const current = state.controller.getSnapshot();
-                for (const item of current.incoming)
-                  dismissedIncoming.add(attentionKey(receiver, item));
-                if (incomingId.current) toastManager.close(incomingId.current);
+                if (id === null || incomingId.current !== id) return;
                 incomingId.current = null;
+                toastManager.close(id);
               }}
             />
           ),
         },
       });
+      incomingId.current = id;
     }
     if (results.length && !resultId.current) {
-      resultId.current = toastManager.add({
+      let id: string | null = null;
+      id = toastManager.add({
         timeout: 0,
+        onRemove: () => {
+          if (resultId.current === id) resultId.current = null;
+        },
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
@@ -136,15 +198,15 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
               receiver={receiver}
               label={label}
               dismiss={() => {
-                for (const item of state.controller.getSnapshot().results)
-                  dismissedResults.add(attentionKey(receiver, item));
-                if (resultId.current) toastManager.close(resultId.current);
+                if (id === null || resultId.current !== id) return;
                 resultId.current = null;
+                toastManager.close(id);
               }}
             />
           ),
         },
       });
+      resultId.current = id;
     }
     if (!visible) {
       if (incomingId.current) toastManager.close(incomingId.current);
@@ -164,39 +226,133 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
   }, []);
   return null;
 }
-function StackHeader({
+
+function dismissRow(button: HTMLElement, dismiss: () => void) {
+  const focused = button.ownerDocument.activeElement;
+  // Clear the freeze's focus before the focused control is removed from the DOM.
+  if (focused instanceof HTMLElement && button.closest("article")?.contains(focused)) {
+    focused.blur();
+  }
+  dismiss();
+}
+
+function NotificationProjectIcon({
+  environmentId,
+  threadId,
+  project,
+}: {
+  environmentId: EnvironmentId;
+  threadId: string | null;
+  project: ReturnType<typeof admissionPresentation>["project"];
+}) {
+  const shell = useThreadShell(
+    threadId ? scopeThreadRef(environmentId, ThreadId.make(threadId)) : null,
+  );
+  const targetProject = useProject(
+    shell?.projectId ? scopeProjectRef(environmentId, shell.projectId) : null,
+  );
+  return (
+    <span
+      aria-hidden="true"
+      className="mt-0.5 inline-flex size-4 shrink-0 @max-[13rem]/notification:hidden items-center justify-center rounded-xs bg-muted/70 text-muted-foreground"
+    >
+      {targetProject ? (
+        <ProjectFavicon project={targetProject} className="size-3.5 shrink-0" />
+      ) : project ? (
+        <SenderProjectIcon icon={project.icon} title={project.title} />
+      ) : (
+        <FolderCodeIcon className="size-3 shrink-0" />
+      )}
+    </span>
+  );
+}
+
+function ResolvedProjectLabel({
+  environmentId,
+  threadId,
+  fallback,
+}: {
+  environmentId: EnvironmentId;
+  threadId: string | null;
+  fallback: string | null;
+}) {
+  const gt = useGT();
+  const shell = useThreadShell(
+    threadId ? scopeThreadRef(environmentId, ThreadId.make(threadId)) : null,
+  );
+  const targetProject = useProject(
+    shell?.projectId ? scopeProjectRef(environmentId, shell.projectId) : null,
+  );
+  return <>{targetProject?.title ?? fallback ?? gt`No project`}</>;
+}
+
+function MachineRoute({
+  source,
+  target,
+  showIcon = true,
+}: {
+  source: string;
+  target: string;
+  showIcon?: boolean;
+}) {
+  const machine = resolveMachineIdentity(target);
+  const same = !source || source === target;
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      {showIcon ? (
+        <EnvironmentMachineIcon
+          kind={machine.kind}
+          label={target}
+          aria-hidden="true"
+          className="size-3 shrink-0"
+        />
+      ) : null}
+      {same ? (
+        <span className="wrap-anywhere">{target}</span>
+      ) : (
+        <>
+          <span className="wrap-anywhere">{source}</span>
+          <ArrowRightIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-60" />
+          <span className="wrap-anywhere">{target}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+function NotificationHeader({
   title,
   receiver,
-  collapsed,
-  toggle,
-  dismiss,
+  item,
 }: {
   title: string;
-  receiver: string;
-  collapsed: boolean;
-  toggle: () => void;
-  dismiss: () => void;
+  receiver: EnvironmentId;
+  item?: Item | null | undefined;
 }) {
+  const gt = useGT();
   return (
-    <div className="flex items-center gap-2">
-      <Button
-        className="min-w-0 flex-1 justify-start whitespace-normal text-left"
-        size="sm"
-        variant="ghost"
-        aria-expanded={!collapsed}
-        onClick={toggle}
+    <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-0.5">
+      <h3 className="min-w-0 text-sm/5 font-medium text-foreground wrap-anywhere">{title}</h3>
+      <Link
+        className={REQUEST_LINK_CLASS}
+        aria-label={item ? gt`Open exact request` : gt`Open Requests`}
+        {...requestLink(receiver, item?.record.id, item?.record.bindingDigest)}
       >
-        {collapsed ? "▸" : "▾"} {title}
-      </Button>
-      <Link className="mr-3 p-2 text-3xs" {...requestLink(receiver)} aria-label="Open Requests">
-        ↗
+        {item ? <T>Request</T> : <T>Requests</T>}
+        <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
       </Link>
-      <Button size="sm" variant="ghost" aria-label="Dismiss stack" onClick={dismiss}>
-        ×
-      </Button>
     </div>
   );
 }
+
+// Wait until the user leaves a pinned row to move its actions. Keep the last row's
+// individual dismiss button available after its siblings have been dismissed.
+function useMultiRowLayout(count: number, frozen: boolean) {
+  const [multi, setMulti] = useState(count > 1);
+  if (!multi && !frozen && count > 1) setMulti(true);
+  return multi;
+}
+
 function IncomingStack({
   receiver,
   label,
@@ -206,46 +362,60 @@ function IncomingStack({
   label: string;
   dismiss: () => void;
 }) {
+  const gt = useGT();
   const state = useReview(receiver);
-  useSyncExternalStore(subscribeAttention, attentionRevision);
-  const [collapsed, setCollapsed] = useState(false);
+  const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const visible = canShowOwnerAttention(state);
-  const records = state.incoming.filter(
-    (item) => item.record.status === "held" && !dismissedIncoming.has(attentionKey(receiver, item)),
-  );
+  const { records, dismissedCount } = incomingStackAttention(receiver, state.incoming, attention);
   const sorted = [...records].sort(
     (a, b) =>
       b.record.createdAt.localeCompare(a.record.createdAt) ||
       b.record.id.localeCompare(a.record.id),
   );
   const frozen = useFrozenRows(sorted.slice(0, 3), (item) => bindingKey(item.record));
-  const count = Math.max(
-    records.length,
-    state.currentHeldCount -
-      state.incoming.filter((item) => dismissedIncoming.has(attentionKey(receiver, item))).length,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned imperative incoming toast only after its frozen rows are empty and both pointer and focus have left; never remove an active target.
+  const count = Math.max(records.length, state.currentHeldCount - dismissedCount);
+  const isMulti = useMultiRowLayout(count, frozen.frozen);
+  const empty = records.length === 0 && frozen.rows.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
   useEffect(() => {
-    if (visible && !frozen.frozen && frozen.rows.length === 0) dismiss();
-  }, [visible, frozen.frozen, frozen.rows.length, dismiss]);
-  if (!visible) return null;
+    if (visible && empty) dismiss();
+  }, [visible, empty, dismiss]);
+  if (!visible || empty) return null;
+
+  const soloItem = !isMulti ? frozen.rows[0] : null;
+  const headerTitle = !isMulti
+    ? gt`Approval requested`
+    : count === 1
+      ? gt`1 approval requested`
+      : gt`${{ count }} approvals requested`;
+  const receiverMachine = resolveMachineIdentity(label);
+
   return (
-    <section aria-label={`Incoming approval requests on ${label}`} className="min-w-0 space-y-2">
-      <StackHeader
-        title={`${count} incoming approval request${count === 1 ? "" : "s"}`}
-        receiver={receiver}
-        collapsed={collapsed}
-        toggle={() => setCollapsed(!collapsed)}
-        dismiss={dismiss}
+    <section aria-label={`Incoming approval requests on ${label}`} className={NOTIFICATION_CLASS}>
+      <ShieldAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
       />
-      {!collapsed ? (
-        <div {...frozen.handlers} className="space-y-3">
-          <p className="text-xs text-muted-foreground">Incoming to {label}</p>
+      <div className="min-w-0 flex-1">
+        <NotificationHeader receiver={receiver} item={soloItem} title={headerTitle} />
+        {isMulti ? (
+          <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+            <EnvironmentMachineIcon
+              kind={receiverMachine.kind}
+              label={label}
+              aria-hidden="true"
+              className="size-3 shrink-0"
+            />
+            <span className="wrap-anywhere">{gt`Incoming to ${{ label }}`}</span>
+          </p>
+        ) : null}
+        <div {...frozen.handlers} className="mt-2 divide-y divide-border/70">
           {frozen.rows.map((item) => {
             const current = records.find(
               (entry) => bindingKey(entry.record) === bindingKey(item.record),
             );
             const key = bindingKey(item.record);
+            const currentPolicyRevision = state.policyRevision ?? state.page?.policyRevision;
             const blocked = !current
               ? "Resolved · controls disabled"
               : state.loadFailed
@@ -256,106 +426,178 @@ function IncomingStack({
                     ? "Recording this decision…"
                     : state.uncertain.has(key)
                       ? "Outcome unknown · do not resend"
-                      : item.record.envelope.receiverPolicy.revision !== state.page?.policyRevision
-                        ? "Evaluator settings changed. Review in Requests."
-                        : null;
+                      : null;
+            const approveBlocked =
+              !blocked &&
+              currentPolicyRevision !== undefined &&
+              item.record.envelope.receiverPolicy.revision !== currentPolicyRevision
+                ? "Evaluator settings changed. Review in Requests."
+                : null;
             return (
               <IncomingRow
                 key={key}
                 item={item}
                 receiver={receiver}
+                label={label}
+                multi={isMulti}
                 disabled={blocked}
+                approveDisabled={approveBlocked}
                 grants={state.capabilities?.features.has("grants") ?? false}
+                dismiss={() => {
+                  dismissedIncoming.add(attentionKey(receiver, item));
+                  frozen.evict(key);
+                }}
                 decide={(input) => {
                   if (!reviewSupportKnownMissing(receiver)) void state.controller.mutate(input);
                 }}
               />
             );
           })}
-          {count > 3 ? (
-            <Link {...requestLink(receiver)} className="text-xs underline">
-              {count - 3} more in Requests
-            </Link>
-          ) : null}
         </div>
-      ) : null}
+        {count > 3 ? (
+          <div className="mt-2 border-t border-border/70 pt-2">
+            <Link
+              {...requestLink(receiver)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <span>{gt`+${{ count: count - 3 }} more in Requests`}</span>
+              <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
+            </Link>
+          </div>
+        ) : null}
+      </div>
     </section>
   );
 }
+
 function IncomingRow({
   item,
   receiver,
+  label,
+  multi,
   disabled,
+  approveDisabled,
   grants,
+  dismiss,
   decide,
 }: {
   item: Item;
   receiver: EnvironmentId;
+  label: string;
+  multi: boolean;
   disabled: string | null;
+  approveDisabled?: string | null | undefined;
   grants: boolean;
+  dismiss: () => void;
   decide: ComponentProps<typeof ReviewControls>["mutate"];
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const gt = useGT();
   const view = admissionPresentation(item.record);
   const failure =
     item.record.category === "evaluation_unavailable" ||
     item.record.category === "evaluation_interrupted";
   return (
-    <article className="min-w-0 space-y-2 border-t pt-2">
-      <div className="flex items-start gap-1">
-        <button
-          type="button"
-          className="min-w-0 flex-1 text-left text-sm font-medium wrap-anywhere"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed(!collapsed)}
-        >
-          {collapsed ? "▸" : "▾"}{" "}
-          <RequestThreadTitle
-            environmentId={receiver}
-            threadId={item.threadId}
-            fallback={view.title ?? "Incoming request"}
-          />
-          <span className="mt-0.5 block truncate text-xs font-normal text-muted-foreground">
-            {view.operation}
-          </span>
-        </button>
-        <Link
-          className="shrink-0 p-2 text-3xs"
-          aria-label="Open exact request"
-          {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
-        >
-          ↗
-        </Link>
-      </div>
-      {!collapsed ? (
-        <>
-          <p className="text-xs text-muted-foreground">
-            {view.source}
-            {view.project ? ` · ${view.project.label}` : ""}
+    <article className="min-w-0 py-2.5 first:pt-0 last:pb-0">
+      <div className="flex min-w-0 items-start gap-2">
+        <NotificationProjectIcon
+          environmentId={receiver}
+          threadId={item.threadId}
+          project={view.project}
+        />
+        <div className="min-w-0 flex-1">
+          <Link
+            className="block text-sm/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
+            {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+          >
+            <RequestThreadTitle
+              environmentId={receiver}
+              threadId={item.threadId}
+              fallback={view.title ?? gt`Incoming request`}
+            />
+          </Link>
+          <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+            <span className="flex min-w-0 flex-wrap items-center gap-1">
+              {multi ? (
+                <span className="wrap-anywhere">{view.source}</span>
+              ) : (
+                <MachineRoute source={view.source} target={label} />
+              )}
+              <span aria-hidden="true" className="opacity-50">
+                ·
+              </span>
+              <span className="wrap-anywhere">{view.operation}</span>
+            </span>
+            {multi || failure ? (
+              <span className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
+                {multi ? (
+                  <Link
+                    className={REQUEST_LINK_CLASS}
+                    aria-label={gt`Open exact request`}
+                    {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+                  >
+                    <span>
+                      <T>Request</T>
+                    </span>
+                    <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
+                  </Link>
+                ) : null}
+                {failure ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={gt`Dismiss request attention`}
+                          onClick={(event) => dismissRow(event.currentTarget, dismiss)}
+                        />
+                      }
+                    >
+                      <XIcon aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      <T>Dismiss</T>
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 line-clamp-2 text-xs text-muted-foreground wrap-anywhere">
+            {view.message.slice(0, 280)}
           </p>
-          <p className="text-xs wrap-anywhere">{view.message.slice(0, 280)}</p>
           {failure ? (
-            <p className="text-xs text-muted-foreground">
-              Evaluation did not complete. This is not a finding of unsafe content. Open the exact
-              request for supported recovery actions; dismissing only clears attention.
+            <p className="mt-1 text-xs text-warning-foreground">
+              <T>Evaluation did not complete. Open the request for recovery actions.</T>
             </p>
           ) : null}
-          {failure ? (
-            <Button
-              size="compact"
-              variant="ghost"
-              aria-label="Dismiss request attention"
-              onClick={() => dismissedIncoming.add(attentionKey(receiver, item))}
-            >
-              Dismiss
-            </Button>
-          ) : null}
-          <ReviewControls item={item} disabled={disabled} grantSupported={grants} mutate={decide} />
-        </>
-      ) : null}
+        </div>
+      </div>
+      <div className="mt-2.5">
+        <ReviewControls
+          item={item}
+          disabled={disabled}
+          approveDisabled={approveDisabled}
+          grantSupported={grants}
+          reserveStatusSpace={false}
+          mutate={decide}
+        />
+      </div>
     </article>
   );
 }
+
+function creationTitle(item: Item) {
+  if (item.outcome === "created") {
+    if (item.availability === "deleted") return m(msg("Remote thread deleted"));
+    if (item.availability === "available" && !notificationResultDetail(item))
+      return m(msg("Remote thread started"));
+    return m(msg("Remote thread created"));
+  }
+  if (item.outcome === "unknown") return m(msg("Remote thread unconfirmed"));
+  return m(msg("Remote thread failed"));
+}
+
 function creationSummary(items: readonly Item[]) {
   const created = items.filter((item) => item.outcome === "created").length;
   const failed = items.filter(
@@ -363,13 +605,61 @@ function creationSummary(items: readonly Item[]) {
   ).length;
   const unknown = items.filter((item) => item.outcome === "unknown").length;
   return [
-    created ? `${created} thread${created === 1 ? "" : "s"} created` : null,
+    created ? `${created} created` : null,
     failed ? `${failed} failed` : null,
-    unknown ? `${unknown} unknown` : null,
+    unknown ? `${unknown} unconfirmed` : null,
   ]
     .filter(Boolean)
     .join(" · ");
 }
+
+function creationOutcomeBadge(item: Item): {
+  label: string;
+  variant: "error" | "warning" | "secondary";
+} | null {
+  if (item.outcome === "created") {
+    if (item.availability === "available") return null;
+    if (item.availability === "deleted") return { label: m(msg("Deleted")), variant: "secondary" };
+    return { label: m(msg("Unconfirmed")), variant: "warning" };
+  }
+  if (item.outcome === "unknown") return { label: m(msg("Unconfirmed")), variant: "warning" };
+  if (item.outcome === "not_created") return { label: m(msg("Not created")), variant: "error" };
+  return { label: m(msg("Failed")), variant: "error" };
+}
+
+function CreationStatusIcon({ items }: { items: readonly Item[] }) {
+  const hasFailure = items.some(
+    (item) => item.outcome === "failed" || item.outcome === "not_created",
+  );
+  if (hasFailure) {
+    return (
+      <CircleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-destructive"
+      />
+    );
+  }
+  const hasWarning = items.some(
+    (item) =>
+      item.outcome === "unknown" ||
+      (item.outcome === "created" && notificationResultDetail(item) !== null),
+  );
+  if (hasWarning) {
+    return (
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      />
+    );
+  }
+  return (
+    <CircleCheckIcon
+      aria-hidden="true"
+      className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-success"
+    />
+  );
+}
+
 function CreatedStack({
   receiver,
   label,
@@ -379,142 +669,206 @@ function CreatedStack({
   label: string;
   dismiss: () => void;
 }) {
+  const gt = useGT();
   const state = useReview(receiver);
-  useSyncExternalStore(subscribeAttention, attentionRevision);
-  const [collapsed, setCollapsed] = useState(false);
-  const rows = state.results.filter((item) => !dismissedResults.has(attentionKey(receiver, item)));
+  const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
+  const visible = canShowOwnerAttention(state);
+  const rows = undismissedResults(receiver, state.results, attention);
   const frozen = useFrozenRows(rows, (item) => attentionKey(receiver, item));
-  if (!canShowOwnerAttention(state)) return null;
+  const isMulti = useMultiRowLayout(rows.length, frozen.frozen);
+  const empty = rows.length === 0 && frozen.rows.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
+  useEffect(() => {
+    if (visible && empty) dismiss();
+  }, [visible, empty, dismiss]);
+  if (!visible || empty) return null;
+
+  const soloItem = !isMulti ? frozen.rows[0] : null;
+  const summarySource = rows.length > 0 ? rows : frozen.rows;
+
   return (
-    <section aria-label={`Thread creation results on ${label}`}>
-      <StackHeader
-        title={creationSummary(rows) || "Thread creation results"}
-        receiver={receiver}
-        collapsed={collapsed}
-        toggle={() => setCollapsed(!collapsed)}
-        dismiss={dismiss}
-      />
-      {!collapsed ? (
-        <div {...frozen.handlers}>
-          {frozen.rows.map((item) => (
-            <CreatedRow
-              key={attentionKey(receiver, item)}
-              receiver={receiver}
-              item={item}
-              label={label}
-            />
-          ))}
+    <section aria-label={`Thread creation results on ${label}`} className={NOTIFICATION_CLASS}>
+      <CreationStatusIcon items={summarySource} />
+      <div className="min-w-0 flex-1">
+        <NotificationHeader
+          receiver={receiver}
+          item={soloItem}
+          title={soloItem ? creationTitle(soloItem) : gt`Remote thread results`}
+        />
+        {isMulti ? (
+          <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">
+            {creationSummary(summarySource)}
+          </p>
+        ) : null}
+        <div {...frozen.handlers} className="mt-2 divide-y divide-border/70">
+          {frozen.rows.map((item) => {
+            const key = attentionKey(receiver, item);
+            return (
+              <CreatedRow
+                key={key}
+                receiver={receiver}
+                item={item}
+                label={label}
+                dismiss={
+                  isMulti
+                    ? () => {
+                        dismissedResults.add(key);
+                        frozen.evict(key);
+                      }
+                    : null
+                }
+              />
+            );
+          })}
         </div>
-      ) : null}
+      </div>
     </section>
   );
 }
+
 function CreatedRow({
   receiver,
   item,
   label,
+  dismiss,
 }: {
   receiver: EnvironmentId;
   item: Item;
   label: string;
+  dismiss: (() => void) | null;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const gt = useGT();
   const view = admissionPresentation(item.record);
   const available =
     item.outcome === "created" && item.availability === "available" && item.threadId;
-  const status =
-    item.outcome === "created"
-      ? item.availability === "available"
-        ? "Created"
-        : item.availability === "deleted"
-          ? "Created then deleted"
-          : "Created · availability unknown"
-      : item.outcome === "unknown"
-        ? "Outcome unknown"
-        : item.outcome === "not_created"
-          ? "Not created"
-          : "Creation failed";
+  const badge = creationOutcomeBadge(item);
+  const detail = notificationResultDetail(item);
+
   return (
-    <article className="space-y-1 border-t py-2">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          className="min-w-0 flex-1 text-left text-xs wrap-anywhere"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed(!collapsed)}
-        >
-          {collapsed ? "▸" : "▾"}{" "}
-          <RequestThreadTitle
-            environmentId={receiver}
-            threadId={available ? item.threadId : null}
-            fallback={view.title ?? "Thread creation"}
-          />
-        </button>
-        <span className="ml-auto text-right text-xs">{status}</span>
-        {available ? (
+    <article className="flex min-w-0 items-start gap-2 py-2 first:pt-0 last:pb-0">
+      <NotificationProjectIcon
+        environmentId={receiver}
+        threadId={available || null}
+        project={view.project}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-start justify-between gap-2 @max-[13rem]/notification:flex-wrap">
           <Link
-            className="p-2 text-3xs"
-            aria-label="Open exact thread"
-            {...threadLink(receiver, available)}
+            className={
+              dismiss
+                ? "min-w-0 text-xs/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
+                : "min-w-0 text-sm/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
+            }
+            aria-label={available ? gt`Open exact thread` : undefined}
+            {...(available
+              ? threadLink(receiver, available)
+              : requestLink(receiver, item.record.id, item.record.bindingDigest))}
           >
-            ↗
+            <RequestThreadTitle
+              environmentId={receiver}
+              threadId={available || null}
+              fallback={view.title ?? gt`Remote thread`}
+            />
           </Link>
-        ) : (
-          <Link
-            className="p-2 text-3xs"
-            aria-label="Open exact request"
-            {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
-          >
-            ↗
-          </Link>
-        )}
-      </div>
-      {!collapsed ? (
-        <>
-          <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-            <span>
-              {label}
-              {view.project ? ` · ${view.project.label}` : ""}
+          {dismiss ? (
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon-micro"
+                      variant="ghost-muted"
+                      aria-label={gt`Open exact request`}
+                      render={
+                        <Link
+                          {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+                        />
+                      }
+                    />
+                  }
+                >
+                  <ArrowUpRightIcon aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipPopup>
+                  <T>Open request</T>
+                </TooltipPopup>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon-micro"
+                      variant="ghost-muted"
+                      aria-label={gt`Dismiss result attention`}
+                      onClick={(event) => dismissRow(event.currentTarget, dismiss)}
+                    />
+                  }
+                >
+                  <XIcon aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipPopup>
+                  <T>Dismiss</T>
+                </TooltipPopup>
+              </Tooltip>
+            </div>
+          ) : null}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span className="flex min-w-0 flex-wrap items-center gap-1">
+            <MachineRoute source={view.source} target={label} showIcon={!dismiss} />
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+              <span aria-hidden="true" className="opacity-50">
+                ·
+              </span>
+              <span className="wrap-anywhere">
+                <ResolvedProjectLabel
+                  environmentId={receiver}
+                  threadId={available || null}
+                  fallback={view.project?.label ?? null}
+                />
+              </span>
             </span>
-            <span className="ml-auto text-right">{item.messageStage}</span>
-          </div>
-          {item.reason ? <p className="text-xs text-muted-foreground">{item.reason}</p> : null}
-          {!available ? (
-            <p className="text-xs text-muted-foreground">
-              Open the exact request for retained evidence and supported recovery actions. This link
-              does not authorize or launch a retry.
-            </p>
-          ) : null}
-          <Button
-            size="compact"
-            variant="ghost"
-            aria-label="Dismiss result attention"
-            onClick={() => dismissedResults.add(attentionKey(receiver, item))}
-          >
-            Dismiss
-          </Button>
+          </span>
           {available ? (
-            <RequestThreadStatus environmentId={receiver} threadId={item.threadId} />
+            <RequestThreadStatus environmentId={receiver} threadId={available} />
+          ) : badge ? (
+            <>
+              <span className="@max-[13rem]/notification:hidden">
+                <Badge size="sm" variant={badge.variant}>
+                  {badge.label}
+                </Badge>
+              </span>
+              <span className="hidden font-medium wrap-anywhere @max-[13rem]/notification:inline">
+                {badge.label}
+              </span>
+            </>
           ) : null}
-        </>
-      ) : null}
+        </div>
+        {detail ? (
+          <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">{detail}</p>
+        ) : null}
+      </div>
     </article>
   );
 }
+
 function LegacyNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const state = useAdmission(receiver);
-  const enabled = useClientSettings((settings) => settings.inAppNotificationsEnabled);
   const toast = useRef<string | null>(null);
   const records = actionableAdmissions(state);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the legacy owner snapshot and notification preference with its imperative toast handle without changing admission decisions or dismissal keys.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the legacy owner snapshot with its imperative toast handle without changing admission decisions or dismissal keys.
   useEffect(() => {
     const unseen = records.some(
       (record) => !dismissedIncoming.has(JSON.stringify([receiver, admissionBindingKey(record)])),
     );
-    if (enabled && !state.loadFailed && unseen && !toast.current)
-      toast.current = toastManager.add({
+    if (!state.loadFailed && unseen && !toast.current) {
+      let id: string | null = null;
+      id = toastManager.add({
         timeout: 0,
         title: `${records.length} incoming approval request${records.length === 1 ? "" : "s"} · ${label}`,
+        onRemove: () => {
+          if (toast.current === id) toast.current = null;
+        },
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
@@ -523,14 +877,16 @@ function LegacyNotifications({ receiver, label }: { receiver: EnvironmentId; lab
               dismissedIncoming.add(JSON.stringify([receiver, admissionBindingKey(record)]));
             toast.current = null;
           },
-          bodyContent: <LegacyStack receiver={receiver} />,
+          bodyContent: <LegacyStack receiver={receiver} label={label} />,
         },
       });
-    if ((!enabled || state.loadFailed) && toast.current) {
+      toast.current = id;
+    }
+    if ((state.loadFailed || records.length === 0) && toast.current) {
       toastManager.close(toast.current);
       toast.current = null;
     }
-  }, [enabled, state.loadFailed, records, receiver, label]);
+  }, [state.loadFailed, records, receiver, label]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the legacy notification owner's imperative toast handle on unmount.
   useEffect(() => {
     const owned = toast;
@@ -540,40 +896,53 @@ function LegacyNotifications({ receiver, label }: { receiver: EnvironmentId; lab
   }, []);
   return null;
 }
-function LegacyStack({ receiver }: { receiver: EnvironmentId }) {
+
+function LegacyStack({ receiver, label }: { receiver: EnvironmentId; label: string }) {
+  const gt = useGT();
   const state = useAdmission(receiver);
   const rows = actionableAdmissions(state);
   const frozen = useFrozenRows(rows.slice(0, 3), admissionBindingKey);
+  const title =
+    rows.length === 1
+      ? gt`1 approval requested · ${{ label }}`
+      : gt`${{ count: rows.length }} approvals requested · ${{ label }}`;
   return (
-    <div className="space-y-2" {...frozen.handlers}>
-      <Link {...requestLink(receiver)} aria-label="Open Requests" className="text-3xs">
-        ↗
-      </Link>
-      {frozen.rows.map((record) => (
-        <RequestReviewRow
-          key={admissionBindingKey(record)}
-          environmentId={receiver}
-          record={record}
-          policyRevision={state.snapshot?.policy.revision ?? ""}
-          blocked={
-            state.loadFailed || frozen.isGone(record)
-              ? "Review unavailable or resolved"
-              : state.deciding.has(admissionBindingKey(record))
-                ? "Recording this decision…"
-                : state.unconfirmed.has(admissionBindingKey(record))
-                  ? "Outcome unknown"
-                  : state.policyBusy
-                    ? "Evaluator settings are changing"
-                    : null
-          }
-          onDecide={(input) => {
-            void state.store.decide(input);
-          }}
-        />
-      ))}
-      <p className="text-xs text-muted-foreground">
-        Legacy review · at most 200 records. Access and creation updates unavailable.
-      </p>
-    </div>
+    <section
+      aria-label={gt`Incoming approval requests on ${{ label }}`}
+      className={NOTIFICATION_CLASS}
+    >
+      <ShieldAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      />
+      <div className="min-w-0 flex-1 space-y-2" {...frozen.handlers}>
+        <NotificationHeader title={title} receiver={receiver} />
+        {frozen.rows.map((record) => (
+          <RequestReviewRow
+            key={admissionBindingKey(record)}
+            environmentId={receiver}
+            record={record}
+            policyRevision={state.snapshot?.policy.revision ?? ""}
+            blocked={
+              state.loadFailed || frozen.isGone(record)
+                ? "Review unavailable or resolved"
+                : state.deciding.has(admissionBindingKey(record))
+                  ? "Recording this decision…"
+                  : state.unconfirmed.has(admissionBindingKey(record))
+                    ? "Outcome unknown"
+                    : state.policyBusy
+                      ? "Evaluator settings are changing"
+                      : null
+            }
+            onDecide={(input) => {
+              void state.store.decide(input);
+            }}
+          />
+        ))}
+        <p className="text-xs text-muted-foreground">
+          <T>Legacy review · at most 200 records. Access and creation updates unavailable.</T>
+        </p>
+      </div>
+    </section>
   );
 }

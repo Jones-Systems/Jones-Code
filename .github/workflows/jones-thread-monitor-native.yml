@@ -2,10 +2,18 @@ name: Jones thread monitor native smoke
 
 on:
   workflow_dispatch:
+  # The busy shared modules below (orchestrator, contracts index, environment,
+  # desktop shell) are qualified by this nightly main run. On a PR, the native_gate
+  # job starts macOS only when the monitor's own sources, smoke or workflow change;
+  # see directPatterns in scripts/jones/ci-native-gate/native-gate.mjs.
+  schedule:
+    - cron: "17 5 * * *"
+      timezone: "America/New_York"
   pull_request:
     branches: [main]
     paths:
       - .github/workflows/jones-thread-monitor-native.yml
+      - scripts/jones/ci-native-gate/**
       - apps/desktop/scripts/jones-thread-monitor-mac-smoke*
       - apps/desktop/scripts/ui-evidence/scenario-api.mjs
       - apps/desktop/scripts/ui-evidence/main-window.mjs
@@ -55,12 +63,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  mac-smoke:
-    name: macOS thread monitor native evidence (advisory)
+  # Only an explicit macos=false skips; a failed gate leaves the output empty and runs.
+  native_gate:
+    name: Select macOS smoke from the PR diff
     if: >-
       github.repository == 'Jones-Systems/Jones-Code' &&
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      macos: ${{ steps.gate.outputs.macos }}
+    steps:
+      - name: Checkout exact gate source
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          git sparse-checkout set --no-cone /scripts/jones/ci-native-gate/
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "$SOURCE_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Select macOS smoke from the exact merge-base diff
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/jones/ci-native-gate/native-gate.mjs thread-monitor
+
+  mac-smoke:
+    name: macOS thread monitor native evidence (advisory)
+    needs: native_gate
+    if: >-
+      !cancelled() &&
+      github.repository == 'Jones-Systems/Jones-Code' &&
       (github.event_name == 'workflow_dispatch' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        needs.native_gate.outputs.macos != 'false'))
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -121,7 +166,7 @@ jobs:
           printf 'JONES_MONITOR_SOURCE_TREE=%s\n' "$(git rev-parse HEAD^{tree})" >> "$GITHUB_ENV"
 
       - name: Setup pinned Node, pnpm and Vite+
-        uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: false

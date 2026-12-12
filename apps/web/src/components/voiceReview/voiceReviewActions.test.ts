@@ -71,7 +71,7 @@ function saved(text: string) {
 }
 
 const released = {
-  draft: draft({ revision: 4, state: "released", text: null }),
+  draft: draft({ revision: 4, state: "released", text: null, command_id: "command" }),
   edit_handle: null,
 } as const;
 
@@ -173,6 +173,44 @@ describe("voice review composition and actions", () => {
     ]);
   });
 
+  it("saves the re-entered prompt before a legacy send when saved instructions have expired from view", async () => {
+    using clock = manualClock();
+    const text = held.text!;
+    const instructions = "Use examples.";
+    const savedText = `${text}\n\nAdditional instructions:\n${instructions}`;
+    const firstSave = saved(savedText);
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockResolvedValueOnce(lease)
+      .mockResolvedValueOnce(firstSave)
+      .mockResolvedValueOnce({
+        draft: draft({ revision: 4, state: "editing", text: savedText }),
+        edit_handle: "second-lease",
+      })
+      .mockResolvedValueOnce({
+        draft: draft({ revision: 5, state: "paused", text, edited: true }),
+        edit_handle: null,
+      })
+      .mockResolvedValueOnce({ ...released, draft: { ...released.draft, revision: 6 } });
+    const actions = await legacyActions(held, { mutate, get: vi.fn() });
+    actions.setInstructions(instructions);
+    await idle(actions);
+    await actions.act("edit-save");
+    expect(actions.draft).toBe(firstSave.draft);
+    mutate.mockClear();
+
+    clock.advance(Date.parse(held.expires_at) - Date.parse(held.server_now));
+    actions.setText(text);
+    await actions.act("send-now");
+
+    expect(mutate.mock.calls).toEqual([
+      [held.id, "edit-begin", { expected_revision: 3 }],
+      [held.id, "edit-save", { expected_revision: 4, text, edit_handle: "second-lease" }],
+      [held.id, "send-now", { expected_revision: 5 }],
+    ]);
+    expect(actions.draft.state).toBe("released");
+  });
+
   it("updates clean fields from refresh and keeps both dirty fields across a lost lease", async () => {
     const remote = draft({ revision: 3, state: "paused", text: "remote update" });
     const mutate = vi.fn<VoiceReviewTransport["mutate"]>().mockResolvedValueOnce(lease);
@@ -205,6 +243,60 @@ describe("voice review composition and actions", () => {
     expect(actions.text).toBe("remote update");
     expect(actions.instructions).toBe("");
     expect(actions.hasLocalWork).toBe(false);
+  });
+
+  it.each([
+    { state: "editing", revision: 3 },
+    { state: "paused", revision: 2 },
+  ] as const)(
+    "keeps local composition for an invalid save acknowledgement ($state, $revision)",
+    async ({ state, revision }) => {
+      const mutate = vi
+        .fn<VoiceReviewTransport["mutate"]>()
+        .mockResolvedValueOnce(lease)
+        .mockResolvedValueOnce({
+          draft: draft({ state, revision, text: "Local text" }),
+          edit_handle: null,
+        });
+      const actions = await legacyActions(held, {
+        mutate,
+        get: vi.fn().mockResolvedValue(editing),
+      });
+      actions.setText("Local text");
+      await idle(actions);
+      await actions.act("edit-save");
+      expect(actions.text).toBe("Local text");
+      expect(actions.hasChanges).toBe(true);
+      expect(actions.outcome).toBeNull();
+      expect(actions.uncertain).toBe(true);
+      expect(actions.draft).toEqual(editing);
+    },
+  );
+
+  it("keeps a conflict found by automatic readback until an explicit unchanged check", async () => {
+    const otherEdit = draft({ revision: 3, state: "paused", text: "Other tab's edit" });
+    const mutate = vi.fn<VoiceReviewTransport["mutate"]>().mockResolvedValueOnce(lease);
+    const get = vi.fn<VoiceReviewTransport["get"]>();
+    const actions = await legacyActions(held, { mutate, get });
+    actions.setText("Local text");
+    await idle(actions);
+    mutate.mockClear().mockRejectedValueOnce(new Error("lost save reply"));
+    get.mockResolvedValueOnce(editing).mockResolvedValue(otherEdit);
+    await actions.act("edit-save");
+    expect(actions.claimAutoRecheck(false)).toBe(true);
+    await actions.reconcile(false);
+    expect(actions.uncertain).toBe(false);
+    expect(actions.reviewRequired).toBe(true);
+    expect(actions.text).toBe("Local text");
+    await actions.act("edit-save");
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(held.id, "edit-save", {
+      expected_revision: editing.revision,
+      edit_handle: "opaque",
+      text: "Local text",
+    });
+    await actions.reconcile();
+    expect(actions.reviewRequired).toBe(false);
+    expect(actions.text).toBe("Local text");
   });
 
   it("never sends after a save conflict and keeps the local composition", async () => {
@@ -791,6 +883,37 @@ describe("unknown outcomes and confirmations", () => {
     expect(actions.editHandle).toBeNull();
     expect(actions.text).toBe("Local text");
     expect(actions.error).toBe(voiceReviewError({ _tag: "VoiceReviewConflictError" }));
+  });
+
+  it("preserves a same-revision redaction conflict after the unknown save settles", async () => {
+    using clock = manualClock();
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockResolvedValueOnce(lease)
+      .mockRejectedValueOnce(new Error("lost save reply"));
+    const get = vi
+      .fn<VoiceReviewTransport["get"]>()
+      .mockResolvedValueOnce(editing)
+      .mockResolvedValue({ ...editing, text: null });
+    const actions = await legacyActions(held, { mutate, get });
+    actions.setInstructions("Keep my instructions");
+    await idle(actions);
+    await actions.act("edit-save");
+    expect(actions.uncertain).toBe(true);
+    expect(actions.reviewRequired).toBe(false);
+
+    clock.advance(UNCONFIRMED_SETTLE_MS);
+    expect(actions.claimAutoRecheck(true)).toBe(true);
+    await actions.reconcile(false);
+    await actions.act("pause");
+    expect(mutate.mock.calls.map(([, action]) => action)).toEqual(["edit-begin", "edit-save"]);
+    expect(actions.uncertain).toBe(false);
+    expect(actions.reviewRequired).toBe(true);
+    expect(actions.error).toBe(voiceReviewError({ _tag: "VoiceReviewConflictError" }));
+    expect(actions.instructions).toBe("Keep my instructions");
+
+    await actions.reconcile();
+    expect(actions.reviewRequired).toBe(false);
   });
 
   it("settles as gone when readback returns NotFound after the settle window", async () => {

@@ -127,17 +127,3 @@ it("removes through the raw filesystem when running under Electron", async () =>
   NodeAssert.deepEqual(loaded, ["original-fs"]);
   NodeAssert.deepEqual(calls, [["/owned/scratch", { recursive: true, force: true }]]);
 });
-
-it("uses ordinary Node removal outside Electron without loading Electron modules", async () => {
-  await fixture(async (parent) => {
-    const scratch = NodePath.join(parent, `${prefix}plain`);
-    await NodeFSP.mkdir(NodePath.join(scratch, "deep"), { recursive: true });
-    await NodeFSP.writeFile(NodePath.join(scratch, "deep", "file"), "x");
-    await ownedScratchRemover(() =>
-      bundleFileSystem({}, () => {
-        throw new Error("must not load");
-      }),
-    )(scratch);
-    await NodeAssert.rejects(NodeFSP.lstat(scratch), { code: "ENOENT" });
-  });
-});

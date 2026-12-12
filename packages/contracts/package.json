@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/contracts",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "files": [
     "dist"
@@ -18,6 +18,18 @@
     "./relay": {
       "types": "./src/relay.ts",
       "import": "./src/relay.ts"
+    },
+    "./jones/workspaceInspection": {
+      "types": "./src/jones/workspaceInspection.ts",
+      "import": "./src/jones/workspaceInspection.ts"
+    },
+    "./jones/historyMirror": {
+      "types": "./src/jones/historyMirror.ts",
+      "import": "./src/jones/historyMirror.ts"
+    },
+    "./jones/worktreePublish": {
+      "types": "./src/jones/worktreePublish.ts",
+      "import": "./src/jones/worktreePublish.ts"
     },
     "./jones/remoteAdmissionReview": {
       "types": "./src/jones/remoteAdmissionReview.ts",
@@ -114,6 +126,10 @@
     "./jones/desktopThreadMonitor": {
       "types": "./src/jones/desktopThreadMonitor.ts",
       "import": "./src/jones/desktopThreadMonitor.ts"
+    },
+    "./jones/activeThreadExpectedPosition": {
+      "types": "./src/jones/activeThreadExpectedPosition.ts",
+      "import": "./src/jones/activeThreadExpectedPosition.ts"
     },
     "./jones/guardedThreadSettlement": {
       "types": "./src/jones/guardedThreadSettlement.ts",

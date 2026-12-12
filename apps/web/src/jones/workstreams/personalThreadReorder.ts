@@ -143,8 +143,9 @@ export function planWorkstreamThreadReorder(input: {
     );
   }
 
-  // The fallback emits keys in final lane order. Move earlier siblings left first,
-  // then later siblings right first (including keyless rows), so partial saves keep their order.
+  // The preferred write order: earlier siblings left first, then later siblings right first
+  // (including keyless rows), then the moved row. It does not guarantee every partial save keeps
+  // the lane order; placement replays each prefix and may reorder or reject these writes.
   const ordered = leftward.concat(rightward.reverse());
   if (moved) ordered.push(moved);
   return ordered;

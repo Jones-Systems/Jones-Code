@@ -1,3 +1,4 @@
+import { makePeerLinkSourceReadGrants } from "../jones/persistence/PeerLinkSourceReadGrants.ts";
 import {
   AuthSessionId,
   AuthAdministrativeScopes,
@@ -593,6 +594,15 @@ export const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const authSessions = yield* AuthSessions.AuthSessionRepository;
   const sql = yield* SqlClient.SqlClient;
+  const recordInspectionPeer = (sessionId: AuthSessionId) =>
+    inspectionGrants
+      .record(sessionId)
+      .pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Could not record a peer for worktree reading settings."),
+        ),
+      );
+  const inspectionGrants = makePeerLinkSourceReadGrants(sql);
   const presentation = yield* makeSessionPresentation;
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32),
@@ -650,6 +660,13 @@ export const make = Effect.gen(function* () {
       sessionId,
     }).pipe(Effect.asVoid);
 
+  const removeRevokedSessions = (sessionIds: ReadonlyArray<AuthSessionId>) =>
+    Ref.update(connectedSessionsRef, (current) => {
+      const next = new Map(current);
+      for (const sessionId of sessionIds) next.delete(sessionId);
+      return next;
+    }).pipe(Effect.andThen(Effect.forEach(sessionIds, emitRemoved, { discard: true })));
+
   const loadActiveSession = Effect.fn("SessionStore.loadActiveSession")(function* (
     sessionId: AuthSessionId,
   ) {
@@ -702,7 +719,7 @@ export const make = Effect.gen(function* () {
       ),
       Effect.flatMap(() => loadActiveSession(sessionId)),
       Effect.flatMap((session) =>
-        Option.isSome(session) ? emitUpsert(session.value) : Effect.void,
+        Option.isSome(session) ? sql.afterCommit(emitUpsert(session.value)) : Effect.void,
       ),
       Effect.catchCause((cause) =>
         Effect.logError("Failed to publish connected-session auth update.").pipe(
@@ -728,7 +745,9 @@ export const make = Effect.gen(function* () {
     }).pipe(
       Effect.flatMap(() => loadActiveSession(sessionId)),
       Effect.flatMap((session) =>
-        Option.isSome(session) ? emitUpsert(session.value) : emitRemoved(sessionId),
+        sql.afterCommit(
+          Option.isSome(session) ? emitUpsert(session.value) : emitRemoved(sessionId),
+        ),
       ),
       Effect.catchCause((cause) =>
         Effect.logError("Failed to publish disconnected-session auth update.").pipe(
@@ -818,31 +837,24 @@ export const make = Effect.gen(function* () {
             })
           : authSessions.create(sessionRecord).pipe(Effect.as([] as ReadonlyArray<AuthSessionId>))
       ).pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ sessionId, cause })));
-      if (claims.jkt) latestSessionByProofKey.set(claims.jkt, sessionId);
-      if (replacedSessionIds.length > 0) {
-        yield* Ref.update(connectedSessionsRef, (current) => {
-          const next = new Map(current);
-          for (const replacedSessionId of replacedSessionIds) {
-            next.delete(replacedSessionId);
-          }
-          return next;
-        });
-        yield* Effect.forEach(replacedSessionIds, emitRemoved, {
-          concurrency: "unbounded",
-          discard: true,
-        });
-      }
-      yield* emitUpsert(
-        toAuthClientSession({
-          sessionId,
-          subject: claims.sub,
-          scopes: claims.scopes,
-          method: claims.method,
-          client,
-          issuedAt,
-          expiresAt: sessionExpiresAt,
-          lastConnectedAt: null,
-          connected: false,
+      if (claims.plk === 1) yield* recordInspectionPeer(sessionId);
+      yield* sql.afterCommit(
+        Effect.gen(function* () {
+          if (claims.jkt) latestSessionByProofKey.set(claims.jkt, sessionId);
+          if (replacedSessionIds.length > 0) yield* removeRevokedSessions(replacedSessionIds);
+          yield* emitUpsert(
+            toAuthClientSession({
+              sessionId,
+              subject: claims.sub,
+              scopes: claims.scopes,
+              method: claims.method,
+              client,
+              issuedAt,
+              expiresAt: sessionExpiresAt,
+              lastConnectedAt: null,
+              connected: false,
+            }),
+          );
         }),
       );
 
@@ -955,6 +967,7 @@ export const make = Effect.gen(function* () {
         });
       }
 
+      if (claims.plk === 1) yield* recordInspectionPeer(claims.sid);
       return {
         sessionId: claims.sid,
         token,
@@ -990,7 +1003,7 @@ export const make = Effect.gen(function* () {
         );
       }
       const session = yield* loadActiveSession(sessionId);
-      if (Option.isSome(session)) yield* emitUpsert(session.value);
+      if (Option.isSome(session)) yield* sql.afterCommit(emitUpsert(session.value));
       return Option.some(expiresAt);
     },
     (effect, sessionId) =>
@@ -1067,7 +1080,7 @@ export const make = Effect.gen(function* () {
           (cause) => new SessionCredentialVerificationError({ sessionId: claims.sid, cause }),
         ),
       );
-      if (Option.isSome(session)) yield* emitUpsert(session.value);
+      if (Option.isSome(session)) yield* sql.afterCommit(emitUpsert(session.value));
       return {
         sessionId: claims.sid,
         token: renewedToken,
@@ -1228,12 +1241,7 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((cause) => new SessionRevocationError({ sessionId, cause })));
       if (revoked) {
-        yield* Ref.update(connectedSessionsRef, (current) => {
-          const next = new Map(current);
-          next.delete(sessionId);
-          return next;
-        });
-        yield* emitRemoved(sessionId);
+        yield* sql.afterCommit(removeRevokedSessions([sessionId]));
       }
       return revoked;
     },
@@ -1251,12 +1259,8 @@ export const make = Effect.gen(function* () {
     const revokedSessionIds = yield* authSessions
       .revokeByProofKey({ proofKeyThumbprint, revokedAt })
       .pipe(Effect.mapError((cause) => new ProofKeySessionsError({ operation: "revoke", cause })));
-    yield* Ref.update(connectedSessionsRef, (current) => {
-      const next = new Map(current);
-      for (const revokedSessionId of revokedSessionIds) next.delete(revokedSessionId);
-      return next;
-    });
-    yield* Effect.forEach(revokedSessionIds, emitRemoved, { discard: true });
+    if (revokedSessionIds.length > 0)
+      yield* sql.afterCommit(removeRevokedSessions(revokedSessionIds));
     return revokedSessionIds.length;
   });
 
@@ -1275,21 +1279,7 @@ export const make = Effect.gen(function* () {
         ),
       );
     if (revokedSessionIds.length > 0) {
-      yield* Ref.update(connectedSessionsRef, (current) => {
-        const next = new Map(current);
-        for (const revokedSessionId of revokedSessionIds) {
-          next.delete(revokedSessionId);
-        }
-        return next;
-      });
-      yield* Effect.forEach(
-        revokedSessionIds,
-        (revokedSessionId) => emitRemoved(revokedSessionId),
-        {
-          concurrency: "unbounded",
-          discard: true,
-        },
-      );
+      yield* sql.afterCommit(removeRevokedSessions(revokedSessionIds));
     }
     return revokedSessionIds.length;
   });

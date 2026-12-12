@@ -9,20 +9,30 @@ on:
       - .github/workflows/artifact-desktop-mac.yml
       - .github/workflows/artifact-cli-linux.yml
       - apps/desktop/src/jones/updates/**
+      - apps/desktop/src/jones/installPlan/**
+      - apps/desktop/src/jones/fleetUpdates/**
       - apps/desktop/src/boot.ts
       - apps/desktop/vite.config.ts
       - apps/desktop/scripts/main-process-bundle.test.mjs
       - packages/shared/src/jones/nativeWriterFence*
       - apps/web/src/jones/updates/**
+      - apps/web/src/jones/installStatus/**
       - apps/web/src/jones/fleetUpdates/**
+      - apps/web/jones-install-fixture.html
+      - apps/web/vite.install-preview.config.ts
       - apps/web/src/state/desktopUpdate.ts
       - apps/web/src/components/desktopUpdate.logic.ts
       - apps/web/src/components/desktopUpdate.toast.tsx
       - apps/web/src/components/sidebar/SidebarUpdatePill.tsx
       - apps/server/src/jones/updates/**
+      - apps/server/src/jones/fleetUpdates/**
+      - apps/server/integration/jones-e2e/installRehearsal/**
       - apps/server/src/jones/cloud/qualified*.ts
       - apps/server/src/jones/cloud/stoppedServerOwnership*
       - apps/server/src/jones/cloud/capturedProcess*
+      - apps/server/src/jones/cloud/ownedScratch*
+      - apps/server/src/jones/cloud/stageStorage*
+      - apps/server/src/jones/persistence/migrationHistory*
       - apps/server/src/serviceLauncher*
       - apps/server/src/cloud/serviceLauncher*
       - apps/server/src/cloud/serviceProtocol*
@@ -37,15 +47,26 @@ on:
       - apps/server/src/orchestration-v2/ServerUpdateContinuation*
       - packages/client-runtime/src/jones/updates/**
       - packages/client-runtime/src/jones/fleetUpdates/**
-      - packages/contracts/src/jones/jonesUpdates.ts
+      - packages/client-runtime/src/jones/installPlan/**
+      - packages/client-runtime/src/jones/liveSubscription.ts
+      - packages/contracts/src/jones/jonesUpdates*
+      - packages/contracts/src/jones/jonesUpdateProgress*
+      - packages/contracts/src/jones/jonesOperations*
+      - packages/contracts/src/jones/installPlan*
       - packages/contracts/src/jones/fleetUpdates/**
       - packages/shared/src/jones/jonesActions*
+      - packages/shared/src/jones/installPlan*
+      - packages/shared/src/jones/installDoctorStages*
+      - packages/shared/src/jones/privateJournal*
+      - packages/shared/src/jones/privateUpdateDirectory*
+      - packages/shared/src/jones/buildTime*
       - scripts/stamp-jones-build*
       - scripts/build-desktop-artifact*
       - scripts/jones/updates/**
       - scripts/jones/boundary/fragments/qualified-updates.json
       - scripts/jones/boundary/fragments/update-continuity.json
       - scripts/jones/boundary/fragments/fleet-update-access.json
+      - scripts/jones/boundary/fragments/install-status-panel.json
       - scripts/jones/boundary/fragments/desktop-background-preparation.json
       - scripts/jones/boundary/fragments/desktop-stage-attempts.json
       - scripts/jones/boundary/fragments/staged-selection-recovery.json
@@ -111,7 +132,7 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
-      - uses: voidzero-dev/setup-vp@v1
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: true
@@ -230,20 +251,30 @@ jobs:
             '.github/workflows/artifact-desktop-mac.yml'
             '.github/workflows/artifact-cli-linux.yml'
             'apps/desktop/src/jones/updates/**'
+            'apps/desktop/src/jones/installPlan/**'
+            'apps/desktop/src/jones/fleetUpdates/**'
             'apps/desktop/src/boot.ts'
             'apps/desktop/vite.config.ts'
             'apps/desktop/scripts/main-process-bundle.test.mjs'
             'packages/shared/src/jones/nativeWriterFence*'
             'apps/web/src/jones/updates/**'
+            'apps/web/src/jones/installStatus/**'
             'apps/web/src/jones/fleetUpdates/**'
+            'apps/web/jones-install-fixture.html'
+            'apps/web/vite.install-preview.config.ts'
             'apps/web/src/state/desktopUpdate.ts'
             'apps/web/src/components/desktopUpdate.logic.ts'
             'apps/web/src/components/desktopUpdate.toast.tsx'
             'apps/web/src/components/sidebar/SidebarUpdatePill.tsx'
             'apps/server/src/jones/updates/**'
+            'apps/server/src/jones/fleetUpdates/**'
+            'apps/server/integration/jones-e2e/installRehearsal/**'
             'apps/server/src/jones/cloud/qualified*.ts'
             'apps/server/src/jones/cloud/stoppedServerOwnership*'
             'apps/server/src/jones/cloud/capturedProcess*'
+            'apps/server/src/jones/cloud/ownedScratch*'
+            'apps/server/src/jones/cloud/stageStorage*'
+            'apps/server/src/jones/persistence/migrationHistory*'
             'apps/server/src/serviceLauncher*'
             'apps/server/src/cloud/serviceLauncher*'
             'apps/server/src/cloud/serviceProtocol*'
@@ -258,15 +289,26 @@ jobs:
             'apps/server/src/orchestration-v2/ServerUpdateContinuation*'
             'packages/client-runtime/src/jones/updates/**'
             'packages/client-runtime/src/jones/fleetUpdates/**'
-            'packages/contracts/src/jones/jonesUpdates.ts'
+            'packages/client-runtime/src/jones/installPlan/**'
+            'packages/client-runtime/src/jones/liveSubscription.ts'
+            'packages/contracts/src/jones/jonesUpdates*'
+            'packages/contracts/src/jones/jonesUpdateProgress*'
+            'packages/contracts/src/jones/jonesOperations*'
+            'packages/contracts/src/jones/installPlan*'
             'packages/contracts/src/jones/fleetUpdates/**'
             'packages/shared/src/jones/jonesActions*'
+            'packages/shared/src/jones/installPlan*'
+            'packages/shared/src/jones/installDoctorStages*'
+            'packages/shared/src/jones/privateJournal*'
+            'packages/shared/src/jones/privateUpdateDirectory*'
+            'packages/shared/src/jones/buildTime*'
             'scripts/stamp-jones-build*'
             'scripts/build-desktop-artifact*'
             'scripts/jones/updates/**'
             'scripts/jones/boundary/fragments/qualified-updates.json'
             'scripts/jones/boundary/fragments/update-continuity.json'
             'scripts/jones/boundary/fragments/fleet-update-access.json'
+            'scripts/jones/boundary/fragments/install-status-panel.json'
             'scripts/jones/boundary/fragments/desktop-background-preparation.json'
             'scripts/jones/boundary/fragments/desktop-stage-attempts.json'
             'scripts/jones/boundary/fragments/staged-selection-recovery.json'
@@ -343,7 +385,7 @@ jobs:
           fi
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
-      - uses: voidzero-dev/setup-vp@v1
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: false
@@ -461,7 +503,28 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           else
-            changed_paths=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- apps/web/src/jones/updates/)
+            # The renderer fixture's Jones-owned imports; update-qualification-gates.node-test.mjs
+            # walks them from the fixture entry and fails when one is missing here.
+            preview_paths=(
+              .github/workflows/jones-update-qualification.yml
+              apps/web/jones-install-fixture.html
+              apps/web/vite.install-preview.config.ts
+              apps/web/src/jones/updates/
+              apps/web/src/jones/installStatus/
+              apps/web/src/jones/fleetUpdates/
+              packages/client-runtime/src/jones/updates/
+              packages/client-runtime/src/jones/fleetUpdates/
+              packages/client-runtime/src/jones/installPlan/
+              packages/client-runtime/src/jones/liveSubscription.ts
+              'packages/contracts/src/jones/jonesUpdates*'
+              'packages/contracts/src/jones/jonesUpdateProgress*'
+              'packages/contracts/src/jones/jonesOperations*'
+              'packages/contracts/src/jones/installPlan*'
+              packages/contracts/src/jones/fleetUpdates/
+              'packages/shared/src/jones/buildTime*'
+              'scripts/jones/updates/install-preview-*'
+            )
+            changed_paths=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- "${preview_paths[@]}")
             if [ -n "$changed_paths" ]; then
               echo 'changed=true' >> "$GITHUB_OUTPUT"
             else
@@ -520,7 +583,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: true

@@ -1,3 +1,4 @@
+import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts";
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import {
   type EnvironmentId,
@@ -51,7 +52,13 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
-      options?: { readonly expectedGeneration?: string; readonly existingTask?: true },
+      options?: {
+        readonly expectedGeneration?: string;
+        readonly existingTask?: true;
+        readonly recordLinkMetadata?: false;
+        /** Canonical handoff input for replay at the origin. The peer receives only params. */
+        readonly handoffFingerprintInput?: string;
+      },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
@@ -238,12 +245,22 @@ const make = Effect.gen(function* () {
   const newestPage = (toolName: string, params: unknown) => {
     if (toolName !== "t3_thread_read") return undefined;
     const input = params as OrchestratorMcpThreadReadInput;
-    return input.afterPosition === undefined && input.beforePosition === undefined
+    // An item or evidence read names its own page; a cursor there would change what it reads.
+    return input.afterPosition === undefined &&
+      input.beforePosition === undefined &&
+      input.itemId === undefined &&
+      input.contentEvidence === undefined
       ? { ...input, beforePosition: Number.MAX_SAFE_INTEGER }
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
+  const call: PeerForwarding["Service"]["call"] = Effect.fn("PeerForwarding.call")((
+    scope,
+    tool,
+    environmentId,
+    params,
+    options,
+  ) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
@@ -256,7 +273,32 @@ const make = Effect.gen(function* () {
         args,
         Context.get(tool.annotations, Tool.Readonly),
         options?.expectedGeneration,
+        options?.handoffFingerprintInput,
+        tool.name === INSTALL_STATUS_TOOL ? false : options?.recordLinkMetadata,
       );
+    const requireDispatcher =
+      tool.name === "t3_dispatcher_get" || tool.name === "t3_dispatcher_rotate"
+        ? forward<OrchestratorMcpCapabilitiesResult>(
+            scope,
+            "orchestrator_capabilities",
+            OrchestratorMcpCapabilitiesInput,
+            OrchestratorMcpCapabilitiesResult,
+            environmentId,
+            {},
+            true,
+          ).pipe(
+            Effect.flatMap(({ features }) =>
+              features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
+                ? Effect.void
+                : Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "capability_denied",
+                      message: "This linked environment does not support Dispatcher slots.",
+                    }),
+                  ),
+            ),
+          )
+        : Effect.void;
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,
@@ -270,8 +312,9 @@ const make = Effect.gen(function* () {
       : newest === undefined
         ? forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
-    return options?.existingTask === true ? forwarded : Effect.andThen(requireEnabled, forwarded);
-  };
+    const checked = Effect.andThen(requireDispatcher, forwarded);
+    return options?.existingTask === true ? checked : Effect.andThen(requireEnabled, checked);
+  });
 
   /**
    * The next step for an agent whose machine is not linked: without it, an

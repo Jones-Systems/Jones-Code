@@ -1,7 +1,9 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { guardLaptopTests } from "../laptop-test-guard.ts";
 
 export function resolvePlaywright(workspace) {
   const packageName = { "apps/web": "playwright", "apps/server": "playwright-core" }[workspace];
@@ -12,7 +14,19 @@ export function resolvePlaywright(workspace) {
     version: require(manifest).version,
     cli: NodePath.join(NodePath.dirname(manifest), "cli.js"),
     chromium: require(packageName).chromium,
+    // playwright-core's browser registry, which knows where `--only-shell` installed
+    // the headless shell. Resolved from the package itself so apps/web reaches it too.
+    registry: () =>
+      NodeModule.createRequire(manifest)("playwright-core/lib/coreBundle").registry.registry,
   };
+}
+
+export function headlessShellPath(registry, exists = NodeFS.existsSync) {
+  const path = registry.findExecutable("chromium-headless-shell")?.executablePath();
+  if (!path || !NodePath.isAbsolute(path) || !exists(path)) {
+    throw new Error(`The Chromium headless shell is not installed${path ? ` at ${path}` : ""}.`);
+  }
+  return path;
 }
 
 export async function ensureChromium({ chromium, installDependencies, report = console.error }) {
@@ -31,15 +45,17 @@ export async function ensureChromium({ chromium, installDependencies, report = c
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === NodeURL.pathToFileURL(NodePath.resolve(process.argv[1])).href
+export async function run(
+  [workspace, mode],
+  { resolve = resolvePlaywright, log = console.log } = {},
 ) {
-  const [workspace, mode] = process.argv.slice(2);
-  const playwright = resolvePlaywright(workspace);
+  const playwright = resolve(workspace);
   if (mode === "version") {
-    console.log(playwright.version);
+    log(playwright.version);
+  } else if (mode === "path") {
+    log(headlessShellPath(playwright.registry()));
   } else if (mode === undefined) {
+    guardLaptopTests("playwright");
     await ensureChromium({
       chromium: playwright.chromium,
       installDependencies() {
@@ -61,4 +77,11 @@ if (
   } else {
     throw new Error(`Unsupported Chromium setup mode: ${mode}`);
   }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === NodeURL.pathToFileURL(NodePath.resolve(process.argv[1])).href
+) {
+  await run(process.argv.slice(2));
 }

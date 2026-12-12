@@ -153,6 +153,8 @@ export interface McpInvocationScope {
   readonly environmentId: EnvironmentId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
+  /** Set only on scopes created by the thread session registry. */
+  readonly registryIssued?: true;
   readonly requestNamespace: string;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
@@ -197,6 +199,9 @@ export class McpInvocationContext extends Context.Service<
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
 
+export const pendingUploadOwner = (scope: McpInvocationScope): string =>
+  scope.thread?.threadId ?? scope.requestNamespace;
+
 /**
  * `McpSchema.EnabledWhen` for tools a delegated child must not see or call.
  * EnabledWhen only receives the MCP client profile, so read the T3 caller from the request fiber.
@@ -208,9 +213,9 @@ export const hiddenFromSubagents = (): boolean => {
 };
 
 /**
- * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
- * from outside has none. Discovery only; `McpToolAccess` still refuses the
- * call, and `toLayer` requires this on every thread-bound declaration.
+ * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client from outside has
+ * none. It hides them from calls as well as from listing; `McpToolAccess` still refuses a call
+ * that reaches a handler, and `toLayer` requires this on every thread-bound declaration.
  */
 export const hiddenFromOutsideClients = (): boolean => {
   const fiber = Fiber.getCurrent();
@@ -236,7 +241,8 @@ export const hiddenFromThreads = (): boolean => {
 
 /**
  * `McpSchema.EnabledWhen` for tools one environment calls on another over a link, which no agent
- * and no other outside client is offered. Discovery only: the handler refuses the call too.
+ * and no other outside client is offered. It hides them from calls as well as from listing, and
+ * the handler refuses the call too.
  */
 export const linkedCallersOnly = (): boolean => {
   const fiber = Fiber.getCurrent();

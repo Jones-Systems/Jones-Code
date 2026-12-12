@@ -152,7 +152,14 @@ vi.mock("../state/preferences", async () => {
   return { mobilePreferencesAtom: Atom.make({ _tag: "Initial" }) };
 });
 vi.mock("../lib/composerContextClipboard", () => ({ importComposerContextClipboard: vi.fn() }));
-vi.mock("../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
+vi.mock("../lib/useUniwindTheme", () => ({
+  useUniwindTheme: () => ({
+    "--color-screen": "#ffffff",
+    "--color-user-bubble": "#ffffff",
+    "--color-thread-canvas": "#ffffff",
+    "--color-composer-surface": "#ffffff",
+  }),
+}));
 vi.mock("../lib/nativeComposerTheme", () => ({ createNativeComposerTheme: () => ({}) }));
 vi.mock("../lib/contextChipIconSource", () => ({ contextChipIconUri: () => "" }));
 vi.mock("../features/settings/appearance/AppearancePreferencesProvider", () => ({
@@ -170,12 +177,12 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   settlePromise: vi.fn(),
   squashAtomCommandFailure: vi.fn(),
 }));
-
 import { appAtomRegistry } from "../state/atom-registry";
 import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
   recoverOrchestratorSubmission,
+  finishOrchestratorSubmission,
   stageOrchestratorSubmission,
   setComposerDraftText,
   useComposerDraft,
@@ -329,7 +336,7 @@ it.each(["ios", "android"] as const)(
   },
 );
 
-it("flushes Android's latest text before reserving a send and drops later edits from that generation", async () => {
+it("keeps the staged text until commit and drops stale Android events", async () => {
   await using screen = await renderFlushableComposer("android");
   await act(async () => emit("first"));
   const correction = pend("first!");
@@ -344,9 +351,11 @@ it("flushes Android's latest text before reserving a send and drops later edits 
   });
 
   expect(getComposerDraftSnapshot(DRAFT_KEY)).toMatchObject({
-    text: "",
+    text: "first!",
     orchestratorSubmission: { messageId: id, text: "first!" },
   });
+  expect(native.text).toBe("first!");
+  await act(async () => finishOrchestratorSubmission(DRAFT_KEY, id, true));
   expect(native.text).toBe("");
   await act(async () => emit("next"));
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("next");

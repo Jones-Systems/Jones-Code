@@ -43,6 +43,11 @@ async function newThreadWorkspace(projectRef: ScopedProjectRef, signal: AbortSig
     projectFile,
   );
   const envMode = resolveNewThreadEnvMode({
+    preferConversation:
+      serverConfig?.environment.capabilities.conversationWorkspace === true &&
+      settings.defaultThreadEnvMode === null &&
+      projectSettings.overrides.defaultThreadEnvMode === undefined &&
+      projectFile?.defaultThreadEnvMode === undefined,
     projectSettings,
     workspaceRoot: project?.workspaceRoot ?? null,
     newProjectsRoot: serverConfig?.newProjectsRoot,

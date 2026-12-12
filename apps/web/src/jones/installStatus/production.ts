@@ -11,6 +11,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import type { InstallStatusDevice } from "./panelUi";
 import type { InstallPlanServices } from "./services";
 import { chooseRecoveryPolicy } from "./recoveryReview";
+import { installDeviceName } from "./deviceNames";
 
 export const runJonesOperation: InstallPlanServices["operation"] = async (environmentId, input) => {
   const result = await runAtomCommand(
@@ -35,18 +36,15 @@ export function productionInstallPlanServices(
     const session = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
     const observation = appAtomRegistry.get(jonesUpdates.observation(environmentId));
 
-    const label = environment?.label ?? "Device";
-    const normal = label.trim().toLowerCase();
+    // Display only: the environment ID stays the key for routing, IPC and recovery.
+    const name = installDeviceName(
+      environment?.label ?? "Device",
+      environment?.serverConfig?.environment.platform.machine,
+    );
     return {
       environmentId,
-      label:
-        normal === "home"
-          ? "Laptop"
-          : normal === "mac mini" || normal === "mac-mini"
-            ? "Mini"
-            : normal === "test server"
-              ? "Test"
-              : label,
+      label: name.known ? name.short : (environment?.displayLabel ?? name.short),
+      fullLabel: name.full,
       observation,
       canOperate:
         session._tag === "Success" &&

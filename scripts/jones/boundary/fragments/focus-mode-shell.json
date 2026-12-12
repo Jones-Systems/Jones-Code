@@ -1,0 +1,44 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "focus-mode-shell",
+  "jonesOwnedPaths": ["apps/web/src/jones/focusMode/"],
+  "hookPaths": [
+    "apps/web/src/components/chat/ChatRightPanel.tsx",
+    "apps/web/src/components/ui/sidebar.tsx"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/focusMode/FocusShell.tsx"
+    },
+    {
+      "from": "apps/web/src/components/AppSidebarLayout.tsx",
+      "to": "apps/web/src/jones/focusMode/mainWorkspaceInsets.ts"
+    },
+    {
+      "from": "apps/web/src/components/AppSidebarLayout.tsx",
+      "to": "apps/web/src/jones/focusMode/useFocusSidebarLayout.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/PreviewPanelShell.tsx",
+      "to": "apps/web/src/jones/focusMode/mainWorkspaceInsets.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/focusMode/FocusModeLayoutContext.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ChatRightPanel.tsx",
+      "to": "apps/web/src/jones/focusMode/FocusModeLayoutContext.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/PanelLayoutControls.tsx",
+      "to": "apps/web/src/jones/focusMode/FocusModeToggle.tsx"
+    },
+    {
+      "from": "apps/web/src/components/CommandPalette.tsx",
+      "to": "apps/web/src/jones/focusMode/useFocusModeCommandPaletteItem.tsx"
+    }
+  ]
+}

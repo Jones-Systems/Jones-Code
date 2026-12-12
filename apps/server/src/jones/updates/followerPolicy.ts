@@ -12,7 +12,7 @@ export const QUIET_INPUT_IDLE_MS = 30 * 60_000;
 /** Spacing between automatic activations. A manual Install is explicit intent and never waits. */
 export const AUTOMATIC_ACTIVATION_SPACING_MS = 15 * 60_000;
 
-/** Durable work a restart would cut, counted from the host's projections and outbox. */
+/** Work a restart would cut, from durable projections and live host services. */
 export interface HostWorkSnapshot {
   /** Runs preparing, starting, running, or draining delegated or background work. */
   readonly activeRuns: number;
@@ -20,6 +20,7 @@ export interface HostWorkSnapshot {
   readonly unheldQueuedRuns: number;
   /** Pending provider process effects such as a turn start or an approval reply. */
   readonly processEffects: number;
+  readonly activeProviderUpdates?: number;
   /** Provider threads reporting native background tasks (subagents, monitors, shells). */
   readonly backgroundTasks: number;
   readonly pendingRequests: ReadonlyArray<{
@@ -48,22 +49,27 @@ export function pendingRequestObligation(request: HostWorkSnapshot["pendingReque
   }
 }
 
+type HostWorkBlocker =
+  | FleetFollowerBlocker
+  | { readonly kind: "provider-update"; readonly count: number };
+
 /** Blockers in a stable order; scheduled registrations and held queues never appear here. */
 export function workBlockers(
   work: HostWorkSnapshot,
   runningTerminals: number,
-): ReadonlyArray<FleetFollowerBlocker> {
+): ReadonlyArray<HostWorkBlocker> {
   const requests = { approval: 0, "tool-call": 0, unknown: 0 };
   for (const request of work.pendingRequests) {
     const obligation = pendingRequestObligation(request);
     if (obligation !== "survives") requests[obligation] += 1;
   }
-  const counts: ReadonlyArray<FleetFollowerBlocker> = [
+  const counts: ReadonlyArray<HostWorkBlocker> = [
     { kind: "run", count: work.activeRuns },
     { kind: "queued-run", count: work.unheldQueuedRuns },
     { kind: "terminal", count: runningTerminals },
     { kind: "background-task", count: work.backgroundTasks },
     { kind: "process-effect", count: work.processEffects },
+    { kind: "provider-update", count: work.activeProviderUpdates ?? 0 },
     { kind: "approval", count: requests.approval },
     { kind: "tool-call", count: requests["tool-call"] },
     { kind: "unknown", count: requests.unknown },
@@ -71,19 +77,32 @@ export function workBlockers(
   return counts.filter((blocker) => blocker.count > 0);
 }
 
-const BLOCKER_TEXT: Record<FleetFollowerBlocker["kind"], string> = {
+const BLOCKER_TEXT: Record<HostWorkBlocker["kind"], string> = {
   run: "running turns or delegated tasks",
   "queued-run": "queued messages about to start",
   terminal: "terminal commands",
   "background-task": "provider background tasks",
   "process-effect": "provider requests in flight",
+  "provider-update": "provider installations in progress",
   approval: "approvals waiting in a live provider session",
   "tool-call": "tool calls in progress",
   unknown: "requests whose restart behaviour is unknown",
 };
 
-export function describeBlockers(blockers: ReadonlyArray<FleetFollowerBlocker>): string {
+export function describeBlockers(blockers: ReadonlyArray<HostWorkBlocker>): string {
   return blockers.map((blocker) => `${BLOCKER_TEXT[blocker.kind]} (${blocker.count})`).join(", ");
+}
+
+// Installed clients decode a closed list of wire blocker kinds.
+function wireBlockers(
+  blockers: ReadonlyArray<HostWorkBlocker>,
+): ReadonlyArray<FleetFollowerBlocker> {
+  const counts = new Map<FleetFollowerBlocker["kind"], number>();
+  for (const blocker of blockers) {
+    const kind = blocker.kind === "provider-update" ? "process-effect" : blocker.kind;
+    counts.set(kind, (counts.get(kind) ?? 0) + blocker.count);
+  }
+  return [...counts].map(([kind, count]) => ({ kind, count }));
 }
 
 const minutes = (ms: number) => {
@@ -160,17 +179,17 @@ export function automaticActivationDecision(input: {
     return {
       ready: false,
       inputIdleMs,
-      blockers,
+      blockers: wireBlockers(blockers),
       reason: `Waiting for ${describeBlockers(blockers)} to finish.`,
     };
   if (input.work === undefined)
     return {
       ready: false,
       inputIdleMs,
-      blockers,
+      blockers: [],
       reason: "Running work on this host has not been checked yet.",
     };
-  return { ready: true, inputIdleMs, blockers };
+  return { ready: true, inputIdleMs, blockers: [] };
 }
 
 export type FollowerOrigin = "manual" | "fleet";

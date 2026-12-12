@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "timeline-minimap-filter",
+  "jonesOwnedPaths": ["apps/web/src/jones/timelineMinimap/"],
+  "hookPaths": ["apps/web/src/components/chat/timelineMinimapItems.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/chat/timelineMinimapItems.ts",
+      "to": "apps/web/src/jones/timelineMinimap/filter.ts"
+    }
+  ]
+}

@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as CheckedOwner from "../jones/cleanup/CheckedRuntimeOwner.ts";
 import * as Incarnation from "../jones/cleanup/sharedAdmission/DatabaseIncarnation.ts";
 import { AdmissionError } from "../jones/cleanup/sharedAdmission/Protocol.ts";
+import { withTestMigrationTemplate } from "../jones/persistence/migrationTemplate.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
@@ -96,7 +97,8 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>, maintenance
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
-const layerSetup = makeLayerSetup(runMigrations());
+// Jones: server tests restore a per-process migrated template; elsewhere this runs the migrations.
+const layerSetup = makeLayerSetup(withTestMigrationTemplate(runMigrations()));
 
 const makeLayerFromPath = <E, R>(
   makeSetup: (dbPath: string) => Layer.Layer<never, E, R>,

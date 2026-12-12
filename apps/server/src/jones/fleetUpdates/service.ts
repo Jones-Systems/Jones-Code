@@ -96,6 +96,9 @@ export class FleetUpdates extends Context.Service<
   FleetUpdates,
   {
     readonly status: (operationId?: string) => Effect.Effect<FleetHostStatus, FleetHostError>;
+    readonly inspectStatus: (
+      operationId?: string,
+    ) => Effect.Effect<FleetHostStatus, FleetHostError>;
     readonly enroll: (
       input: FleetEnrollmentInput,
     ) => Effect.Effect<FleetHostStatus, FleetHostError>;
@@ -518,6 +521,22 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           : "Checking the last source the laptop reported.",
     } satisfies FleetFollowerStatus;
   };
+  const inspectStatus = Effect.fn("FleetUpdates.inspectStatus")(function* (operationId?: string) {
+    const { enrollment, record, operation } = yield* storage(
+      () =>
+        store.readDiagnostics?.(operationId) ??
+        Promise.resolve({ enrollment: null, record: null, operation: null }),
+    );
+    const follower = followerStatus(enrollment, record);
+    return {
+      operationProtocol: options.serviceMode && updates.fleetOperationsSupported ? 1 : null,
+      environmentId,
+      enrollment: enrollment?.environmentId === environmentId ? enrollment : null,
+      operation: operation?.input.environmentId === environmentId ? operation : null,
+      update: null,
+      ...(follower === undefined ? {} : { follower }),
+    } satisfies FleetHostStatus;
+  });
   const status = Effect.fn("FleetUpdates.status")(function* (operationId?: string) {
     const { enrollment, record } = yield* storage(() =>
       store.withConfirmedOperationRoute(async (enrollment, record) => ({ enrollment, record })),
@@ -1210,43 +1229,34 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     return { ...(yield* status()), directiveFence };
   });
 
-  const releaseDirective = Effect.fn("FleetUpdates.releaseDirective")(function* (
-    input: FleetReleasePlanDirectiveInput,
+  /** Whether the host has an install or follower dispatch that a directive release would cut. */
+  const hostWorkActive = Effect.fn("FleetUpdates.hostWorkActive")(function* (
+    current: FleetFollowerRecord,
   ) {
-    yield* requireDirectiveAuthority(input);
-    const current = yield* storage(store.readFollower);
-    if (current === null)
-      return yield* fail("binding", "This host cannot release an update-plan directive.");
-    const checked = directiveReleasePrior(current, input);
-    if (isFleetHostError(checked)) return yield* checked;
-    if (checked !== undefined) {
-      const operation =
-        current.operation === null
-          ? null
-          : yield* storage(() => store.readOperation(current.operation!.operationId));
-      const update = yield* updates.state();
-      if (
-        update === null ||
-        (operation !== null &&
-          ["dispatching", "pending", "reconciling"].includes(operation.phase)) ||
-        ["downloading", "verifying", "preparing", "installing"].includes(update.phase) ||
-        (update.operation !== undefined &&
-          ["accepted", "running", "stop-requested", "adopting", "handed-off", "held"].includes(
-            update.operation.phase,
-          ))
-      )
-        return yield* fail(
-          "conflict",
-          "Settle the host's current work before releasing its directive.",
-        );
-    }
-    const released = yield* editDirective(input, (old) => {
+    const operation =
+      current.operation === null
+        ? null
+        : yield* storage(() => store.readOperation(current.operation!.operationId));
+    const update = yield* updates.state();
+    return (
+      update === null ||
+      (operation !== null && ["dispatching", "pending", "reconciling"].includes(operation.phase)) ||
+      ["downloading", "verifying", "preparing", "installing"].includes(update.phase) ||
+      (update.operation !== undefined &&
+        ["accepted", "running", "stop-requested", "adopting", "handed-off", "held"].includes(
+          update.operation.phase,
+        ))
+    );
+  });
+  /** Restores the directive's verified predecessor and denies its replay. */
+  const applyDirectiveRelease = (input: FleetReleasePlanDirectiveInput, confirmed: boolean) =>
+    editDirective(input, (old) => {
       if (old === null)
         throw fail("conflict", "The directive changed before it could be released.");
       const prior = directiveReleasePrior(old, input);
       if (isFleetHostError(prior)) throw prior;
       if (prior === undefined) return { record: old, result: false };
-      if (checked === undefined)
+      if (!confirmed)
         throw fail("conflict", "The directive changed before its release could be confirmed.");
       const { directive: _current, ...rest } = old;
       return {
@@ -1261,6 +1271,73 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         result: true,
       };
     });
+  /**
+   * Expires a manual-review hold whose target is older than the verified running build, as a
+   * release would. It needs a proven `ahead` relation, an unfenced directive with a verifiable
+   * predecessor, settled host work, and no newer Laptop report the follower would then install.
+   * Anything unproved keeps the hold; an explicit older request is still refused as a downgrade.
+   */
+  const expireStaleDirective = Effect.fn("FleetUpdates.expireStaleDirective")(function* (
+    record: FleetFollowerRecord,
+    enrollment: FleetEnrollment,
+    directive: NonNullable<FleetFollowerRecord["directive"]>,
+    installed: string | undefined,
+  ) {
+    const relation = options.relation;
+    if (
+      relation === undefined ||
+      installed === undefined ||
+      installed === directive.targetSource ||
+      fenceFor(record, directive.directiveId) !== undefined
+    )
+      return false;
+    const ahead = (base: string) =>
+      relation({ base, head: installed }).pipe(
+        Effect.map((result) => result.relation === "ahead"),
+        Effect.orElseSucceed(() => false),
+      );
+    if (!(yield* ahead(directive.targetSource))) return false;
+    const leader = leaderFor(record, enrollment);
+    if (
+      leader !== null &&
+      leader.committedSource !== installed &&
+      !(yield* ahead(leader.committedSource))
+    )
+      return false;
+    const history = record.directiveHistory?.filter(
+      (entry) => entry.directiveId === directive.directiveId,
+    );
+    if (history?.length !== 1) return false;
+    const input: FleetReleasePlanDirectiveInput = {
+      directiveId: directive.directiveId,
+      enrollmentId: enrollment.enrollmentId,
+      environmentId,
+      repository: "Jones-Systems/Jones-Code",
+      targetSource: directive.targetSource,
+      targetTree: directive.targetTree,
+      expectedDirectiveId: history[0]?.prior?.directiveId ?? null,
+    };
+    const prior = directiveReleasePrior(record, input);
+    if (isFleetHostError(prior) || prior === undefined || (yield* hostWorkActive(record)))
+      return false;
+    return yield* applyDirectiveRelease(input, true).pipe(Effect.orElseSucceed(() => false));
+  });
+
+  const releaseDirective = Effect.fn("FleetUpdates.releaseDirective")(function* (
+    input: FleetReleasePlanDirectiveInput,
+  ) {
+    yield* requireDirectiveAuthority(input);
+    const current = yield* storage(store.readFollower);
+    if (current === null)
+      return yield* fail("binding", "This host cannot release an update-plan directive.");
+    const checked = directiveReleasePrior(current, input);
+    if (isFleetHostError(checked)) return yield* checked;
+    if (checked !== undefined && (yield* hostWorkActive(current)))
+      return yield* fail(
+        "conflict",
+        "Settle the host's current work before releasing its directive.",
+      );
+    const released = yield* applyDirectiveRelease(input, checked !== undefined);
     if (released) followerView = undefined;
     yield* updates.refreshPolicy;
     // The normal follower can act on the restored policy on its next scheduled pass.
@@ -1307,6 +1384,18 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     };
     if (directive !== undefined && directiveHoldsFollower(directive, leaderRecord)) {
       const update = yield* updates.state();
+      if (
+        yield* expireStaleDirective(record, enrollment, directive, update?.installedSource?.sha)
+      ) {
+        yield* updates.refreshPolicy;
+        const { planDirective: _expired, ...released } = base;
+        followerView = {
+          ...released,
+          state: "waiting-for-leader",
+          reason: `The Laptop's update plan for ${directive.targetSource.slice(0, 7)} is older than the build running here, so its hold expired.`,
+        };
+        return;
+      }
       return show({
         state:
           update?.installedSource?.sha === directive.targetSource
@@ -1577,6 +1666,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     );
   return FleetUpdates.of({
     status,
+    inspectStatus,
     enroll: Effect.fn("FleetUpdates.enroll")((input) => gate.withPermits(1)(enroll(input))),
     stage: Effect.fn("FleetUpdates.stage")((input) => gate.withPermits(1)(stage(input))),
     retire: Effect.fn("FleetUpdates.retire")((input) => gate.withPermits(1)(retire(input))),

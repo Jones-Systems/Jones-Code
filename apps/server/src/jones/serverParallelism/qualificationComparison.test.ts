@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   comparativePredicates,
   comparisonDetail,
+  comparisonForms,
   splitComparativePredicates,
   type ComparisonChurnWindow,
   type ComparisonWindow,
@@ -80,6 +81,153 @@ describe("comparativePredicates", () => {
       comparativePredicates([], [churn(9, 1, 1)], { churn: [churn(9, 0, 1), churn(16, 1, 1)] })
         .churnThroughput,
     );
+  });
+});
+
+describe("churn coverage", () => {
+  it("leaves churn unknown when the candidate omits a reference working set", () => {
+    const baseline = { churn: baselineChurn };
+    assert.equal(comparativePredicates([], [], baseline).churnThroughput, "unknown");
+    assert.equal(
+      comparativePredicates([], [churn(9, 1_000, 100)], baseline).churnThroughput,
+      "unknown",
+    );
+    assert.equal(
+      comparativePredicates([], [churn(9, 1_000, 100), churn(9, 1_000, 100)], baseline)
+        .churnThroughput,
+      "unknown",
+    );
+    // A failing window still fails even when coverage is incomplete.
+    assert.isFalse(comparativePredicates([], [churn(9, 2_000, 100)], baseline).churnThroughput);
+  });
+});
+
+describe("comparisonForms", () => {
+  const sampled = (p95: number, samples: readonly number[]): ComparisonWindow => ({
+    writer: { p95, p99: p95 },
+    loop: { p99: 1 },
+    writerSamplesMs: samples,
+  });
+  const passes = (workingSet: number, durationMs: number, p99: number, passes: number[]) =>
+    ({
+      ...churn(workingSet, durationMs, p99),
+      passDurationsMs: passes,
+    }) satisfies ComparisonChurnWindow;
+  // Twenty samples each, so nearest-rank p95 is the 19th value.
+  const flat = (value: number, high = value) => [...Array.from({ length: 19 }, () => value), high];
+
+  it("scores the writer p95 forms side by side at the unchanged 1.1x ratio", () => {
+    const baseline = {
+      writerP95Ms: 1,
+      writerSamplesMs: [flat(1), flat(1), flat(1)],
+    };
+    // A first window with a slow tail fails every-window but not the median or pooled forms.
+    const tail = [...Array.from({ length: 18 }, () => 1), 1.3, 1.3];
+    const noisy = [sampled(1.3, tail), sampled(1, flat(1)), sampled(1.05, flat(1.05))];
+    assert.deepEqual(comparisonForms(noisy, [], baseline).writerP95, {
+      everyWindow: false,
+      medianWindow: true,
+      pooled: true,
+    });
+    const slower = [sampled(1.2, flat(1.2)), sampled(1.2, flat(1.2)), sampled(1, flat(1))];
+    assert.deepEqual(comparisonForms(slower, [], baseline).writerP95, {
+      everyWindow: false,
+      medianWindow: false,
+      pooled: false,
+    });
+    // At the exact boundary each form passes.
+    const boundary = [sampled(1.1, flat(1.1)), sampled(1.1, flat(1.1)), sampled(1.1, flat(1.1))];
+    assert.deepEqual(comparisonForms(boundary, [], baseline).writerP95, {
+      everyWindow: true,
+      medianWindow: true,
+      pooled: true,
+    });
+  });
+
+  it("keeps a form unknown without its raw material", () => {
+    const windows = [window(1, 1, 1), window(1, 1, 1), window(1, 1, 1)];
+    assert.deepEqual(comparisonForms(windows, [], { writerP95Ms: 1 }).writerP95, {
+      everyWindow: true,
+      medianWindow: true,
+      pooled: "unknown",
+    });
+    assert.equal(
+      comparisonForms([window(null, 1, 1), window(1, 1, 1), window(1, 1, 1)], [], {
+        writerP95Ms: 1,
+      }).writerP95.medianWindow,
+      "unknown",
+    );
+    assert.deepEqual(comparisonForms([], [], {}), {
+      writerP95: { everyWindow: "unknown", medianWindow: "unknown", pooled: "unknown" },
+      churnDuration: { everyWindow: "unknown", medianPass: "unknown" },
+      churnLatencyP99: "unknown",
+    });
+  });
+
+  it("scores churn duration per window and by median pass, and latency p99 alone", () => {
+    const baseline = {
+      churn: [
+        passes(9, 3_000, 100, [1_000, 1_000, 1_000]),
+        passes(16, 6_000, 200, [2_000, 2_000, 2_000]),
+      ],
+    };
+    // One slow pass moves the window total over 1.1x but not the median pass.
+    const candidate = [
+      passes(9, 3_400, 130, [1_400, 1_000, 1_000]),
+      passes(16, 6_000, 200, [2_000, 2_000, 2_000]),
+    ];
+    const forms = comparisonForms([], candidate, baseline);
+    assert.deepEqual(forms.churnDuration, { everyWindow: false, medianPass: true });
+    assert.isFalse(forms.churnLatencyP99);
+    assert.deepEqual(
+      comparisonForms([], [passes(9, 3_000, 100, [1_000, 1_000, 1_000])], baseline).churnDuration,
+      { everyWindow: "unknown", medianPass: "unknown" },
+    );
+    assert.isFalse(
+      comparisonForms([], [...candidate, passes(10, 1, 1, [1, 1, 1])], baseline).churnDuration
+        .medianPass,
+    );
+    assert.equal(
+      comparisonForms([], [churn(9, 3_000, 100), churn(16, 6_000, 200)], baseline).churnDuration
+        .medianPass,
+      "unknown",
+    );
+  });
+
+  it("keeps malformed report-only samples from affecting a valid gating comparison", () => {
+    const windows = [sampled(1, flat(1)), sampled(1, flat(1)), sampled(1, flat(1))];
+    const candidate = [
+      passes(9, 3_000, 100, [1_000, 1_000, 1_000]),
+      passes(16, 6_000, 200, [2_000, 2_000, 2_000]),
+    ];
+    const gating = { writerP99Ms: 1, writerP95Ms: 1, loopP99Ms: 1 };
+    const expected = comparativePredicates(windows, candidate, { ...gating, churn: candidate });
+    assert.deepEqual(expected, {
+      writerTarget: true,
+      writerP95Target: true,
+      loopComparison: true,
+      churnThroughput: true,
+    });
+
+    for (const malformed of [{ length: 3 }, [1_000, 1_000, "invalid"], [1_000, 1_000, NaN]]) {
+      const baseline = {
+        ...gating,
+        churn: [
+          { ...candidate[0]!, passDurationsMs: malformed as readonly number[] },
+          candidate[1]!,
+        ],
+        writerSamplesMs: [flat(1), [1, NaN], flat(1)],
+      };
+      assert.deepEqual(comparativePredicates(windows, candidate, baseline), expected);
+      const forms = comparisonForms(windows, candidate, baseline);
+      assert.deepEqual(forms.churnDuration, { everyWindow: true, medianPass: "unknown" });
+      assert.isTrue(forms.churnLatencyP99);
+      assert.deepEqual(forms.writerP95, {
+        everyWindow: true,
+        medianWindow: true,
+        pooled: "unknown",
+      });
+    }
   });
 });
 

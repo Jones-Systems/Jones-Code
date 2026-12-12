@@ -320,7 +320,8 @@ const fixture = (runEffectWorker: boolean) =>
               excludeTurns: true,
               cwd,
               model: switched.model,
-              config: nativeThreadConfig,
+              // A resume carries the thread's reasoning effort, as the switched selection set it.
+              config: { ...nativeThreadConfig, model_reasoning_effort: "high" },
             },
           },
         },

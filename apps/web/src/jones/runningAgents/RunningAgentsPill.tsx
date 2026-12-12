@@ -1,11 +1,20 @@
+import "./runningAgentsPill.css";
 import { useAtomValue } from "@effect/atom-react";
-import { BotIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import { resolveJarvisPillState, type JarvisStatusSnapshot } from "@t3tools/contracts";
+import { BotIcon, MicIcon } from "lucide-react";
+import { part, plural, useGT } from "gt-react";
+import type { CSSProperties } from "react";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { MachineIcon } from "../remoteAgentLineage/MachineIcon";
+import {
+  resolveRunningAgentsPillAppearance,
+  type ResolvedRunningAgentsPillAppearance,
+} from "../sidebarAppearance/threadBoardAppearance";
+import { useStoredThreadBoardAppearance } from "../sidebarAppearance/useThreadBoardAppearance";
+import { useDesktopJarvisStatus } from "./jarvisStatus";
 import {
   runningTotal,
   summarizeRunningAgents,
@@ -14,10 +23,36 @@ import {
 } from "./model";
 import { runningAgentsByEnvironmentAtom } from "./state";
 
+function describeJarvisStatus(
+  status: JarvisStatusSnapshot | null,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  if (status === null || status.availability !== "connected") return null;
+  switch (status.captureState) {
+    case "recording":
+      return gt`Jarvis: Recording`;
+    case "ready":
+      return gt`Jarvis: Ready`;
+    case "busy":
+      return gt`Jarvis: Processing`;
+    case "muted":
+      return gt`Jarvis: Muted`;
+    case "starting":
+      return gt`Jarvis: Starting`;
+    case "held":
+      return gt`Jarvis: Held`;
+    case "off":
+    case null:
+      return null;
+  }
+}
+
 /** Agents running across every saved machine, with a per-machine breakdown on hover. */
 export function SidebarRunningAgentsPill() {
   const countsByEnvironment = useAtomValue(runningAgentsByEnvironmentAtom);
   const { environments } = useEnvironments();
+  const jarvisStatus = useDesktopJarvisStatus();
+  const storedBoard = useStoredThreadBoardAppearance();
   if (environments.length === 0) return null;
   const summary = summarizeRunningAgents(
     environments.map((environment) => ({
@@ -28,25 +63,63 @@ export function SidebarRunningAgentsPill() {
       counts: countsByEnvironment.get(environment.environmentId) ?? null,
     })),
   );
-  return <RunningAgentsPill summary={summary} />;
+  return (
+    <RunningAgentsPill
+      summary={summary}
+      jarvisStatus={jarvisStatus}
+      appearance={resolveRunningAgentsPillAppearance(storedBoard)}
+    />
+  );
 }
 
-export function RunningAgentsPill({ summary }: { summary: RunningAgentsSummary }) {
+export function RunningAgentsPill({
+  summary,
+  jarvisStatus = null,
+  appearance,
+}: {
+  summary: RunningAgentsSummary;
+  jarvisStatus?: JarvisStatusSnapshot | null | undefined;
+  appearance?: ResolvedRunningAgentsPillAppearance | undefined;
+}) {
   const gt = useGT();
+  const storedBoard = useStoredThreadBoardAppearance();
+  const resolvedAppearance = appearance ?? resolveRunningAgentsPillAppearance(storedBoard);
+  const jarvisPillState = resolveJarvisPillState(jarvisStatus);
+  const jarvisDetail = describeJarvisStatus(jarvisStatus, gt);
+  const useMicMorph =
+    jarvisPillState === "recording" && resolvedAppearance.recordingStyle === "mic-morph";
+
   const known = summary.knownMachineCount > 0;
+  const isIdle = !known || summary.total === 0;
   const headline = known
-    ? gt("{count, plural, one {{count} agent running} other {{count} agents running}}", {
-        count: summary.total,
-      })
-    : gt("Running agents unavailable: no machine is connected");
+    ? gt`${plural(
+        { count: summary.total },
+        {
+          one: part`${{ count: summary.total }} agent running`,
+          other: part`${{ count: summary.total }} agents running`,
+        },
+      )}`
+    : gt`Running agents unavailable: no machine is connected`;
   const unknownNote =
     known && summary.unknownMachineCount > 0
-      ? gt(
-          "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
+      ? gt`${plural(
           { count: summary.unknownMachineCount },
-        )
+          {
+            one: part`${{ count: summary.unknownMachineCount }} machine is not connected, so its agents are not counted`,
+            other: part`${{ count: summary.unknownMachineCount }} machines are not connected, so their agents are not counted`,
+          },
+        )}`
       : null;
-  const tone = known && summary.total > 0 ? "text-info" : "text-muted-foreground/60";
+
+  const ariaLabelParts = [headline, unknownNote ? `${unknownNote}.` : null, jarvisDetail].filter(
+    (segment): segment is string => segment !== null,
+  );
+  const ariaLabel = ariaLabelParts.join(". ").replaceAll("..", ".");
+
+  const pillStyle = {
+    "--running-agents-dark-backing": (resolvedAppearance.darkBacking / 100).toFixed(2),
+  } as CSSProperties;
+
   return (
     <Tooltip>
       <TooltipTrigger
@@ -54,16 +127,29 @@ export function RunningAgentsPill({ summary }: { summary: RunningAgentsSummary }
           <span
             role="img"
             tabIndex={0}
-            aria-label={unknownNote ? `${headline}. ${unknownNote}.` : headline}
+            aria-label={ariaLabel}
             data-running-agents={known ? summary.total : "unknown"}
-            className="relative z-10 inline-flex h-6 shrink-0 cursor-default items-center gap-1 rounded-full bg-muted/30 px-2 text-xs font-medium tabular-nums outline-hidden ring-ring hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]"
+            data-running-agents-pill=""
+            data-running-agents-idle={isIdle ? "true" : "false"}
+            data-running-agents-default-style={resolvedAppearance.defaultStyle}
+            data-jarvis-state={jarvisPillState}
+            data-jarvis-recording-style={resolvedAppearance.recordingStyle}
+            style={pillStyle}
+            className="relative z-10 inline-flex h-6 shrink-0 cursor-default items-center gap-1 rounded-full px-2 text-xs leading-none font-medium tabular-nums outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]"
           />
         }
       >
-        <BotIcon aria-hidden="true" className={cn("size-3.5 shrink-0", tone)} />
-        <span aria-hidden="true" className={tone}>
+        {useMicMorph ? (
+          <>
+            <span aria-hidden="true" data-jarvis-rec-dot="" />
+            <MicIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          </>
+        ) : (
+          <BotIcon aria-hidden="true" className="size-3.5 shrink-0 -translate-y-[0.5px]" />
+        )}
+        <span aria-hidden="true" className="inline-flex items-center leading-none">
+          {unknownNote ? <span className="opacity-85">~</span> : null}
           {known ? summary.total : "–"}
-          {unknownNote ? <span className="text-muted-foreground/60">?</span> : null}
         </span>
       </TooltipTrigger>
       <TooltipPopup side="bottom">
@@ -83,6 +169,21 @@ export function RunningAgentsPill({ summary }: { summary: RunningAgentsSummary }
             ))}
           </ul>
           {unknownNote ? <span className="text-muted-foreground">{unknownNote}</span> : null}
+          {jarvisDetail ? (
+            <span
+              data-jarvis-tooltip-status=""
+              className={cn(
+                "border-t border-border/60 pt-1 text-xs font-medium",
+                jarvisPillState === "recording"
+                  ? "text-destructive"
+                  : jarvisPillState === "ready"
+                    ? "text-success-foreground"
+                    : "text-muted-foreground",
+              )}
+            >
+              {jarvisDetail}
+            </span>
+          ) : null}
         </div>
       </TooltipPopup>
     </Tooltip>
@@ -95,26 +196,46 @@ function MachineDetail({ machine }: { machine: MachineRunningAgentsInput }) {
   if (counts === null) {
     return (
       <span className="shrink-0 text-muted-foreground">
-        {machine.enabled ? gt("Not connected") : gt("Connection disabled")}
+        {machine.enabled ? gt`Not connected` : gt`Connection disabled`}
       </span>
     );
   }
   const segments = [
     counts.agents > 0
-      ? gt("{count, plural, one {{count} agent} other {{count} agents}}", { count: counts.agents })
+      ? gt`${plural(
+          { count: counts.agents },
+          {
+            one: part`${{ count: counts.agents }} agent`,
+            other: part`${{ count: counts.agents }} agents`,
+          },
+        )}`
       : null,
     counts.subagents > 0
-      ? gt("{count, plural, one {{count} subagent} other {{count} subagents}}", {
-          count: counts.subagents,
-        })
+      ? gt`${plural(
+          { count: counts.subagents },
+          {
+            one: part`${{ count: counts.subagents }} subagent`,
+            other: part`${{ count: counts.subagents }} subagents`,
+          },
+        )}`
       : null,
     counts.needsInput > 0
-      ? gt("{count, plural, one {{count} needs you} other {{count} need you}}", {
-          count: counts.needsInput,
-        })
+      ? gt`${plural(
+          { count: counts.needsInput },
+          {
+            one: part`${{ count: counts.needsInput }} needs you`,
+            other: part`${{ count: counts.needsInput }} need you`,
+          },
+        )}`
       : null,
     counts.queued > 0
-      ? gt("{count, plural, one {{count} queued} other {{count} queued}}", { count: counts.queued })
+      ? gt`${plural(
+          { count: counts.queued },
+          {
+            one: part`${{ count: counts.queued }} queued`,
+            other: part`${{ count: counts.queued }} queued`,
+          },
+        )}`
       : null,
   ].filter((segment) => segment !== null);
   return (
@@ -124,7 +245,7 @@ function MachineDetail({ machine }: { machine: MachineRunningAgentsInput }) {
         runningTotal(counts) > 0 ? "text-foreground" : "text-muted-foreground",
       )}
     >
-      {segments.length === 0 ? gt("Idle", { $context: "no agents running" }) : segments.join(" · ")}
+      {segments.length === 0 ? gt({ context: "no agents running" })`Idle` : segments.join(" · ")}
     </span>
   );
 }

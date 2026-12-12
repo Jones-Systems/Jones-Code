@@ -1,16 +1,23 @@
 import * as Schema from "effect/Schema";
+import { T, useGT } from "gt-react";
 import { useState, type CSSProperties } from "react";
 import { SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { PersonalSidebarGroupHeader } from "../workstreams/PersonalSidebarGroupHeader";
+import { PersonalStatusPill } from "../workstreams/PersonalStatusPill";
 import type { PersonalStatusFilter } from "../workstreams/personalStatusFilter";
+import { ThreadStatusFilterPill } from "../threadStatusFilter/ThreadStatusFilterPill";
+import type { ThreadStatusFilter } from "../threadStatusFilter/model";
 import { sidebarAppearanceScope, type SidebarAppearance } from "./model";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
+import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
+import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
 import {
   THREAD_BOARD_MEASUREMENTS,
   ThreadBoardColor,
+  getThreadBoardMeasurementStep,
   threadBoardAppearanceScope,
   type ThreadBoardAppearance,
   type ThreadBoardColorKey,
@@ -47,15 +54,16 @@ const measurementGroups = [
   {
     title: "Workstream headers and filters",
     fields: [
-      ["headerPadding", "Vertical header padding"],
-      ["headerPaddingInline", "Horizontal header padding"],
+      ["headerIconSize", "Workstream icon size", "slider"],
       ["headerTitleSize", "Workstream title size"],
+      ["headerWrappedTitleSize", "Wrapped title size", "slider"],
       ["headerTitleWeight", "Workstream title weight", "slider"],
+      ["headerPadding", "Vertical header padding"],
+      ["headerWrappedPadding", "Wrapped vertical padding", "slider"],
+      ["headerPaddingInline", "Horizontal header padding"],
       ["headerGap", "Header title and filter spacing"],
       ["countSize", "Failed and total count size"],
       ["countGap", "Failed and total count spacing"],
-      ["filterSize", "Status filter text size"],
-      ["filterGap", "Status filter spacing"],
     ],
   },
 ] as const satisfies ReadonlyArray<{
@@ -63,16 +71,88 @@ const measurementGroups = [
   fields: ReadonlyArray<readonly [ThreadBoardMeasurement, string, "slider"?]>;
 }>;
 
-function measurementDefault(key: ThreadBoardMeasurement, sidebar: SidebarAppearance) {
+function measurementDefault(
+  key: ThreadBoardMeasurement,
+  sidebar: SidebarAppearance,
+  board: ThreadBoardAppearance,
+) {
   if (key === "cardScale") return Math.round(sidebar.cardScale * 100);
   if (key === "cardPadding") return Math.round(8 * sidebar.cardScale);
   if (key === "cardTitleSize") return Math.round(14 * sidebar.cardScale);
   if (key === "cardMetaSize") return Math.round(12 * sidebar.cardScale);
   if (key === "headerPadding") return { tight: 3, default: 4, roomy: 6 }[sidebar.workstreamSpacing];
+  if (key === "headerWrappedPadding") {
+    return board.headerPadding ?? { tight: 3, default: 4, roomy: 6 }[sidebar.workstreamSpacing];
+  }
+  if (key === "headerWrappedTitleSize") {
+    return board.headerTitleSize ?? THREAD_BOARD_MEASUREMENTS.headerTitleSize.initial;
+  }
   if (key === "headerTitleWeight") {
     return { regular: 400, medium: 500, default: 600 }[sidebar.workstreamTitleWeight];
   }
   return THREAD_BOARD_MEASUREMENTS[key].initial;
+}
+
+function ChoiceControl<Value extends string>({
+  label,
+  help,
+  value,
+  initial,
+  options,
+  onChange,
+}: {
+  label: string;
+  help?: string;
+  value: Value | undefined;
+  initial: Value;
+  options: ReadonlyArray<readonly [Value, string]>;
+  onChange: (value: Value | undefined) => void;
+}) {
+  const gt = useGT();
+  const active = value ?? initial;
+  const helpId = help
+    ? `thread-board-choice-${label.toLowerCase().replace(/\s+/g, "-")}`
+    : undefined;
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium">{label}</p>
+        {value !== undefined ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={gt`Reset ${{ label: label.toLowerCase() }}`}
+            onClick={() => onChange(undefined)}
+          >
+            <T>Reset</T>
+          </Button>
+        ) : null}
+      </div>
+      <div
+        role="group"
+        aria-label={label}
+        aria-describedby={helpId}
+        className="flex flex-wrap gap-1.5"
+      >
+        {options.map(([optionValue, optionLabel]) => (
+          <Button
+            key={optionValue}
+            size="xs"
+            variant={active === optionValue ? "secondary" : "outline"}
+            aria-pressed={active === optionValue}
+            onClick={() => onChange(optionValue === initial ? undefined : optionValue)}
+          >
+            {optionLabel}
+          </Button>
+        ))}
+      </div>
+      {help ? (
+        <p id={helpId} className="text-xs text-muted-foreground">
+          {help}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function MeasurementControl({
@@ -108,7 +188,7 @@ function MeasurementControl({
               value={shown}
               min={min}
               max={max}
-              step={unit === "" ? 10 : 1}
+              step={getThreadBoardMeasurementStep(measurement)}
               aria-valuetext={`${shown}${unit}`}
               onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
             />
@@ -239,16 +319,32 @@ function ThreadBoardPreview({
   board: ThreadBoardAppearance;
   sidebar: SidebarAppearance;
 }) {
+  const gt = useGT();
   const [collapsed, setCollapsed] = useState(false);
   const [filter, setFilter] = useState<PersonalStatusFilter | null>(null);
+  const previewPillFilter: ThreadStatusFilter =
+    filter === "working" ||
+    filter === "input" ||
+    filter === "done" ||
+    filter === "hide-working" ||
+    filter === "pinned"
+      ? filter
+      : "all";
   const showStatus = (status: "done" | "failed") =>
     !collapsed &&
     (filter === null ||
       filter === "all" ||
       filter === status ||
+      (filter === "pinned" && status === "done") ||
       (filter.startsWith("hide-") && filter !== `hide-${status}`));
   const sidebarScope = sidebarAppearanceScope(sidebar);
   const boardScope = threadBoardAppearanceScope(board);
+  const previewStates: ReadonlyArray<readonly [PersonalStatusFilter | null, string]> = [
+    [null, gt`Idle`],
+    ["done", gt`Done`],
+    ["hide-working", gt`2× Hide`],
+    ["pinned", gt`3× Pinned`],
+  ];
   const card = (title: string, metadata: string) => (
     <div data-jones-sidebar-card>
       <div data-jones-sidebar-card-surface className="rounded-lg">
@@ -270,6 +366,14 @@ function ThreadBoardPreview({
       </div>
     </div>
   );
+  const sampleIcon = (label: string, background: string, color: string) => (
+    <span
+      className="inline-flex size-full items-center justify-center font-bold tracking-tight"
+      style={{ backgroundColor: background, color, fontSize: "0.75rem" }}
+    >
+      {label}
+    </span>
+  );
   return (
     <SidebarAppearanceOverride value={sidebar}>
       <div
@@ -285,6 +389,81 @@ function ThreadBoardPreview({
         data-jones-thread-board
         className="max-w-80 space-y-2 rounded-lg bg-sidebar p-2 text-sidebar-foreground"
       >
+        <div
+          data-jones-board-preview-pills
+          className="space-y-1.5 rounded-md border border-border/50 bg-background/20 p-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-2xs font-medium text-sidebar-muted-foreground">
+              <T>Top bar</T>
+            </span>
+            <ThreadStatusFilterPill
+              counts={{ working: 15, input: 9, done: 43 }}
+              filter={previewPillFilter}
+              boardAppearance={board}
+              onCycle={() =>
+                setFilter(
+                  previewPillFilter === "all"
+                    ? "working"
+                    : previewPillFilter === "working"
+                      ? "input"
+                      : previewPillFilter === "input"
+                        ? "done"
+                        : null,
+                )
+              }
+              onHideWorking={() => setFilter("hide-working")}
+              onPinnedOnly={() => setFilter("pinned")}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-2xs font-medium text-sidebar-muted-foreground">
+              <T>Workstreams</T>
+            </span>
+            <PersonalStatusPill
+              surface="header"
+              summary={{ running: 9, attention: 9, done: 42 }}
+              statusFilter={filter}
+              boardAppearance={board}
+              onStatusFilterChange={setFilter}
+            />
+          </div>
+          <div
+            role="group"
+            aria-label={gt`Preview filter state`}
+            className="flex flex-wrap gap-1 pt-0.5"
+          >
+            {previewStates.map(([stateValue, stateLabel]) => (
+              <Button
+                key={stateValue ?? "idle"}
+                size="xs"
+                variant={filter === stateValue ? "secondary" : "ghost"}
+                aria-pressed={filter === stateValue}
+                onClick={() => setFilter(stateValue)}
+              >
+                {stateLabel}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <section
+          data-jones-board-section="workstream"
+          className="rounded-lg"
+          style={
+            {
+              "--jones-board-section-accent": "#8a6be8",
+              "--jones-board-section-rail": "#8a6be8",
+            } as CSSProperties
+          }
+        >
+          <PersonalSidebarGroupHeader
+            name="Workstreams & Thread Experience"
+            nameIcon={sampleIcon("T3", "#2f57e0", "#ffffff")}
+            collapsed={true}
+            onToggle={() => undefined}
+            summary={{ total: 3, running: 0, attention: 0, failed: 1, done: 2 }}
+          />
+        </section>
         <section
           data-jones-board-section="workstream"
           className="rounded-lg"
@@ -297,6 +476,7 @@ function ThreadBoardPreview({
         >
           <PersonalSidebarGroupHeader
             name="CI & Test Efficiency"
+            nameIcon={sampleIcon("FM", "#3a3319", "#e5c758")}
             collapsed={collapsed}
             onToggle={() => setCollapsed((value) => !value)}
             summary={{ total: 2, running: 0, attention: 0, failed: 1, done: 1 }}
@@ -322,7 +502,8 @@ function ThreadBoardPreview({
 }
 
 export function ThreadBoardAppearanceSettings() {
-  const { appearance, set, reset, saveFailed } = useThreadBoardAppearanceControls();
+  const gt = useGT();
+  const { appearance, set, patch, reset, saveFailed } = useThreadBoardAppearanceControls();
   const { stored: sidebar } = useSidebarAppearanceStore();
   const [message, setMessage] = useState("");
   const { copyToClipboard, isCopied } = useCopyToClipboard({
@@ -378,6 +559,34 @@ export function ThreadBoardAppearanceSettings() {
             <ThreadBoardPreview board={appearance} sidebar={sidebar} />
           </aside>
           <div className="min-w-0 space-y-5 xl:col-start-1 xl:row-start-1">
+            <fieldset className="min-w-0 border-t border-border pb-1">
+              <legend className="pr-2 text-sm font-semibold">
+                <T>Status filter pills</T>
+              </legend>
+              <div className="pt-3">
+                <StatusPillAppearanceControls
+                  appearance={appearance}
+                  onSet={set}
+                  onPatch={patch}
+                  variant="settings"
+                  idPrefix="thread-board"
+                />
+              </div>
+            </fieldset>
+            <fieldset className="min-w-0 border-t border-border pb-1">
+              <legend className="pr-2 text-sm font-semibold">
+                <T>Agents pill &amp; Jarvis status</T>
+              </legend>
+              <div className="pt-3">
+                <RunningAgentsPillAppearanceControls
+                  appearance={appearance}
+                  onSet={set}
+                  onPatch={patch}
+                  variant="settings"
+                  idPrefix="thread-board-agents"
+                />
+              </div>
+            </fieldset>
             {measurementGroups.map(({ title, fields }) => (
               <fieldset key={title} className="min-w-0 border-t border-border pb-1">
                 <legend className="pr-2 text-sm font-semibold">{title}</legend>
@@ -389,7 +598,7 @@ export function ThreadBoardAppearanceSettings() {
                       label={label}
                       slider={control === "slider"}
                       value={appearance[measurement]}
-                      initial={measurementDefault(measurement, sidebar)}
+                      initial={measurementDefault(measurement, sidebar, appearance)}
                       onChange={(value) => set(measurement, value)}
                     />
                   ))}
@@ -410,29 +619,68 @@ export function ThreadBoardAppearanceSettings() {
                     </>
                   ) : null}
                   {title === "Workstream headers and filters" ? (
-                    <div className="space-y-1.5">
-                      <p className="text-sm font-medium">Filter spacing mode</p>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        aria-describedby="thread-board-filter-spacing-help"
-                        aria-pressed={appearance.filterSpacing === "fixed"}
-                        onClick={() =>
-                          set(
-                            "filterSpacing",
-                            appearance.filterSpacing === "fixed" ? undefined : "fixed",
-                          )
-                        }
-                      >
-                        Keep filter spacing fixed
-                      </Button>
-                      <p
-                        id="thread-board-filter-spacing-help"
-                        className="text-xs text-muted-foreground"
-                      >
-                        Adaptive spacing can tighten to make room for long Workstream names.
-                      </p>
-                    </div>
+                    <>
+                      <ChoiceControl
+                        label={gt`Workstream icon fit`}
+                        value={appearance.headerIconFit}
+                        initial="tight"
+                        options={[
+                          ["padded", gt`Padded`],
+                          ["tight", gt`Tight inset`],
+                          ["flush", gt`Flush tile`],
+                        ]}
+                        onChange={(value) => set("headerIconFit", value)}
+                      />
+                      <ChoiceControl
+                        label={gt`Workstream title wrapping`}
+                        help={gt`2-line wrapping uses the wrapped title size and wrapped vertical padding when a title wraps.`}
+                        value={appearance.headerTitleLines}
+                        initial="1"
+                        options={[
+                          ["1", gt`1 line`],
+                          ["2", gt`2 lines`],
+                          ["2-uniform", gt`2 lines (uniform)`],
+                        ]}
+                        onChange={(value) => set("headerTitleLines", value)}
+                      />
+                      <ChoiceControl
+                        label={gt`Workstream icon alignment`}
+                        value={appearance.headerIconAlign}
+                        initial="center"
+                        options={[
+                          ["center", gt`Center`],
+                          ["top", gt`Top`],
+                        ]}
+                        onChange={(value) => set("headerIconAlign", value)}
+                      />
+                      <div className="space-y-1.5">
+                        <p className="text-sm font-medium">
+                          <T>Filter spacing mode</T>
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          aria-describedby="thread-board-filter-spacing-help"
+                          aria-pressed={appearance.filterSpacing === "fixed"}
+                          onClick={() =>
+                            set(
+                              "filterSpacing",
+                              appearance.filterSpacing === "fixed" ? undefined : "fixed",
+                            )
+                          }
+                        >
+                          <T>Keep filter spacing fixed</T>
+                        </Button>
+                        <p
+                          id="thread-board-filter-spacing-help"
+                          className="text-xs text-muted-foreground"
+                        >
+                          <T>
+                            Adaptive spacing can tighten to make room for long Workstream names.
+                          </T>
+                        </p>
+                      </div>
+                    </>
                   ) : null}
                 </div>
               </fieldset>

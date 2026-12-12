@@ -32,6 +32,8 @@ import * as RequestWatch from "./RequestWatch.ts";
 import { ThreadRequestObserveTool } from "./tools.ts";
 import { DependencyWakeCommit } from "./DependencyCommit.ts";
 import { notification } from "./Wake.ts";
+import { ADMISSION_HELD_NOTICE_MS, heldNotice } from "./HeldNotice.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 // Local pacing for every follower, subscriber and retention retry: 1s, 2s, 4s ... capped at 60s.
 // This never replaces PeerMonitor's shared per-peer delay; it only bounds how fast this module
@@ -86,9 +88,31 @@ const make = Effect.gen(function* () {
         }),
       );
   });
+  // The waiter stays waiting. Fixed IDs keep this to one notice for a dependency generation.
+  const tellHeld = Effect.fn("DependencyReactor.tellHeld")(function* (
+    dependency: Dependency,
+    heldMs: number,
+  ) {
+    const key = `${dependency.dependencyId}:${dependency.generation}`;
+    const notice = heldNotice(dependency, heldMs);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`server:dependency-held:${key}`),
+      messageId: MessageId.make(`message:dependency-held:${key}`),
+      threadId: dependency.waiterThreadId,
+      text: notice.text,
+      notification: notice.notification,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
   const follow = Effect.fn("DependencyReactor.follow")(function* (initial: Dependency) {
     let token: string | undefined;
     let unreachable = 0;
+    let heldSince: number | undefined;
+    let heldTold = false;
     while (true) {
       const current = yield* store.get(initial.dependencyId);
       if (
@@ -165,6 +189,14 @@ const make = Effect.gen(function* () {
       }
       unreachable = 0;
       token = observation.token;
+      if (observation.state === "pending" && observation.observation === "admission_held") {
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        heldSince ??= now;
+        if (!heldTold && now - heldSince >= ADMISSION_HELD_NOTICE_MS) {
+          heldTold = true;
+          yield* tellHeld(current, now - heldSince);
+        }
+      } else heldSince = undefined;
       yield* mutate(
         Effect.gen(function* () {
           yield* store.observe(
@@ -203,6 +235,7 @@ const make = Effect.gen(function* () {
     }
   });
   const start = Effect.fn("DependencyReactor.start")(function* () {
+    yield* bootWorkerStarted("thread-result-dependencies");
     const scope = yield* Effect.scope;
     // A completed acquisition fences publication even if stream execution starts later.
     // Failure propagates before any subscriber/follower is admitted; it is not readiness.

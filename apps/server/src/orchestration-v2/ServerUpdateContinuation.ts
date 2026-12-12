@@ -20,8 +20,10 @@ const mark = Effect.fn("ServerUpdateContinuation.mark")(function* (optedInOnly: 
   const settings = yield* ServerSettings.ServerSettingsService;
   const preferences = optedInOnly ? yield* settings.getSettings : null;
   // A passive outbox record survives process loss without issuing a live prompt.
-  // The transaction also rolls back every new marker if preparation fails.
-  return yield* sql.withTransaction(
+  // EventSink owns the outer transaction: it refuses writes inside a caller's raw
+  // transaction. Its batch rolls back every marker if preparation fails, and
+  // wakes the outbox worker only after commit.
+  return yield* sink.withProviderBatch(
     Effect.gen(function* () {
       const marked: ThreadId[] = [];
       for (const threadId of yield* projections.getRecoveryThreadIds("runtime")) {

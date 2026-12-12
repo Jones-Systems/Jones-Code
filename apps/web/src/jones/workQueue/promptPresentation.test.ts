@@ -96,6 +96,36 @@ const handoff = (providerState?: "pending" | "running" | "error") => ({
   ...(providerState ? { providerState } : {}),
 });
 
+it("reports a split handoff total only when all siblings are accounted for", () => {
+  const entry = voiceReviewRecentFixture.entries[0]!;
+  const deliveries = Array.from({ length: 2 }, (_, index) => ({
+    delivery_id: `delivery-${index}`,
+    queue_request_id: `request-${index}`,
+    payload_sha256: "a".repeat(64),
+    destination: { backend: "t3", instance: "env", thread_id: "thread", project_id: null },
+  }));
+  const sent = item({
+    stage: "sent",
+    origin: "voice",
+    entry: { ...entry, queue_delivery_links: { status: "ready", reason: null, deliveries } },
+  });
+  expect(itemStatus(sent).label).toBe("1 handed off · total unknown");
+  expect(
+    itemStatus({
+      ...sent,
+      entry: {
+        ...entry,
+        queue_delivery_links: {
+          status: "ready",
+          reason: null,
+          deliveries,
+          unlinked_delivery_count: 0,
+        },
+      },
+    }).label,
+  ).toBe("1 of 2 handed off");
+});
+
 describe("pending draft status", () => {
   it("applies local state before the server state", () => {
     const held = draft({ state: "held" });
@@ -329,7 +359,27 @@ describe("remembered handoffs, omissions and source checks", () => {
     confirmation: "remembered",
     time: 1500,
     timeKind: "handoff",
-    destinations: [destination({ queueItem: null, handoff: null })],
+    destinations: [
+      destination({ key: "a", queueItem: null, handoff: null, rememberedSentAt: 1500 }),
+      destination({ key: "b", queueItem: null, handoff: null, rememberedSentAt: 900 }),
+      destination({ key: "c", queueItem: null, handoff: null, rememberedSentAt: null }),
+    ],
+  });
+  it("uses each remembered destination's own handoff time and never the row's", () => {
+    const times = remembered.destinations.map(
+      (target) => promptProgressSteps(remembered, target)[4]!.time,
+    );
+    expect(times).toEqual([1500, 900, null]);
+  });
+  it("says a remembered row left the queue sample instead of that intake was not observed", () => {
+    const queued = (row: PromptItem) => promptProgressSteps(row, row.destinations[0]!)[3]!;
+    expect(queued(remembered)).toMatchObject({
+      status: "not_observed",
+      detail: "No longer in the queue sample",
+    });
+    expect(queued({ ...remembered, confirmation: "current" })).toMatchObject({
+      detail: "Queue intake not observed",
+    });
   });
   it("labels a remembered handoff without claiming a current receipt", () => {
     expect(itemStatus(remembered)).toMatchObject({

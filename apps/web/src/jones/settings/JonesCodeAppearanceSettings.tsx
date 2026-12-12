@@ -2,8 +2,10 @@ import {
   SettingsPageContainer,
   useSettingsSearchTarget,
 } from "../../components/settings/settingsLayout";
+import { FocusModeSettings } from "../focusMode/FocusModeSettings";
 import { ThreadBoardAppearanceSettings } from "../sidebarAppearance/ThreadBoardAppearanceSettings";
 import { ThreadTitleBrightnessSettings } from "../sidebarAppearance/ThreadTitleBrightnessSettings";
+import { HistoryNavigationButtonsSettingRow } from "../sidebarHeader/HistoryNavigationButtonsSettings";
 import { WorkButtonSettings } from "../workMode/WorkButtonSettings";
 
 const TITLE_BRIGHTNESS_ANCHOR = "sidebar-thread-title-brightness";
@@ -22,7 +24,10 @@ export function JonesCodeAppearanceSettings() {
     <SettingsPageContainer>
       <ThreadBoardAppearanceSettings />
       <SidebarThreadTitleAppearanceSettings />
-      <WorkButtonSettings />
+      <WorkButtonSettings>
+        <HistoryNavigationButtonsSettingRow />
+      </WorkButtonSettings>
+      <FocusModeSettings />
     </SettingsPageContainer>
   );
 }

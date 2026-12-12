@@ -1,7 +1,10 @@
 import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
+import type {
+  JonesOperationReadResult,
+  JonesOperationReceipt,
+} from "@t3tools/contracts/jones/jonesOperations";
 import {
   isJonesOperationNotSentError,
   JonesOperationNotSentError,
@@ -72,6 +75,7 @@ import {
   revisionFor,
   supportsSetupFence,
   type InstallPlanBinding,
+  type InstallPlanServices,
   type PlanTarget,
 } from "./services";
 import type { InstallStatusDevice } from "./panelUi";
@@ -87,9 +91,15 @@ export type PanelAction =
   | "check"
   | "abandon-stage"
   | "check-build";
+export interface PanelInteractionOverrides {
+  readonly confirm?: InstallPlanServices["confirm"];
+  readonly chooseRecovery?: InstallPlanServices["chooseRecovery"];
+}
+
 function executorHostFor(
   binding: InstallPlanBinding,
   device: JonesInstallPlanDevice,
+  overrides?: PanelInteractionOverrides,
 ): JonesExecutorHost {
   const { services } = binding;
   const { environmentId } = device;
@@ -102,7 +112,7 @@ function executorHostFor(
     start: async () => {
       throw new Error("A remote update needs its exact native grant.");
     },
-    confirm: services.confirm,
+    confirm: overrides?.confirm ?? services.confirm,
     preflight: async (input) => {
       const result = await services.operation(environmentId, {
         action: "recoveryPreflight",
@@ -111,7 +121,7 @@ function executorHostFor(
       if (!("binding" in result)) throw new Error("Recovery preflight is unavailable.");
       return result;
     },
-    chooseRecovery: services.chooseRecovery,
+    chooseRecovery: overrides?.chooseRecovery ?? services.chooseRecovery,
   };
 }
 
@@ -601,10 +611,10 @@ export async function checkOrphanedPlanCommand(
   }
 }
 
-export type CleanupInspection = {
-  readonly status: "eligible" | "unproved";
-  readonly recoveryToken?: string;
-};
+export type CleanupInspection = Omit<
+  NonNullable<JonesOperationReadResult["cleanupInspection"]>,
+  "operationId"
+>;
 
 type CleanupTarget = PanelOperationTarget & { readonly jobId: string };
 
@@ -678,10 +688,12 @@ export async function inspectPanelCleanup(
 export async function recoverPanelCleanup(
   target: CleanupTarget,
   reviewed: JonesOperationReceipt,
-  recoveryToken: string,
+  inspection: CleanupInspection,
   binding = installPlanServices(),
+  overrides?: PanelInteractionOverrides,
 ): Promise<"released" | "released-plan-unconfirmed" | "unproved" | "cancelled"> {
-  if (binding === undefined) return "unproved";
+  const { recoveryToken, attachmentState } = inspection;
+  if (binding === undefined || recoveryToken === undefined) return "unproved";
   const { services } = binding;
   const { planId, environmentId, operationId, jobId } = target;
   const held = await readHeldCleanup(binding, target);
@@ -692,12 +704,16 @@ export async function recoverPanelCleanup(
     !validateReceipt(reviewed, held.receipt)
   )
     return "unproved";
-  if (
-    !(await services.confirm(
-      `Release the cleanup hold on ${held.label} for operation ${operationId}? The host will verify the disk image is absent before releasing the hold. This action releases cleanup only.`,
-    ))
-  )
-    return "cancelled";
+  const device = held.label;
+  const confirmation =
+    attachmentState === "mounted"
+      ? m(
+          msg`Unmount and eject the disk image at its private staging path on ${{ device }} and release the cleanup hold for operation ${{ operationId }}?`,
+        )
+      : m(
+          msg`Release the cleanup hold on ${{ device }} for operation ${{ operationId }}? The host may eject an unmounted disk image before releasing the hold.`,
+        );
+  if (!(await (overrides?.confirm ?? services.confirm)(confirmation))) return "cancelled";
   const fresh = await readHeldCleanup(binding, target);
   if (
     fresh === undefined ||
@@ -714,7 +730,14 @@ export async function recoverPanelCleanup(
   const response = await services
     .operation(environmentId, {
       action: "recoverCleanup",
-      input: { environmentId, operationId, jobId, recoveryToken, confirmed: true },
+      input: {
+        environmentId,
+        operationId,
+        jobId,
+        recoveryToken,
+        confirmed: true,
+        ...(attachmentState === "mounted" ? { confirmedAttachmentState: "mounted" } : {}),
+      },
     })
     .catch(() => undefined);
   let receipt =
@@ -1004,7 +1027,7 @@ export async function refreshDeviceEvidence(
     operationOutstanding(operation);
   if (!canRead())
     return explain
-      ? m(msg("Read permission is required to check the exact receipt on {label}."), { label })
+      ? m(msg`Read permission is required to check the exact receipt on ${{ label }}.`)
       : undefined;
   const liveStatus = wantsLauncherCheck ? authority() : undefined;
   const checkLauncher =
@@ -1258,13 +1281,14 @@ export async function performPanelAction(
   action: PanelAction,
   target?: PanelActionTarget,
   binding = installPlanServices(),
+  overrides?: PanelInteractionOverrides,
 ) {
   if (binding === undefined) throw new Error("Install status is not connected.");
   if (action === "check") return checkPanel(binding, environmentId, target);
   if (target === undefined) throw new Error("Refresh the displayed update plan.");
   const { services, store } = binding;
   if (environmentId === "laptop") {
-    if (action === "abandon-stage") return abandonLaptopStage(binding, target);
+    if (action === "abandon-stage") return abandonLaptopStage(binding, target, overrides);
     const desktop = await services.bridge.getUpdateState();
     const desktopTarget = targetForDesktop(desktop);
     const { result, plan } =
@@ -1303,7 +1327,14 @@ export async function performPanelAction(
       return;
     }
     if (action === "install") {
-      await routeLaptopInstall(services.bridge, desktop, undefined, undefined, routeTarget);
+      await routeLaptopInstall(
+        services.bridge,
+        desktop,
+        undefined,
+        undefined,
+        routeTarget,
+        overrides,
+      );
       return;
     }
     if (action === "check-build" && services.bridge.checkForUpdate !== undefined) {
@@ -1350,7 +1381,7 @@ export async function performPanelAction(
   if (action !== "download" && action !== "install")
     throw new Error("This action is only available on Laptop.");
   const observed = await services.observe(environmentId);
-  const host = executorHostFor(binding, device);
+  const host = executorHostFor(binding, device, overrides);
   const authority = () => currentPlanHostAuthority(binding, device);
   const initial = authority();
   if (initial.enrollment === "route-changed")
@@ -1471,7 +1502,11 @@ export async function performPanelAction(
     );
 }
 
-async function abandonLaptopStage(binding: InstallPlanBinding, target: PanelActionTarget) {
+async function abandonLaptopStage(
+  binding: InstallPlanBinding,
+  target: PanelActionTarget,
+  overrides?: PanelInteractionOverrides,
+) {
   if (target.operationId == null || target.stagedHandle === undefined)
     throw new Error("Review the exact Laptop stage again.");
   const { services } = binding;
@@ -1502,7 +1537,7 @@ async function abandonLaptopStage(binding: InstallPlanBinding, target: PanelActi
   };
   await verify();
   if (
-    !(await services.confirm(
+    !(await (overrides?.confirm ?? services.confirm)(
       target.archived
         ? "Resume the recorded Laptop stage retirement for this plan?"
         : "Abandon the Laptop's staged update? This discards the reviewed downloaded selection.",
