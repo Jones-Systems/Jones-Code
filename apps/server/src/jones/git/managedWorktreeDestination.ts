@@ -5,14 +5,13 @@ import { GitCommandError } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Path from "effect/Path";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type {
   ExecuteGitInput,
   ExecuteGitResult,
   LegacyWorktreePreparationHooks,
 } from "../../vcs/GitVcsDriver.ts";
-import { drainManagedCheckout, readManagedRegistration } from "./managedWorktreeRollback.ts";
+import { readManagedRegistration } from "./managedWorktreeRollback.ts";
 
 export type ExecuteGitWithStream = (
   input: ExecuteGitInput & { readonly stdinStream?: Stream.Stream<Uint8Array, GitCommandError> },
@@ -429,7 +428,7 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           return yield* failure("No owned worktree lock");
         yield* verifyRollback;
         const admin = yield* afterAdd;
-        const drainRegistration = yield* probe(() =>
+        const prepareRollback = yield* probe(() =>
           readManagedRegistration(admin, worktreePath, branch, lockReason),
         );
         yield* cleanCheckout;
@@ -502,26 +501,33 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           (yield* probe(() => inspect(path.join(admin, "modules"))))
         )
           return yield* failure("Cannot prove the rollback tree");
+        const rollbackFiles = yield* Effect.try({
+          try: () => prepareRollback(isolated, tree.stdout, gitFile),
+          catch: failure,
+        });
         yield* verifyRollback;
         yield* beforeAdd;
         // The input stream can close before Git reports the transaction outcome.
         // Both sets of originals belong to the outer rollback scope until then.
-        const rollbackScope = yield* Effect.scope;
+        const { registration: registrationFiles, files: checkout } = rollbackFiles;
         let committed = false;
-        const finalize = (files: Awaited<ReturnType<typeof drainManagedCheckout>>) =>
-          probe(committed ? files.discard : files.restore).pipe(
+        const finalize = (action: () => Promise<void>) =>
+          probe(action).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("Inspect retained worktree files before retrying", {
                 worktreePath,
-                directory: files.saved,
+                registration: registrationFiles.saved || admin,
+                checkout: checkout.saved || isolated,
                 cause,
               }),
             ),
           );
-        const checkout = yield* Effect.acquireRelease(
-          probe(() => drainManagedCheckout(isolated, tree.stdout, gitFile)),
-          finalize,
+        yield* Effect.addFinalizer(() =>
+          committed
+            ? finalize(registrationFiles.discard).pipe(Effect.andThen(finalize(checkout.discard)))
+            : finalize(rollbackFiles.restore),
         );
+        yield* probe(() => checkout.drain()).pipe(Effect.uninterruptible);
         const main = yield* verify("drained");
         const mainBranch = main?.find((field) => field.startsWith("branch "))?.slice(7);
         const mainCommit = main?.find((field) => field.startsWith("HEAD "))?.slice(5);
@@ -554,15 +560,12 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           yield* probe(checkout.verify);
           yield* checkIsolation(true);
           yield* checkLock(admin, false);
-          const registrationFiles = yield* Effect.acquireRelease(
-            probe(() =>
-              drainRegistration(isolated, (file, target) => {
-                confirmLock(file);
-                NodeFS.renameSync(file, target);
-              }),
-            ),
-            finalize,
-          ).pipe(Scope.provide(rollbackScope));
+          yield* probe(() =>
+            registrationFiles.drain((file, target) => {
+              confirmLock(file);
+              NodeFS.renameSync(file, target);
+            }),
+          ).pipe(Effect.uninterruptible);
           // Staging the admin files can itself race a writer. This is the last
           // reversible decision. Git cannot lock file descriptors, so discard
           // still checks each inode immediately before unlinking after commit.

@@ -351,18 +351,21 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           mode === "backup" ? admin : mode === "redirected logs" ? outside : logs,
           mode === "conflicting reflog" ? "HEAD" : "local-backup.patch",
         );
-        const drain = yield* Effect.promise(() =>
+        const prepare = yield* Effect.promise(() =>
           readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "fixture"),
         );
+        const rollback = prepare(checkout, "", NodeFS.readFileSync(path.join(checkout, ".git")));
         const conflict = mode === "conflicting reflog" || mode === "redirected logs";
         yield* Effect.promise(() =>
           expect(
-            drain(checkout, (file, target) => {
-              NodeFS.renameSync(file, target);
-              if (mode === "redirected logs") NodeFS.symlinkSync(outside, logs, "junction");
-              else if (mode !== "backup") NodeFS.mkdirSync(logs);
-              NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
-            }),
+            rollback.registration
+              .drain((file, target) => {
+                NodeFS.renameSync(file, target);
+                if (mode === "redirected logs") NodeFS.symlinkSync(outside, logs, "junction");
+                else if (mode !== "backup") NodeFS.mkdirSync(logs);
+                NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
+              })
+              .finally(rollback.restore),
           ).rejects.toThrow(conflict ? /retained.*\.t3-files-/i : /ENOTEMPTY|EEXIST/),
         );
         assert.equal(yield* fs.readFileString(backup), "only copy");
@@ -397,6 +400,11 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "tracked-write",
     "descriptor-write",
     "descriptor-after-drain",
+    "admin-reused",
+    "checkout-reused",
+    "admin-swapped",
+    "admin-before-drain",
+    "backlink-failure",
     "admin-backup",
     "admin-late",
     "admin-reflog",
@@ -444,6 +452,14 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         let originalInode: bigint | undefined;
         let arrival = "";
         let admin = "";
+        const replaceAdmin = () => {
+          NodeFS.mkdirSync(admin);
+          NodeFS.mkdirSync(peer);
+          NodeFS.writeFileSync(path.join(peer, ".git"), `gitdir: ${admin}\n`);
+          NodeFS.writeFileSync(path.join(admin, "gitdir"), `${path.join(peer, ".git")}\n`);
+          NodeFS.writeFileSync(path.join(admin, "HEAD"), "ref: refs/heads/peer\n");
+          NodeFS.writeFileSync(path.join(admin, "commondir"), "../..\n");
+        };
         let adopted = false;
         let descriptor: number | undefined;
         const descriptorWrite = mode === "descriptor-write" || mode === "descriptor-after-drain";
@@ -504,6 +520,10 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
               if (mode === "admin-late" && args.includes("update-ref")) {
                 arrival = path.join(admin, "logs", "local-backup.patch");
                 NodeFS.writeFileSync(arrival, "only copy", { flag: "wx" });
+              }
+              if (mode === "admin-before-drain" && args.includes("update-ref")) {
+                NodeFS.renameSync(admin, path.join(root, "original-admin"));
+                replaceAdmin();
               }
               if (mode === "descriptor-write" && args.includes("update-ref"))
                 writeThroughDescriptor();
@@ -576,31 +596,120 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         const before = yield* list;
         assert.include(before.split("\0"), `worktree ${checkout}`);
         assert.match(before, /locked t3-create-/);
-        if (descriptorWrite) {
+        if (descriptorWrite || mode === "backlink-failure") {
           descriptor = yield* Effect.acquireRelease(
             Effect.sync(() => NodeFS.openSync(path.join(checkout, "README.md"), "r+")),
             (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
           );
-          if (mode === "descriptor-after-drain") {
-            // Write after the actual admin rmdir, while Git is waiting for commit or abort.
-            const rmdir = NodeFS.promises.rmdir;
-            const spy = vi
-              .spyOn(NodeFS.promises, "rmdir")
-              .mockImplementation(async (dir, options) => {
-                await rmdir(dir, options);
-                if (dir === admin) writeThroughDescriptor();
-              });
-            yield* Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                spy.mockRestore();
-                NodeModule.syncBuiltinESMExports();
-              }),
-            );
-            NodeModule.syncBuiltinESMExports();
-          }
+        }
+        const replacedAdmin =
+          mode === "admin-reused" || mode === "admin-swapped" || mode === "admin-before-drain";
+        let backlinkFailed = false;
+        if (
+          mode === "descriptor-after-drain" ||
+          mode === "admin-reused" ||
+          mode === "admin-swapped" ||
+          mode === "checkout-reused" ||
+          mode === "backlink-failure"
+        ) {
+          // Git is waiting for commit or abort. A new physical root can take the
+          // same name either side of rmdir, even if the replacement has no lock.
+          const rmdir = NodeFS.promises.rmdir;
+          const spy = vi
+            .spyOn(NodeFS.promises, "rmdir")
+            .mockImplementation(async (dir, options) => {
+              if (dir === admin && mode === "admin-swapped") {
+                NodeFS.renameSync(admin, path.join(root, "original-admin"));
+                replaceAdmin();
+              }
+              await rmdir(dir, options);
+              if (dir !== admin) return;
+              if (mode === "admin-reused") replaceAdmin();
+              else if (mode === "checkout-reused") {
+                NodeFS.mkdirSync(isolated);
+                NodeFS.writeFileSync(path.join(isolated, "foreign"), "only copy");
+              } else writeThroughDescriptor();
+            });
+          const link = NodeFS.promises.link;
+          const failedLink =
+            mode === "backlink-failure"
+              ? vi.spyOn(NodeFS.promises, "link").mockImplementation(async (from, to) => {
+                  if (to === path.join(admin, "gitdir")) {
+                    backlinkFailed = true;
+                    throw new Error("Cannot restore backlink");
+                  }
+                  await link(from, to);
+                })
+              : undefined;
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spy.mockRestore();
+              failedLink?.mockRestore();
+              NodeModule.syncBuiltinESMExports();
+            }),
+          );
+          NodeModule.syncBuiltinESMExports();
         }
         yield* Fiber.interrupt(creation);
-        if (mode === "admin-backup" || mode === "admin-late" || mode === "admin-reflog") {
+        if (replacedAdmin || mode === "checkout-reused" || mode === "backlink-failure") {
+          assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), start);
+          assert.isNotEmpty(isolated);
+          assert.deepEqual(
+            {
+              attached: yield* fs.exists(path.join(isolated, ".git")),
+              foreignLock: replacedAdmin && (yield* fs.exists(path.join(admin, "locked"))),
+            },
+            { attached: false, foreignLock: false },
+          );
+          if (replacedAdmin) {
+            assert.deepEqual((yield* fs.readDirectory(admin)).sort(), [
+              "HEAD",
+              "commondir",
+              "gitdir",
+            ]);
+            assert.equal(
+              yield* fs.readFileString(path.join(admin, "HEAD")),
+              "ref: refs/heads/peer\n",
+            );
+            assert.equal(
+              yield* fs.readFileString(path.join(admin, "gitdir")),
+              `${path.join(peer, ".git")}\n`,
+            );
+            assert.equal(yield* fs.readFileString(path.join(admin, "commondir")), "../..\n");
+            assert.equal(yield* fs.readFileString(path.join(peer, ".git")), `gitdir: ${admin}\n`);
+          } else if (mode === "checkout-reused") {
+            assert.deepEqual(yield* fs.readDirectory(isolated), ["foreign"]);
+            assert.equal(yield* fs.readFileString(path.join(isolated, "foreign")), "only copy");
+          } else {
+            assert.isTrue(backlinkFailed);
+          }
+          const saved = (parent: string) => {
+            const dirs = NodeFS.readdirSync(parent).filter((name) => name.startsWith(".t3-files-"));
+            assert.lengthOf(dirs, 1);
+            return path.join(parent, dirs[0]!);
+          };
+          const files = saved(path.dirname(isolated));
+          assert.equal(yield* fs.readFileString(path.join(files, ".git")), `gitdir: ${admin}\n`);
+          assert.equal(
+            yield* fs.readFileString(path.join(files, "README.md")),
+            mode === "backlink-failure" ? "late work\n" : "synthetic\n",
+          );
+          const registration =
+            mode === "admin-before-drain"
+              ? path.join(root, "original-admin")
+              : saved(path.join(cwd, ".git"));
+          assert.equal(
+            yield* fs.readFileString(path.join(registration, "gitdir")),
+            `${path.join(isolated, ".git")}\n`,
+          );
+          assert.equal(
+            yield* fs.readFileString(path.join(registration, "HEAD")),
+            "ref: refs/heads/paused\n",
+          );
+          assert.match(yield* fs.readFileString(path.join(registration, "locked")), /^t3-create-/);
+          assert.isTrue(yield* fs.exists(path.join(registration, "index")));
+          assert.isTrue(yield* fs.exists(path.join(registration, "logs", "HEAD")));
+        } else if (mode === "admin-backup" || mode === "admin-late" || mode === "admin-reflog") {
           assert.isNotEmpty(arrival);
           assert.equal(yield* fs.readFileString(arrival), "only copy");
           assert.include(yield* list, "branch refs/heads/paused");
