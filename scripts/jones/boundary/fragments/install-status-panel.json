@@ -46,6 +46,7 @@
     "apps/web/src/jones/installStatus/InstallStatusPanel.browser.test.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPanel.rehearsal.browser.test.tsx",
     "apps/web/src/jones/installStatus/fleetRehearsalCommand.ts",
+    "apps/web/src/jones/installStatus/testing/reactOwnerStacks.ts",
     "apps/web/src/jones/installStatus/InstallStatusPanel.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPage.tsx",
     "apps/web/src/jones/installStatus/InstallStatusSidebar.tsx",

@@ -2874,16 +2874,19 @@ function buildDetails(
   ];
 }
 
+// Built once: constructing a formatter on every render dominated the panel's own render time.
+const heardTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 function formatHeard(at: number, gt: ReturnType<typeof useGT>) {
   return Number.isFinite(at)
-    ? new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/New_York",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        second: "2-digit",
-      }).format(new Date(at))
+    ? heardTime.format(new Date(at))
     : gt({ context: "time last heard" })`Unknown`;
 }
 
