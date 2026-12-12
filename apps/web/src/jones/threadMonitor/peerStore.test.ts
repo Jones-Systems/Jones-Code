@@ -1,4 +1,10 @@
-import { CommandId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { monitorDraftKey, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import { describe, expect, it } from "vite-plus/test";
 import type {
@@ -190,6 +196,53 @@ describe("monitor peer atomic snapshots and retirement", () => {
     expect(peer.quick).toBeNull();
     expect(peer.collapsed.done).toBe(true);
   });
+  it("keeps revisions monotonic when a deferred editor retires before the first edit elsewhere", async () => {
+    const main = new MonitorStore("generation");
+    const first = testRow();
+    const other = { ...testEnvironment, environmentId: EnvironmentId.make("other") };
+    const second = testRow({ environmentId: other.environmentId });
+    main.register(first.environmentId);
+    main.register(second.environmentId);
+    main.setCohort([testEnvironment, other], [first, second], { ...emptyCounts(), waiting: 2 });
+    const editor = (row: ThreadMonitorRow) => ({
+      ref: refOf(row),
+      quick: true,
+      focused: true,
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    expect(main.editViewState({ ...main.viewState, revision: 7, editor: editor(first) })).toBe(
+      true,
+    );
+    main.setCohort([other], [second], { ...emptyCounts(), waiting: 1 });
+
+    const { peer, intents } = setup();
+    snapshot(peer, [second], other);
+    peer.receive({ type: "viewState", state: main.viewState });
+    expect(peer.viewState).toBeNull();
+    await main.retire(first.environmentId);
+    const retired = {
+      ...testEnvironment,
+      type: "invalidateEnvironment" as const,
+      requestId: "removed",
+    };
+    peer.receive(retired);
+    peer.receive(retired);
+    expect(main.viewState.revision).toBe(8);
+    peer.updateViewState({ ...emptyMonitorViewState("generation"), editor: editor(second) });
+    const intent = intents.find((item) => item.type === "setViewState");
+    expect(intent?.state.revision).toBe(9);
+    expect(main.editViewState(intent!.state)).toBe(true);
+
+    const replacement = setup().peer;
+    snapshot(replacement, [second], other);
+    replacement.receive({ type: "viewState", state: main.viewState });
+    expect(replacement.quick).toBe(monitorThreadKey(second));
+    replacement.receive({ type: "reset", publisherGeneration: "next" });
+    replacement.receive({ type: "viewState", state: emptyMonitorViewState("next") });
+    expect(replacement.viewState?.revision).toBe(0);
+  });
+
   it.each(["retired", "different epoch", "reset"])(
     "does not replay an editor into a replacement machine (%s)",
     (scenario) => {

@@ -334,7 +334,9 @@ describe("authenticated publisher replay into recreated peers", () => {
         intent(value);
       };
       let peer = new MonitorPeerStore(dispatch);
-      const { threadMonitor, intent } = nativeMonitor(true, (frame) => peer.receive(frame));
+      const { threadMonitor, intent, state, visibility } = nativeMonitor(true, (frame) =>
+        peer.receive(frame),
+      );
       using _bridge = stubGlobal("desktopBridge", { threadMonitor });
       await using _publisher = await renderPublisher();
       await flush();
@@ -380,12 +382,22 @@ describe("authenticated publisher replay into recreated peers", () => {
         expect(requests.filter((request) => request.type === "requestSnapshot")).toHaveLength(1);
       }
       requests.length = 0;
-      updateInputs([input]);
+      if (scenario === "detail") {
+        await act(() => visibility({ ...state, visible: false }));
+        updateInputs([input]);
+        await act(() => visibility(state));
+        // The resumed detail subscription runs before the queued replacement view.
+        await flush(0);
+        expect(peer.environments.size).toBe(0);
+        expect(monitorStore.detail).not.toBeNull();
+        expect(peer.detail).not.toEqual(monitorStore.detail);
+      } else updateInputs([input]);
       await flush();
       expect(peer.counts.done).toBe(0);
       expect(requests.filter((request) => request.type === "requestSnapshot")).toHaveLength(
-        recreated ? 1 : 0,
+        scenario === "back" ? 0 : 1,
       );
+      if (scenario === "detail") expect(peer.detail).toEqual(monitorStore.detail);
       if (scenario === "back") {
         expect(peer.selection).toBeNull();
         expect(peer.rows.size).toBe(0);

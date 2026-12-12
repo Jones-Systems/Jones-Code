@@ -65,7 +65,9 @@ export class MonitorPeerStore {
   };
   quick: string | null = null;
   private replayDetail: ThreadMonitorDetail | null = null;
-  private deferredEditor: { lifetime: ThreadMonitorLifetime; revision: number } | null = null;
+  private deferredEditor: ThreadMonitorLifetime | null = null;
+  // Revisions belong to the publisher generation, even when an editor can't be mounted.
+  private viewStateRevision = 0;
   private retired = new Set<string>();
   private assembly: MonitorChunkState | null = null;
   private requestedRestoreIdentityReplay = false;
@@ -200,6 +202,7 @@ export class MonitorPeerStore {
       this.viewRevision = -1;
       this.error = null;
       this.viewState = null;
+      this.viewStateRevision = 0;
       this.applyViewState();
       this.replayDetail = null;
       this.changed();
@@ -207,8 +210,11 @@ export class MonitorPeerStore {
     }
     if (frame.type === "invalidateEnvironment") {
       if (frame.publisherGeneration !== this.generation) return;
-      this.retired.add(monitorLifetimeKey(frame));
-      if (this.deferredEditor && sameMonitorLifetime(this.deferredEditor.lifetime, frame))
+      const retiredKey = monitorLifetimeKey(frame);
+      if (this.retired.has(retiredKey)) return;
+      this.retired.add(retiredKey);
+      this.viewStateRevision++;
+      if (this.deferredEditor && sameMonitorLifetime(this.deferredEditor, frame))
         this.deferredEditor = null;
       this.assembly = null;
       if (this.viewState) {
@@ -239,18 +245,21 @@ export class MonitorPeerStore {
       if (
         state.publisherGeneration !== this.generation ||
         (this.viewState !== null && state.revision <= this.viewState.revision) ||
-        (this.deferredEditor !== null && state.revision < this.deferredEditor.revision)
+        state.revision < this.viewStateRevision
       )
         return;
       if (state.editor && !this.live(state.editor.ref)) {
         // A peer recreated while the machine is disabled cannot accept its editor
         // or drafts yet. Remember only which lifetime needs a fresh replay.
         const ref = state.editor.ref;
-        if (this.accepts(ref) && !this.environments.has(ref.environmentId))
-          this.deferredEditor = { lifetime: ref, revision: state.revision };
+        if (this.accepts(ref) && !this.environments.has(ref.environmentId)) {
+          this.deferredEditor = ref;
+          this.viewStateRevision = state.revision;
+        }
         return;
       }
       this.deferredEditor = null;
+      this.viewStateRevision = state.revision;
       this.viewState = state;
       if (
         state.editor &&
@@ -303,8 +312,10 @@ export class MonitorPeerStore {
         for (const ref of chunk.removed) rows.delete(monitorThreadKey(ref));
       }
       const suspended = this.suspendedEditor();
+      const missingSelection = this.selection && !this.live(this.selection) ? this.selection : null;
       this.environments = environments;
       this.rows = rows;
+      if (this.selection && !this.live(this.selection)) this.detail = null;
       if (
         suspended?.quick &&
         !this.selection &&
@@ -320,14 +331,13 @@ export class MonitorPeerStore {
       this.viewRevision = frame.revision;
       this.error = null;
       this.assembly = null;
-      this.changed();
+      // Resumed detail can arrive ahead of this membership update. Replay once
+      // on the transition back to live, including for a peer recreated while disabled.
       const deferred = this.deferredEditor;
-      if (deferred && environments.has(deferred.lifetime.environmentId)) {
-        // Consume before dispatch so the replay's own replacement cannot loop.
-        this.deferredEditor = null;
-        if (this.requestedRestoreIdentityReplay && this.live(deferred.lifetime))
-          void this.dispatch({ type: "requestSnapshot" }).catch(() => undefined);
-      }
+      if (deferred && environments.has(deferred.environmentId)) this.deferredEditor = null;
+      const needsReplay =
+        (deferred && this.live(deferred)) || (missingSelection && this.live(missingSelection));
+      this.changed();
       if (!this.requestedRestoreIdentityReplay) {
         this.requestedRestoreIdentityReplay = true;
         // Older brokers reject this optional request; their ordinary ready replay remains usable.
@@ -335,6 +345,8 @@ export class MonitorPeerStore {
           type: "requestSnapshot",
           restoreIdentityReplay: { publisherGeneration: frame.publisherGeneration },
         }).catch(() => undefined);
+      } else if (needsReplay) {
+        void this.dispatch({ type: "requestSnapshot" }).catch(() => undefined);
       }
       return;
     }
@@ -438,9 +450,9 @@ export class MonitorPeerStore {
       JSON.stringify({ ...previous, revision: 0 }) === JSON.stringify({ ...state, revision: 0 })
     )
       return;
-    const revision = Math.max(previous?.revision ?? 0, this.deferredEditor?.revision ?? 0) + 1;
+    this.viewStateRevision++;
     this.deferredEditor = null;
-    this.viewState = { ...state, revision };
+    this.viewState = { ...state, revision: this.viewStateRevision };
     void this.dispatch({ type: "setViewState", state: this.viewState }).catch(() => {
       this.error = "View state synchronization is unavailable";
       this.changed();
