@@ -7,6 +7,7 @@ import type {
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { PENDING_READ_INTERVAL_MS } from "@t3tools/client-runtime/jones/prompt-sync";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import {
   useEffect,
@@ -63,6 +64,7 @@ import {
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { formatReviewTimeLong, useReviewTime } from "../../jones/workQueue/reviewTime";
 import { useVoiceReview } from "./useVoiceReview";
+import { usePromptReads } from "./promptReads";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import {
   draftTextDeadline,
@@ -80,6 +82,7 @@ import {
 
 const PENDING_LIMIT = 50;
 const terminalStates: ReadonlySet<string> = new Set(["released", "deleted", "expired"]);
+const noDrafts: readonly VoiceReviewDraft[] = [];
 export const RELEASED_WAITING_LABEL = "Released · waiting for the Queued read";
 /** Longest a released row waits for the recent read before it leaves Pending. */
 export const RELEASED_WAIT_MS = 60_000;
@@ -354,72 +357,53 @@ export function EnvironmentVoiceReview({
   /** Draft IDs in the latest recent read; null while unknown. Omit to drop released rows. */
   recentDraftIds?: ReadonlySet<string> | null | undefined;
 }) {
-  const { fetchList, transport, review } = useVoiceReview(environmentId);
+  const voice = useVoiceReview(environmentId);
+  const { transport, review } = voice;
+  const reads = usePromptReads(voice);
   const gt = useGT();
-  const [sample, setSample] = useState<{
-    readonly drafts: readonly VoiceReviewDraft[];
-    readonly startedAt: number;
-    readonly brokerClock: string | undefined;
-  }>({ drafts: [], startedAt: -Infinity, brokerClock: undefined });
-  const { drafts } = sample;
-  const [omittedDrafts, setOmittedDrafts] = useState(0);
+  const pendingRead = useSyncExternalStore(
+    reads.pending.subscribe,
+    reads.pending.getSnapshot,
+    reads.pending.getSnapshot,
+  );
+  // A read from before this view opened is shown only while it is as young as the cadence
+  // keeps it, such as the source check's read: an older one could offer actions on a revision
+  // that has moved on. Subscribing reads anything older at once.
+  const [openedAt] = useState(() => performance.now());
+  const current = (receivedAt: number) => receivedAt >= openedAt - PENDING_READ_INTERVAL_MS;
+  const observation =
+    pendingRead.observation !== null && current(pendingRead.observation.receivedAt)
+      ? pendingRead.observation
+      : null;
+  const failure =
+    pendingRead.failure !== null &&
+    (current(pendingRead.failure.receivedAt) || pendingRead.failure.kind === "refused")
+      ? pendingRead.failure
+      : null;
+  const drafts = observation?.value.drafts ?? noDrafts;
+  const omittedDrafts = observation?.value.omitted_draft_count ?? 0;
+  const loaded = observation !== null;
   // The tag stays with the message so only a lasting failure blocks actions.
-  const [readFailure, setReadFailure] = useState<{
-    readonly message: string;
-    readonly blocks: boolean;
-  } | null>(null);
+  const readFailure =
+    failure === null
+      ? null
+      : {
+          message: pendingReadError(failure.error, loaded),
+          blocks: pendingReadBlocks(failure.error),
+        };
   const error = readFailure?.message ?? null;
-  const loadedOnce = useRef(false);
-  const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const loading = observation === null && failure === null;
   const [now, setNow] = useState(() => performance.now());
-  const refreshing = useRef(false);
-  const fetchPending = useEffectEvent(() => fetchList("pending"));
   const [store] = useState(() => new PendingDraftStore(transport));
   const views = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the visible pending-draft refresh subscription and ignore late results after unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the countdown clock while visible; the shared pending read owns its own cadence.
   useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      if (document.visibilityState !== "visible" || refreshing.current) return;
-      refreshing.current = true;
-      return await (async () => {
-        try {
-          const startedAt = performance.now();
-          const pending = await fetchPending();
-          if (!active) return;
-          loadedOnce.current = true;
-          setLoaded(true);
-          setSample({ drafts: pending.drafts, startedAt, brokerClock: pending.server_now });
-          setOmittedDrafts(pending.omitted_draft_count ?? 0);
-          setReadFailure(null);
-        } catch (cause) {
-          if (active)
-            setReadFailure({
-              message: pendingReadError(cause, loadedOnce.current),
-              blocks: pendingReadBlocks(cause),
-            });
-        }
-      })().finally(() => {
-        refreshing.current = false;
-        if (active) setLoading(false);
-      });
-    };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        setNow(performance.now());
-        void refresh();
-      }
-    };
-    void refresh();
-    const poll = window.setInterval(() => void refresh(), 3000);
-    const tick = window.setInterval(() => {
       if (document.visibilityState === "visible") setNow(performance.now());
-    }, 1000);
+    };
+    const tick = window.setInterval(onVisibility, 1000);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      active = false;
-      window.clearInterval(poll);
       window.clearInterval(tick);
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -427,8 +411,9 @@ export function EnvironmentVoiceReview({
   const pending = drafts.filter((draft) => !terminalStates.has(draft.state));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply committed server draft observations to the external action controllers.
   useEffect(() => {
-    store.sync(sample.drafts, sample.startedAt, sample.brokerClock);
-  }, [store, sample]);
+    if (observation !== null)
+      store.sync(observation.value.drafts, observation.startedAt, observation.value.server_now);
+  }, [store, observation]);
   const retainReleased = recentDraftIds !== undefined;
   // Drafts observed released, kept text-free until the recent read lists them, their text
   // expires, or the wait ends. Entries whose draft no read reports any more are dropped.
@@ -529,7 +514,9 @@ export function EnvironmentVoiceReview({
     const sameRevision = listed?.revision === draft.revision;
     const deadline = Math.min(
       view?.draft === draft ? view.textDeadline : Infinity,
-      sameRevision ? draftTextDeadline(listed, sample.startedAt, sample.brokerClock) : Infinity,
+      sameRevision && observation !== null
+        ? draftTextDeadline(listed, observation.startedAt, observation.value.server_now)
+        : Infinity,
     );
     const retained =
       !readFailure?.blocks &&
@@ -742,9 +729,11 @@ export function EnvironmentVoiceReview({
                     </EmptyTitle>
                     {omittedDrafts === 0 ? (
                       <EmptyDescription>
-                        {reviewTime?.status === "ready" && reviewTime.settings.hold_seconds > 0
-                          ? gt`New voice prompts wait here with ${{ duration: formatReviewTimeLong(reviewTime.settings.hold_seconds) }} to review. Nothing sends until you choose Send now.`
-                          : gt`New voice prompts wait here until you send them. You can edit, pause or delete them first.`}
+                        {reviewTime?.status !== "ready"
+                          ? gt`New voice prompts appear here for review. You can edit, pause, delete or send them.`
+                          : reviewTime.settings.hold_seconds > 0
+                            ? gt`New voice prompts wait here with ${{ duration: formatReviewTimeLong(reviewTime.settings.hold_seconds) }} to review. Nothing sends until you choose Send now.`
+                            : gt`New voice prompts wait here until you send them. You can edit, pause or delete them first.`}
                       </EmptyDescription>
                     ) : null}
                   </EmptyHeader>
@@ -1199,7 +1188,11 @@ export interface VoiceReviewMetadata {
   readonly recentFailed: boolean;
   /** The thread registry or workstream label read failed. Only corrections depend on these. */
   readonly labelsFailed: boolean;
+  /** The prompt source refused that read (forbidden, missing route): a lasting permission state. */
+  readonly labelsRefused: boolean;
   readonly refresh: () => Promise<void>;
+  /** Reads recent prompts now and briefly after a release, so its delivery shows promptly. */
+  readonly followRelease: () => Promise<void>;
   readonly review: ReturnType<typeof useVoiceReview>["review"];
 }
 
@@ -1261,6 +1254,13 @@ const dispatcherDeliveryFailure = {
   no_dispatcher_reachable: msg("Connect to a Dispatcher host before sending again."),
   dispatcher_needs_reset: msg("Reset the Dispatcher slot before sending again."),
   dispatcher_needs_checkout: msg("Restore the Dispatcher checkout before sending again."),
+  dispatcher_needs_setup: msg("Finish setting up the Dispatcher before sending again."),
+  upload_failed_before_send: msg(
+    "An upload failed before the message was sent. Check the prompt before sending again.",
+  ),
+  dispatch_rejected: msg(
+    "The Dispatcher rejected the message. Check the Dispatcher thread before sending again.",
+  ),
   dispatch_outcome_unknown: msg(
     "Check the Dispatcher thread for your message before sending again.",
   ),
@@ -1358,119 +1358,73 @@ export function VoiceDispatcherDeliveries({
   );
 }
 
-const RECENT_POLL_MS = 10_000;
+/** Leaves a disabled view's reads alone. */
+const notSubscribed = () => () => undefined;
 
 /**
- * Recent prompts and labels, polled every 10 s while visible; labels keep their last good value.
- * One read at a time: a tick is skipped while one runs. `refresh()` during a read queues one
- * trailing read and resolves with it, so a caller's write is never reconciled by an older read.
- * A read superseded by unmount or disable rejects, so callers never reconcile against it.
+ * Recent prompts and labels, each on its own shared read so a slow or refused registry never
+ * delays recent prompts. Labels keep their last good value; a reopened view starts from the last
+ * recent read. `refresh()` resolves once reads started after the call have applied.
  */
 export function useVoiceReviewMetadata(
   environmentId: EnvironmentId,
   enabled: boolean,
 ): VoiceReviewMetadata {
-  const { review } = useVoiceReview(environmentId);
+  const voice = useVoiceReview(environmentId);
+  const { review } = voice;
+  const reads = usePromptReads(voice);
   const [observation, setObservation] = useState<RecentObservation | null>(null);
-  const [registry, setRegistry] = useState<ThreadRegistryComposedSnapshot | null>(null);
-  const [workstreams, setWorkstreams] = useState<ThreadRegistryWorkstreams | null>(null);
   const [recentFailed, setRecentFailed] = useState(false);
-  const [labelsFailed, setLabelsFailed] = useState(false);
-  // Incremented on unmount or disable so late results are ignored.
-  const generation = useRef(0);
-  const inFlight = useRef<Promise<void> | null>(null);
-  const trailing = useRef<Promise<void> | null>(null);
-  const read = async () => {
-    const fence = generation.current;
-    const live = () => fence === generation.current;
-    const startedAt = performance.now();
-    const prompts = review.recent().then(
-      (value) => {
-        if (!live()) return;
-        const receivedAt = performance.now();
-        setObservation((previous) =>
-          expireRecent(
-            {
-              value,
-              startedAt:
-                previous && Date.parse(value.server_now) <= Date.parse(previous.value.server_now)
-                  ? previous.startedAt
-                  : startedAt,
-            },
-            receivedAt,
-          ),
-        );
-        setRecentFailed(false);
-      },
-      (cause: unknown) => {
-        if (live()) {
-          setRecentFailed(true);
-          if (pendingReadBlocks(cause)) setObservation(null);
-        }
-        throw cause;
-      },
-    );
-    const threads = review.registry().then((value) => {
-      if (live()) setRegistry(value);
-    });
-    const labels = review.workstreams().then((value) => {
-      if (live()) setWorkstreams(value);
-    });
-    const [promptsResult, threadsResult, labelsResult] = await Promise.allSettled([
-      prompts,
-      threads,
-      labels,
-    ]);
-    if (!live()) throw new Error("Metadata read superseded");
-    setLabelsFailed(threadsResult.status === "rejected" || labelsResult.status === "rejected");
-    if ([promptsResult, threadsResult, labelsResult].some(({ status }) => status === "rejected"))
-      throw new Error("Metadata unavailable");
-  };
-  const start = () => {
-    const run: Promise<void> = read().finally(() => {
-      if (inFlight.current === run) inFlight.current = null;
-    });
-    inFlight.current = run;
-    return run;
-  };
-  const refresh = () => {
-    const current = inFlight.current;
-    if (current === null) return start();
-    if (trailing.current === null) {
-      const fence = generation.current;
-      const next: Promise<void> = current
-        .catch(() => undefined)
-        .then(() => {
-          if (trailing.current === next) trailing.current = null;
-          return fence === generation.current
-            ? start()
-            : Promise.reject(new Error("Metadata read superseded"));
-        });
-      trailing.current = next;
-    }
-    return trailing.current;
-  };
-  const refreshFromPoll = useEffectEvent(() => {
-    if (inFlight.current !== null || trailing.current !== null) return;
-    void start().catch(() => undefined);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own metadata polling and visibility listeners, fencing responses when the page unmounts.
+  const registryRead = useSyncExternalStore(
+    enabled ? reads.registry.subscribe : notSubscribed,
+    reads.registry.getSnapshot,
+    reads.registry.getSnapshot,
+  );
+  const labelsRead = useSyncExternalStore(
+    enabled ? reads.workstreams.subscribe : notSubscribed,
+    reads.workstreams.getSnapshot,
+    reads.workstreams.getSnapshot,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Project each recent read into this view's retention-aware observation as it arrives.
   useEffect(() => {
     if (!enabled) return;
-    const poll = () => {
-      if (document.visibilityState === "visible") refreshFromPoll();
+    const lane = reads.recent;
+    let applied: unknown = null;
+    const apply = () => {
+      const { observation: read, failure } = lane.getSnapshot();
+      setRecentFailed(failure !== null);
+      // A refusal withdraws the sample; a timeout keeps it until its text expires.
+      if (failure !== null && pendingReadBlocks(failure.error)) {
+        applied = null;
+        setObservation(null);
+        return;
+      }
+      if (read === null || read === applied) return;
+      applied = read;
+      setObservation((previous) =>
+        expireRecent(
+          {
+            value: read.value,
+            startedAt:
+              previous && Date.parse(read.value.server_now) <= Date.parse(previous.value.server_now)
+                ? previous.startedAt
+                : read.startedAt,
+          },
+          performance.now(),
+        ),
+      );
     };
-    poll();
-    const timer = window.setInterval(poll, RECENT_POLL_MS);
-    document.addEventListener("visibilitychange", poll);
-    return () => {
-      generation.current++;
-      inFlight.current = null;
-      trailing.current = null;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", poll);
-    };
-  }, [enabled]);
+    const stop = lane.subscribe(apply);
+    apply();
+    return stop;
+  }, [enabled, reads.recent]);
+  const refresh = () =>
+    Promise.all([
+      reads.recent.refresh(),
+      reads.registry.refresh(),
+      reads.workstreams.refresh(),
+    ]).then(() => undefined);
+  const followRelease = () => reads.followRelease();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expire the cached projection independently of polling, including when a hidden page returns.
   useEffect(() => {
     if (!enabled || observation === null) return;
@@ -1497,11 +1451,14 @@ export function useVoiceReviewMetadata(
   }, [enabled, observation]);
   return {
     recent: enabled ? (observation?.value ?? null) : null,
-    registry,
-    workstreams,
+    registry: registryRead.observation?.value ?? null,
+    workstreams: labelsRead.observation?.value ?? null,
     recentFailed,
-    labelsFailed,
+    labelsFailed: registryRead.failure !== null || labelsRead.failure !== null,
+    labelsRefused:
+      registryRead.failure?.kind === "refused" || labelsRead.failure?.kind === "refused",
     refresh,
+    followRelease,
     review,
   };
 }
