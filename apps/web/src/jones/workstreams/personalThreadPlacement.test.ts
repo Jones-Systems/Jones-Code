@@ -1383,6 +1383,27 @@ describe("placement replay across every lane and write order", () => {
     },
   );
 
+  it("stops when a hidden sibling's implied key becomes an identical stored key", async () => {
+    const ids = ["h1", "h2", "a1", "a2", "a3", "a4"];
+    const f = fixture(ids, inLane(ids, "a"), undefined, "a4");
+    keys(f, { a1: "m", a2: "m", a3: "m", a4: "t" });
+    f.setCreatedAt("h2", f.row("h1").createdAt);
+    const input = snooze(snooze(f.input("a", "a1", true), "h1"), "h2");
+    expect(f.groupOrder("a").slice(0, 2)).toEqual(["h1", "h2"]);
+    const saved = await placePersonalThread({
+      ...input,
+      reorder: async (thread, key, expected) => {
+        const result = await input.reorder(thread, key, expected);
+        if (f.orderWrites.length === 1) f.setOrderKey("h1", activeThreadSortKey(f.row("h1")));
+        return result;
+      },
+    });
+    expect(f.groupOrder("a").slice(0, 2)).toEqual(["h2", "h1"]);
+    expect(saved).toBe(false);
+    expect(f.orderWrites).toHaveLength(1);
+    expect(f.positionFailures).toHaveLength(1);
+  });
+
   it("refuses a multi-write plan on an older environment before assigning or unpinning", async () => {
     const f = fixture(["a1", "a2", "a3", "u1"], inLane(["a1", "a2", "a3"], "a"), "u1", "u1");
     keys(f, { a1: "m", a2: "m", a3: "m", u1: "t" });

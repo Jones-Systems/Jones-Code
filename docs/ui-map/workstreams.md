@@ -17,7 +17,7 @@ follow the displayed order.
 | Start a thread in a Workstream                    | Right-click a named group or focus its header and press Shift+F10     | Group menu activation and draft seeding tests                         |
 | Set, change or clear a name icon                  | Inline toolbar form and **Change icon** submenu on web and desktop    | Ordered selection, wrapped titles and sync tests                      |
 | Assign, unassign, create and assign               | Thread picker, sidebar drag, mobile thread menu                       | Personal browser tests and shared controller command tests            |
-| Move a pinned thread                              | Sidebar drag; assigned members keep their pin                         | Personal browser tests                                                |
+| Move a pinned thread                              | Drag a card or chat title into the sidebar                            | Card and external drop tests, including a concurrent unpin            |
 | Find a thread drop target                         | Collapsed tint; expanded ring and insertion gap                       | Drag browser tests, including the pinned external bridge              |
 | Open group options and choose status filters      | Header context menu and visible status filter controls                | Header geometry, menu hit-testing and status-filter browser tests     |
 | Expand, collapse, hide and filter all Workstreams | Sidebar Workstreams row above the named groups                        | Bulk-controls, status-filter and header browser tests                 |
@@ -32,6 +32,10 @@ Focused source coverage lives in [personalNative.browser.test.tsx](../../apps/we
 Availability rows use the ordinary settings primitives and say Ready, Offline, Update required, Read only or Couldn’t sync. Failures use deduplicated native notifications with ordinary connection/update destinations. A cached snapshot is display-only; an environment without the personal capability shows no cached grouping and receives no writes.
 
 Assignment confirmation belongs to the thread’s environment. Definition propagation requires an eventual client bridge with write access to the lagging environment. Read-only observation and offline suppression do not prove durable synchronization. Group lifecycle is metadata and does not change thread settlement.
+
+To check a stale [card drop](../../apps/web/src/jones/workstreams/personalSidebarPlacement.browser.test.tsx), drag a pinned card toward an active slot in another group. Unpin it on a second client and wait for the source group to reflect the change. Release the pointer. The thread should stay in its original group without another unpin or order write. If the sidebar remounts during a [title drag](../../apps/web/src/jones/workstreams/personalThreadDrag.browser.test.tsx), preview the slot again before releasing.
+
+To check sync recovery, let one client fail to copy two definitions to a writable environment. Have another client repair them one at a time. The first client should keep **Couldn’t sync** until it sees both repairs, then show **Ready** without reconnecting if there are no other errors.
 
 For **New thread**, use two open Workstreams on a writable test environment with **No project** support. Set a name icon from a registered project on one group and leave the other group without an icon. Open each group’s menu and choose **New thread**. Check the Workstream picker and the project shown in the composer, then send a fixture message and check the thread in its group after reload. Discard unsent drafts and use isolated test state for the sent threads.
 
