@@ -20,6 +20,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
@@ -66,11 +67,8 @@ const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
 /** A follower that hits this many defects in a row ends instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
-/** Loss of access fails the local task, while remote stop debt remains until acknowledged. */
-const isFinal = (error: OrchestratorMcpFailure) =>
-  error.code === "capability_denied" ||
-  error.code === "thread_not_found" ||
-  error.code === "run_not_found";
+const missingTarget = (error: OrchestratorMcpFailure) =>
+  error.code === "thread_not_found" || error.code === "run_not_found";
 
 /**
  * `orchestrator_capabilities` there. The orchestrator toolkit imports this
@@ -226,7 +224,7 @@ export const make = Effect.gen(function* () {
     return chosen.providerInstanceId;
   });
 
-  const taskBinding = Effect.fn("RemoteDelegation.taskBinding")(function* (
+  const findTaskBinding = Effect.fn("RemoteDelegation.findTaskBinding")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
     remote: OrchestrationV2RemoteTaskChild,
@@ -241,11 +239,22 @@ export const make = Effect.gen(function* () {
       (followUp !== undefined && followUp.envelope.send.arguments.threadId !== remote.threadId) ||
       (launch?.launched != null && launch.launched.threadId !== remote.threadId)
     )
+      return undefined;
+    return { generation: envelope.linkGeneration, followUp };
+  });
+
+  const taskBinding = Effect.fn("RemoteDelegation.taskBinding")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    remote: OrchestrationV2RemoteTaskChild,
+  ) {
+    const binding = yield* findTaskBinding(parentThreadId, taskId, remote);
+    if (binding === undefined)
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
         message: "The original linked task binding is unavailable.",
       });
-    return { generation: envelope.linkGeneration, followUp };
+    return binding;
   });
 
   const observe: RemoteDelegation["Service"]["observe"] = Effect.fn("RemoteDelegation.observe")(
@@ -586,10 +595,13 @@ export const make = Effect.gen(function* () {
         code: "orchestration_error",
         message: "The exact linked task Stop remains owed.",
       });
-    if (remote.runId === undefined) return yield* unavailable();
-    const { generation, followUp } = yield* taskBinding(scope.thread.threadId, taskId, remote).pipe(
-      Effect.mapError(unavailable),
-    );
+    if (remote.runId === undefined) return "parked" as const;
+    const binding = yield* findTaskBinding(scope.thread.threadId, taskId, remote);
+    if (binding === undefined) return "parked" as const;
+    const { generation, followUp } = binding;
+    // A new link cannot inherit an old Stop. A failed lookup still needs backoff.
+    const current = yield* links.currentGeneration(remote.environmentId);
+    if (Option.isNone(current) || current.value !== generation) return "parked" as const;
     const options = { existingTask: true, expectedGeneration: generation } as const;
     const { features } = yield* forwarding.call(
       scope,
@@ -630,14 +642,19 @@ export const make = Effect.gen(function* () {
         { ...target, ...(sendProof === undefined ? {} : { followUp: sendProof }) },
         options,
       )
-      .pipe(Effect.mapError(unavailable));
+      .pipe(Effect.result);
+    if (accepted._tag === "Failure") {
+      if (missingTarget(accepted.failure)) return "parked" as const;
+      return yield* unavailable();
+    }
     if (
-      accepted.threadId !== target.threadId ||
-      accepted.originalRunId !== target.originalRunId ||
-      accepted.taskId !== target.taskId ||
-      accepted.generation !== target.generation
+      accepted.success.threadId !== target.threadId ||
+      accepted.success.originalRunId !== target.originalRunId ||
+      accepted.success.taskId !== target.taskId ||
+      accepted.success.generation !== target.generation
     )
       return yield* unavailable();
+    return "confirmed" as const;
   });
 
   const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
@@ -706,29 +723,26 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  /**
-   * Why following a task can never succeed, if that is what `error` means.
-   * The far side's message already says what was refused and what to do; a
-   * link forgotten here only reads as a bad request, so it is named.
-   */
-  const finalReason = Effect.fn("RemoteDelegation.finalReason")(
-    function* (parentThreadId: ThreadId, taskId: NodeId, error: OrchestratorMcpFailure) {
-      if (isFinal(error)) return error.message;
-      if (error.code !== "invalid_request") return undefined;
-      const { subagents } = yield* threads.getThreadRecords(parentThreadId, ["subagents"], {
-        subagentIds: [taskId],
-      });
-      const environmentId = subagents.find((task) => task.id === taskId)?.remoteChild
-        ?.environmentId;
-      if (environmentId === undefined) return error.message;
-      const link = yield* links.get(environmentId);
-      return Option.isSome(link) ? undefined : error.message;
-    },
-    Effect.orElseSucceed(() => undefined),
-  );
-
   /** A task's thread there that ended without a reply. */
   const noReply = "(The thread in the linked environment ended without a reply.)";
+
+  const followFailure = Effect.fn("RemoteDelegation.followFailure")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    environmentId: EnvironmentId,
+    generation: string,
+    operation: "wait" | "read",
+    error: OrchestratorMcpFailure,
+  ) {
+    const current = yield* links.currentGeneration(environmentId);
+    if (Option.isSome(current) && current.value !== generation) return true;
+    // Failure of a named wait can end local tracking. A failed reply read or
+    // transport refusal cannot establish a missing run. Neither confirms Stop.
+    const forgotten = error.code === "invalid_request" && Option.isNone(current);
+    if (!forgotten && !(operation === "wait" && missingTarget(error))) return yield* error;
+    yield* complete(parentThreadId, taskId, "failed", error.message, "unconfirmed");
+    return false;
+  });
 
   // The follower retains stop debt across lost access and stops after consecutive defects.
   // Clearing debt requires an acknowledgement from the original bound receiver.
@@ -738,7 +752,10 @@ export const make = Effect.gen(function* () {
       const noDefect = Effect.sync(() => {
         defects = 0;
       });
-      return followAttempts(parentThreadId, taskId, noDefect).pipe(
+      return followOnce(parentThreadId, taskId).pipe(
+        Effect.tap(() => noDefect),
+        Effect.repeat({ while: (done) => !done }),
+        Effect.asVoid,
         Effect.tapError(() => noDefect),
         Effect.catchCause((cause) => {
           if (Cause.hasInterrupts(cause) || !Cause.hasDies(cause)) return Effect.failCause(cause);
@@ -773,37 +790,9 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /** Follow attempts until the task is done here, resetting the defect count after each. */
-  const followAttempts = (
-    parentThreadId: ThreadId,
-    taskId: NodeId,
-    noDefect: Effect.Effect<void>,
-  ) =>
-    followOnce(parentThreadId, taskId).pipe(
-      Effect.tap(() => noDefect),
-      // `false` means it is still running there: follow again straight away.
-      Effect.repeat({ while: (done) => !done }),
-      Effect.catchTags({
-        OrchestratorMcpFailure: Effect.fn("OrchestratorMcpFailure")((error) =>
-          Effect.gen(function* () {
-            const reason = yield* finalReason(parentThreadId, taskId, error);
-            if (reason === undefined) return yield* error;
-            const { subagents } = yield* threads.getThreadRecords(parentThreadId, ["subagents"], {
-              subagentIds: [taskId],
-            });
-            const task = subagents.find((candidate) => candidate.id === taskId);
-            if (task === undefined || task.result !== null) return yield* error;
-            yield* complete(parentThreadId, taskId, "failed", reason, "unconfirmed");
-            return yield* error;
-          }),
-        ),
-      }),
-    );
-
   /**
-   * One wait on the task's thread there; true once the task here is done.
-   * A task completed here first (cancelled, or its parent stopped) is
-   * stopped there, and done once that stop is recorded here.
+   * True ends this activation, including when the original authority is unavailable.
+   * Parked work stays in the open-task projection for observation and startup recovery.
    */
   const followOnce = Effect.fn("RemoteDelegation.followOnce")(function* (
     parentThreadId: ThreadId,
@@ -829,7 +818,7 @@ export const make = Effect.gen(function* () {
         ((task.status === "cancelled" || task.status === "interrupted") &&
           remote.stoppedThere !== true)
       ) {
-        yield* stopThere(scope, taskId, remote);
+        if ((yield* stopThere(scope, taskId, remote)) === "parked") return true;
         yield* complete(
           parentThreadId,
           taskId,
@@ -842,11 +831,9 @@ export const make = Effect.gen(function* () {
       }
       return true;
     }
-    if (remote.runId === undefined)
-      return yield* new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: "The remote task has no attributed run; reconciliation remains pending.",
-      });
+    if (remote.runId === undefined) return true;
+    const binding = yield* findTaskBinding(parentThreadId, taskId, remote);
+    if (binding === undefined) return true;
     const previousObservation =
       threads.readRemoteTaskObservation === undefined
         ? undefined
@@ -871,7 +858,7 @@ export const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
-    const { generation, followUp: intent } = yield* taskBinding(parentThreadId, taskId, remote);
+    const { generation, followUp: intent } = binding;
     // A restart accepted as a queued next turn already owns a distinct run ID.
     const restartedSend =
       intent?.launched?.delivery === "restarted" && intent.launched.status !== "queued"
@@ -891,7 +878,8 @@ export const make = Effect.gen(function* () {
             threadCreatedAt: restartedSend.envelope.targetCreatedAt,
           }
         : undefined;
-    const waited = yield* monitor(
+    const started = yield* Clock.currentTimeMillis;
+    const outcome = yield* monitor(
       remote.environmentId,
       forwarding.waitForThread(
         scope,
@@ -913,25 +901,44 @@ export const make = Effect.gen(function* () {
           expectedGeneration: generation,
         },
       ),
-    ).pipe(Effect.raceFirst(endedHere));
+    ).pipe(Effect.result, Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
-    if ("endedHere" in waited) return false;
+    if ("endedHere" in outcome) return false;
+    if (outcome._tag === "Failure")
+      return yield* followFailure(
+        parentThreadId,
+        taskId,
+        remote.environmentId,
+        generation,
+        "wait",
+        outcome.failure,
+      );
+    const waited = outcome.success;
     if (waited.threadId !== remote.threadId)
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
         message:
           "The remote wait returned a mismatched task thread; reconciliation remains pending.",
       });
+    if (waited.remoteObservation === undefined && waited.runId !== remote.runId)
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message:
+          "The remote wait did not identify the original run; reconciliation remains pending.",
+      });
     if (
       waited.remoteObservation === undefined &&
       (waited.timedOut ||
         waited.observationChanged === true ||
-        waited.threadId !== remote.threadId ||
-        waited.runId !== remote.runId ||
         !isTerminal(waited.status) ||
         (waited.resultRun !== undefined && !isTerminal(waited.resultRun.status)))
-    )
-      return yield* ObservationSupport.unsupported();
+    ) {
+      // Only this decoded wait proves missing observation support. A generic
+      // capability_denied may be an HTTP 401, which cannot authorize a Stop.
+      const failure = ObservationSupport.unsupported();
+      yield* complete(parentThreadId, taskId, "failed", failure.message, "unconfirmed");
+      return false;
+    }
     if (waited.remoteObservation !== undefined) {
       const observation = waited.remoteObservation;
       if (
@@ -950,14 +957,27 @@ export const make = Effect.gen(function* () {
         });
       yield* threads.observeRemoteTask({ parentThreadId, taskId, observation });
     }
-    if (waited.timedOut || waited.observationChanged === true) return false;
+    // Normal long polls and new question tokens can be followed immediately.
+    // A peer that returns early without progress must go through the retry schedule.
+    if (waited.timedOut || waited.observationChanged === true || !isTerminal(waited.status)) {
+      if (
+        (waited.observationChanged === true &&
+          waited.remoteObservation?.blockingQuestions.resumeToken !==
+            previousObservation?.blockingQuestions.resumeToken) ||
+        (waited.timedOut && (yield* Clock.currentTimeMillis) - started >= 2_000)
+      )
+        return false;
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The remote wait returned without progress; reconciliation remains pending.",
+      });
+    }
     // Missing run attribution is unresolved, never an empty successful completion.
     if (waited.runId === null)
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
         message: "The remote task's run could not be attributed; reconciliation remains pending.",
       });
-    if (!isTerminal(waited.status)) return false;
     if (waited.resultRun !== undefined && !isTerminal(waited.resultRun.status))
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
@@ -989,7 +1009,7 @@ export const make = Effect.gen(function* () {
         code: "orchestration_error",
         message: "The linked peer returned no result for the accepted restart.",
       });
-    const result = yield* lastReplyWithExecutedModel(
+    const reply = yield* lastReplyWithExecutedModel(
       scope,
       remote,
       resultRun.runId,
@@ -997,7 +1017,17 @@ export const make = Effect.gen(function* () {
       resultRun.status === "completed",
       acceptedSend,
       generation,
-    );
+    ).pipe(Effect.result);
+    if (reply._tag === "Failure")
+      return yield* followFailure(
+        parentThreadId,
+        taskId,
+        remote.environmentId,
+        generation,
+        "read",
+        reply.failure,
+      );
+    const result = reply.success;
     yield* complete(
       parentThreadId,
       taskId,

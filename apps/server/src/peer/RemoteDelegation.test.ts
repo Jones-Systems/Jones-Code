@@ -741,7 +741,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
         (input) =>
           Effect.gen(function* () {
             const projection = yield* projectionOf(input.threadId);
-            if (!projection?.runs.some(({ id }) => id === input.originalRunId))
+            if (
+              (yield* Ref.get(thread.gone)) ||
+              !projection?.runs.some(({ id }) => id === input.originalRunId)
+            )
               return yield* new OrchestratorMcpFailure({
                 code: "thread_not_found",
                 message: "No bound run",
@@ -2004,7 +2007,7 @@ it.effect("follows an open task again after the laptop restarts", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("fails the task when the box revokes the link, and cancel interrupts it there", () =>
+it.effect("cancel interrupts the box but a revoked link leaves the next task unresolved", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -2013,7 +2016,12 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
         ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
       >([]);
       const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-      const a = yield* makeLaptop(database, offers);
+      const retries = yield* steppedRetries;
+      const releaseWait = yield* Deferred.make<void>();
+      let holdWait = false;
+      const a = yield* makeLaptop(database, offers, undefined, undefined, undefined, (wait) =>
+        holdWait ? Deferred.await(releaseWait).pipe(Effect.andThen(wait)) : wait,
+      ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
 
@@ -2043,7 +2051,8 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
       yield* a.call("task_cancel", { taskId: cancelled.taskId, clientRequestId: "cancel-again" });
       expect(yield* Ref.get(thread.interrupted)).toBe(2);
 
-      // A second task, then the box revokes the link before it ends.
+      // Revoke before the next wait so the follower sees a real HTTP 401.
+      holdWait = true;
       const revoked = yield* a
         .call("delegate_task", {
           task: "Another one.",
@@ -2057,12 +2066,21 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
         .pipe(Effect.map((result) => result.structuredContent as { taskId: NodeId }));
       const [session] = yield* b.linkedSessions;
       yield* b.auth.revokeSession(session!.sessionId);
-      yield* Deferred.succeed(thread.finished, undefined);
-      const failed = yield* taskResult(a, revoked.taskId);
-      expect(failed?.status).toBe("failed");
-      expect(failed?.result).toBe(
+      yield* Deferred.succeed(releaseWait, undefined);
+      yield* Queue.take(retries.failed);
+      const link = yield* a.links.get(box.environmentId).pipe(Effect.map(Option.getOrThrow));
+      expect(link.lastError).toBe(
         "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
       );
+      const pending = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+        (task) => task.id === revoked.taskId,
+      );
+      expect(pending?.result).toBeNull();
+      expect(pending?.remoteChild?.stoppedThere).toBeUndefined();
+      expect(yield* Ref.get(thread.interrupted)).toBe(2);
+      expect(yield* a.projections.getOpenRemoteDelegatedTasks).toEqual([
+        { parentThreadId, taskId: revoked.taskId },
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3089,6 +3107,227 @@ const steppedRetries = Effect.gen(function* () {
   );
   return { failed, retry, schedule };
 });
+
+it.effect("ambiguous link failures keep following the original run without issuing Stop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const retries = yield* steppedRetries;
+      const failures = [
+        new OrchestratorMcpFailure({ code: "capability_denied", message: "HTTP 401" }),
+        new OrchestratorMcpFailure({ code: "orchestration_error", message: "HTTP 404" }),
+      ];
+      const a = yield* makeLaptop(database, offers, undefined, undefined, undefined, (wait) => {
+        const failure = failures.shift();
+        return failure === undefined ? wait : Effect.fail(failure);
+      }).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const delegated = yield* delegateToBox(a);
+      for (let i = 0; i < 2; i++) {
+        yield* Queue.take(retries.failed);
+        const task = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents[0];
+        expect(task?.result).toBeNull();
+        expect(task?.remoteChild?.stoppedThere).toBeUndefined();
+        yield* Queue.offer(retries.retry, undefined);
+      }
+      yield* Ref.set(thread.reply, "Recovered.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "completed",
+        result: "Recovered.",
+      });
+      expect(yield* Ref.get(thread.stops)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+);
+
+it.effect("backs off when a wait returns immediately without progress", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const retries = yield* steppedRetries;
+      const repeated = yield* Deferred.make<void>();
+      let waits = 0;
+      const a = yield* makeLaptop(database, offers, undefined, undefined, undefined, (wait) =>
+        ++waits === 1 ? wait : Deferred.succeed(repeated, undefined).pipe(Effect.andThen(wait)),
+      ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Deferred.succeed(thread.finished, undefined);
+      const delegated = yield* delegateToBox(a);
+      expect(
+        yield* Effect.raceFirst(
+          Queue.take(retries.failed).pipe(Effect.as("backoff")),
+          Deferred.await(repeated).pipe(Effect.as("immediate")),
+        ),
+      ).toBe("backoff");
+      yield* Ref.set(thread.reply, "Recovered.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Queue.offer(retries.retry, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "completed",
+        result: "Recovered.",
+      });
+      expect(waits).toBe(2);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const parkingProbe = Effect.gen(function* () {
+  const retries = yield* steppedRetries;
+  const follower = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+  return {
+    schedule: retries.schedule,
+    beforeFollow: Effect.withFiber((fiber) => Deferred.succeed(follower, fiber)).pipe(
+      Effect.asVoid,
+    ),
+    outcome: Deferred.await(follower).pipe(
+      Effect.flatMap(Fiber.await),
+      Effect.map((exit) => (exit._tag === "Success" ? "parked" : "failed")),
+      Effect.raceFirst(Queue.take(retries.failed).pipe(Effect.as("retry"))),
+    ),
+  };
+});
+
+it.effect.each(["run", "binding"] as const)(
+  "startup parks an old task without its original %s and leaves it open",
+  (missing) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const probe = yield* parkingProbe;
+        let waits = 0;
+        const a = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          undefined,
+          undefined,
+          (wait) => {
+            waits++;
+            return wait;
+          },
+          undefined,
+          undefined,
+          { beforeFollow: probe.beforeFollow },
+        ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, probe.schedule));
+        yield* seedParent(a);
+        yield* a.orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:old-remote-task"),
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Old remote task",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: ThreadId.make("thread:old-remote-task"),
+            label: "Box",
+            ...(missing === "run" ? {} : { runId: boxRunId }),
+          },
+          completionWake: "always",
+        });
+        yield* a.remote.start();
+        expect(yield* probe.outcome).toBe("parked");
+        expect(waits).toBe(0);
+        const task = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents[0];
+        expect(task?.result).toBeNull();
+        expect(yield* a.projections.getOpenRemoteDelegatedTasks).toEqual([
+          { parentThreadId, taskId: task?.id },
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["missing link", "replacement link", "missing target"] as const)(
+  "parks Stop debt for a %s and recovers it on restart with the original binding",
+  (absence) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const original = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        const delegated = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(
+              database,
+              offers,
+              original,
+              undefined,
+              undefined,
+              () => Effect.never,
+            );
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            const task = yield* delegateToBox(before);
+            yield* Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere"));
+            yield* before.call("task_cancel", { taskId: task.taskId });
+            expect(yield* taskResult(before, task.taskId)).toMatchObject({ status: "cancelled" });
+            return task;
+          }),
+        );
+        yield* Ref.set(b.descriptor, box);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const probe = yield* parkingProbe;
+            const calls: string[] = [];
+            const missingTarget = absence === "missing target";
+            yield* Ref.set(thread.gone, missingTarget);
+            const parked = yield* makeLaptop(
+              database,
+              offers,
+              missingTarget ? original : undefined,
+              undefined,
+              undefined,
+              undefined,
+              (name) => calls.push(name),
+              undefined,
+              { beforeFollow: probe.beforeFollow },
+            ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, probe.schedule));
+            if (absence === "replacement link") yield* linkTo(parked.links, b, "full-access");
+            yield* parked.remote.start();
+            expect(yield* probe.outcome).toBe("parked");
+            expect(calls).toEqual(
+              missingTarget ? ["orchestrator_capabilities", "t3_delegated_task_stop"] : [],
+            );
+            expect(yield* parked.projections.getOpenRemoteDelegatedTasks).toEqual([
+              { parentThreadId, taskId: delegated.taskId },
+            ]);
+          }),
+        );
+        expect(yield* Ref.get(thread.stops)).toEqual([]);
+        yield* Ref.set(thread.gone, false);
+        const after = yield* makeLaptop(database, offers, original);
+        yield* after.remote.start();
+        expect(yield* stoppedThere(after, delegated.taskId, null)).toMatchObject({
+          status: "cancelled",
+        });
+        expect(yield* after.projections.getOpenRemoteDelegatedTasks).toEqual([]);
+        expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("a follower that keeps hitting defects fails the task and wakes the parent", () =>
   Effect.scoped(
