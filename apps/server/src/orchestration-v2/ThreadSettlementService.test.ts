@@ -15,6 +15,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
   ThreadId,
   TurnItemId,
@@ -1516,15 +1517,19 @@ describe("ThreadSettlementServiceV2 worker", () => {
       payload: run,
     });
     const wakeAt = DateTime.add(earlier, { hours: 3 });
-    const wakeId = RunId.make("wake");
-    const queueWake = Effect.gen(function* () {
+    const queueWake = Effect.fn("queueWake")(function* (
+      ordinal = 2,
+      notification?: OrchestrationV2Notification,
+    ) {
+      const wakeId = RunId.make(`wake-${ordinal}`);
+      const userMessageId = ordinal === 2 ? messageId : MessageId.make(`wake-message-${ordinal}`);
       yield* store.apply({
-        id: EventId.make("wake-message"),
+        id: EventId.make(`wake-message-${ordinal}`),
         type: "message.updated",
         threadId,
         occurredAt: wakeAt,
         payload: {
-          id: messageId,
+          id: userMessageId,
           threadId,
           runId: wakeId,
           nodeId: null,
@@ -1532,30 +1537,33 @@ describe("ThreadSettlementServiceV2 worker", () => {
           createdBy: "agent",
           creationSource: "server",
           text: "Background update",
+          notification,
           attachments: [],
           streaming: false,
           createdAt: wakeAt,
           updatedAt: wakeAt,
         },
       });
+      const queued: OrchestrationV2Run = {
+        ...run,
+        id: wakeId,
+        ordinal,
+        userMessageId,
+        rootNodeId: null,
+        delegatedCompletion: undefined,
+        status: "queued",
+        requestedAt: wakeAt,
+        startedAt: null,
+        completedAt: null,
+      };
       yield* store.apply({
-        id: EventId.make("queued-wake"),
+        id: EventId.make(`queued-wake-${ordinal}`),
         type: "run.updated",
         threadId,
         occurredAt: wakeAt,
-        payload: {
-          ...run,
-          id: wakeId,
-          ordinal: 2,
-          userMessageId: messageId,
-          rootNodeId: null,
-          delegatedCompletion: undefined,
-          status: "queued",
-          requestedAt: wakeAt,
-          startedAt: null,
-          completedAt: null,
-        },
+        payload: queued,
       });
+      return queued;
     });
     const task = {
       threadId,
@@ -1649,22 +1657,24 @@ describe("ThreadSettlementServiceV2 worker", () => {
     };
   });
 
+  const finishedWatch = (startedAt: string) => ({
+    startedAt,
+    headSha: null,
+    failedChecks: [],
+    passed: true,
+    passedChecks: [],
+    checksPending: false,
+    remarksThrough: startedAt,
+    remarkIds: [],
+    conflicting: false,
+    wakes: 1,
+  });
+
   it.effect("a queued wake past grace cannot hide a persisted PR watch from settlement", () =>
     Effect.gen(function* () {
       const { store, earlier, merged, thread, threadId, queueWake, settlements } =
         yield* mergedParent("watch");
-      const watch = {
-        startedAt: merged.linkedAt,
-        headSha: null,
-        failedChecks: [],
-        passed: true,
-        passedChecks: [],
-        checksPending: false,
-        remarksThrough: merged.linkedAt,
-        remarkIds: [],
-        conflicting: false,
-        wakes: 1,
-      };
+      const watch = finishedWatch(merged.linkedAt);
       yield* store.apply({
         id: EventId.make("watching"),
         type: "thread.pull-request-synced",
@@ -1672,7 +1682,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
         occurredAt: earlier,
         payload: { ...thread, pullRequests: [{ ...merged, watch }] },
       });
-      yield* queueWake;
+      yield* queueWake();
       expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
         { status: "queued", pendingBackgroundTasks: [], pullRequests: [{ watch }] },
       ]);
@@ -1692,6 +1702,106 @@ describe("ThreadSettlementServiceV2 worker", () => {
       });
       expect(yield* settlements).toEqual([threadId]);
     }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["cancelled", "replaced"] as const)(
+    "a merged PR waits past grace for a held final watch notice until %s",
+    (release) =>
+      Effect.gen(function* () {
+        const { store, earlier, merged, thread, threadId, laterRun, queueWake, settlements } =
+          yield* mergedParent("watch");
+        const mergedAt = DateTime.add(earlier, { hours: 2 });
+        const ended = {
+          ...merged,
+          snapshot: { ...merged.snapshot, mergedAt: DateTime.formatIso(mergedAt) },
+          endedWatch: finishedWatch(merged.linkedAt),
+        };
+        const dismissed = { ...ended, number: 43, source: "stack-dismissed" as const };
+        yield* store.apply({
+          id: EventId.make("watch-ended"),
+          type: "thread.pull-request-synced",
+          threadId,
+          occurredAt: mergedAt,
+          payload: { ...thread, pullRequests: [ended, dismissed] },
+        });
+        const stamp = {
+          host: ended.host,
+          repository: ended.repository,
+          number: ended.number,
+          watchStartedAt: ended.endedWatch.startedAt,
+          headSha: null,
+          watchEnded: true,
+        };
+        const stale = yield* queueWake(3, {
+          source: { kind: "monitor", pullRequest: { ...stamp, watchEnded: false } },
+          outcome: "updated",
+          summary: "Checks passed",
+        });
+        const notice = yield* queueWake(4, {
+          source: {
+            kind: "monitor",
+            ...(release === "cancelled"
+              ? { pullRequest: stamp }
+              : {
+                  pullRequest: { ...stamp, number: dismissed.number },
+                  otherPullRequests: [stamp],
+                }),
+          },
+          outcome: "completed",
+          summary: "Merged, stopped watching",
+        });
+        const other = yield* queueWake(5);
+        const failedAt = DateTime.add(notice.requestedAt, { minutes: 1 });
+        yield* store.apply({
+          id: EventId.make("provider-failed"),
+          type: "run.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: { ...laterRun, status: "failed", completedAt: failedAt },
+        });
+        for (const queued of [stale, notice, other]) {
+          yield* store.apply({
+            id: EventId.make(`held-${queued.id}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: failedAt,
+            payload: { ...queued, queueHeld: true },
+          });
+        }
+        expect(yield* settlements).toEqual([]);
+        // The latest run can leave the queue while the final notice is still held.
+        yield* store.apply({
+          id: EventId.make("other-cancelled"),
+          type: "run.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: { ...other, status: "cancelled", completedAt: failedAt },
+        });
+        expect(yield* settlements).toEqual([]);
+        const releasedAt = DateTime.add(failedAt, { hours: 1 });
+        if (release === "cancelled") {
+          yield* store.apply({
+            id: EventId.make("notice-cancelled"),
+            type: "run.updated",
+            threadId,
+            occurredAt: releasedAt,
+            payload: { ...notice, status: "cancelled", completedAt: releasedAt },
+          });
+        } else {
+          const replacement = finishedWatch(DateTime.formatIso(releasedAt));
+          yield* store.apply({
+            id: EventId.make("watch-replaced"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: releasedAt,
+            payload: {
+              ...thread,
+              pullRequests: [{ ...ended, endedWatch: replacement }, dismissed],
+            },
+          });
+        }
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
   );
 
   it.effect.each(["running", "pending", "claimed"] as const)(
@@ -1842,7 +1952,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
             },
           },
         });
-        if (state === "claimed") yield* queueWake;
+        if (state === "claimed") yield* queueWake();
         if (state === "pending") {
           // A later parent turn does not make the rewound run's items visible again.
           yield* store.apply({
@@ -1906,7 +2016,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
             completionDelivery: { state, observedByRunId: null },
           },
         });
-        if (state === "claimed") yield* queueWake;
+        if (state === "claimed") yield* queueWake();
         // Keep the queue in place as a control. Once the result is accounted for, the
         // existing queued-turn grace period, which has expired here, still applies.
         expect(yield* settlements, state).toEqual(state === "delivered" ? [threadId] : []);
