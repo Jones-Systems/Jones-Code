@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,6 +20,7 @@ import { makeGitVcsDriverCore } from "../../vcs/GitVcsDriverCore.ts";
 import { makeWorktreeCheckoutCache } from "../../vcs/worktreeCheckoutCache.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import { allocateManagedWorktree } from "./managedWorktreeDestination.ts";
+import { readManagedRegistration } from "./managedWorktreeRollback.ts";
 import { worktreeBranchFolder, worktreeProjectFolder } from "./worktreeFolders.ts";
 
 describe("worktreeProjectFolder", () => {
@@ -318,6 +319,44 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("restores the registration when a backup arrives after enumeration", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, git, repository } = yield* fixture();
+      const cwd = yield* repository(path.join(root, "project"));
+      const checkout = path.join(root, "checkout");
+      const startCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+      yield* git(cwd, [
+        "worktree",
+        "add",
+        "--lock",
+        "--reason",
+        "fixture",
+        "-b",
+        "paused",
+        checkout,
+        "main",
+      ]);
+      const admin = yield* git(checkout, ["rev-parse", "--absolute-git-dir"]);
+      const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+      const before = yield* list;
+      const backup = path.join(admin, "local-backup.patch");
+      const drain = yield* Effect.promise(() =>
+        readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "fixture"),
+      );
+      yield* Effect.promise(() =>
+        expect(
+          drain(checkout, (file, target) => {
+            NodeFS.renameSync(file, target);
+            NodeFS.writeFileSync(backup, "only copy", { flag: "wx" });
+          }),
+        ).rejects.toThrow(),
+      );
+      assert.equal(yield* fs.readFileString(backup), "only copy");
+      assert.equal(yield* list, before);
+      assert.equal(yield* git(checkout, ["status", "--porcelain"]), "");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   const cancellationCases = [
     "moved",
     "dirty",
@@ -331,6 +370,9 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "relative-write",
     "ignored-write",
     "tracked-write",
+    "admin-backup",
+    "admin-late",
+    "admin-reflog",
     "unchanged",
   ] as const;
   it.effect.each(cancellationCases)(
@@ -355,6 +397,11 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
         yield* fs.writeFileString(
           hook,
           `#!/usr/bin/env node
+if (${mode === "admin-backup"}) {
+  const fs = require("node:fs");
+  const admin = fs.readFileSync(".git", "utf8").trim().slice("gitdir: ".length);
+  fs.writeFileSync(require("node:path").join(admin, "local-backup.patch"), "only copy", { flag: "wx" });
+}
 process.chdir(${JSON.stringify(root)});
 const gate = require("node:fs").watch(__filename, () => gate.close());
 process.stderr.write("Updating files:  50% (1/1000)\\n");
@@ -369,6 +416,7 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         let isolated = "";
         let originalInode: bigint | undefined;
         let arrival = "";
+        let admin = "";
         let adopted = false;
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
@@ -417,13 +465,20 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
                 ]).pipe(Effect.orDie);
                 yield* git(cwd, ["update-ref", "refs/heads/paused", lateTip]).pipe(Effect.orDie);
               }
+              if (mode === "admin-late" && args.includes("update-ref")) {
+                arrival = path.join(admin, "logs", "local-backup.patch");
+                NodeFS.writeFileSync(arrival, "only copy", { flag: "wx" });
+              }
               if (
                 (mode === "adopted" && args.includes("update-ref")) ||
                 (mode === "linked-adoption" &&
                   !adopted &&
-                  (args.includes("update-ref") || args.includes("remove")))
+                  isolated &&
+                  !NodeFS.existsSync(isolated) &&
+                  args.includes("--git-common-dir"))
               ) {
-                // Both branches point at the same commit. Only the symbolic HEAD changes.
+                // The peer adopts after the last worktree list, while rechecking the
+                // repository. Both branches point at the same commit. Only HEAD changes.
                 yield* git(mode === "adopted" ? cwd : peer, [
                   "symbolic-ref",
                   "HEAD",
@@ -463,6 +518,15 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           yield* git(cwd, ["worktree", "repair", moved]);
         }
         checkout = mode === "moved" ? moved : original;
+        admin = yield* git(checkout, ["rev-parse", "--absolute-git-dir"]);
+        if (mode === "admin-backup") {
+          arrival = path.join(admin, "local-backup.patch");
+          assert.equal(yield* fs.readFileString(arrival), "only copy");
+        }
+        if (mode === "admin-reflog") {
+          arrival = path.join(admin, "logs", "HEAD");
+          yield* fs.writeFileString(arrival, "only copy");
+        }
         if (mode === "dirty" || mode === "moved" || mode === "committed")
           yield* fs.writeFileString(path.join(checkout, "keep"), "local work");
         if (mode === "committed") {
@@ -475,7 +539,16 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         assert.include(before.split("\0"), `worktree ${checkout}`);
         assert.match(before, /locked t3-create-/);
         yield* Fiber.interrupt(creation);
-        if (mode === "relocked") {
+        if (mode === "admin-backup" || mode === "admin-late" || mode === "admin-reflog") {
+          assert.isNotEmpty(arrival);
+          assert.equal(yield* fs.readFileString(arrival), "only copy");
+          assert.include(yield* list, "branch refs/heads/paused");
+          assert.match(yield* list, /locked t3-create-/);
+          assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), start);
+          const retained = mode === "admin-late" ? isolated : original;
+          assert.equal(yield* git(retained, ["rev-parse", "--absolute-git-dir"]), admin);
+          assert.equal(yield* fs.readFileString(path.join(retained, "README.md")), "synthetic\n");
+        } else if (mode === "relocked") {
           assert.isTrue(relocked);
           assert.include(yield* list, "locked user-kept");
           assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
@@ -521,6 +594,7 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
         } else {
           assert.isFalse(yield* fs.exists(original));
+          assert.isFalse(yield* fs.exists(admin));
           assert.notInclude(yield* list, original);
           assert.equal(yield* git(cwd, ["branch", "--list", "paused"]), "");
         }
@@ -632,6 +706,8 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "files",
     "late-file",
     "late-index",
+    "admin-backup",
+    "staged-backup",
     "index",
     "moved",
     "interrupt",
@@ -656,6 +732,8 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
       const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
       let before = "";
       let checkout = "";
+      let backup = "";
+      const cancelFallback = mode === "admin-backup" || mode === "staged-backup";
       const clone = (source: string, destination: string) =>
         Effect.gen(function* () {
           checkout = path.dirname(destination);
@@ -679,6 +757,13 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
             checkout = moved;
           }
           if (mode === "index") yield* git(checkout, ["read-tree", "HEAD"]);
+          if (mode === "admin-backup") {
+            backup = path.join(
+              yield* git(checkout, ["rev-parse", "--absolute-git-dir"]),
+              "local-backup.patch",
+            );
+            yield* fs.writeFileString(backup, "only copy");
+          }
           if (mode === "files" || mode === "moved" || mode === "interrupt")
             yield* fs.writeFileString(path.join(checkout, "keep"), "local work");
           before = yield* list;
@@ -704,6 +789,17 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
         if (ChildProcess.isStandardCommand(command)) {
           const args = command.args.map(String);
           const index = args.indexOf("worktree");
+          if (mode === "staged-backup" && !backup && args.includes("--ignored")) {
+            const admin = NodeFS.readFileSync(path.join(checkout, ".git"), "utf8")
+              .trim()
+              .slice("gitdir: ".length);
+            const dir = path.resolve(checkout, admin);
+            const staging = NodeFS.readdirSync(dir).find((name) => name.startsWith("t3-index-"));
+            assert.isDefined(staging);
+            backup = path.join(dir, staging, "index");
+            NodeFS.writeFileSync(backup + ".new", "only copy", { flag: "wx" });
+            NodeFS.renameSync(backup + ".new", backup);
+          }
           if (
             (mode === "late-file" || mode === "late-index") &&
             !arrival &&
@@ -740,11 +836,19 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
             refName: mode === "clean" ? "origin/main" : "main",
             newRefName: "cached",
           },
-          { fastCheckout: true },
+          {
+            fastCheckout: true,
+            ...(cancelFallback ? { progress: { onWorktreeClaimed: () => Effect.interrupt } } : {}),
+          },
         )
         .pipe(Effect.exit);
       // A cold cache or an unsupported cloner must never silently pass this test.
       assert.include(before, "branch refs/heads/cached");
+      if (cancelFallback) {
+        assert.equal(yield* fs.readFileString(backup), "only copy");
+        assert.equal(yield* git(checkout, ["branch", "--show-current"]), "cached");
+        assert.equal(yield* fs.readFileString(path.join(checkout, "README.md")), "synthetic\n");
+      }
       if (mode === "late-file" || mode === "late-index") {
         assert.isDefined(arrival);
         assert.equal(yield* fs.readFileString(arrival), "late arrival");

@@ -2,14 +2,20 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import { GitCommandError } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import type {
+  ExecuteGitInput,
   ExecuteGitResult,
-  GitVcsDriver,
   LegacyWorktreePreparationHooks,
 } from "../../vcs/GitVcsDriver.ts";
-import { drainManagedCheckout } from "./managedWorktreeRollback.ts";
+import { drainManagedCheckout, readManagedRegistration } from "./managedWorktreeRollback.ts";
+
+export type ExecuteGitWithStream = (
+  input: ExecuteGitInput & { readonly stdinStream?: Stream.Stream<Uint8Array, GitCommandError> },
+) => Effect.Effect<ExecuteGitResult, GitCommandError>;
 
 const inspect = (target: string) =>
   NodeFSP.lstat(target, { bigint: true }).catch((cause: unknown) => {
@@ -164,8 +170,7 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
     list: Effect.Effect<ExecuteGitResult, GitCommandError>,
     branch: { readonly name: string; readonly startCommit: string } | undefined,
     lockReason: string | undefined,
-    execute: GitVcsDriver["Service"]["execute"],
-    removeRegistration: (target: string) => Effect.Effect<void, GitCommandError>,
+    execute: ExecuteGitWithStream,
   ) => {
     let expectedBranch = branch && `branch refs/heads/${branch.name}`;
     const lock = lockReason && `locked ${lockReason}`;
@@ -177,6 +182,10 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
     });
     const lockStamp = (stat: NodeFS.BigIntStats) =>
       `${stat.dev}/${stat.ino}/${stat.birthtimeNs}/${stat.ctimeNs}`;
+    const confirmLock = (file: string) => {
+      if (!lockIdentity || lockStamp(NodeFS.lstatSync(file, { bigint: true })) !== lockIdentity)
+        throw new Error("Unverified creation lock");
+    };
     const checkLock = (admin: string, release: boolean) =>
       probe(async () => {
         const file = path.join(admin, "locked");
@@ -197,8 +206,7 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         if (release) {
           // Git's unlock accepts no expected lock. Recheck the file after all async reads
           // and release it in the same turn, without a permit wait or a path lookup by Git.
-          if (!lockIdentity || lockStamp(NodeFS.lstatSync(file, { bigint: true })) !== lockIdentity)
-            throw new Error("Unverified creation lock");
+          confirmLock(file);
           NodeFS.unlinkSync(file);
           released = true;
         }
@@ -372,7 +380,19 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           probe(async () => {
             await directory(dir, true);
             const temporaryIndex = path.join(dir, "index");
-            if (await inspect(temporaryIndex)) await NodeFSP.unlink(temporaryIndex);
+            // Only drop the staging link while the published index still owns the bytes.
+            if (await inspect(temporaryIndex)) {
+              const published = NodeFS.lstatSync(path.join(admin, "index"), { bigint: true });
+              const staged = NodeFS.lstatSync(temporaryIndex, { bigint: true });
+              if (
+                !staged.isFile() ||
+                !staged.ino ||
+                staged.dev !== published.dev ||
+                staged.ino !== published.ino
+              )
+                throw new Error("Unverified fallback index");
+              NodeFS.unlinkSync(temporaryIndex);
+            }
             await NodeFSP.rmdir(dir);
           }).pipe(Effect.ignore({ log: true })),
       );
@@ -407,6 +427,10 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         if (!branch || !lockReason || state !== "verified" || released)
           return yield* failure("No owned worktree lock");
         yield* verifyRollback;
+        const admin = yield* afterAdd;
+        const drainRegistration = yield* probe(() =>
+          readManagedRegistration(admin, worktreePath, branch, lockReason),
+        );
         yield* cleanCheckout;
         // Never give Git the public destination for removal. A writer can repopulate it
         // even after a clean status.
@@ -454,7 +478,6 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
         released = false;
         lockIdentity = undefined;
         yield* verifyRollback;
-        const admin = yield* afterAdd;
         const gitFile = yield* probe(() => NodeFSP.readFile(path.join(isolated, ".git")));
         const tree = yield* execute({
           operation: "GitVcsDriver.createWorktree.rollbackTree",
@@ -480,25 +503,57 @@ export const allocateManagedWorktree = Effect.fn("GitVcsDriver.allocateManagedWo
           return yield* failure("Cannot prove the rollback tree");
         yield* verifyRollback;
         yield* beforeAdd;
-        yield* probe(() => drainManagedCheckout(isolated, tree.stdout, gitFile));
+        let unregistered = false;
+        yield* Effect.acquireRelease(
+          probe(() => drainManagedCheckout(isolated, tree.stdout, gitFile)),
+          (files) =>
+            probe(unregistered ? files.discard : files.restore).pipe(Effect.ignore({ log: true })),
+        );
         const main = yield* verify("drained");
         const mainBranch = main?.find((field) => field.startsWith("branch "))?.slice(7);
         const mainCommit = main?.find((field) => field.startsWith("HEAD "))?.slice(5);
-        // Git compares HEAD and the original tip under the same transaction locks.
-        // A changed checkout, advanced tip or unsupported transaction retains the ref.
-        if (mainBranch || mainCommit) {
-          const guard = mainBranch
-            ? `symref-verify HEAD\0${mainBranch}`
-            : `verify HEAD\0${mainCommit}`;
-          yield* execute({
-            operation: "GitVcsDriver.createWorktree.deleteBranch",
-            cwd: physicalCwd,
-            args: ["--git-dir", commonDir, "update-ref", "--no-deref", "--stdin", "-z"],
-            stdin: `start\0${guard}\0delete refs/heads/${branch.name}\0${branch.startCommit}\0prepare\0commit\0`,
-          }).pipe(Effect.ignore({ log: true }));
-        }
-        yield* checkLock(admin, true);
-        yield* removeRegistration(isolated);
+        if (!mainBranch && !mainCommit) return yield* failure("Cannot guard branch deletion");
+        // Keep the registration until Git holds both ref locks. Only commit after
+        // rmdir proves no hook or concurrent writer left anything in the admin dir.
+        const guard = mainBranch
+          ? `symref-verify HEAD\0${mainBranch}`
+          : `verify HEAD\0${mainCommit}`;
+        const prepared = yield* Deferred.make<void>();
+        const finish = Effect.gen(function* () {
+          yield* Deferred.await(prepared);
+          yield* probe(async () => {
+            await checkParents(true);
+            await directory(staging, true);
+            await directory(admin, true);
+            if ((await inspect(isolated)) || (await inspect(worktreePath)))
+              throw new Error("Repopulated rollback checkout");
+            const linked = await NodeFSP.readdir(registrations);
+            if (linked.length !== 1 || linked[0] !== path.basename(admin))
+              throw new Error("Another checkout appeared during rollback");
+          });
+          yield* checkLock(admin, false);
+          yield* probe(() =>
+            drainRegistration(isolated, (file, target) => {
+              confirmLock(file);
+              NodeFS.renameSync(file, target);
+            }),
+          ).pipe(Effect.uninterruptible);
+          unregistered = true;
+          return "commit\0";
+        }).pipe(Effect.orElseSucceed(() => "abort\0"));
+        yield* execute({
+          operation: "GitVcsDriver.createWorktree.deleteBranch",
+          cwd: physicalCwd,
+          args: ["--git-dir", commonDir, "update-ref", "--no-deref", "--stdin", "-z"],
+          progress: {
+            onStdoutLine: (line) =>
+              line === "prepare: ok" ? Deferred.succeed(prepared, undefined) : Effect.void,
+          },
+          stdinStream: Stream.make(
+            `start\0${guard}\0delete refs/heads/${branch.name}\0${branch.startCommit}\0prepare\0`,
+          ).pipe(Stream.concat(Stream.fromEffect(finish)), Stream.encodeText),
+        });
+        if (!unregistered) return yield* failure("Preserving the worktree registration");
         yield* verifyAbsent;
       },
       Effect.scoped,

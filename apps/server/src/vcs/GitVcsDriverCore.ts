@@ -101,7 +101,10 @@ import {
   updateRepoFreshnessCheckout,
 } from "../jones/git/repoFreshnessCheckout.ts";
 import { fetchRepoDefault, type RepoFreshnessRemote } from "../jones/git/repoFreshnessGit.ts";
-import { allocateManagedWorktree } from "../jones/git/managedWorktreeDestination.ts";
+import {
+  allocateManagedWorktree,
+  type ExecuteGitWithStream,
+} from "../jones/git/managedWorktreeDestination.ts";
 import { worktreeProjectFolder } from "../jones/git/worktreeFolders.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -1607,7 +1610,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
+  const executeRaw: ExecuteGitWithStream = Effect.fnUntraced(
+    // Managed rollback must use the same hook policy and Git permits for interactive input.
     function* (input) {
       const commandInput = {
         ...input,
@@ -1699,6 +1703,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               })
             : undefined;
 
+        // A transaction may be waiting for a reply when Git rejects its prepare.
+        const stdin =
+          input.stdinStream?.pipe(Stream.interruptWhen(child.exitCode)) ??
+          (input.stdin === undefined
+            ? undefined
+            : typeof input.stdin === "string"
+              ? Stream.encodeText(Stream.make(input.stdin))
+              : Stream.make(input.stdin));
         const [stdout, stderr, exitCode] = yield* Effect.all(
           [
             endGitOnError(
@@ -1740,15 +1752,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                       ),
               }),
             ),
-            input.stdin === undefined
+            stdin === undefined
               ? Effect.void
               : endGitOnError(
-                  Stream.run(
-                    typeof input.stdin === "string"
-                      ? Stream.encodeText(Stream.make(input.stdin))
-                      : Stream.make(input.stdin),
-                    child.stdin,
-                  ).pipe(
+                  Stream.run(stdin, child.stdin).pipe(
                     Effect.mapError(
                       (cause) =>
                         new GitCommandError({
@@ -1848,7 +1855,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // subfolders of one repository) fail with "Cannot fast-forward to multiple branches".
   const withPullLock = makeRepositoryLock();
 
-  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
+  const execute: ExecuteGitWithStream = (input) =>
     executeRaw(input).pipe(
       withMetrics({
         counter: gitCommandsTotal,
@@ -9410,14 +9417,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           newBranch,
           lockReason,
           execute,
-          // Managed rollback has already emptied and removed the checkout directory.
-          (target) =>
-            runGit(
-              "GitVcsDriver.createWorktree.rollback",
-              managed.commonDir,
-              ["--git-dir", managed.commonDir, "worktree", "remove", "--", target],
-              { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
-            ),
         );
         const verifyCreated = registration?.verifyCreated ?? Effect.void;
         const releaseLock = (remove: boolean) =>
