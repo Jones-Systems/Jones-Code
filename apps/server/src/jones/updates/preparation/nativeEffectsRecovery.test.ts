@@ -369,6 +369,32 @@ it.each([
     }, installedSource),
 );
 
+it("keeps recovered job scratch if the native journal or its proof changes", async () =>
+  fixture(async (f) => {
+    const inspected = await f.inspect();
+    await f.apply(String(inspected.proofSha256));
+    const job = NodePath.join(f.base, "runtime", "jones-preparation", "jobs", jobId);
+    const sweep = () =>
+      sweepPreparationLeftovers({
+        baseDir: f.base,
+        cacheRoot: f.cache,
+        keepJob: NodeCrypto.randomUUID(),
+        mountInventory: async () => [],
+      });
+    for (const path of [f.effects, inspected.proofPath]) {
+      const original = await NodeFSP.readFile(path);
+      const changed = { ...JSON.parse(original.toString()), device: "/dev/disk901" };
+      await f.write(path, changed);
+      expect((await sweep()).retainedJobIds).toContain(jobId);
+      expect((await NodeFSP.lstat(job)).isDirectory()).toBe(true);
+      await NodeFSP.writeFile(path, original);
+    }
+    expect((await sweep()).removedJobIds).toContain(jobId);
+    expect(await NodeFSP.readFile(inspected.proofPath, "utf8")).toContain(
+      String(inspected.proofSha256),
+    );
+  }));
+
 it.each(["proof-durable", "release-prepared", "release-durable"] as const)(
   "retries a crash at %s with the same exact proof",
   async (phase) =>

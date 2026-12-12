@@ -30,7 +30,12 @@ import {
   readBoundedJson,
   type PreparationSweep,
 } from "./protocol.ts";
-import { checkPreparationHistory, compactReleasedJobs } from "./releasedLedger.ts";
+import {
+  checkJobsDirectory,
+  checkPreparationHistory,
+  compactReleasedJobs,
+  jobScratchIdentity,
+} from "./releasedLedger.ts";
 
 const ATTEMPT = /^stage-[a-zA-Z0-9]+$/;
 const HANDLE = /^[a-f0-9]{64}$/;
@@ -364,9 +369,8 @@ function hostMountInventory(platform: NodeJS.Platform): MountInventory {
 /** Neither absence from the inventory nor an empty directory alone proves detach. */
 async function reclaimDetachedScratch(runtime: string, inventory: MountInventory) {
   let removed = 0;
-  const candidates = (await names(runtime)).filter(
-    (name) => DMG_MOUNT.test(name) || EXTRACT.test(name),
-  );
+  const entries = await names(runtime);
+  const candidates = entries.filter((name) => DMG_MOUNT.test(name) || EXTRACT.test(name));
   if (candidates.length === 0) return { removed, retained: 0 };
   const keep = () => ({ removed, retained: candidates.length - removed });
   const parent = await NodeFSP.lstat(runtime);
@@ -385,6 +389,23 @@ async function reclaimDetachedScratch(runtime: string, inventory: MountInventory
     return stat.ino;
   };
   if ((await plain(runtime)) === undefined) return keep();
+  // Host adoption persists pending intent before spawning hdiutil. The command can
+  // outlive the lock holder and attach after a seemingly empty inventory.
+  const adoption = "jones-host-adoption.json";
+  if (entries.some((name) => name.startsWith(adoption + "."))) return keep();
+  if (entries.includes(adoption)) {
+    const receipt = await readBoundedJson(NodePath.join(runtime, adoption), 1024 * 1024);
+    if (
+      !record(receipt) ||
+      receipt.schema !== 1 ||
+      receipt.status !== "applied" ||
+      receipt.baseDir !== NodePath.dirname(runtime) ||
+      typeof receipt.processId !== "number" ||
+      !Number.isSafeInteger(receipt.processId) ||
+      receipt.processId <= 1
+    )
+      return keep();
+  }
   // An orphan effect or partial launch is invisible to the normal launch-file scan.
   // Do not infer detach from that absence.
   const lifecycle = new Set(await names(NodePath.join(runtime, "jones-preparation", "lifecycle")));
@@ -483,6 +504,7 @@ export async function sweepPreparationLeftovers(input: {
   };
 
   await checkPreparationHistory(baseDir);
+  await checkJobsDirectory(baseDir);
   const jobs = preparationJobsDirectory(baseDir);
   for (const name of await names(jobs)) {
     if (name === input.keepJob) continue;
@@ -492,8 +514,12 @@ export async function sweepPreparationLeftovers(input: {
     }
     try {
       await withQualifiedRuntimeLock(baseDir, preparationJobLock(name), async () => {
-        const release = await preparationLifecycle(baseDir, name).release();
-        if (release !== "released" && release !== "not-started") {
+        const scratch = await jobScratchIdentity(baseDir, name);
+        const release = scratch && (await preparationLifecycle(baseDir, name).release());
+        if (
+          (release !== "released" && release !== "not-started") ||
+          scratch !== (await jobScratchIdentity(baseDir, name))
+        ) {
           unresolved = true;
           retained += 1;
           if (retainedJobIds.length < 64) retainedJobIds.push(name);
@@ -504,8 +530,8 @@ export async function sweepPreparationLeftovers(input: {
         if (removedJobIds.length < 64) removedJobIds.push(name);
       });
     } catch (cause) {
+      unresolved = true;
       if (cause instanceof QualifiedRuntimeBlockedError && cause.reason === "busy") {
-        unresolved = true;
         retained += 1;
         if (retainedJobIds.length < 64) retainedJobIds.push(name);
       }
@@ -578,7 +604,7 @@ export async function sweepPreparationLeftovers(input: {
   }
 
   try {
-    // Host adoption attaches under the runtime lock; stage workers under the preparation lock.
+    // Exclude new adoption while checking durable intent and the attachment inventory.
     const scratch = await withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", () =>
       reclaimDetachedScratch(
         NodePath.join(baseDir, "runtime"),

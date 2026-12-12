@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
+import { ADOPTION_RECEIPT } from "../../hostService/adoption.ts";
 import {
   listStageReservations,
   privateStagePath,
@@ -150,6 +151,101 @@ function sweepStorage(fixture: PreparationHome) {
 }
 
 describe("preparation sweep", () => {
+  it("refuses a writable jobs parent before deleting any job scratch", async () => {
+    const fixture = await home();
+    const id = NodeCrypto.randomUUID();
+    const jobs = preparationJobsDirectory(fixture.base);
+    const scratch = NodePath.join(jobs, id, "request.json");
+    await file(scratch);
+    await preparationLifecycle(fixture.base, id).reserve("stage");
+    await NodeFSP.chmod(jobs, 0o770);
+    await expect(sweepStorage(fixture)).rejects.toThrow("Unsafe preparation history directory");
+    expect(await NodeFSP.readFile(scratch, "utf8")).toBe("fixture");
+  });
+
+  it("keeps writable or substituted job scratch under a private jobs parent", async () => {
+    const fixture = await home();
+    const jobs = preparationJobsDirectory(fixture.base);
+    const unsafe = NodeCrypto.randomUUID();
+    const alias = NodeCrypto.randomUUID();
+    await file(NodePath.join(jobs, unsafe, "request.json"));
+    await NodeFSP.chmod(NodePath.join(jobs, unsafe), 0o770);
+    await NodeFSP.symlink(unsafe, NodePath.join(jobs, alias));
+    for (const id of [unsafe, alias]) await preparationLifecycle(fixture.base, id).reserve("stage");
+    expect((await sweepStorage(fixture)).removed).toBe(0);
+    expect((await NodeFSP.lstat(NodePath.join(jobs, alias))).isSymbolicLink()).toBe(true);
+    expect(await exists(NodePath.join(jobs, unsafe, "request.json"))).toBe(true);
+  });
+
+  it("keeps job and shared scratch when native effects contradict a released launch", async () => {
+    const fixture = await home();
+    const id = NodeCrypto.randomUUID();
+    await recordService(fixture);
+    await recordAllocation(fixture, id, VERSION);
+    const runtime = NodePath.join(fixture.base, "runtime");
+    const request = NodePath.join(preparationJobsDirectory(fixture.base), id, "request.json");
+    const copy = NodePath.join(runtime, "versions", ".jones-stage-held", "t3");
+    const mount = NodePath.join(runtime, ".jones-dmg-mount-held", "volume");
+    await file(request);
+    await file(copy);
+    await NodeFSP.mkdir(mount, { recursive: true, mode: 0o700 });
+    const lifecycle = preparationLifecycle(fixture.base, id);
+    await lifecycle.effects(54321, "native-effects");
+    const sweep = () =>
+      sweepPreparationLeftovers({
+        baseDir: fixture.base,
+        cacheRoot: fixture.cacheRoot,
+        keepJob: NodeCrypto.randomUUID(),
+        mountInventory: async () => [],
+      });
+    for (const conflict of ["native", "wrong-worker", "partial"]) {
+      if (conflict === "wrong-worker") await lifecycle.effects(54322, "clean");
+      if (conflict === "partial") {
+        await lifecycle.effects(54321, "clean");
+        await file(
+          NodePath.join(runtime, "jones-preparation", "lifecycle", id + ".effects.json.partial"),
+        );
+      }
+      expect(await sweep()).toMatchObject({ removed: 0, retainedJobIds: [id] });
+      expect(await readTerminalRelease(fixture.base, id)).toBe(false);
+      expect(await lifecycle.release()).toBe("unknown");
+      for (const path of [request, copy, mount]) expect(await exists(path)).toBe(true);
+      expect(await listStageReservations(fixture.base)).toHaveLength(1);
+    }
+  });
+
+  it("keeps empty mount and extraction paths after the adoption lock owner exits", async () => {
+    const fixture = await home();
+    const runtime = NodePath.join(fixture.base, "runtime");
+    const receipt = NodePath.join(runtime, ADOPTION_RECEIPT);
+    const volume = NodePath.join(runtime, ".jones-dmg-mount-adoption", "volume");
+    const extract = NodePath.join(runtime, ".jones-extract-adoption");
+    const sweep = () =>
+      sweepPreparationLeftovers({
+        baseDir: fixture.base,
+        cacheRoot: fixture.cacheRoot,
+        keepJob: NodeCrypto.randomUUID(),
+        mountInventory: async () => [],
+      });
+    await withQualifiedRuntimeLock(fixture.base, "qualified-runtime-lock", async () => {
+      await file(receipt, JSON.stringify({ schema: 1, status: "pending", baseDir: fixture.base }));
+      await NodeFSP.mkdir(volume, { recursive: true, mode: 0o700 });
+      await NodeFSP.mkdir(extract, { mode: 0o700 });
+    });
+    const applied = { schema: 1, status: "applied", baseDir: fixture.base, processId: 54321 };
+    for (const state of [undefined, "{", JSON.stringify({ ...applied, baseDir: "/other" })]) {
+      if (state !== undefined) await file(receipt, state);
+      expect(await sweep()).toMatchObject({ removed: 0, retained: 2 });
+      expect(await exists(volume)).toBe(true);
+      expect(await exists(extract)).toBe(true);
+    }
+    await file(receipt, JSON.stringify(applied));
+    await file(receipt + ".write-incomplete");
+    expect(await sweep()).toMatchObject({ removed: 0, retained: 2 });
+    await NodeFSP.unlink(receipt + ".write-incomplete");
+    expect(await sweep()).toMatchObject({ removed: 2, failed: 0 });
+  });
+
   it("keeps the ready stage and reuses the incoming slot across ten superseded preparations", async () => {
     const fixture = await home();
     await recordService(fixture);

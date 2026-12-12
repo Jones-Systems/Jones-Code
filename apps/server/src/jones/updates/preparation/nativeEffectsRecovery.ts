@@ -166,7 +166,10 @@ const recordIdentity = (stat: NodeFS.Stats) => [
 
 async function read(file: string, limit = LIMIT, maxLinks = 1) {
   await directory(NodePath.dirname(file));
-  const fd = await NodeFSP.open(file, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
+  const fd = await NodeFSP.open(
+    file,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+  );
   try {
     const before = await fd.stat();
     if (
@@ -195,6 +198,34 @@ async function read(file: string, limit = LIMIT, maxLinks = 1) {
   } finally {
     await fd.close();
   }
+}
+
+/** Recovery deliberately leaves the original native journal. Bind it and the release to the same durable proof. */
+export async function verifiedNativeRelease(baseDir: string, jobId: string, pid: number) {
+  const { isPreparationJobId } = await import("./protocol.ts");
+  const runtime = NodePath.join(baseDir, "runtime");
+  const prefix = NodePath.join(runtime, "jones-preparation", "lifecycle", jobId);
+  const proof = NodePath.join(runtime, "jones-preparation-recovery", jobId + ".json");
+  const { proofSha256, ...evidence } = record((await read(proof)).value);
+  const input = decode(evidence.input, isPreparationJobId);
+  const effects = await read(prefix + ".effects.json", 4096);
+  const journal = record(effects.value);
+  return (
+    evidence.schema === 1 &&
+    evidence.disposition === "native-effects-disjoint" &&
+    input.baseDir === baseDir &&
+    input.jobId === jobId &&
+    input.worker.pid === pid &&
+    NATIVE_EFFECTS_PRODUCER_CONTRACT.ownsMountPath(runtime, input.mountPath) &&
+    evidence.planSha256 === digest(JSON.stringify(input)) &&
+    proofSha256 === digest(JSON.stringify(evidence)) &&
+    evidence.releasedSha256 === (await read(prefix + ".json", 4096)).sha256 &&
+    input.expected.effects === effects.sha256 &&
+    journal.schema === 1 &&
+    journal.jobId === jobId &&
+    journal.pid === pid &&
+    journal.phase === "native-effects"
+  );
 }
 
 const absent = (pid: number): boolean => {

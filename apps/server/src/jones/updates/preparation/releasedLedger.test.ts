@@ -194,6 +194,94 @@ it("fails closed on a malformed or substituted ledger", async () =>
     expect(await readTerminalRelease(base, compacted)).toBe(false);
   }));
 
+it("refuses a valid older head after the newer release has been retired", async () =>
+  fixture(async (base) => {
+    const [first, next, pending] = [
+      await releasedJob(base),
+      await releasedJob(base),
+      await releasedJob(base),
+    ];
+    const file = releasedLedgerPath(base);
+    const keepJob = NodeCrypto.randomUUID();
+    const compact = (id: string) => compactReleasedJobs({ baseDir: base, released: [id], keepJob });
+    expect((await compact(first)).compacted).toBe(1);
+    const oldHead = await NodeFSP.readFile(file);
+    expect((await compact(next)).compacted).toBe(1);
+    const newHead = await NodeFSP.readFile(file);
+    await NodeFSP.writeFile(file, oldHead);
+    await expect(preparationLifecycle(base, next).reserve("stage")).rejects.toThrow();
+    await expect(readReleasedLedger(base)).rejects.toThrow();
+    expect(await compact(pending)).toMatchObject({ failed: 1, compacted: 0 });
+    expect(await exists(lifecycleFile(base, pending))).toBe(true);
+    expect(await exists(lifecycleFile(base, next))).toBe(false);
+    await NodeFSP.writeFile(file, newHead);
+    expect(await readTerminalRelease(base, next)).toBe(true);
+    await NodeFSP.unlink(file + ".required");
+    await expect(preparationLifecycle(base, next).reserve("stage")).rejects.toThrow();
+    expect(await compact(pending)).toMatchObject({ failed: 1, compacted: 0 });
+  }));
+
+it("preserves both generations across a failed commitment rename", async () =>
+  fixture(async (base) => {
+    const [first, next] = [await releasedJob(base), await releasedJob(base)];
+    const keepJob = NodeCrypto.randomUUID();
+    const compact = (id: string) => compactReleasedJobs({ baseDir: base, released: [id], keepJob });
+    expect((await compact(first)).compacted).toBe(1);
+    const rename = NodeFSP.rename;
+    const fault = vi.spyOn(NodeFSP, "rename").mockImplementation(async (from, to) => {
+      if (to === releasedLedgerPath(base) + ".required") throw new Error("interrupted");
+      await rename(from, to);
+    });
+    try {
+      expect(await compact(next)).toMatchObject({ failed: 1, compacted: 0 });
+      expect(await exists(lifecycleFile(base, next))).toBe(true);
+      expect(await exists(lockFile(base, next))).toBe(true);
+      await expect(preparationLifecycle(base, first).reserve("verify")).rejects.toThrow();
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await compact(next)).toMatchObject({ failed: 0, compacted: 1 });
+    expect(await readReleasedLedger(base)).toEqual(new Set([first, next]));
+  }));
+
+it("allows a restart sweep to finish only a serialized, exact extension across a page boundary", async () =>
+  fixture(async (base) => {
+    const next = await releasedJob(base);
+    const keepJob = NodeCrypto.randomUUID();
+    const file = releasedLedgerPath(base);
+    const marker = file + ".required";
+    const ids = Array.from(
+      { length: 1024 },
+      (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    );
+    const sha256 = NodeCrypto.createHash("sha256")
+      .update(JSON.stringify([null, ids]))
+      .digest("hex");
+    const commitment = { schema: 1, count: ids.length, sha256 };
+    await NodeFSP.writeFile(file, JSON.stringify({ schema: 1, previous: null, ids, sha256 }), {
+      mode: 0o600,
+    });
+    await NodeFSP.writeFile(marker, JSON.stringify(commitment), { mode: 0o600 });
+    const compact = () =>
+      compactReleasedJobs({ baseDir: base, released: [next], keepJob, budgetMs: 0 });
+    expect((await compact()).retained).toBe(1);
+    const reserve = () => preparationLifecycle(base, keepJob).reserve("sweep");
+    // The new head reached disk but the old commitment survived.
+    await NodeFSP.writeFile(marker, JSON.stringify({ ...commitment, sha256: "0".repeat(64) }));
+    await expect(reserve()).rejects.toThrow("prefix changed");
+    await NodeFSP.writeFile(marker, JSON.stringify(commitment));
+    await withQualifiedRuntimeLock(base, "jones-preparation/released-ids-lock", async () => {
+      await expect(reserve()).rejects.toMatchObject({ reason: "busy" });
+    });
+    await expect(preparationLifecycle(base, keepJob).reserve("verify")).rejects.toThrow();
+    await reserve();
+    expect(await readReleasedLedger(base)).toEqual(new Set([...ids, next]));
+    await expect(preparationLifecycle(base, ids[0]!).reserve("sweep")).rejects.toThrow(
+      "already released",
+    );
+    expect(await exists(lifecycleFile(base, next))).toBe(true);
+  }));
+
 it("does not turn a missing head or contradictory residue into fresh permission", async () =>
   fixture(async (base) => {
     const id = await releasedJob(base);

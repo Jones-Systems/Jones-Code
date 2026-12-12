@@ -7,10 +7,16 @@ import {
   QualifiedRuntimeBlockedError,
   withQualifiedRuntimeLock,
 } from "../../cloud/qualifiedRuntime.ts";
-import { isPreparationJobId, preparationJobLock, readBoundedJson } from "./protocol.ts";
+import {
+  isPreparationJobId,
+  preparationJobLock,
+  preparationJobsDirectory,
+  readBoundedJson,
+  type PreparationJob,
+} from "./protocol.ts";
 
-// Full pages become immutable. The head names its predecessor by digest, so a lost page
-// cannot silently turn a reservation refusal into permission. Only the head is replaced.
+// Full pages become immutable. The head names its predecessor by digest. A separate
+// commitment pins the latest head so a valid older page cannot resurrect retired IDs.
 const PAGE_IDS = 1024;
 const PAGE_BYTES = 48 * 1024;
 const LOCK_FILE = /^job-owner-([a-f0-9-]{36})\.sqlite$/;
@@ -81,7 +87,7 @@ async function readPage(path: string, expected?: string) {
     page(value.previous, value.ids).sha256 !== value.sha256
   )
     throw new Error("The released preparation ledger is malformed.");
-  return { previous: value.previous, ids: value.ids as readonly string[] };
+  return { previous: value.previous, ids: value.ids as readonly string[], sha256: value.sha256 };
 }
 
 /** Refuse symlinked or writable parents before following any per-job names. */
@@ -89,26 +95,68 @@ export async function checkPreparationHistory(base: string) {
   await directory(NodePath.dirname(root(base)));
   await directory(root(base));
   await directory(NodePath.join(root(base), "lifecycle"));
+  await directory(NodePath.join(base, "runtime", "jones-preparation-recovery"));
 }
 
-async function history(base: string) {
+/** A job name is meaningful only under an owner-controlled jobs directory. */
+export async function checkJobsDirectory(base: string) {
+  return directory(preparationJobsDirectory(base));
+}
+
+export async function jobScratchIdentity(base: string, id: string) {
+  const jobs = await checkJobsDirectory(base);
+  if (!jobs || !isPreparationJobId(id)) return undefined;
+  const job = await inspect(NodePath.join(preparationJobsDirectory(base), id));
+  if (!job?.isDirectory() || !controlled(job) || job.dev !== jobs.dev) return undefined;
+  return [jobs.dev, jobs.ino, identity(job)].join(":");
+}
+
+type Commitment = { schema: 1; count: number; sha256: string };
+
+async function readCommitment(path: string) {
+  const value = (await readBoundedJson(path, 256)) as Commitment | null;
+  if (
+    value?.schema !== 1 ||
+    Object.keys(value).length !== 3 ||
+    !Number.isSafeInteger(value.count) ||
+    value.count < 1 ||
+    typeof value.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.sha256)
+  )
+    throw new Error("Invalid released preparation ledger commitment.");
+  return value;
+}
+
+interface History {
+  ids: Set<string>;
+  head: Awaited<ReturnType<typeof readPage>> | undefined;
+  selected: string | undefined;
+  marker: string | undefined;
+}
+
+const withLedgerLock = <A>(base: string, run: () => Promise<A>) =>
+  withQualifiedRuntimeLock(base, "jones-preparation/released-ids-lock", run);
+
+async function history(
+  base: string,
+  mode: "read" | "reserve-sweep" | "locked" = "read",
+): Promise<History> {
   const file = releasedLedgerPath(base);
+  const required = file + ".required";
   await checkPreparationHistory(base);
   const ids = new Set<string>();
   const before = await inspect(file);
+  const marker = await inspect(required);
   if (!before) {
-    // Established before the first unlink. An absent ledger is safe only on a fresh home.
-    if (await inspect(file + ".required"))
-      throw new Error("The released preparation ledger is missing.");
-    return { ids, head: undefined, selected: undefined };
+    if (marker) throw new Error("The released preparation ledger is missing.");
+    return { ids, head: undefined, selected: undefined, marker: undefined };
   }
-  if (await inspect(file + ".required")) {
-    if ((await readBoundedJson(file + ".required", 2)) !== 1)
-      throw new Error("Invalid released preparation ledger marker.");
-  }
+  const committed = marker && (await readCommitment(required));
   const head = await readPage(file);
+  const pages: (typeof head)[] = [];
   let current = head;
   for (;;) {
+    if (mode === "locked") pages.push(current);
     for (const id of current.ids) {
       if (ids.has(id)) throw new Error("Duplicate released preparation ID.");
       ids.add(id);
@@ -118,17 +166,55 @@ async function history(base: string) {
   }
   // A visible rename may have survived a failed directory sync. Retry that barrier before use.
   await syncDirectory(root(base));
-  if (identity(before) !== identity(await inspect(file)))
+  if (
+    identity(before) !== identity(await inspect(file)) ||
+    identity(marker) !== identity(await inspect(required))
+  )
     throw new Error("Released preparation ledger changed.");
-  return { ids, head, selected: identity(before) };
+  if (committed?.sha256 !== head.sha256 || committed.count !== ids.size) {
+    // Only the serialized writer may finish a head rename interrupted before its
+    // commitment. Reconstruct the exact old head, including across a page split.
+    const count = committed?.count ?? 0;
+    if (mode === "read" || count >= ids.size)
+      throw new Error("Uncommitted or rolled back released preparation ledger.");
+    // A restart has to reserve the sweep itself before its worker can compact.
+    if (mode === "reserve-sweep") return withLedgerLock(base, () => history(base, "locked"));
+    if (committed) {
+      const old = pages.at(-1 - Math.floor((count - 1) / PAGE_IDS));
+      const length = ((count - 1) % PAGE_IDS) + 1;
+      if (!old || page(old.previous, old.ids.slice(0, length)).sha256 !== committed.sha256)
+        throw new Error("Released preparation ledger prefix changed.");
+    }
+    // Before the commitment is durable no new tombstone may have been removed.
+    // This also distinguishes an interrupted first publish from a lost marker.
+    let index = 0;
+    for (const chunk of pages.reverse()) {
+      for (const id of chunk.ids) {
+        if (index++ >= count && !(await releasedTombstone(base, id)))
+          throw new Error("Missing uncommitted preparation release proof.");
+      }
+    }
+    if (identity(before) !== identity(await inspect(file)))
+      throw new Error("Released preparation ledger changed.");
+    await commitHead(file, ids.size, head.sha256, identity(marker));
+    return history(base);
+  }
+  return { ids, head, selected: identity(before), marker: identity(marker) };
 }
 
 export async function readReleasedLedger(base: string): Promise<ReadonlySet<string>> {
   return (await history(base)).ids;
 }
 
-export async function releasedLedgerContains(base: string, id: string): Promise<boolean> {
-  return isPreparationJobId(id) && (await readReleasedLedger(base)).has(id);
+export async function releasedLedgerContains(
+  base: string,
+  id: string,
+  kind?: PreparationJob["kind"],
+): Promise<boolean> {
+  return (
+    isPreparationJobId(id) &&
+    (await history(base, kind === "sweep" ? "reserve-sweep" : "read")).ids.has(id)
+  );
 }
 
 // Do not remove an unknown partial left by another process or an interrupted write.
@@ -150,11 +236,16 @@ async function publish(file: string, bytes: string, expected: string | undefined
   }
 }
 
-async function append(
-  base: string,
-  ledger: Awaited<ReturnType<typeof history>>,
-  additions: string[],
+async function commitHead(
+  file: string,
+  count: number,
+  sha256: string,
+  expected: string | undefined,
 ) {
+  await publish(file + ".required", JSON.stringify({ schema: 1, count, sha256 }), expected);
+}
+
+async function append(base: string, ledger: History, additions: string[]) {
   const file = releasedLedgerPath(base);
   let previous = ledger.head?.previous ?? null;
   let ids = [...(ledger.head?.ids ?? [])];
@@ -169,9 +260,11 @@ async function append(
     }
     ids.push(id);
   }
-  if (additions.length) await publish(file, JSON.stringify(page(previous, ids)), ledger.selected);
-  const required = file + ".required";
-  if (!(await inspect(required))) await publish(required, "1\n", undefined);
+  if (additions.length) {
+    const head = page(previous, ids);
+    await publish(file, JSON.stringify(head), ledger.selected);
+    await commitHead(file, ledger.ids.size + additions.length, head.sha256, ledger.marker);
+  }
   const saved = await history(base);
   if (
     saved.ids.size !== ledger.ids.size + additions.length ||
@@ -194,8 +287,12 @@ const paths = (base: string, id: string) => {
 };
 
 // A released launch can stand alone, including after a crash between the two unlinks.
-// A present effects file must belong to that same worker and carry no native recovery state.
-async function releasedTombstone(base: string, id: string): Promise<Evidence | undefined> {
+// A recovered native journal is terminal only with matching proof and is never compactable.
+async function releasedTombstone(
+  base: string,
+  id: string,
+  allowRecovery = false,
+): Promise<Evidence | undefined> {
   if (!isPreparationJobId(id)) return undefined;
   const { launch, effects } = paths(base, id);
   const before = await inspect(launch);
@@ -216,7 +313,13 @@ async function releasedTombstone(base: string, id: string): Promise<Evidence | u
   )
     return undefined;
   const effectStat = await inspect(effects);
-  if (effectStat) {
+  const recovery = NodePath.join(base, "runtime", "jones-preparation-recovery", id + ".json");
+  const proof = await inspect(recovery);
+  if (proof) {
+    if (!allowRecovery || raw.kind !== "stage" || !effectStat) return undefined;
+    const { verifiedNativeRelease } = await import("./nativeEffectsRecovery.ts");
+    if (!(await verifiedNativeRelease(base, id, worker.pid))) return undefined;
+  } else if (effectStat) {
     const effect = (await readBoundedJson(effects, 4096)) as Record<string, unknown>;
     if (
       effect?.schema !== 1 ||
@@ -230,7 +333,10 @@ async function releasedTombstone(base: string, id: string): Promise<Evidence | u
   await syncDirectory(NodePath.dirname(launch));
   if (
     identity(before) !== identity(await inspect(launch)) ||
-    identity(effectStat) !== identity(await inspect(effects))
+    identity(effectStat) !== identity(await inspect(effects)) ||
+    identity(proof) !== identity(await inspect(recovery)) ||
+    (await inspect(launch + ".partial")) ||
+    (await inspect(effects + ".partial"))
   )
     return undefined;
   return { launch: identity(before)!, effects: identity(effectStat) };
@@ -247,10 +353,12 @@ async function standalone(base: string, id: string) {
 }
 
 /** Ledger evidence replaces a missing launch only if no contrary job evidence survives. */
-export async function compactedRelease(base: string, id: string) {
+export async function readReleaseEvidence(base: string, id: string) {
+  if (!isPreparationJobId(id)) return false;
+  await checkPreparationHistory(base);
   const { launch, effects } = paths(base, id);
-  await directory(NodePath.join(root(base), "jobs"));
-  await directory(NodePath.join(base, "runtime", "jones-preparation-recovery"));
+  if (await inspect(launch)) return !!(await releasedTombstone(base, id, true));
+  await checkJobsDirectory(base);
   return (
     (await releasedLedgerContains(base, id)) &&
     (await standalone(base, id)) &&
@@ -284,10 +392,10 @@ async function compact(input: CompactionInput): Promise<ReleasedCompaction> {
   const { baseDir: base, keepJob } = input;
   const now = input.now ?? (() => performance.now());
   const deadline = now() + (input.budgetMs ?? 120_000);
-  const ledger = await history(base);
+  const ledger = await history(base, "locked");
   const lifecycle = NodePath.join(root(base), "lifecycle");
   const proofs = NodePath.join(base, "runtime", "jones-preparation-recovery");
-  await directory(NodePath.join(root(base), "jobs"));
+  await checkJobsDirectory(base);
   const protectedIds = new Set<string>();
   const busyLocks = new Set<string>();
   // Unknown sidecars (including partial recovery records) are never discardable.
@@ -347,7 +455,7 @@ async function compact(input: CompactionInput): Promise<ReleasedCompaction> {
   );
   const selected = async () =>
     identity(await inspect(releasedLedgerPath(base))) === saved.selected &&
-    (await inspect(releasedLedgerPath(base) + ".required"))?.isFile() === true;
+    identity(await inspect(releasedLedgerPath(base) + ".required")) === saved.marker;
   for (const [id, { proof, lockIdentity }] of candidates) {
     if (now() >= deadline || busyLocks.has(id)) {
       retained++;
@@ -411,11 +519,7 @@ export async function compactReleasedJobs(input: CompactionInput): Promise<Relea
   try {
     await checkPreparationHistory(input.baseDir);
     if (!(await inspect(root(input.baseDir)))) return empty;
-    return await withQualifiedRuntimeLock(
-      input.baseDir,
-      "jones-preparation/released-ids-lock",
-      () => compact(input),
-    );
+    return await withLedgerLock(input.baseDir, () => compact(input));
   } catch (cause) {
     if (cause instanceof QualifiedRuntimeBlockedError && cause.reason === "busy")
       return { ...empty, retained: input.released.length };
