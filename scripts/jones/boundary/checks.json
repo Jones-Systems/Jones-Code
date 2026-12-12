@@ -6552,12 +6552,16 @@
         "apps/server/src/jones/updates/preparation/lifecycle.test.ts",
         "apps/server/src/jones/updates/preparation/supervisor.test.ts",
         "apps/server/src/jones/updates/preparation/sweep.test.ts",
+        "apps/server/src/jones/updates/preparation/releasedLedger.test.ts",
         "apps/server/src/jones/updates/preparation/responsiveness.test.ts",
+        "apps/server/src/jones/updates/preparation/responsivenessSource.test.ts",
+        "scripts/jones/updates/interrupted-staging-fixture.node-test.mjs",
         "apps/server/src/jones/updates/operations/operations.test.ts",
         "apps/server/src/jones/updates/JonesUpdater.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/updates/preparation/cleanupDemand.test.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/responsiveness.test.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/JonesUpdater.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/updates/preparation/cleanupDemand.test.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/releasedLedger.test.ts apps/server/src/jones/updates/preparation/responsiveness.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/JonesUpdater.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node --test --test-concurrency=1 scripts/jones/updates/interrupted-staging-fixture.node-test.mjs",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "git diff --check"

@@ -9,7 +9,7 @@ import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeURL from "node:url";
 import { isEntrypoint } from "../../../entrypoint.ts";
 import { verifyStagedQualifiedRuntime } from "../../cloud/qualifiedRuntime.ts";
-import { preparationLifecycleJobIds } from "./lifecycle.ts";
+import { preparationRecordedJobIds } from "./lifecycle.ts";
 import { isPreparationJobId } from "./protocol.ts";
 import {
   BASELINE,
@@ -374,7 +374,7 @@ async function measureSourceParent(signal: AbortSignal): Promise<Frame> {
         captured,
         failed,
         cacheRoot: home.cacheRoot,
-        jobIds: () => preparationLifecycleJobIds(base),
+        jobIds: () => preparationRecordedJobIds(base),
       });
       if (!confirmedCleanup({ removed: true, jobs, workers }))
         throw new Error("Captured preparation cleanup is unconfirmed.");

@@ -41,6 +41,8 @@ const BUILD_SOURCE = readJonesBuildSource(packageJson)?.sha;
 // producers. Storage reservations are released by the sweep only after this job is released.
 const STAGE_REQUEST_KEYS = ["activeVersion", "cacheRoot", "candidate", "dbPath", "host", "kind"];
 const STAGE_REQUEST_KEYS_WITH_STORAGE = [...STAGE_REQUEST_KEYS, "storage"].sort();
+const HELD_MOUNT_PREFIX = "DMG mount ownership needs reconciliation at ";
+const reportsHeldMount = (message: string) => message.startsWith(HELD_MOUNT_PREFIX);
 
 /**
  * The held geometry this recovery proves disjoint. The running build shares one commit with
@@ -67,11 +69,15 @@ export const NATIVE_EFFECTS_PRODUCER_CONTRACT = {
       NodePath.basename(mountPath) === "volume"
     );
   },
+  // A bounded worker message can report the hold but truncate the path needed for recovery.
+  reportsHeldMount,
   /** The mount path named by the producer's `busy` refusal, if that refusal is the held one. */
   heldMountPath: (message: string) =>
-    /^DMG mount ownership needs reconciliation at (.+); its directory was retained\.(?: |$)/.exec(
-      message,
-    )?.[1],
+    reportsHeldMount(message)
+      ? /^(.+); its directory was retained\.(?: |$)/.exec(
+          message.slice(HELD_MOUNT_PREFIX.length),
+        )?.[1]
+      : undefined,
 } as const;
 
 /** A listed earlier producer, or this exact build when it carries a valid source stamp. */
@@ -166,7 +172,10 @@ const recordIdentity = (stat: NodeFS.Stats) => [
 
 async function read(file: string, limit = LIMIT, maxLinks = 1) {
   await directory(NodePath.dirname(file));
-  const fd = await NodeFSP.open(file, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
+  const fd = await NodeFSP.open(
+    file,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+  );
   try {
     const before = await fd.stat();
     if (
@@ -195,6 +204,34 @@ async function read(file: string, limit = LIMIT, maxLinks = 1) {
   } finally {
     await fd.close();
   }
+}
+
+/** Recovery deliberately leaves the original native journal. Bind it and the release to the same durable proof. */
+export async function verifiedNativeRelease(baseDir: string, jobId: string, pid: number) {
+  const { isPreparationJobId } = await import("./protocol.ts");
+  const runtime = NodePath.join(baseDir, "runtime");
+  const prefix = NodePath.join(runtime, "jones-preparation", "lifecycle", jobId);
+  const proof = NodePath.join(runtime, "jones-preparation-recovery", jobId + ".json");
+  const { proofSha256, ...evidence } = record((await read(proof)).value);
+  const input = decode(evidence.input, isPreparationJobId);
+  const effects = await read(prefix + ".effects.json", 4096);
+  const journal = record(effects.value);
+  return (
+    evidence.schema === 1 &&
+    evidence.disposition === "native-effects-disjoint" &&
+    input.baseDir === baseDir &&
+    input.jobId === jobId &&
+    input.worker.pid === pid &&
+    NATIVE_EFFECTS_PRODUCER_CONTRACT.ownsMountPath(runtime, input.mountPath) &&
+    evidence.planSha256 === digest(JSON.stringify(input)) &&
+    proofSha256 === digest(JSON.stringify(evidence)) &&
+    evidence.releasedSha256 === (await read(prefix + ".json", 4096)).sha256 &&
+    input.expected.effects === effects.sha256 &&
+    journal.schema === 1 &&
+    journal.jobId === jobId &&
+    journal.pid === pid &&
+    journal.phase === "native-effects"
+  );
 }
 
 const absent = (pid: number): boolean => {

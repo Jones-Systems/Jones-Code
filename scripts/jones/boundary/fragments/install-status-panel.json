@@ -39,6 +39,8 @@
     "apps/server/src/jones/updates/operations/recoveryPreflight.ts",
     "apps/server/src/jones/updates/preparation/lifecycle.test.ts",
     "apps/server/src/jones/updates/preparation/lifecycle.ts",
+    "apps/server/src/jones/updates/preparation/releasedLedger.ts",
+    "apps/server/src/jones/updates/preparation/releasedLedger.test.ts",
     "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
     "apps/web/src/jones/installStatus/Elapsed.browser.test.tsx",
     "apps/web/src/jones/installStatus/Elapsed.tsx",

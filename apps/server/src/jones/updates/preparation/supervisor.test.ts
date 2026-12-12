@@ -434,6 +434,7 @@ describe("real preparation worker", () => {
       await NodeFSP.writeFile(
         NodePath.join(fixture.base, "runtime", "service-state.json"),
         JSON.stringify({ protocol: 4, activeVersion: BASELINE }),
+        { mode: 0o600 },
       );
       for (const version of ["0.0.0-preview.20261002.201", "0.0.0-preview.20261002.202"]) {
         const handle = NodeCrypto.randomUUID();

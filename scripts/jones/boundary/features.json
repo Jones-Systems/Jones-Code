@@ -4301,11 +4301,14 @@
         "apps/server/src/jones/updates/preparation/lifecycle.test.ts",
         "apps/server/src/jones/updates/preparation/supervisor.test.ts",
         "apps/server/src/jones/updates/preparation/sweep.test.ts",
+        "apps/server/src/jones/updates/preparation/releasedLedger.test.ts",
         "apps/server/src/jones/updates/preparation/responsiveness.test.ts",
+        "apps/server/src/jones/updates/preparation/responsivenessSource.test.ts",
+        "scripts/jones/updates/interrupted-staging-fixture.node-test.mjs",
         "apps/server/src/jones/updates/operations/operations.test.ts",
         "apps/server/src/jones/updates/JonesUpdater.test.ts"
       ],
-      "scope": "Reservation and launch remain under the existing job lock; immutable owner-controlled released evidence bypasses historical SQLite locks. Coalesced cleanup demand bounds failure retries, follows underlying worker settlement, and quiesces for expected retention and standing holds. History files are retained and still scanned linearly. Scale, race, cancellation and refusal cases are synthetic source coverage, not measured VPS latency."
+      "scope": "Reservation and launch remain under the existing job lock; immutable owner-controlled released evidence bypasses historical SQLite locks. Coalesced cleanup demand bounds failure retries, follows underlying worker settlement, and quiesces for expected retention and standing holds. The sweep durably publishes checksummed pages of released IDs before retiring unchanged tombstones and empty owner locks under each job lock. Reservation refuses compacted IDs and release readers require consistent evidence. Recovery records remain available for replay. Empty DMG mount and extraction scratch requires same-device ownership and a complete attachment inventory with no matching mount or recovery reference. Scale, race, cancellation and refusal cases are synthetic source coverage, not measured VPS latency."
     },
     {
       "id": "start-refusal-retention",

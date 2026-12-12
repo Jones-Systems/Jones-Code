@@ -48,6 +48,9 @@ export async function runSyntheticTransferRegression() {
   const kit = await import(new URL("Preparation.testkit.ts", preparation));
   const { makePreparationSupervisor } = await import(new URL("supervisor.ts", preparation));
   const { preparationJobsDirectory } = await import(new URL("protocol.ts", preparation));
+  const { preparationLifecycle, readTerminalRelease } = await import(
+    new URL("lifecycle.ts", preparation)
+  );
   const home = await kit.makePreparationHome();
   const controller = new AbortController();
   const deadline = AbortSignal.timeout(60_000);
@@ -96,6 +99,12 @@ export async function runSyntheticTransferRegression() {
     NodeAssert.match((await outcome).message, /Synthetic interrupted transfer/);
     NodeAssert.equal((await running.settled).kind, "stopped");
     NodeAssert.ok(absent(captured.tool) && absent(captured.worker) && absent(-captured.worker));
+    // The sweep retires the per-worker identity. Verify that binding while it still exists.
+    const launch = NodePath.join(lifecycleRoot, jobId + ".json");
+    const lifecycle = JSON.parse(await NodeFSP.readFile(launch));
+    NodeAssert.equal(lifecycle.jobId, jobId);
+    NodeAssert.equal(lifecycle.state, "released");
+    NodeAssert.equal(lifecycle.worker.processGroup, captured.worker);
     const sweep = await supervisor.sweep();
     NodeAssert.equal(sweep.failed, 0);
     NodeAssert.deepEqual(sweep.retainedJobIds ?? [], []);
@@ -107,11 +116,12 @@ export async function runSyntheticTransferRegression() {
       }),
       [],
     );
-    const lifecycle = JSON.parse(
-      await NodeFSP.readFile(NodePath.join(lifecycleRoot, jobId + ".json")),
+    NodeAssert.equal(await readTerminalRelease(home.base, jobId), true);
+    await NodeAssert.rejects(NodeFSP.lstat(launch), { code: "ENOENT" });
+    await NodeAssert.rejects(
+      preparationLifecycle(home.base, jobId).reserve("stage"),
+      /already released/,
     );
-    NodeAssert.equal(lifecycle.state, "released");
-    NodeAssert.equal(lifecycle.worker.processGroup, captured.worker);
 
     // Same isolated home and candidate, now with the transfer tool answering normally.
     const available = await kit.actionsFixture(home);
