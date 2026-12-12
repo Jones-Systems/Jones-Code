@@ -233,18 +233,17 @@ const resolvePath = (target: string) =>
 // or binding can arrive by another spelling after the executor has begun.
 export const assertWritable = Effect.fn("WorkspaceRetirement.writable")(function* (
   sql: SqlClient.SqlClient,
-  worktree: string,
+  paths: string | readonly string[],
 ) {
   const rows = yield* sql<{
     worktree: string;
-  }>`SELECT worktree FROM jones_workspace_retirement_state
-    WHERE state='retiring' AND (worktree=${worktree} OR receipt_id GLOB ${agentReceiptPrefix + "*"})`;
+  }>`SELECT worktree FROM jones_workspace_retirement_state WHERE state='retiring'`;
   if (!rows.length) return;
-  if (rows.some((row) => inside(worktree, row.worktree)))
-    return yield* new RetirementError({ reason: "retiring", target: worktree });
-  const physical = yield* resolvePath(worktree);
-  if (rows.some((row) => inside(physical, row.worktree)))
-    return yield* new RetirementError({ reason: "retiring", target: worktree });
+  const reserved = (path: string) => rows.some((row) => inside(path, row.worktree));
+  for (const target of typeof paths === "string" ? [paths] : paths) {
+    if (reserved(target) || reserved(yield* resolvePath(target)))
+      return yield* new RetirementError({ reason: "retiring", target });
+  }
 }, mapError("workspace"));
 
 export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties")(function* (
@@ -258,13 +257,14 @@ export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties"
   for (const claim of claims) {
     const identity =
       claim.identity_json === null ? null : yield* decodeDutyIdentity(claim.identity_json);
+    // A missing or unbound admission has no evidence of where a former alias
+    // pointed. Only its owner can release it, even if the spelling resolves now.
     if (
+      identity?.status !== "bound" ||
       inside(claim.worktree, bound.path) ||
-      inside(yield* resolvePath(claim.worktree), bound.path) ||
-      (identity?.status === "bound" &&
-        (inside(identity.binding.path, bound.path) ||
-          (identity.binding.dev === String(bound.dev) &&
-            identity.binding.ino === String(bound.ino))))
+      inside(identity.binding.path, bound.path) ||
+      (identity.binding.dev === String(bound.dev) && identity.binding.ino === String(bound.ino)) ||
+      inside(yield* resolvePath(claim.worktree), bound.path)
     )
       return yield* new RetirementError({ reason: "live_duty", target: bound.path });
   }

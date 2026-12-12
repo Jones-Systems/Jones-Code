@@ -7,6 +7,7 @@ import {
   AuthSessionId,
   CommandId,
   EnvironmentId,
+  EventId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -25,6 +26,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Projects from "../../orchestration-v2/ProjectStore.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
 import type { UserInputRequestRecordCommand } from "../orchestration/userInputRequestRecord.ts";
@@ -94,11 +96,11 @@ const setup = Effect.gen(function* () {
   db.db.exec(`
     CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,payload_json TEXT,deleted_at TEXT);
     CREATE TABLE orchestration_v2_effect_outbox(thread_id TEXT,effect_type TEXT,status TEXT);
-    CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT);
+    CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT,tracked_folders_json TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE native_creation_intents(worktree_path TEXT);
     CREATE TABLE jones_native_workspace_admissions(worktree_path TEXT);
   `);
-  db.db.prepare("INSERT INTO projection_projects VALUES (?,NULL)").run(repo);
+  db.db.prepare("INSERT INTO projection_projects(workspace_root) VALUES (?)").run(repo);
   db.db
     .prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,NULL)")
     .run(threadId, JSON.stringify({ worktreePath: worktree, latestRunId: null }));
@@ -498,7 +500,9 @@ it.effect.each([
         f.thread.updatedAt = DateTime.addDuration(f.thread.updatedAt, "1 second");
         break;
       case "project root":
-        f.db.db.prepare("INSERT INTO projection_projects VALUES (?,NULL)").run(f.worktree);
+        f.db.db
+          .prepare("INSERT INTO projection_projects(workspace_root) VALUES (?)")
+          .run(f.worktree);
         break;
       case "current":
         f.state.callerPath = f.worktree;
@@ -767,6 +771,118 @@ it.effect.each(["thread", "claim", "unresolved thread", "unresolved claim"] as c
       else f.state.otherPath = path;
       expect((yield* f.retire(p)).state).toBe("refused");
       expect(f.calls).toEqual([]);
+    }),
+);
+
+it.effect.each(["primary", "tracked"] as const)(
+  "keeps an approved checkout when a %s project folder is registered under its alias",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const proposal = yield* f.propose();
+      yield* f.answer(proposal, "Approve");
+      const alias = NodePath.join(f.base, "registered");
+      yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
+      const path = kind === "primary" ? NodePath.join(alias, "missing") : alias + "/";
+      f.db.db
+        .prepare(
+          "INSERT INTO projection_projects(workspace_root,tracked_folders_json) VALUES (?,?)",
+        )
+        .run(
+          kind === "primary" ? path : f.repo,
+          JSON.stringify(kind === "primary" ? [] : [{ path, name: "Tracked" }]),
+        );
+      expect((yield* f.retire(proposal)).state).toBe("refused");
+      expect(f.calls).toEqual([]);
+    }),
+);
+
+it.effect("the project writer excludes primary and tracked aliases during exact retirement", () =>
+  Effect.gen(function* () {
+    const f = yield* Effect.acquireRelease(Effect.promise(ownedFixture), (fixture) =>
+      Effect.promise(fixture.release),
+    );
+    const alias = NodePath.join(f.base, "registered");
+    yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
+    const sql = yield* SqlClient.SqlClient;
+    const projects = yield* Projects.make;
+    const at = "2026-03-24T00:00:00.000Z";
+    const event = {
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: at,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      sequence: 1,
+      eventId: EventId.make("create"),
+    } as const;
+    const create = (workspaceRoot: string) =>
+      projects.apply({
+        ...event,
+        type: "project.created",
+        payload: {
+          projectId,
+          title: "Synthetic",
+          workspaceRoot,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: at,
+          updatedAt: at,
+        },
+      });
+    const track = (path: string) =>
+      projects.apply({
+        ...event,
+        sequence: 2,
+        eventId: EventId.make("track"),
+        type: "project.meta-updated",
+        payload: { projectId, trackedFolders: [{ path, name: "Tracked" }], updatedAt: at },
+      });
+    yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${f.worktree},'fixture','retiring','retirement:held')`;
+    expect((yield* create(alias + "/").pipe(Effect.result))._tag).toBe("Failure");
+    expect(yield* projects.list()).toHaveLength(0);
+    yield* create(f.repo);
+    expect((yield* track(NodePath.join(alias, "nested")).pipe(Effect.result))._tag).toBe("Failure");
+    expect((yield* projects.list())[0]?.trackedFolders).toEqual([]);
+    yield* track(f.repo);
+    yield* sql`DELETE FROM jones_workspace_retirement_state WHERE receipt_id='retirement:held'`;
+    yield* track(alias);
+    expect((yield* projects.list())[0]?.trackedFolders[0]?.path).toBe(alias);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["removed", "redirected", "historical"] as const)(
+  "holds an unresolved duty after its ancestor alias is %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const p = yield* f.propose();
+      yield* f.answer(p, "Approve");
+      const alias = NodePath.join(f.base, "alias");
+      yield* Effect.promise(() => NodeFSP.symlink(f.base, alias));
+      const store = yield* Receipts.Receipts.pipe(
+        Effect.provide(Receipts.layer),
+        Effect.provideService(SqlClient.SqlClient, f.db.sql),
+      );
+      const claim = (id: string, worktree: string) =>
+        store.claim({ id, kind: "terminal", worktree, owner: "fixture", holder: "{}" });
+      expect((yield* claim("other", f.repo)).status).toBe("bound");
+      expect((yield* claim("alias", NodePath.join(alias, "checkout"))).status).toBe("unbound");
+      if (kind === "historical")
+        f.db.db.exec("DELETE FROM jones_workspace_duty_identity WHERE claim_id='alias'");
+      yield* Effect.promise(() => NodeFSP.unlink(alias));
+      if (kind === "redirected")
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(alias);
+          await NodeFSP.symlink(f.repo, NodePath.join(alias, "checkout"));
+        });
+      expect((yield* f.retire(p)).state).toBe("refused");
+      expect(f.calls).toEqual([]);
+      yield* store.releaseClaim("alias");
+      f.target.clientRequestId = "released";
+      expect((yield* f.propose()).state).toBe("proposed");
     }),
 );
 

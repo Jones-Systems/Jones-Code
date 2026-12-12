@@ -29,7 +29,10 @@ import {
 } from "../jones/updates/UpdateAdmissionFence.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
-import { assertScheduledTarget } from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
+import {
+  assertScheduledTarget,
+  makeScheduledGate,
+} from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
 import { RetirementError } from "../jones/workspaceRetirement/Receipts.ts";
 import {
   CommandId,
@@ -612,6 +615,7 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const withScheduledGate = yield* makeScheduledGate;
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
     // since stopped being a repository, still carry a worktree strategy. Selected tracked
@@ -1302,14 +1306,16 @@ export const layer = Layer.effect(
         ? { command: "cmd.exe", args: ["/d", "/s", "/c", script] }
         : { command: "/bin/sh", args: ["-c", script] };
       const runIn = (folder: string) =>
-        processRunner.value.run({
-          ...shell,
-          cwd: folder,
-          timeout: GATE_TIMEOUT,
-          timeoutBehavior: "timedOutResult",
-          maxOutputBytes: 4096,
-          outputMode: "truncate",
-        });
+        withScheduledGate(task.id, folder, (admittedCwd) =>
+          processRunner.value.run({
+            ...shell,
+            cwd: admittedCwd,
+            timeout: GATE_TIMEOUT,
+            timeoutBehavior: "timedOutResult",
+            maxOutputBytes: 4096,
+            outputMode: "truncate",
+          }),
+        );
       const result = yield* runIn(cwd).pipe(
         // Storage cleanup removes a thread's worktree but keeps its path; only the run recreates it.
         Effect.catchTags({

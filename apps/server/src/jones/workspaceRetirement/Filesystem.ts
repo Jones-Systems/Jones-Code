@@ -31,7 +31,9 @@ export const inside = (path: string, root: string) =>
 export async function physicalPath(path: string): Promise<string> {
   if (!NodePath.isAbsolute(path) || NodePath.normalize(path) !== path || path.includes("\ufffd"))
     throw new Error("identity_mismatch");
-  let existing = path;
+  // lstat follows a final symlink with a trailing slash. Inspect the link itself
+  // so a dangling alias cannot look like an absent, projectable component.
+  let existing = NodePath.resolve(path);
   while (!(await exists(existing))) {
     const parent = NodePath.dirname(existing);
     if (parent === existing) throw new Error("identity_mismatch");

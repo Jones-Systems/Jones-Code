@@ -1,4 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Only the test-owned checkout alias is changed.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskUpsertInput, type ScheduledTask } from "@t3tools/contracts";
@@ -8,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { ChildProcessSpawner } from "effect/process";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -17,12 +20,18 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProcessRunner from "../../processRunner.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as Fence from "../updates/UpdateAdmissionFence.ts";
+import { ownedFixture } from "../workspaceRetirement/Conformance.testkit.ts";
+import { nativeWorkloads } from "../workspaceRetirement/NativeConsumers.ts";
+import { incarnation } from "../workspaceRetirement/OutputAttestation.ts";
+import { qualify } from "../workspaceRetirement/Qualification.ts";
+import * as Receipts from "../workspaceRetirement/Receipts.ts";
 import { DueDispatchProbe } from "./dueDispatch.ts";
 
 type LaunchInput = ThreadLaunchService.ThreadLaunchInput;
@@ -168,6 +177,100 @@ const find = (service: TaskService, id: ScheduledTask["id"]) =>
 const every60s = { type: "interval", everyMs: 60_000 } as const;
 
 describe("scheduled dispatch reliability", () => {
+  it.effect.each(["gate first", "retirement first", "saved target"] as const)(
+    "excludes a new-thread gate using an existing checkout alias (%s)",
+    (order) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(BASE);
+        const f = yield* Effect.acquireRelease(Effect.promise(ownedFixture), (fixture) =>
+          Effect.promise(fixture.release),
+        );
+        const alias = f.base + "/scheduled";
+        yield* Effect.promise(() => NodeFSP.symlink(f.worktree, alias));
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* Receipts.Receipts.pipe(Effect.provide(Receipts.layer));
+        const begin = store.begin({
+          schema: "worktree-retirement/v1",
+          id: "retirement:test",
+          cause: "owner_action",
+          state: "intent",
+          binding: f.input.expected,
+          incarnation: incarnation(f.input.expected),
+          qualification: yield* Effect.promise(() => qualify(f.input)),
+          coverage: {},
+          preservationRefs: [],
+          journal: "retirement:test",
+          disposed: [],
+          reasons: [],
+          limits: [],
+          bytes: { logical: null, allocated: null, statvfs_delta: null },
+        });
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const gates: Array<string | undefined> = [];
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: ({ cwd }) =>
+            Effect.gen(function* () {
+              gates.push(cwd);
+              yield* Deferred.succeed(started, undefined);
+              if (order === "gate first") yield* Deferred.await(finish);
+              return {
+                code: ChildProcessSpawner.ExitCode(1),
+                timedOut: false,
+                stdout: "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+        yield* withService(
+          { launch: () => Effect.die("a skipped gate must not launch") },
+          ({ service, scan, launches }) =>
+            Effect.gen(function* () {
+              const binding = {
+                workspaceStrategy: { type: "existing_worktree", worktreePath: alias + "/" },
+                gateScript: "synthetic-only",
+              };
+              const task = yield* upsert(service, "Gate", every60s, binding);
+              if (order === "saved target") {
+                assert.deepEqual((yield* nativeWorkloads(sql, f.worktree)).paths, [f.worktree]);
+                assert.deepEqual((yield* nativeWorkloads(sql, f.repo)).paths, []);
+                yield* begin;
+                assert.equal(
+                  (yield* upsert(service, "Conflict", every60s, binding).pipe(Effect.result))._tag,
+                  "Failure",
+                );
+                return;
+              }
+              yield* TestClock.adjust("61 seconds");
+              if (order === "retirement first") yield* begin;
+              const { claimed, settled } = yield* scan;
+              assert.deepEqual(claimed, [task.id]);
+              if (order === "gate first") {
+                yield* Deferred.await(started);
+                // A running gate outlives its schedule and the spelling used to launch it.
+                yield* service.delete({ id: task.id });
+                yield* Effect.promise(() => NodeFSP.unlink(alias));
+                const result = yield* begin.pipe(Effect.result);
+                yield* Deferred.succeed(finish, undefined);
+                assert.equal(yield* Queue.take(settled), task.id);
+                assert.equal(result._tag, "Failure");
+                if (result._tag === "Failure") assert.equal(result.failure.reason, "live_duty");
+                assert.deepEqual(gates, [f.worktree]);
+                yield* begin;
+              } else {
+                assert.equal(yield* Queue.take(settled), task.id);
+                assert.deepEqual(gates, []);
+              }
+              assert.deepEqual(yield* Ref.get(launches), []);
+            }),
+        ).pipe(Effect.provideService(ProcessRunner.ProcessRunner, runner));
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
   it.effect("a stalled dispatch does not keep another due task from firing on time", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(BASE);

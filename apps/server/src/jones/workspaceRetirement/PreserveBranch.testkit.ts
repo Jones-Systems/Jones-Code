@@ -718,12 +718,12 @@ export const preserveRuntimeCases = (
           f.db.exec(
             [
               "CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT,deleted_at TEXT)",
-              "CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT)",
+              "CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT,tracked_folders_json TEXT NOT NULL DEFAULT '[]')",
               "CREATE TABLE native_creation_intents(worktree_path TEXT)",
               "CREATE TABLE jones_native_workspace_admissions(worktree_path TEXT)",
             ].join(";"),
           );
-          f.db.prepare("INSERT INTO projection_projects VALUES (?,NULL)").run(repo);
+          f.db.prepare("INSERT INTO projection_projects(workspace_root) VALUES (?)").run(repo);
           const remote = await bareRemote(base, repo);
           await dirty(worktree);
           const git = { home: base, calls: [] as string[][] };

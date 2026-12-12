@@ -10,6 +10,7 @@ import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as DateTime from "effect/DateTime";
 import {
+  ProjectTrackedFolders,
   ThreadId,
   type WorkspaceRetirementOutcome,
   type WorktreeCleanupRules,
@@ -45,6 +46,8 @@ import { interruptedRetirement } from "./InterruptedRetirement.ts";
 import { forgetWorktreeOutputs } from "./OutputFinalization.ts";
 import { preserveRemote } from "./PreserveBranch.ts";
 import { confirmedPaths, preserveOutcome, recoverabilityOutcome } from "./PreserveOutcome.ts";
+
+const decodeTrackedFolders = Schema.decodeEffect(Schema.fromJsonString(ProjectTrackedFolders));
 
 const unavailable = (limit: string): Probe => ({
   observedAt: DateTime.toEpochMillis(DateTime.nowUnsafe()),
@@ -301,9 +304,15 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
         nextAction: `Observe only ${claim.owner}'s actual ${claim.kind} holder and target incarnation, or use its existing completion/drain acknowledgement; then reevaluate this checkout.`,
       };
     });
-    const roots = yield* sql<{
+    const projects = yield* sql<{
       workspace_root: string;
-    }>`SELECT workspace_root FROM projection_projects WHERE deleted_at IS NULL`;
+      tracked_folders_json: string;
+    }>`SELECT workspace_root,tracked_folders_json FROM projection_projects WHERE deleted_at IS NULL`;
+    const projectRoots: string[] = [];
+    for (const project of projects) {
+      const tracked = yield* decodeTrackedFolders(project.tracked_folders_json);
+      projectRoots.push(project.workspace_root, ...tracked.map((folder) => folder.path));
+    }
     const native = yield* sql<{
       payload_json: string;
     }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE json_extract(payload_json,'$.worktreePath') IN (${request.worktree},${bound.path}) AND deleted_at IS NULL`;
@@ -320,7 +329,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
         ? nativeObservations.freshServices(request.worktree)
         : nativeObservations.services(request.worktree),
     );
-    const workloads = yield* nativeObservations.workloads(sql, request.worktree);
+    const workloads = yield* nativeObservations.workloads(sql, bound.path);
     const notApplicable = (limit: string): Probe => ({ ...observed([]), limits: [limit] });
     let registryProbe =
         selected === null && registry === null
@@ -425,7 +434,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       worktree: request.worktree,
       ...(request.exact ? { exactBranch: request.exact.branch } : {}),
       expected: bound,
-      projectRoots: roots.map((r) => r.workspace_root),
+      projectRoots,
       durableRepositories: [projectCommon],
       temporaryRoots: nativeObservations.temporaryRoots,
       nativeRecreation: nativeGuard.length ? "unsupported" : "supported",

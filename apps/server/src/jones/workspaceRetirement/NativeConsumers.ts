@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { inside, nativePlatform, subprocessTimeout } from "./Filesystem.ts";
+import { inside, nativePlatform, physicalPath, subprocessTimeout } from "./Filesystem.ts";
 import type { Probe } from "./ConsumerProbe.ts";
 
 export interface ServiceIO {
@@ -307,22 +307,47 @@ export const nativeWorkloads = Effect.fn("WorkspaceRetirement.nativeWorkloads")(
   worktree: string,
 ) {
   // Read identifiers/status/bindings only: no prompts, transcript or task payload is loaded.
-  const runs = yield* sql<{
-    run_id: string;
-  }>`SELECT r.run_id FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id WHERE json_extract(t.payload_json,'$.worktreePath')=${worktree} AND r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') LIMIT 201`;
-  const tasks = yield* sql<{
-    task_id: string;
-  }>`SELECT s.task_id FROM scheduled_tasks s LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id WHERE (s.enabled=1 OR s.last_run_status='running' OR EXISTS (SELECT 1 FROM jones_scheduled_webhook_pending_runs p WHERE p.task_id=s.task_id)) AND (json_extract(s.workspace_strategy_json,'$.worktreePath')=${worktree} OR json_extract(t.payload_json,'$.worktreePath')=${worktree}) LIMIT 201`;
-  const pending = yield* sql<{
-    delivery_id: string;
-  }>`SELECT delivery_id FROM scheduled_task_webhook_pending WHERE state IN ('pending','dispatching','running') AND json_extract(task_json,'$.workspaceStrategy.type')='existing_worktree' AND json_extract(task_json,'$.workspaceStrategy.worktreePath')=${worktree} LIMIT 201`;
+  // Bound the number of distinct bindings to resolve. A truncated inventory
+  // or an unreadable alias cannot establish that the checkout is unused.
+  const runs = yield* sql<{ path: string | null }>`
+    SELECT DISTINCT json_extract(t.payload_json,'$.worktreePath') AS path
+    FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+    WHERE r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') LIMIT 201`;
+  const tasks = yield* sql<{ path: string | null; thread_path: string | null }>`
+    SELECT DISTINCT json_extract(s.workspace_strategy_json,'$.worktreePath') AS path,
+      json_extract(t.payload_json,'$.worktreePath') AS thread_path
+    FROM scheduled_tasks s LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id
+    WHERE s.enabled=1 OR s.last_run_status='running'
+      OR EXISTS (SELECT 1 FROM jones_scheduled_webhook_pending_runs p WHERE p.task_id=s.task_id)
+    LIMIT 201`;
+  const pending = yield* sql<{ path: string }>`
+    SELECT DISTINCT json_extract(task_json,'$.workspaceStrategy.worktreePath') AS path
+    FROM scheduled_task_webhook_pending WHERE state IN ('pending','dispatching','running')
+      AND json_extract(task_json,'$.workspaceStrategy.type')='existing_worktree' LIMIT 201`;
+  const paths = new Set([
+    ...runs.map((row) => row.path),
+    ...tasks.flatMap((task) => [task.path, task.thread_path]),
+    ...pending.map((row) => row.path),
+  ]);
+  let used = false;
+  let partial = runs.length > 200 || tasks.length > 200 || pending.length > 200;
+  for (const path of paths) {
+    if (path === null) continue;
+    if (typeof path !== "string") {
+      partial = true;
+      continue;
+    }
+    const resolved = yield* Effect.promise(() => physicalPath(path).catch(() => null));
+    if (resolved === null) partial = true;
+    if (inside(path, worktree) || (resolved !== null && inside(resolved, worktree))) {
+      used = true;
+      break;
+    }
+  }
   return {
     observedAt: DateTime.toEpochMillis(DateTime.nowUnsafe()),
-    status:
-      runs.length > 200 || tasks.length > 200 || pending.length > 200
-        ? ("partial" as const)
-        : ("complete" as const),
-    paths: runs.length || tasks.length || pending.length ? [worktree] : [],
+    status: partial ? ("partial" as const) : ("complete" as const),
+    paths: used ? [worktree] : [],
     limits: [
       "Jones-owned bound runs, queued turns, schedules and pending webhook deliveries; native processes and services are observed separately",
     ],
