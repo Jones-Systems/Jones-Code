@@ -42,7 +42,7 @@ import { environmentSnapshotAtom } from "../../state/shell";
 import { vcsEnvironment } from "../../state/vcs";
 import { dispatchPlanFollowUp, planFollowUpSource } from "./planFollowUp";
 import { monitorInputFor, monitorInputsAtom } from "./inputs";
-import { monitorStore, refOf, type MonitorStore } from "./store";
+import { monitorStore, refOf, sameThread, type MonitorStore } from "./store";
 
 const quiet = { reportFailure: false, reportDefect: false };
 const activeStatus = (status: string) =>
@@ -55,11 +55,7 @@ function readMonitorSelectedProjection(ref: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
 }): OrchestrationV2ThreadProjection | null {
-  if (
-    monitorStore.selection === null ||
-    monitorThreadKey(monitorStore.selection) !== monitorThreadKey(ref)
-  )
-    return null;
+  if (!sameThread(monitorStore.selection, ref)) return null;
   const state = appAtomRegistry.get(environmentThreadDetails.stateAtom(ref));
   return state.status === "live" && Option.isNone(state.error)
     ? Option.getOrNull(state.data)
@@ -165,6 +161,9 @@ export class MonitorActionController {
         ? { settleCommandId: action.commandId }
         : {}),
     };
+    await this.publishResult(result);
+  }
+  private async publishResult(result: ThreadMonitorActionResult) {
     const draft = this.store.result(result);
     await this.publish(result);
     if (draft) await this.publish({ type: "draft", draft });
@@ -322,7 +321,7 @@ export class MonitorActionController {
         (result) =>
           result.status === "accepted" &&
           result.settleCommandId === action.settleCommandId &&
-          monitorThreadKey(result) === monitorThreadKey(action),
+          sameThread(result, action),
       );
       if (!observed || !readEnvironmentSupportsSettlementRestore(action.environmentId)) {
         await this.result(action, "unavailable", "Exact settlement restoration is unavailable");
@@ -557,7 +556,7 @@ export class MonitorActionController {
     if (
       !original ||
       original.commandId !== action.originalCommandId ||
-      monitorThreadKey(original) !== monitorThreadKey(action)
+      !sameThread(original, action)
     ) {
       await this.result(action, "unavailable", "Original command identity is unavailable");
       return;
@@ -568,29 +567,34 @@ export class MonitorActionController {
       await this.result(action, "accepted", "Original outcome is known");
       return;
     }
+    const acceptOriginal = async (reason: string, confirmation: string) => {
+      if (!this.store.fence.accepts(action)) return;
+      this.ledger.transition(original.actionId, "accepted");
+      await this.publishResult({
+        ...refOf(action),
+        type: "actionResult",
+        actionId: original.actionId,
+        commandId: original.commandId,
+        status: "accepted",
+        reason,
+        ...(original.type === "settle" ? { settleCommandId: original.commandId } : {}),
+        ...(original.draftRevision === undefined
+          ? {}
+          : { submittedDraftRevision: original.draftRevision }),
+      });
+      await this.result(action, "accepted", confirmation);
+    };
     if (original.type === "restore" && original.settleCommandId !== undefined) {
       const restored = await restoreObservedSettlement(
         { environmentId: action.environmentId, threadId: action.threadId },
         original.settleCommandId,
         { settleWasNoop: false },
       );
-      if (restored._tag === "Success") {
-        const result: ThreadMonitorActionResult = {
-          ...refOf(action),
-          type: "actionResult",
-          actionId: original.actionId,
-          commandId: original.commandId,
-          status: "accepted",
-          reason: "Exact placement restoration reconciled",
-        };
-        if (this.store.fence.accepts(action)) {
-          this.ledger.transition(original.actionId, "accepted");
-          this.store.result(result);
-          await this.publish(result);
-          await this.result(action, "accepted", "Original placement restoration is confirmed");
-        }
-        return;
-      }
+      if (restored._tag === "Success")
+        return acceptOriginal(
+          "Exact placement restoration reconciled",
+          "Original placement restoration is confirmed",
+        );
     }
     if (
       original.type === "settle" &&
@@ -603,24 +607,11 @@ export class MonitorActionController {
       if (
         inspected._tag === "Success" &&
         inspected.value.record?.settleCommandId === original.commandId
-      ) {
-        const result: ThreadMonitorActionResult = {
-          ...refOf(action),
-          type: "actionResult",
-          actionId: original.actionId,
-          commandId: original.commandId,
-          status: "accepted",
-          reason: "The exact settle command is persisted",
-          settleCommandId: original.commandId,
-        };
-        if (this.store.fence.accepts(action)) {
-          this.ledger.transition(original.actionId, "accepted");
-          this.store.result(result);
-          await this.publish(result);
-          await this.result(action, "accepted", "Original settlement is confirmed");
-        }
-        return;
-      }
+      )
+        return acceptOriginal(
+          "The exact settle command is persisted",
+          "Original settlement is confirmed",
+        );
     }
     const projection = readMonitorSelectedProjection(action);
     if (
@@ -629,25 +620,11 @@ export class MonitorActionController {
       projection?.messages.some(
         (message) => message.id === original.messageId && message.role === "user",
       )
-    ) {
-      const result: ThreadMonitorActionResult = {
-        ...refOf(action),
-        type: "actionResult",
-        actionId: original.actionId,
-        commandId: original.commandId,
-        status: "accepted",
-        reason: "The exact submitted message is persisted",
-        ...(original.draftRevision === undefined
-          ? {}
-          : { submittedDraftRevision: original.draftRevision }),
-      };
-      this.ledger.transition(original.actionId, "accepted");
-      const draft = this.store.result(result);
-      await this.publish(result);
-      if (draft) await this.publish({ type: "draft", draft });
-      await this.result(action, "accepted", "Exact message identity reconciled");
-      return;
-    }
+    )
+      return acceptOriginal(
+        "The exact submitted message is persisted",
+        "Exact message identity reconciled",
+      );
     await this.result(
       action,
       "unavailable",

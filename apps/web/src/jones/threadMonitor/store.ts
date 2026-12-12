@@ -28,7 +28,7 @@ import { clearedMonitorViewState, emptyMonitorViewState } from "./viewState";
 
 export const GROUPS = ["needsYou", "working", "waiting", "done"] as const;
 const INITIAL_CAPS = { needsYou: 3, working: 2, waiting: 1, done: 1 } as const;
-export const emptyCounts = (): ThreadMonitorCounts => ({
+export const emptyCounts = () => ({
   needsYou: 0,
   working: 0,
   waiting: 0,
@@ -40,8 +40,12 @@ export const refOf = (ref: ThreadMonitorRef): ThreadMonitorRef => ({
   environmentEpoch: ref.environmentEpoch,
   threadId: ref.threadId,
 });
-const draftKey = (draft: Pick<ThreadMonitorDraft, keyof ThreadMonitorRef | "requestId">) =>
-  monitorDraftKey(draft, draft.requestId);
+
+type MonitorThread = Pick<ThreadMonitorRef, "environmentId" | "threadId">;
+export function sameThread(a: MonitorThread | null, b: MonitorThread): boolean {
+  return a !== null && a.environmentId === b.environmentId && a.threadId === b.threadId;
+}
+
 export type MonitorSelection = ThreadMonitorRef & { readonly selectionId: string };
 export type MonitorActionIdentity = Pick<
   ThreadMonitorAction,
@@ -52,6 +56,46 @@ export type MonitorActionIdentity = Pick<
   readonly settleCommandId?: ThreadMonitorAction["commandId"];
   readonly requestId?: ThreadMonitorDraft["requestId"];
 };
+
+export function identityOf(action: ThreadMonitorAction): MonitorActionIdentity {
+  return {
+    ...refOf(action),
+    type: action.type,
+    actionId: action.actionId,
+    commandId: action.commandId,
+    ...("messageId" in action && action.messageId !== undefined
+      ? { messageId: action.messageId }
+      : {}),
+    ...("requestId" in action ? { requestId: action.requestId } : {}),
+    ...("draftRevision" in action && action.draftRevision !== undefined
+      ? { draftRevision: action.draftRevision }
+      : {}),
+    ...(action.type === "restore" ? { settleCommandId: action.settleCommandId } : {}),
+  };
+}
+
+export function readDraft(
+  drafts: ReadonlyMap<string, ThreadMonitorDraft>,
+  ref: ThreadMonitorRef,
+  requestId: ThreadMonitorDraft["requestId"],
+): ThreadMonitorDraft {
+  return (
+    drafts.get(monitorDraftKey(ref, requestId)) ?? {
+      ...refOf(ref),
+      revision: 0,
+      kind: requestId === null ? "reply" : "decision",
+      requestId,
+      text: "",
+      answers: {},
+    }
+  );
+}
+
+export function countRows(rows: Iterable<ThreadMonitorRow>): ThreadMonitorCounts {
+  const counts = emptyCounts();
+  for (const row of rows) counts[row.group]++;
+  return counts;
+}
 
 export class MonitorStore {
   readonly fence: MonitorLifetimeFence;
@@ -116,14 +160,11 @@ export class MonitorStore {
       }),
     });
     this.viewState = { ...state, list: anchors(state.list), detail: anchors(state.detail) };
-    this.retainedEditorRow =
-      state.editor === null
-        ? null
-        : (this.rows.find((row) => monitorThreadKey(row) === monitorThreadKey(state.editor!.ref)) ??
-          (this.retainedEditorRow &&
-          monitorThreadKey(this.retainedEditorRow) === monitorThreadKey(state.editor.ref)
-            ? this.retainedEditorRow
-            : null));
+    const editor = state.editor?.ref;
+    this.retainedEditorRow = editor
+      ? (this.rows.find((row) => sameThread(row, editor)) ??
+        (sameThread(this.retainedEditorRow, editor) ? this.retainedEditorRow : null))
+      : null;
     this.changed();
     return true;
   }
@@ -145,22 +186,16 @@ export class MonitorStore {
     counts: ThreadMonitorCounts,
   ) {
     this.environments = environments.filter((env) => this.fence.accepts(env));
-    if (this.viewState.editor)
+    const editor = this.viewState.editor?.ref;
+    if (editor)
       this.retainedEditorRow =
-        this.rows.find(
-          (row) => monitorThreadKey(row) === monitorThreadKey(this.viewState.editor!.ref),
-        ) ?? this.retainedEditorRow;
+        this.rows.find((row) => sameThread(row, editor)) ?? this.retainedEditorRow;
     this.rows = rows.filter((row) => this.fence.accepts(row));
-    if (
-      this.retainedEditorRow &&
-      !this.rows.some((row) => monitorThreadKey(row) === monitorThreadKey(this.retainedEditorRow!))
-    ) {
-      const completed =
-        this.retainedEditorRow.completedAt === null
-          ? NaN
-          : Date.parse(this.retainedEditorRow.completedAt);
+    const retained = this.retainedEditorRow;
+    if (retained && !this.rows.some((row) => sameThread(row, retained))) {
+      const completed = retained.completedAt === null ? NaN : Date.parse(retained.completedAt);
       if (
-        this.retainedEditorRow.group !== "done" ||
+        retained.group !== "done" ||
         !Number.isFinite(completed) ||
         Date.now() - completed < THREAD_MONITOR_LIMITS.doneWindowMs
       )
@@ -171,23 +206,23 @@ export class MonitorStore {
     this.changed();
   }
   visibleRows(): ReadonlyArray<ThreadMonitorRow> {
-    const chosen = new Set(this.materialized);
-    for (const group of GROUPS) {
-      for (const row of this.rows
-        .filter((entry) => entry.group === group)
-        .slice(0, this.caps[group]))
-        chosen.add(monitorThreadKey(row));
+    const remaining = { ...this.caps };
+    for (const row of this.rows) {
+      if (remaining[row.group] > 0) {
+        this.materialized.add(monitorThreadKey(row));
+        remaining[row.group]--;
+      }
     }
-    for (const key of chosen) this.materialized.add(key);
-    const result = this.rows.filter((row) => chosen.has(monitorThreadKey(row)));
+    const result = this.rows.filter((row) => this.materialized.has(monitorThreadKey(row)));
+    const retained = this.retainedEditorRow;
     if (
-      this.retainedEditorRow &&
+      retained &&
       this.viewState.editor &&
-      monitorThreadKey(this.retainedEditorRow) === monitorThreadKey(this.viewState.editor.ref) &&
-      this.fence.accepts(this.retainedEditorRow) &&
-      !result.some((row) => monitorThreadKey(row) === monitorThreadKey(this.retainedEditorRow!))
+      sameThread(retained, this.viewState.editor.ref) &&
+      this.fence.accepts(retained) &&
+      !result.some((row) => sameThread(row, retained))
     )
-      result.push(this.retainedEditorRow);
+      result.push(retained);
     return result;
   }
   more(group: ThreadMonitorGroup) {
@@ -196,58 +231,41 @@ export class MonitorStore {
     this.changed();
   }
   pendingThreads(environmentId: EnvironmentId): ReadonlySet<ThreadId> {
-    return new Set(
-      [...this.results.values()]
-        .filter(
-          (result) =>
-            result.environmentId === environmentId &&
-            (result.status === "pending" || result.status === "unknown"),
-        )
-        .map((result) => result.threadId),
-    );
+    const pending = new Set<ThreadId>();
+    for (const result of this.results.values()) {
+      if (
+        result.environmentId === environmentId &&
+        (result.status === "pending" || result.status === "unknown")
+      )
+        pending.add(result.threadId);
+    }
+    return pending;
   }
   draft(
     ref: ThreadMonitorRef,
     requestId: ThreadMonitorDraft["requestId"] = null,
   ): ThreadMonitorDraft {
-    return (
-      this.drafts.get(monitorDraftKey(ref, requestId)) ?? {
-        ...refOf(ref),
-        revision: 0,
-        kind: requestId === null ? "reply" : "decision",
-        requestId,
-        text: "",
-        answers: {},
-      }
-    );
+    return readDraft(this.drafts, ref, requestId);
   }
   edit(draft: ThreadMonitorDraft): boolean {
     if (!this.fence.accepts(draft) || !this.hasThread(draft)) return false;
     if ((draft.kind === "reply") !== (draft.requestId === null)) return false;
     const pending = this.pendingDecisionRequests.get(monitorThreadKey(draft));
     if (draft.requestId !== null && pending && !pending.has(draft.requestId)) return false;
-    const current = this.drafts.get(draftKey(draft));
-    if (draft.revision < (current?.revision ?? 0)) return false;
-    if (
-      draft.revision === (current?.revision ?? 0) &&
-      this.clearedRevisions.get(draftKey(draft)) !== draft.revision - 1
-    )
+    const key = monitorDraftKey(draft, draft.requestId);
+    const revision = this.drafts.get(key)?.revision ?? 0;
+    if (draft.revision < revision) return false;
+    if (draft.revision === revision && this.clearedRevisions.get(key) !== revision - 1)
       return false;
-    this.clearedRevisions.delete(draftKey(draft));
-    this.drafts.set(draftKey(draft), draft);
+    this.clearedRevisions.delete(key);
+    this.drafts.set(key, draft);
     this.changed();
     return true;
   }
   hasThread(ref: ThreadMonitorRef) {
-    return (
-      (this.retainedEditorRow !== null &&
-        monitorThreadKey(this.retainedEditorRow) === monitorThreadKey(ref)) ||
-      [...this.drafts.values()].some(
-        (draft) => monitorThreadKey(draft) === monitorThreadKey(ref),
-      ) ||
-      this.rows.some((row) => monitorThreadKey(row) === monitorThreadKey(ref)) ||
-      (this.selection !== null && monitorThreadKey(this.selection) === monitorThreadKey(ref))
-    );
+    if (sameThread(this.retainedEditorRow, ref) || sameThread(this.selection, ref)) return true;
+    for (const draft of this.drafts.values()) if (sameThread(draft, ref)) return true;
+    return this.rows.some((row) => sameThread(row, ref));
   }
   select(selection: MonitorSelection | null) {
     this.detailRelease?.();
@@ -270,7 +288,7 @@ export class MonitorStore {
     if (
       !this.fence.accepts(detail) ||
       this.selection?.selectionId !== detail.selectionId ||
-      monitorThreadKey(this.selection) !== monitorThreadKey(detail)
+      !sameThread(this.selection, detail)
     )
       return;
     this.detail = detail;
@@ -291,20 +309,7 @@ export class MonitorStore {
     this.changed();
   }
   recordIdentity(action: ThreadMonitorAction) {
-    this.identities.set(action.actionId, {
-      ...refOf(action),
-      type: action.type,
-      actionId: action.actionId,
-      commandId: action.commandId,
-      ...("messageId" in action && action.messageId !== undefined
-        ? { messageId: action.messageId }
-        : {}),
-      ...("requestId" in action ? { requestId: action.requestId } : {}),
-      ...("draftRevision" in action && action.draftRevision !== undefined
-        ? { draftRevision: action.draftRevision }
-        : {}),
-      ...(action.type === "restore" ? { settleCommandId: action.settleCommandId } : {}),
-    });
+    this.identities.set(action.actionId, identityOf(action));
   }
   replayResults(restoreIdentityReplay = false): ThreadMonitorActionResult[] {
     return [...this.results.values()].map((result) => {
@@ -316,7 +321,7 @@ export class MonitorStore {
         identity.settleCommandId === undefined ||
         identity.commandId !== result.commandId ||
         !sameMonitorLifetime(identity, result) ||
-        monitorThreadKey(identity) !== monitorThreadKey(result)
+        identity.threadId !== result.threadId
       )
         return result;
       return {
@@ -327,15 +332,11 @@ export class MonitorStore {
   }
   result(result: ThreadMonitorActionResult): ThreadMonitorDraft | null {
     if (!this.fence.accepts(result)) return null;
-    const known = this.identities.get(result.actionId);
-    if (
-      known &&
-      (known.commandId !== result.commandId || monitorThreadKey(known) !== monitorThreadKey(result))
-    )
+    const identity = this.identities.get(result.actionId);
+    if (identity && (identity.commandId !== result.commandId || !sameThread(identity, result)))
       return null;
     this.results.set(result.actionId, result);
     let cleared: ThreadMonitorDraft | null = null;
-    const identity = this.identities.get(result.actionId);
     if (result.status === "accepted" && result.submittedDraftRevision !== undefined && identity) {
       const key = monitorDraftKey(
         result,
@@ -364,9 +365,7 @@ export class MonitorStore {
     if (this.retainedEditorRow?.environmentId === environmentId) this.retainedEditorRow = null;
     this.environments = this.environments.filter((env) => env.environmentId !== environmentId);
     this.rows = this.rows.filter((row) => row.environmentId !== environmentId);
-    this.counts = emptyCounts();
-    for (const row of this.rows)
-      this.counts = { ...this.counts, [row.group]: this.counts[row.group] + 1 };
+    this.counts = countRows(this.rows);
     for (const [key, draft] of this.drafts)
       if (draft.environmentId === environmentId) {
         this.drafts.delete(key);

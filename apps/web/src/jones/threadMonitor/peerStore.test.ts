@@ -1,10 +1,15 @@
-import { CommandId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { monitorDraftKey, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import { describe, expect, it } from "vite-plus/test";
-import type { ThreadMonitorPeerIntent } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type {
+  ThreadMonitorAction,
+  ThreadMonitorActionResult,
+  ThreadMonitorPeerIntent,
+  ThreadMonitorRow,
+} from "@t3tools/contracts/jones/desktopThreadMonitor";
 import { MonitorPeerStore } from "./peerStore";
 import { monitorSnapshot } from "./snapshots";
-import { emptyCounts, refOf } from "./store";
+import { emptyCounts, MonitorStore, refOf } from "./store";
 import { testEnvironment, testRow } from "./fixtures.test-support";
 import { emptyMonitorViewState } from "./viewState";
 
@@ -16,20 +21,44 @@ function setup() {
   peer.receive({ type: "reset", publisherGeneration: "generation" });
   return { peer, intents };
 }
+
+function acceptedDraft(
+  action: Extract<ThreadMonitorAction, { draftRevision: number }>,
+): ThreadMonitorActionResult {
+  return {
+    ...refOf(action),
+    type: "actionResult",
+    actionId: action.actionId,
+    commandId: action.commandId,
+    status: "accepted",
+    reason: null,
+    submittedDraftRevision: action.draftRevision,
+  };
+}
+
+function snapshot(
+  peer: MonitorPeerStore,
+  rows: readonly ThreadMonitorRow[],
+  environment = testEnvironment,
+  counts = { ...emptyCounts(), waiting: rows.length },
+) {
+  for (const frame of monitorSnapshot({
+    publisherGeneration: "generation",
+    revision: Math.max(1, peer.viewRevision + 1),
+    environments: [environment],
+    rows,
+    counts,
+  }))
+    peer.receive(frame);
+}
+
 describe("monitor peer atomic snapshots and retirement", () => {
   it("keeps a legacy sender replay usable when an older broker rejects the opt-in request", async () => {
     const peer = new MonitorPeerStore(async () => {
       throw new Error("Legacy strict decoder rejects the optional request");
     });
     peer.receive({ type: "reset", publisherGeneration: "generation" });
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 1,
-      environments: [testEnvironment],
-      rows: [testRow()],
-      counts: { needsYou: 0, working: 0, waiting: 1, done: 0 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, [testRow()]);
     await Promise.resolve();
     expect(peer.countsReady).toBe(true);
     expect(peer.rows.size).toBe(1);
@@ -38,17 +67,7 @@ describe("monitor peer atomic snapshots and retirement", () => {
   it("hydrates exact replayed Restore identity without inferring old unknown results or regressing outcomes", () => {
     const { peer, intents } = setup();
     const row = testRow();
-    const snapshot = (environment = testEnvironment) => {
-      for (const frame of monitorSnapshot({
-        publisherGeneration: "generation",
-        revision: peer.viewRevision + 1,
-        environments: [environment],
-        rows: [],
-        counts: { needsYou: 0, working: 0, waiting: 0, done: 0 },
-      }))
-        peer.receive(frame);
-    };
-    snapshot();
+    snapshot(peer, []);
     expect(intents).toContainEqual({
       type: "requestSnapshot",
       restoreIdentityReplay: { publisherGeneration: "generation" },
@@ -96,7 +115,7 @@ describe("monitor peer atomic snapshots and retirement", () => {
     peer.receive({ ...result, restoreIdentity });
     expect(peer.actions.size).toBe(0);
     expect(peer.results.size).toBe(0);
-    snapshot({ ...testEnvironment, environmentEpoch: 1 });
+    snapshot(peer, [], { ...testEnvironment, environmentEpoch: 1 });
     peer.receive({ ...result, restoreIdentity });
     expect(peer.actions.size).toBe(0);
     peer.receive({ type: "reset", publisherGeneration: "next-generation" });
@@ -107,22 +126,14 @@ describe("monitor peer atomic snapshots and retirement", () => {
     const { peer } = setup();
     const row = testRow({ group: "done", status: "completed" });
     const key = monitorThreadKey(row);
-    const snapshot = (revision: number, rows: ReadonlyArray<typeof row>) => {
-      for (const frame of monitorSnapshot({
-        publisherGeneration: "generation",
-        revision,
-        environments: [testEnvironment],
-        rows,
-        counts: { ...emptyCounts(), done: rows.length },
-      }))
-        peer.receive(frame);
-    };
-    snapshot(1, [row]);
+    const showDone = (rows: ThreadMonitorRow[]) =>
+      snapshot(peer, rows, testEnvironment, { ...emptyCounts(), done: rows.length });
+    showDone([row]);
     const initial = peer.getSnapshot();
     expect(peer.getSnapshot()).toBe(initial);
     peer.setQuick(key);
     peer.edit({ ...peer.draft(row), revision: 1, text: "unsent after expiry" });
-    snapshot(2, []);
+    showDone([]);
     expect(peer.counts.done).toBe(0);
     expect(peer.rows.has(key)).toBe(false);
     expect(initial.rows.get(key)).toEqual(row);
@@ -138,9 +149,9 @@ describe("monitor peer atomic snapshots and retirement", () => {
     peer.release();
     expect(peer.retainedRows.has(key)).toBe(false);
     expect(peer.draft(row).text).toBe("unsent after expiry");
-    snapshot(3, [row]);
+    showDone([row]);
     peer.setQuick(key);
-    snapshot(4, []);
+    showDone([]);
     peer.receive({ ...testEnvironment, type: "invalidateEnvironment", requestId: "retire" });
     expect(peer.retainedRows.size).toBe(0);
     expect(peer.quick).toBeNull();
@@ -151,14 +162,7 @@ describe("monitor peer atomic snapshots and retirement", () => {
   it("applies authoritative presentation once and leaves local edits out of the replay snapshot", () => {
     const { peer, intents } = setup();
     const row = testRow();
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 1,
-      environments: [testEnvironment],
-      rows: [row],
-      counts: { ...emptyCounts(), waiting: 1 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, [row]);
     const saved = {
       ...emptyMonitorViewState("generation"),
       revision: 8,
@@ -208,28 +212,14 @@ describe("monitor peer atomic snapshots and retirement", () => {
     expect(peer.counts.waiting).toBe(900);
     peer.receive({ ...testEnvironment, type: "invalidateEnvironment", requestId: "retire" });
     expect(peer.rows.size).toBe(0);
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 2,
-      environments: [testEnvironment],
-      rows,
-      counts: { ...emptyCounts(), waiting: 900 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, rows, testEnvironment, frames[0]!.counts);
     expect(peer.rows.size).toBe(0);
     expect(intents).toContainEqual({ type: "requestSnapshot" });
   });
   it("purges both mirrors, selected text and late acknowledgments while preserving a surviving route", () => {
     const { peer } = setup();
     const row = testRow();
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 1,
-      environments: [testEnvironment],
-      rows: [row],
-      counts: { ...emptyCounts(), waiting: 1 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, [row]);
     peer.edit({ ...peer.draft(row), revision: 1, text: "reply" });
     peer.edit({
       ...peer.draft(row, RuntimeRequestId.make("question")),
@@ -249,14 +239,7 @@ describe("monitor peer atomic snapshots and retirement", () => {
         unavailableReason: null,
       },
     });
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 2,
-      environments: [{ ...testEnvironment, transport: "disconnected", freshness: "cached" }],
-      rows: [row],
-      counts: { ...emptyCounts(), waiting: 1 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, [row], { ...testEnvironment, transport: "disconnected", freshness: "cached" });
     expect(peer.drafts.size).toBe(2);
     expect(peer.detail?.entries[0]?.text).toBe("private text");
     peer.receive({ ...refOf(row), type: "invalidateEnvironment", requestId: "retire" });
@@ -284,56 +267,75 @@ describe("monitor peer atomic snapshots and retirement", () => {
     });
     expect(peer.drafts.size).toBe(0);
     expect(peer.results.size).toBe(0);
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 3,
-      environments: [{ ...testEnvironment, environmentEpoch: 1 }],
-      rows: [{ ...row, environmentEpoch: 1 }],
-      counts: { ...emptyCounts(), waiting: 1 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, [{ ...row, environmentEpoch: 1 }], { ...testEnvironment, environmentEpoch: 1 });
     expect(peer.rows.has(monitorThreadKey(row))).toBe(true);
     expect(peer.drafts.has(monitorDraftKey(row))).toBe(false);
   });
   it("keeps newer typing when an older send is accepted and rejects identity-mismatched results", () => {
     const { peer } = setup();
     const row = testRow();
-    for (const frame of monitorSnapshot({
-      publisherGeneration: "generation",
-      revision: 1,
-      environments: [testEnvironment],
-      rows: [row],
-      counts: { ...emptyCounts(), waiting: 1 },
-    }))
-      peer.receive(frame);
+    snapshot(peer, [row]);
+    const commandId = CommandId.make("command");
+    const action = {
+      ...refOf(row),
+      type: "send" as const,
+      actionId: "send",
+      commandId,
+      messageId: MessageId.make("message"),
+      draftRevision: 2,
+      text: "sent",
+    };
+    peer.action(action);
+    expect(peer.results.get("send")?.status).toBe("pending");
+    expect(peer.actions.get("send")).not.toHaveProperty("text");
     peer.edit({ ...peer.draft(row), revision: 3, text: "newer typing" });
+    const accepted = acceptedDraft(action);
+    peer.receive({ ...accepted, actionId: "unrecognized", submittedDraftRevision: 3 });
+    expect(peer.draft(row).text).toBe("newer typing");
     peer.receive({
-      ...refOf(row),
-      type: "actionResult",
-      actionId: "send",
-      commandId: CommandId.make("command"),
-      status: "pending",
-      reason: null,
-    });
-    peer.receive({
-      ...refOf(row),
-      type: "actionResult",
-      actionId: "send",
+      ...accepted,
       commandId: CommandId.make("wrong-command"),
-      status: "accepted",
-      reason: null,
       submittedDraftRevision: 3,
     });
+    expect(peer.results.get("send")?.status).toBe("pending");
     expect(peer.draft(row).text).toBe("newer typing");
-    peer.receive({
+    peer.receive(accepted);
+    expect(peer.results.get("send")?.status).toBe("accepted");
+    expect(peer.draft(row).text).toBe("newer typing");
+  });
+  it("clears the acknowledged answer in both stores without changing the reply", () => {
+    const { peer } = setup();
+    const row = testRow();
+    snapshot(peer, [row]);
+    const main = new MonitorStore("generation");
+    main.register(row.environmentId);
+    main.setCohort([testEnvironment], [row], { ...emptyCounts(), waiting: 1 });
+    const requestId = RuntimeRequestId.make("question");
+    const action = {
       ...refOf(row),
-      type: "actionResult",
-      actionId: "send",
+      type: "respondToUserInput" as const,
+      actionId: "answer",
       commandId: CommandId.make("command"),
-      status: "accepted",
-      reason: null,
-      submittedDraftRevision: 2,
-    });
-    expect(peer.draft(row).text).toBe("newer typing");
+      requestId,
+      answers: { q: "answer" },
+      draftRevision: 1,
+    };
+    const reply = { ...peer.draft(row), revision: 1, text: "unsent" };
+    const decision = { ...peer.draft(row, requestId), revision: 1, answers: action.answers };
+    for (const store of [main, peer]) {
+      store.edit(reply);
+      store.edit(decision);
+    }
+    main.recordIdentity(action);
+    peer.action(action);
+    expect(peer.actions.get("answer")).toEqual(main.identities.get("answer"));
+    expect(peer.actions.get("answer")).not.toHaveProperty("answers");
+    const result = acceptedDraft(action);
+    main.result(result);
+    peer.receive(result);
+    for (const store of [main, peer]) {
+      expect(store.draft(row)).toBe(reply);
+      expect(store.draft(row, requestId)).toEqual({ ...decision, revision: 2, answers: {} });
+    }
   });
 });
