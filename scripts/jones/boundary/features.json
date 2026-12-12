@@ -4,6 +4,11 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "laptop-test-guard",
+      "tests": ["scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"],
+      "scope": "Stop accidental local Vitest and Playwright runs on detected MacBooks before launching workers or browsers. Preserve CI, other hosts, ordinary Vite use and explicit owner exceptions."
+    },
+    {
       "id": "environment-subscription-pending",
       "tests": ["apps/mobile/src/state/query.test.ts", "apps/web/src/state/query.test.ts"],
       "scope": "Open, non-terminating subscription atoms are read through useEnvironmentSubscription on web and mobile, so pending ends at the first value or failure even though every emitted value stays waiting. Unary queries and completing streams keep useEnvironmentQuery."
