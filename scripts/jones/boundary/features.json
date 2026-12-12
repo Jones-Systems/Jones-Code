@@ -1880,6 +1880,11 @@
       "scope": "Codex capacity errors continue the same logical turn with twelve five-second promptless retries, including exact model-capacity messages, completion-only failures and acknowledged native goal followups; native retry ownership, settings, cancellation and unknown starts remain bounded. The original turn/start RPC remains owned by its exact producer after caller timeout or cancellation. A ten-minute acknowledgement ceiling keeps slow live starts attached to their original attempt and queued siblings; Stop ends only the caller wait and preserves the unknown native outcome. A Jones ledger reconciles late starts with the exact acknowledgement and native terminal or an exact current -32602 when there is no pending inline history. A synchronous exact rejection can release the live hold under the same no-pending condition. The acknowledgement records compaction context in dispatch order. The failed attempt stays in the audit history. Shared adapter hooks retain producer scope and admission ownership; integration tests stay in the upstream replay harness to prove real RPC correlation and new/resumed sibling admission."
     },
     {
+      "id": "relay-ticket-renewal",
+      "tests": ["packages/client-runtime/src/authorization/layer.test.ts"],
+      "scope": "Relay WebSocket ticket failures preserve cached and newly issued DPoP tokens for the next transport attempt. Only a renewable credential rejection permits token replacement. A confirmed descriptor mismatch still refreshes the endpoint. The shared authorization harness exercises the real token store interface, virtual clock, bootstrap and ticket requests together."
+    },
+    {
       "id": "connection-diagnostics",
       "tests": [
         "apps/web/src/jones/observability/clientTracing.test.ts",
