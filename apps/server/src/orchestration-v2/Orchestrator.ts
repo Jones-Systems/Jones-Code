@@ -3459,6 +3459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly failedRunId?: RunId;
     readonly endedRunId?: RunId;
     readonly queuedRunId?: RunId;
+    readonly recoveringQueue?: boolean;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
     readonly restoredSteerSourceRunId?: RunId;
@@ -3628,8 +3629,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
+      const handlingFailure = failedRunId !== undefined && failedRun?.id === failedRunId;
+      // Recovery can see checkout loss before the run-end subscriber commits the hold.
       const failure =
-        failedRun && failedRunId !== undefined && failedRun.id === failedRunId
+        handlingFailure || options?.recoveringQueue === true
           ? latestRootProviderFailure(failedRun, projection.turnItems)
           : null;
       const workspaceUnavailable =
@@ -3646,6 +3649,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRun.providerInstanceId,
       );
       const providerFailed =
+        handlingFailure &&
         failure !== null &&
         failure.class !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
@@ -5268,7 +5272,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        yield* threadDispatch.withLock(
+          threadId,
+          startNextQueuedRun(threadId, { recoveringQueue: true }),
+        );
         return true;
       }).pipe(
         Effect.catch((cause) =>

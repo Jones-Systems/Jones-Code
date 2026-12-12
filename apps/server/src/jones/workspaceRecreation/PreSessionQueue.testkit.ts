@@ -25,7 +25,9 @@ import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts
 export const assertTerminalQueueReaction = (
   error: Extract<OrchestrationV2TurnItem, { type: "error" }>,
   driver: "codex" | "claudeAgent",
-  worktreePath: string,
+  worktreePath: string | null,
+  firstReaction: "terminal" | "recovery",
+  expected: "hold" | "start",
 ) => {
   const instanceId = ProviderInstanceId.make(driver);
   const queuedInstanceId = ProviderInstanceId.make("codex");
@@ -41,7 +43,17 @@ export const assertTerminalQueueReaction = (
         openSession: () => Effect.die("Pre-session queue hold must not open a provider"),
       })),
     ),
-    { runEffectWorker: false },
+    {
+      runEffectWorker: false,
+      // Leave the failure committed but its run-end subscriber pending during recovery.
+      wrapEventSink: (sink) => ({
+        ...sink,
+        stream: (input) =>
+          firstReaction === "recovery" && input?.eventType === "run.updated"
+            ? Stream.never
+            : sink.stream(input),
+      }),
+    },
   );
   return Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -133,14 +145,28 @@ export const assertTerminalQueueReaction = (
         },
       ],
     });
-    yield* sink.stream({ threadId, afterSequence }).pipe(
-      Stream.filter(({ event }) => event.type === "run.updated" && event.payload.id === first!.id),
-      Stream.take(1),
-      Stream.runDrain,
-    );
-    yield* orchestrator.resumeQueuedRuns;
+    if (firstReaction === "recovery") {
+      const committed = yield* orchestrator.getThreadProjection(threadId);
+      expect(committed.runs[0]?.status).toBe("failed");
+      expect(committed.runs[1]).toEqual(first);
+      expect(yield* orchestrator.resumeQueuedRuns).toBe(1);
+    } else {
+      yield* sink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.id === first!.id,
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+    }
+    expect(yield* orchestrator.resumeQueuedRuns).toBe(0);
     const after = yield* orchestrator.getThreadProjection(threadId);
     expect(after.messages).toEqual(before.messages);
+    if (expected === "start") {
+      expect(after.runs[1]).toMatchObject({ id: first!.id, status: "starting" });
+      expect(after.runs[2]).toEqual(before.runs[2]);
+      return;
+    }
     expect(after.runs.map((r) => [r.id, r.ordinal, r.status, r.queueHeld === true])).toEqual([
       [source!.id, source!.ordinal, "failed", false],
       [first!.id, first!.ordinal, "queued", true],
@@ -164,7 +190,8 @@ export const assertTerminalQueueReaction = (
       runId: first!.id,
     });
     const resumed = yield* orchestrator.getThreadProjection(threadId);
-    expect(resumed.runs.find((run) => run.id === first!.id)).toMatchObject({
+    const successor = resumed.runs.find((run) => run.id === first!.id)!;
+    expect(successor).toMatchObject({
       status: "starting",
       providerInstanceId: queuedInstanceId,
     });
@@ -172,5 +199,21 @@ export const assertTerminalQueueReaction = (
       status: "queued",
       queueHeld: false,
     });
+    if (firstReaction === "recovery") {
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("queue:successor-completed"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...successor, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      expect(yield* orchestrator.resumeQueuedRuns).toBe(1);
+      const next = yield* orchestrator.getThreadProjection(threadId);
+      expect(next.runs.find((run) => run.id === second!.id)?.status).toBe("starting");
+    }
   }).pipe(Effect.scoped, Effect.provide(layer));
 };
