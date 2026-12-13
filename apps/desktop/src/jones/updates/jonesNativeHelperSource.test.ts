@@ -504,7 +504,20 @@ def synthetic_launch(active, descriptor=None):
     if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'): receipt['sourceSha'] = 'wrong-source'
     if fault.startswith('authority-'): receipt['sourceSha'] = 'wrong-source'
     if fault == 'resume-dispatched': durable(tx / 'resume-dispatched.json', {'uncertain': True}, True)
-    durable(tx / 'trial-receipt.json', receipt, True)
+    if fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+        elapsed = 0
+        def advance_trial(delay):
+            nonlocal elapsed
+            assert 0 < delay <= 1, 'A stopped candidate must be noticed promptly'
+            assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
+            elapsed += 60
+            if elapsed > 900: raise AssertionError('Trial exceeded its startup budget')
+            if fault == 'slow-migration' and elapsed == 720:
+                durable(tx / 'trial-receipt.json', receipt, True)
+        time.monotonic = lambda: elapsed
+        time.sleep = advance_trial
+    else:
+        durable(tx / 'trial-receipt.json', receipt, True)
     return {'pid': 456, 'startSec': 100, 'startUsec': 0, 'executable': active['executablePath']}
 launch = synthetic_launch
 def synthetic_identity(pid, deadline=None):
@@ -524,7 +537,8 @@ def synthetic_kernel_sample(pid):
         if fault in ('binding-eperm', 'binding-recovery-eperm'): raise KernelProcessError('process-inspection-failed', 'proc_pidinfo', 1)
         start = int(time.time()) + 100 if fault == 'changed-backend' else (99 if fault == 'backend-before-candidate' else 101)
         return {'pid': pid, 'startSec': start, 'startUsec': 0, 'executable': '/synthetic/backend'}, 999 if fault == 'backend-parent' else 456
-    if pid == 456 and fault == 'candidate-gone': raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
+    if pid == 456 and (fault == 'candidate-gone' or (fault == 'trial-exit' and time.monotonic() >= 120)):
+        raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
     return {'pid': pid, 'startSec': 100, 'startUsec': 0, 'executable': expected['executablePath']}, 1
 kernel_process_sample = synthetic_kernel_sample
 kernel_process_identity = lambda pid: synthetic_kernel_sample(pid)[0]
@@ -598,7 +612,13 @@ else:
         assert not (tx / 'previous-pair').exists()
         assert not (tx / 'trial-descriptor.json').exists()
         assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
-    if fault == 'success':
+    if fault in ('trial-timeout', 'trial-exit'):
+        assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
+        if fault == 'trial-exit':
+            assert time.monotonic() == 120 and 'Candidate app stopped' in journal['message']
+        else:
+            assert time.monotonic() == 900 and 'Candidate did not prove native readiness' in journal['message']
+    if fault in ('success', 'slow-migration'):
         activate(tx / 'intent.json')
         assert events.count('candidate-launch') == 1
         descriptor = read(tx / 'trial-descriptor.json')
@@ -4135,6 +4155,9 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
   );
   it.each([
     ["success", "resumed"],
+    ["slow-migration", "resumed"],
+    ["trial-timeout", "rolled-back"],
+    ["trial-exit", "rolled-back"],
     ["trial-mismatch", "rolled-back"],
     ["restart-refused", "rolled-back"],
     ["snapshot-restart-refused", "rolled-back"],

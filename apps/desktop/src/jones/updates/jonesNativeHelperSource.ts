@@ -214,6 +214,8 @@ def alive(proof, deadline=None):
 
 HELPER_EXIT_SECONDS = 10
 QUIESCENCE_SETTLE_SECONDS = 5
+# The backend must finish database migrations before it can publish its trial receipt.
+TRIAL_READINESS_SECONDS = 15 * 60
 
 def kernel_child_pids(pid):
     import ctypes
@@ -2017,7 +2019,7 @@ def activate(intent_file):
         release_writer_exclusion(exclusive_writers)
         candidate = launch(next_active, tx / 'trial-descriptor.json')
         record('trial', candidateWriter=candidate)
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + TRIAL_READINESS_SECONDS
         while not (tx / 'trial-receipt.json').exists():
             if not alive(candidate): raise RuntimeError('Candidate app stopped; native OS consent may be required.')
             if time.monotonic() >= deadline: raise RuntimeError('Candidate did not prove native readiness.')

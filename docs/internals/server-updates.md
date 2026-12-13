@@ -550,6 +550,17 @@ native target-owned preflight and negotiated helper support before quiescing.
 A cold staged Laptop can obtain this bound preflight without creating a plan or
 reservation; only a later reviewed start authorizes installation.
 
+The running desktop supplies the warm activation helper. It gives the candidate
+up to 15 minutes to finish migrations and produce a trial receipt, checking for
+process exit throughout. A live process alone never authorizes commit. An older
+installed helper retains its original deadline for the update that replaces it.
+
+For paired rollback the helper invokes the candidate's packaged server with
+`__jones-native-authority-transition` before normal CLI startup. The candidate
+verifies its build and the local store identity, fences the store before database
+replacement, then advances its generation only with the matching guard. A lost
+reply holds recovery for reconciliation.
+
 A helper failure proved to precede state pairing and app swap can return
 `rolled-back` with `preEffect` evidence: the original app and state are unchanged.
 This is distinct from rollback after a trial. Relaunching the previous app is safe
