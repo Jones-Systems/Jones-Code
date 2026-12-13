@@ -64,6 +64,7 @@ export class MonitorPeerStore {
     done: false,
   };
   quick: string | null = null;
+  private readonly initialGroupEdits = new Set<ThreadMonitorGroup>();
   private replayDetail: ThreadMonitorDetail | null = null;
   private deferredViewState: ThreadMonitorViewState | null = null;
   // Revisions belong to the publisher generation, even when an editor can't be mounted.
@@ -129,6 +130,7 @@ export class MonitorPeerStore {
     this.changed();
   }
   toggleGroup(group: ThreadMonitorGroup) {
+    if (!this.viewState && !this.deferredViewState) this.initialGroupEdits.add(group);
     this.collapsed = { ...this.collapsed, [group]: !this.collapsed[group] };
     this.changed();
   }
@@ -150,6 +152,20 @@ export class MonitorPeerStore {
   private saveViewState(state: ThreadMonitorViewState, deferred: boolean) {
     this.deferredViewState = deferred ? state : null;
     this.viewState = deferred ? null : state;
+  }
+  private restoreViewState(state: ThreadMonitorViewState, deferred: boolean) {
+    this.viewStateRevision = state.revision;
+    // Before the first replay, only explicit toggles should override the saved list.
+    // An empty DOM capture has no information about saved scroll or editor identity.
+    if (this.initialGroupEdits.size > 0) {
+      const collapsed = { ...state.collapsed };
+      for (const group of this.initialGroupEdits) collapsed[group] = this.collapsed[group];
+      this.publishViewState({ ...state, collapsed }, deferred);
+    } else {
+      this.saveViewState(state, deferred);
+    }
+    this.applyViewState();
+    this.changed();
   }
   private applyViewState() {
     // A replacement peer can restore the list before its editor's machine returns.
@@ -210,6 +226,7 @@ export class MonitorPeerStore {
       this.retired.clear();
       this.assembly = null;
       this.requestedRestoreIdentityReplay = false;
+      this.initialGroupEdits.clear();
       this.deferredViewState = null;
       this.selection = null;
       this.detail = null;
@@ -278,30 +295,30 @@ export class MonitorPeerStore {
       if (state.editor && !this.live(state.editor.ref)) {
         const ref = state.editor.ref;
         if (this.accepts(ref) && !this.environments.has(ref.environmentId)) {
-          this.saveViewState(state, true);
-          this.viewStateRevision = state.revision;
-          this.applyViewState();
-          this.changed();
+          this.restoreViewState(state, true);
         }
         return;
       }
-      this.viewStateRevision = state.revision;
-      this.saveViewState(state, false);
-      if (
+      const detail =
         state.editor &&
         !state.editor.quick &&
         this.replayDetail &&
+        sameMonitorLifetime(this.replayDetail, state.editor.ref) &&
         sameThread(this.replayDetail, state.editor.ref)
-      ) {
-        this.selection = {
-          ...refOf(this.replayDetail),
-          selectionId: this.replayDetail.selectionId,
-        };
-        this.detail = this.replayDetail;
+          ? this.replayDetail
+          : null;
+      // A list-edit echo may precede the full replay. Keep the editor deferred
+      // until that replay supplies its selection, even at the same revision.
+      if (restoring && !deferred.quick && !detail) {
+        if (state.revision > this.viewStateRevision) this.restoreViewState(state, true);
+        return;
+      }
+      if (detail) {
+        this.selection = { ...refOf(detail), selectionId: detail.selectionId };
+        this.detail = detail;
       }
       this.replayDetail = null;
-      this.applyViewState();
-      this.changed();
+      this.restoreViewState(state, false);
       return;
     }
     if (frame.type === "view") {
@@ -504,14 +521,18 @@ export class MonitorPeerStore {
       JSON.stringify({ ...previous, revision: 0 }) === JSON.stringify({ ...state, revision: 0 })
     )
       return;
+    this.publishViewState(state, capture.editor === null && this.deferredViewState !== null);
+    this.changed();
+  }
+  private publishViewState(state: Omit<ThreadMonitorViewState, "revision">, deferred: boolean) {
+    this.initialGroupEdits.clear();
     this.viewStateRevision++;
     const next = { ...state, revision: this.viewStateRevision };
-    this.saveViewState(next, capture.editor === null && this.deferredViewState !== null);
+    this.saveViewState(next, deferred);
     void this.dispatch({ type: "setViewState", state: next }).catch(() => {
       this.error = "View state synchronization is unavailable";
       this.changed();
     });
-    this.changed();
   }
   draft(ref: ThreadMonitorRow, requestId: ThreadMonitorDraft["requestId"] = null) {
     return readDraft(this.drafts, ref, requestId);

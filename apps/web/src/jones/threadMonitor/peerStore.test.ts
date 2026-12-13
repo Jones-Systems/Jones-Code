@@ -502,6 +502,65 @@ describe("monitor peer atomic snapshots and retirement", () => {
     expect(peer.collapsed.waiting).toBe(true);
     expect(peer.viewState?.list.scrollTop).toBe(30);
   });
+  it("merges only intentional toggles into the first replay without overwriting the editor", () => {
+    const { peer, intents } = setup();
+    const row = testRow();
+    snapshot(peer, [row]);
+    const initial = emptyMonitorViewState("generation");
+    peer.toggleGroup("working");
+    peer.updateViewState({ ...initial, collapsed: peer.collapsed });
+    expect(intents.some((intent) => intent.type === "setViewState")).toBe(false);
+    const saved = {
+      ...initial,
+      collapsed: { ...initial.collapsed, done: true },
+      list: { scrollTop: 45, anchors: [] },
+      editor: { ref: refOf(row), quick: true, focused: true, selectionStart: 0, selectionEnd: 0 },
+    };
+    peer.receive({ type: "viewState", state: saved });
+    const merged = { ...saved, revision: 1, collapsed: { ...saved.collapsed, working: true } };
+    expect(peer.collapsed).toEqual(merged.collapsed);
+    expect(peer.authoritativeViewState).toEqual(merged);
+    expect(peer.quick).toBe(monitorThreadKey(row));
+    peer.receive({ type: "viewState", state: merged });
+    expect(intents.filter((intent) => intent.type === "setViewState")).toEqual([
+      { type: "setViewState", state: merged },
+    ]);
+  });
+
+  it("waits for the matching detail when a list edit echoes before the restoration replay", () => {
+    const { peer, intents } = setup();
+    const row = testRow();
+    snapshot(peer, [], { ...testEnvironment, environmentId: EnvironmentId.make("other") });
+    const initial = emptyMonitorViewState("generation");
+    const saved = {
+      ...initial,
+      revision: 3,
+      editor: { ref: refOf(row), quick: false, focused: true, selectionStart: 1, selectionEnd: 2 },
+    };
+    peer.receive({ type: "viewState", state: saved });
+    peer.toggleGroup("working");
+    peer.updateViewState({ ...initial, collapsed: peer.collapsed });
+    const edit = intents.find((intent) => intent.type === "setViewState")!;
+    snapshot(peer, [row]);
+    peer.receive({ type: "viewState", state: edit.state });
+    expect(peer.selection).toBeNull();
+    const detail = {
+      ...refOf(row),
+      selectionId: "restored-selection",
+      revision: 1,
+      entries: [],
+      request: null,
+      plan: null,
+      unavailableReason: null,
+    };
+    peer.receive({ type: "detail", detail });
+    peer.receive({ type: "viewState", state: edit.state });
+    expect(peer.selection?.selectionId).toBe(detail.selectionId);
+    expect(peer.detail).toEqual(detail);
+    expect(peer.collapsed.working).toBe(true);
+    expect(peer.viewState).toEqual(edit.state);
+  });
+
   it("keeps list edits between a machine's return and the deferred editor replay", () => {
     const { peer, intents } = setup();
     const row = testRow();
