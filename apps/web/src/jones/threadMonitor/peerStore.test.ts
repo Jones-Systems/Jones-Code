@@ -502,6 +502,54 @@ describe("monitor peer atomic snapshots and retirement", () => {
     expect(peer.collapsed.waiting).toBe(true);
     expect(peer.viewState?.list.scrollTop).toBe(30);
   });
+  it("keeps list edits between a machine's return and the deferred editor replay", () => {
+    const { peer, intents } = setup();
+    const row = testRow();
+    const other = { ...testEnvironment, environmentId: EnvironmentId.make("other") };
+    const second = testRow({ environmentId: other.environmentId });
+    snapshot(peer, [second], other);
+    const saved = {
+      ...emptyMonitorViewState("generation"),
+      revision: 3,
+      editor: { ref: refOf(row), quick: true, focused: true, selectionStart: 1, selectionEnd: 2 },
+    };
+    peer.receive({ type: "viewState", state: saved });
+    intents.length = 0;
+    const showBoth = () => {
+      for (const frame of monitorSnapshot({
+        publisherGeneration: "generation",
+        revision: peer.viewRevision + 1,
+        environments: [testEnvironment, other],
+        rows: [row, second],
+        counts: { ...emptyCounts(), waiting: 2 },
+      }))
+        peer.receive(frame);
+    };
+    showBoth();
+    peer.toggleGroup("working");
+    peer.updateViewState({
+      ...emptyMonitorViewState("generation"),
+      collapsed: peer.collapsed,
+      list: { scrollTop: 48, anchors: [] },
+    });
+    // The delayed snapshot precedes the acknowledgment of the newer list edit.
+    showBoth();
+    peer.receive({ type: "viewState", state: saved });
+    expect(peer.collapsed.working).toBe(true);
+    expect(peer.quick).toBeNull();
+    expect(intents.filter((intent) => intent.type === "requestSnapshot")).toHaveLength(1);
+    const edit = intents.find((intent) => intent.type === "setViewState");
+    expect(edit?.state).toMatchObject({
+      revision: 4,
+      editor: saved.editor,
+      list: { scrollTop: 48 },
+    });
+    peer.receive({ type: "viewState", state: edit!.state });
+    expect(peer.quick).toBe(monitorThreadKey(row));
+    expect(peer.collapsed.working).toBe(true);
+    expect(peer.viewState?.list.scrollTop).toBe(48);
+  });
+
   it("preserves list changes while a quick editor is suspended and after its retirement", () => {
     const { peer, intents } = setup();
     const row = testRow();

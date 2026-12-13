@@ -259,9 +259,19 @@ export class MonitorPeerStore {
     if (frame.type === "viewState") {
       const state = frame.state;
       const previous = this.deferredViewState ?? this.viewState;
+      const deferred = this.deferredViewState?.editor;
+      // The replay or the echo of a newer local list edit can finish restoring
+      // this exact editor at the same revision. Older frames cannot undo edits.
+      const restoring =
+        deferred &&
+        state.editor &&
+        this.live(deferred.ref) &&
+        sameMonitorLifetime(deferred.ref, state.editor.ref) &&
+        sameThread(deferred.ref, state.editor.ref) &&
+        deferred.quick === state.editor.quick;
       if (
         state.publisherGeneration !== this.generation ||
-        (previous !== null && state.revision <= previous.revision) ||
+        (previous !== null && state.revision <= previous.revision && !restoring) ||
         state.revision < this.viewStateRevision
       )
         return;
@@ -328,6 +338,8 @@ export class MonitorPeerStore {
         for (const ref of chunk.removed) rows.delete(monitorThreadKey(ref));
       }
       const suspended = this.suspendedEditor();
+      const deferred = this.deferredViewState?.editor?.ref;
+      const missingEditor = deferred && !this.live(deferred) ? deferred : null;
       const missingSelection = this.selection && !this.live(this.selection) ? this.selection : null;
       this.environments = environments;
       this.rows = rows;
@@ -349,10 +361,11 @@ export class MonitorPeerStore {
       this.assembly = null;
       // Resumed detail can arrive ahead of this membership update. Replay once
       // on the transition back to live, including for a peer recreated while disabled.
-      const deferred = this.deferredViewState?.editor?.ref;
-      if (deferred && environments.has(deferred.environmentId)) this.deferredViewState = null;
+      if (deferred && environments.has(deferred.environmentId) && !this.live(deferred))
+        this.deferredViewState = null;
       const needsReplay =
-        (deferred && this.live(deferred)) || (missingSelection && this.live(missingSelection));
+        (missingEditor && this.live(missingEditor)) ||
+        (missingSelection && this.live(missingSelection));
       this.changed();
       if (!this.requestedRestoreIdentityReplay) {
         this.requestedRestoreIdentityReplay = true;

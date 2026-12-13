@@ -474,6 +474,48 @@ describe("authenticated publisher replay into recreated peers", () => {
     expect(attempts).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it.each(["focus", "timer"])(
+    "recovers an undelivered approval on the next %s refresh without a new shell",
+    async (event) => {
+      using _timers = fakeTimers();
+      const thread = makeThreadFixture().source;
+      const input = registerInput(`recovery-${event}`, thread);
+      const attempts: number[] = [];
+      let fail = false;
+      const { threadMonitor, views } = nativeMonitor(true, (frame) => {
+        if (frame.type !== "view") return;
+        attempts.push(frame.revision);
+        if (fail) throw new Error("IPC unavailable");
+      });
+      using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+      await using _publisher = await renderPublisher();
+      await flush();
+      fail = true;
+      const approval = {
+        ...thread,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          kind: "permission" as const,
+          createdAt: thread.updatedAt,
+        },
+      };
+      updateInputs([{ ...input, threads: [approval] }]);
+      await flush(500);
+      expect(attempts).toEqual([1, 2, 3]);
+      expect(views.at(-1)?.counts.needsYou).toBe(0);
+      fail = false;
+      await flush(5_000);
+      expect(attempts).toHaveLength(3);
+      if (event === "focus") window.dispatchEvent(new Event("focus"));
+      await flush(event === "focus" ? 50 : 60_000);
+      expect(views.at(-1)?.counts.needsYou).toBe(1);
+      expect(views.at(-1)?.upserts[0]?.status).toBe("approval");
+      window.dispatchEvent(new Event("focus"));
+      await flush(60_000);
+      expect(attempts).toEqual([1, 2, 3, 4]);
+    },
+  );
+
   it("retries a failed approval view once without a new shell and cancels retries on teardown", async () => {
     using _timers = fakeTimers();
     const thread = makeThreadFixture().source;

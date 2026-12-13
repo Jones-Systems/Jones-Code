@@ -32,7 +32,7 @@ export function MonitorController({ router }: { readonly router: AppRouter }) {
   return window.desktopBridge?.threadMonitor ? <NativeMonitorPublisher router={router} /> : null;
 }
 
-function observeMonitorList(onReveal: () => void) {
+function observeMonitorList(checkDelivery: () => void) {
   const stopCatalog = appAtomRegistry.mount(monitorCatalogAtom);
   let project: ReturnType<typeof createMonitorList> | null = null;
   let previous: MonitorList | null = null;
@@ -57,7 +57,7 @@ function observeMonitorList(onReveal: () => void) {
       timer = setTimeout(
         () => {
           timer = null;
-          refresh();
+          recheck();
         },
         Math.max(1, Math.min(60_000, list.nextChange - Date.now())),
       );
@@ -66,6 +66,12 @@ function observeMonitorList(onReveal: () => void) {
     previous = project ? list : null;
     monitorStore.setCohort(list.environments, list.rows, list.counts);
   };
+  // Timer and focus refreshes can recover a missed delivery even when the
+  // projection didn't change. Streaming inputs alone must not drive retries.
+  const recheck = () => {
+    refresh();
+    if (visible) checkDelivery();
+  };
   const stop = () => {
     stopInputs?.();
     stopInputs = null;
@@ -73,9 +79,9 @@ function observeMonitorList(onReveal: () => void) {
     previous = null;
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    document.removeEventListener("visibilitychange", refresh);
-    window.removeEventListener("focus", refresh);
-    window.removeEventListener("pageshow", refresh);
+    document.removeEventListener("visibilitychange", recheck);
+    window.removeEventListener("focus", recheck);
+    window.removeEventListener("pageshow", recheck);
   };
   const sync = () => {
     const wasVisible = visible;
@@ -91,12 +97,12 @@ function observeMonitorList(onReveal: () => void) {
     if (!stopInputs) {
       project = createMonitorList();
       stopInputs = appAtomRegistry.subscribe(monitorInputsAtom, refresh);
-      document.addEventListener("visibilitychange", refresh);
-      window.addEventListener("focus", refresh);
-      window.addEventListener("pageshow", refresh);
+      document.addEventListener("visibilitychange", recheck);
+      window.addEventListener("focus", recheck);
+      window.addEventListener("pageshow", recheck);
       refresh();
     } else if (revealed || actionsChanged) refresh();
-    if (revealed) onReveal();
+    if (revealed) checkDelivery();
   };
   const stopVisibility = subscribeMonitorNativeState(sync);
   const stopStore = monitorStore.subscribe(sync);
@@ -218,7 +224,9 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         }).catch(retryViewOnce);
       }, 16);
     };
-    const list = observeMonitorList(scheduleView);
+    const list = observeMonitorList(() => {
+      if (retry === null && delivered?.revision !== monitorStore.snapshotRevision) scheduleView();
+    });
     const fullReplay = async (restoreIdentityReplay = false) => {
       const replay = async () => {
         if (!alive || !initialized) return;
