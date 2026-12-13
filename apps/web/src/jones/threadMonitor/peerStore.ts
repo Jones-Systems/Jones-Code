@@ -64,7 +64,7 @@ export class MonitorPeerStore {
     done: false,
   };
   quick: string | null = null;
-  private readonly initialGroupEdits = new Set<ThreadMonitorGroup>();
+  private initialGroupEdits: Set<ThreadMonitorGroup> | null = new Set();
   private replayDetail: ThreadMonitorDetail | null = null;
   private deferredViewState: ThreadMonitorViewState | null = null;
   // Revisions belong to the publisher generation, even when an editor can't be mounted.
@@ -130,7 +130,7 @@ export class MonitorPeerStore {
     this.changed();
   }
   toggleGroup(group: ThreadMonitorGroup) {
-    if (!this.viewState && !this.deferredViewState) this.initialGroupEdits.add(group);
+    this.initialGroupEdits?.add(group);
     this.collapsed = { ...this.collapsed, [group]: !this.collapsed[group] };
     this.changed();
   }
@@ -153,13 +153,24 @@ export class MonitorPeerStore {
     this.deferredViewState = deferred ? state : null;
     this.viewState = deferred ? null : state;
   }
+  // An optimistic editor capture may be rejected by the publisher. Keep explicit
+  // group edits until replay or an echo confirms the initial presentation.
+  private takeInitialGroups(state: ThreadMonitorViewState) {
+    const edits = this.initialGroupEdits;
+    this.initialGroupEdits = null;
+    if (!edits?.size) return null;
+    const collapsed = { ...state.collapsed };
+    let changed = false;
+    for (const group of edits) {
+      if (collapsed[group] !== this.collapsed[group]) changed = true;
+      collapsed[group] = this.collapsed[group];
+    }
+    return changed ? collapsed : null;
+  }
   private restoreViewState(state: ThreadMonitorViewState, deferred: boolean) {
     this.viewStateRevision = state.revision;
-    // Before the first replay, only explicit toggles should override the saved list.
-    // An empty DOM capture has no information about saved scroll or editor identity.
-    if (this.initialGroupEdits.size > 0) {
-      const collapsed = { ...state.collapsed };
-      for (const group of this.initialGroupEdits) collapsed[group] = this.collapsed[group];
+    const collapsed = this.takeInitialGroups(state);
+    if (collapsed) {
       this.publishViewState({ ...state, collapsed }, deferred);
     } else {
       this.saveViewState(state, deferred);
@@ -226,7 +237,7 @@ export class MonitorPeerStore {
       this.retired.clear();
       this.assembly = null;
       this.requestedRestoreIdentityReplay = false;
-      this.initialGroupEdits.clear();
+      this.initialGroupEdits = new Set();
       this.deferredViewState = null;
       this.selection = null;
       this.detail = null;
@@ -286,12 +297,20 @@ export class MonitorPeerStore {
         sameMonitorLifetime(deferred.ref, state.editor.ref) &&
         sameThread(deferred.ref, state.editor.ref) &&
         deferred.quick === state.editor.quick;
-      if (
-        state.publisherGeneration !== this.generation ||
-        (previous !== null && state.revision <= previous.revision && !restoring) ||
-        state.revision < this.viewStateRevision
-      )
+      if (state.publisherGeneration !== this.generation || state.revision < this.viewStateRevision)
         return;
+      if (!restoring && previous && state.revision === previous.revision) {
+        // The first local editor capture can have the same revision as the
+        // publisher's saved state. Reconcile the group flags without replacing
+        // the locally active editor or replaying its focus.
+        const collapsed = this.takeInitialGroups(state);
+        if (collapsed) {
+          this.collapsed = collapsed;
+          this.publishViewState({ ...previous, collapsed }, false);
+          this.changed();
+        }
+        return;
+      }
       if (state.editor && !this.live(state.editor.ref)) {
         const ref = state.editor.ref;
         if (this.accepts(ref) && !this.environments.has(ref.environmentId)) {
@@ -525,7 +544,6 @@ export class MonitorPeerStore {
     this.changed();
   }
   private publishViewState(state: Omit<ThreadMonitorViewState, "revision">, deferred: boolean) {
-    this.initialGroupEdits.clear();
     this.viewStateRevision++;
     const next = { ...state, revision: this.viewStateRevision };
     this.saveViewState(next, deferred);

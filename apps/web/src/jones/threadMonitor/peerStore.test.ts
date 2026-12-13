@@ -527,6 +527,39 @@ describe("monitor peer atomic snapshots and retirement", () => {
     ]);
   });
 
+  it.each([1, 7])(
+    "keeps startup toggles through an optimistic editor capture before saved revision %i",
+    (revision) => {
+      const { peer, intents } = setup();
+      const row = testRow();
+      snapshot(peer, [row]);
+      const initial = emptyMonitorViewState("generation");
+      peer.toggleGroup("working");
+      peer.setQuick(monitorThreadKey(row));
+      peer.updateViewState({
+        ...initial,
+        collapsed: peer.collapsed,
+        editor: { ref: refOf(row), quick: true, focused: true, selectionStart: 0, selectionEnd: 0 },
+      });
+      // This first local revision would be rejected against the publisher's saved state.
+      const local = peer.viewState!;
+      expect(local.revision).toBe(1);
+      const saved = { ...initial, revision, collapsed: { ...initial.collapsed, done: true } };
+      peer.receive({ type: "viewState", state: saved });
+      const merged = {
+        ...(revision === local.revision ? local : saved),
+        revision: revision + 1,
+        collapsed: { ...saved.collapsed, working: true },
+      };
+      expect(peer.collapsed).toEqual(merged.collapsed);
+      expect(peer.viewState).toEqual(merged);
+      peer.receive({ type: "viewState", state: merged });
+      expect(intents.filter((intent) => intent.type === "setViewState")).toHaveLength(2);
+      peer.receive({ type: "viewState", state: { ...initial, revision: revision + 2 } });
+      expect(peer.collapsed).toEqual(initial.collapsed);
+    },
+  );
+
   it("waits for the matching detail when a list edit echoes before the restoration replay", () => {
     const { peer, intents } = setup();
     const row = testRow();
