@@ -12,6 +12,7 @@ import {
   VoiceDispatcherDeliveries,
 } from "./VoiceReviewPage";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
+import { ReviewTimeContext, ReviewTimeStore } from "../../jones/workQueue/reviewTime";
 import type { VoiceReviewTransport } from "./voiceReviewActions";
 
 const voice = vi.hoisted(() => ({
@@ -793,13 +794,66 @@ describe("Pending inline composition", () => {
     for (const _tag of ["VoiceReviewForbiddenError", "VoiceReviewNotConfiguredError"]) {
       using _fixture = setupVoiceFixture();
       using _timers = fakeTimers();
+      const editing: VoiceReviewDraft = {
+        ...draft,
+        state: "editing",
+        revision: draft.revision + 1,
+      };
+      voice.mutate.mockResolvedValueOnce({ draft: editing, edit_handle: "lease" });
       await using screen = await render(pending(), { router: false });
-      voice.list.mockRejectedValue({ _tag });
-      await act(() => vi.advanceTimersByTimeAsync(3_000));
       const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
-      expect((textarea.element() as HTMLTextAreaElement).readOnly).toBe(true);
-      expect(screen.container.textContent).toContain("Actions are unavailable");
+      const field = screen.getByRole("textbox", { name: /Additional instructions/ });
+      await act(() => input(field.element() as HTMLTextAreaElement, "Local instructions"));
+      const text = () => textarea.element() as HTMLTextAreaElement;
+      const remove = screen.getByRole("button", {
+        name: "Delete prompt to Review fixture before send",
+      });
+      expect(text().value).toBe(draft.text);
+      voice.list
+        .mockRejectedValueOnce({ _tag })
+        .mockRejectedValueOnce(new Error("timeout"))
+        .mockResolvedValue({ drafts: [editing] });
+      for (const delay of [3_000, 30_000]) {
+        await act(() => vi.advanceTimersByTimeAsync(delay));
+        expect(text().readOnly).toBe(true);
+        expect(text().value).toBe("");
+        expect(remove.element().getAttribute("aria-disabled")).toBe("true");
+        expect((field.element() as HTMLTextAreaElement).value).toBe("Local instructions");
+        expect(screen.container.textContent).toContain("Actions are unavailable");
+      }
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(text().readOnly).toBe(false);
+      expect(text().value).toBe(draft.text);
+      expect(remove.element().hasAttribute("aria-disabled")).toBe(false);
     }
+  });
+
+  it("does not promise manual sending after a detached source finishes saving", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockResolvedValue({ drafts: [] });
+    const store = new ReviewTimeStore();
+    const settings = { source_id: draft.source_id, hold_seconds: 30, revision: 1 };
+    const update = Promise.withResolvers<typeof settings>();
+    const detach = store.attach(environmentId, {
+      read: async () => settings,
+      update: () => update.promise,
+    });
+    await using screen = await render(
+      <ReviewTimeContext.Provider value={store}>{pending()}</ReviewTimeContext.Provider>,
+      { router: false },
+    );
+    expect(screen.container.textContent).toContain("Nothing sends until you choose Send now");
+    const saving = store.save(environmentId, 0, 1);
+    await act(async () => {
+      detach();
+      store.attach(environmentId, null);
+      update.resolve({ ...settings, hold_seconds: 0, revision: 2 });
+      await saving;
+    });
+    expect(store.getSnapshot().get(environmentId)).toEqual({ status: "unsupported" });
+    expect(screen.container.textContent).toContain("New voice prompts appear here for review");
+    expect(screen.container.textContent).not.toContain("Nothing sends until you choose Send now");
+    expect(screen.container.textContent).not.toContain("wait here until you send them");
   });
 
   it("shows a released row without prompt text and drops it after the wait", async () => {

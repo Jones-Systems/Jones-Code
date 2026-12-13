@@ -13,6 +13,10 @@ import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-ex
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
 guardLaptopTests("vite");
+// Share V8 bytecode across fresh test forks while keeping module state isolated.
+if (process.env.VITEST === "true") {
+  process.env.NODE_COMPILE_CACHE ??= `${import.meta.dirname}/node_modules/.cache/node-compile-cache`;
+}
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
 

@@ -55,6 +55,7 @@ import {
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
 import { RepoFreshnessControl } from "../../jones/repoFreshness/RepoFreshnessControl";
+import { StartSideChat } from "../../jones/linkedThreads/StartSideChat";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -95,6 +96,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onComposerFocusRequest: () => void;
   onOpenChanges?: () => void;
   onRunProjectScript: (script: ProjectScript) => void;
+  startSideChat?: ComponentProps<typeof StartSideChat> | null;
   onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
@@ -246,6 +248,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 onUpdateScript={props.onUpdateProjectScript}
                 onDeleteScript={props.onDeleteProjectScript}
               />
+            ) : null,
+          startSideChat:
+            visible.startSideChat && props.startSideChat ? (
+              <StartSideChat key={props.threadId} {...props.startSideChat} />
             ) : null,
           branch:
             show.branch || show.pullRequests ? (

@@ -903,11 +903,11 @@ const layerRpcRequestObserver = Layer.succeed(
   EnvironmentRpcRequestObserver,
   EnvironmentRpcRequestObserver.of({
     // Every RPC passes through this observer; the request owns its span.
-    observe: Effect.fnUntraced(function* ({ environmentId, environmentLabel, method }) {
+    observe: Effect.fnUntraced(function* (request) {
       return yield* Effect.sync(() => {
         nextObservedRpcRequestId += 1;
-        const requestId = `${environmentId}:${nextObservedRpcRequestId}`;
-        trackRpcRequestSent(requestId, method, `${method} · ${environmentLabel}`);
+        const requestId = `${request.environmentId}:${nextObservedRpcRequestId}`;
+        trackRpcRequestSent(requestId, request);
         return Effect.sync(() => {
           acknowledgeRpcRequest(requestId);
         });

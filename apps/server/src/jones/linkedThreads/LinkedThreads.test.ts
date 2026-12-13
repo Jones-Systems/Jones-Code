@@ -122,6 +122,61 @@ const run = <A, E>(
     ),
   );
 
+it.effect(
+  "lists only the caller's own undeleted side chats without creating navigation links",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const service = yield* LinkedThreads.LinkedThreads;
+        const sql = yield* SqlClient.SqlClient;
+        const actor = { type: "thread", threadId: a.threadId } as const;
+        for (const id of ["diagram", "archived", "deleted", "nested", "ordinary"]) {
+          yield* insertThread(id);
+          const lineage = JSON.stringify({
+            rootThreadId: a.threadId,
+            parentThreadId: id === "nested" ? b.threadId : a.threadId,
+            relationshipToParent: "fork",
+            sideChat: id !== "ordinary",
+          });
+          yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.lineage', json(${lineage}), '$.title', ${id})
+          WHERE thread_id = ${id}`;
+        }
+        yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.archivedAt', '2026-01-01T00:00:00.000Z')
+        WHERE thread_id = 'archived'`;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+        SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE thread_id = 'deleted'`;
+        const result = yield* service.list(actor, { thread: a });
+        expect(result.links).toEqual([]);
+        expect(result.sideChats).toHaveLength(2);
+        expect(result.sideChats).toEqual(
+          expect.arrayContaining([
+            {
+              threadId: "diagram",
+              title: "diagram",
+              archived: false,
+              link: expect.stringContaining("diagram"),
+            },
+            {
+              threadId: "archived",
+              title: "archived",
+              archived: true,
+              link: expect.stringContaining("archived"),
+            },
+          ]),
+        );
+        const page = yield* service.list(actor, { thread: a, limit: 1 });
+        expect(page.sideChats).toHaveLength(1);
+        expect(page.truncated).toBe(true);
+        expect((yield* service.list(user, { thread: a })).sideChats).toBeUndefined();
+        expect(
+          (yield* service.list({ type: "thread", threadId: b.threadId }, { thread: a })).sideChats,
+        ).toBeUndefined();
+      }),
+    ),
+);
+
 it.effect("keeps launch claims invisible until creation, and never revives a removed claim", () =>
   run(
     Effect.gen(function* () {

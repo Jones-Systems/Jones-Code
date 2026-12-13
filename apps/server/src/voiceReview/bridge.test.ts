@@ -266,6 +266,17 @@ describe("review time settings", () => {
       }
     }));
 
+  it("reports a broker that refuses Pending or Recent as forbidden", async () =>
+    withFixture(async (tokenFile) => {
+      const bridge = makeVoiceReviewBridge(config(tokenFile), async () =>
+        Response.json({}, { status: 403 }),
+      );
+      await expect(bridge.list(principal, "pending", 50)).rejects.toBeInstanceOf(
+        VoiceReviewForbiddenError,
+      );
+      await expect(bridge.recent(principal)).rejects.toBeInstanceOf(VoiceReviewForbiddenError);
+    }));
+
   it("reports a broker that refuses the registry or label read as forbidden", async () =>
     withFixture(async (tokenFile) => {
       const fetcher = vi.fn<typeof fetch>(async () =>

@@ -12619,13 +12619,23 @@ export const layer = Layer.effect(
         readonly thread_id: ThreadId;
         readonly title: string;
         readonly project_id: ProjectId;
+        readonly is_subagent: number;
       }>`
-        SELECT thread_id, title, project_id
+        SELECT thread_id, title, project_id,
+          (json_extract(payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+            OR json_type(payload_json, '$.delegatedFrom') IS 'object') AS is_subagent
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
       `;
       return Object.fromEntries(
-        rows.map((row) => [row.thread_id, { title: row.title, projectId: row.project_id }]),
+        rows.map((row) => [
+          row.thread_id,
+          {
+            title: row.title,
+            projectId: row.project_id,
+            ...(row.is_subagent ? { isSubagent: true } : {}),
+          },
+        ]),
       );
     }, Effect.mapError(shellSnapshotReadError));
 

@@ -151,6 +151,7 @@ async function fixture(
   await NodeFSP.writeFile(
     NodePath.join(home, "runtime", "jones-active-install.json"),
     JSON.stringify(active),
+    { mode: 0o600 },
   );
   if (terminal !== undefined) {
     const transaction = NodePath.join(home, "runtime", "jones-updates", "transactions", handle);

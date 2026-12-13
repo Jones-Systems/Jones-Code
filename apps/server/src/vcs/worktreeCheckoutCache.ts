@@ -523,6 +523,13 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     readonly refName: string;
     readonly checkoutWorkers: string;
     readonly lockReason?: string | undefined;
+    readonly managed?: {
+      readonly beforeAdd: Effect.Effect<void, GitCommandError>;
+      readonly verifyCreated: Effect.Effect<void, GitCommandError>;
+      readonly verifyAbsent: Effect.Effect<void, GitCommandError>;
+      readonly checkoutEmpty: Effect.Effect<{ readonly commit: string }, GitCommandError>;
+      readonly preserve: Effect.Effect<void>;
+    };
   }) {
     if (!(yield* gitSupported)) return false;
     const worktreePath = path.resolve(input.cwd, input.worktreePath);
@@ -532,6 +539,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (entries.length === 0) return false;
     // A clone only works within one volume.
     const parent = path.dirname(worktreePath);
+    if (input.managed) yield* input.managed.beforeAdd;
     yield* fileSystem.makeDirectory(parent, { recursive: true }).pipe(Effect.ignore);
     const [bucketInfo, parentInfo] = yield* Effect.all([
       fileSystem.stat(requested.bucket),
@@ -567,16 +575,23 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
 
       const files = path.join(base.directory, "files");
+      if (input.managed) yield* input.managed.verifyCreated;
       // The worktree folder already holds Git's `.git` file, so its entries are cloned one by one.
       yield* Effect.forEach(
         yield* fileSystem.readDirectory(files),
-        (name) => clone(path.join(files, name), path.join(worktreePath, name)),
+        (name) => {
+          const copy = clone(path.join(files, name), path.join(worktreePath, name));
+          // Interrupting the wait cannot prove a native clone stopped writing.
+          const managed = input.managed;
+          return managed ? copy.pipe(Effect.onInterrupt(() => managed.preserve)) : copy;
+        },
         { discard: true },
       );
       // Checked again: a file added during the clone would otherwise come along unnoticed.
       if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
       // A tracked hooks folder only exists once the files do; Git would have run this hook.
       if (yield* fileSystem.exists(target.indexHook)) return null;
+      if (input.managed) yield* input.managed.verifyCreated;
       const restated = yield* restate({
         source: path.join(base.directory, "index"),
         target: path.join(yield* gitDirOf(worktreePath), "index"),
@@ -611,6 +626,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (yield* writesWithFilter(worktreePath, changes.written)) return null;
       // Hooks off: a hook the move adds runs with Git's checkout environment there, so its
       // presence afterwards means the caller falls back to that checkout.
+      if (input.managed) yield* input.managed.verifyCreated;
       const moved = yield* git("update", worktreePath, [
         "-c",
         `checkout.workers=${input.checkoutWorkers}`,
@@ -627,23 +643,25 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (moved === null || (yield* fileSystem.exists(target.indexHook))) return null;
       return target;
     });
-    const rollback = (
-      input.lockReason
+    const rollback =
+      input.managed?.preserve ??
+      (input.lockReason
         ? git("unlockRollback", input.cwd, ["worktree", "unlock", "--", worktreePath])
         : Effect.void
-    ).pipe(
-      Effect.andThen(
-        git("rollback", input.cwd, ["worktree", "remove", "--force", "--", worktreePath]),
-      ),
-      Effect.flatMap((removed) =>
-        removed === null
-          ? Effect.logWarning("could not remove a partially created worktree", { worktreePath })
-          : Effect.void,
-      ),
-    );
+      ).pipe(
+        Effect.andThen(
+          git("rollback", input.cwd, ["worktree", "remove", "--force", "--", worktreePath]),
+        ),
+        Effect.flatMap((removed) =>
+          removed === null
+            ? Effect.logWarning("could not remove a partially created worktree", { worktreePath })
+            : Effect.void,
+        ),
+      );
     // Registration and the rollback that undoes it can't be separated by an interruption.
     const target = yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        if (input.managed) yield* input.managed.beforeAdd;
         const registered = yield* git("register", input.cwd, [
           "worktree",
           "add",
@@ -653,12 +671,21 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
           worktreePath,
           input.refName,
         ]);
-        if (registered === null) return null;
+        if (registered === null) {
+          if (input.managed) yield* input.managed.verifyAbsent;
+          return null;
+        }
+        if (input.managed) yield* input.managed.verifyCreated;
+        const managed = input.managed;
         return yield* restore(populate).pipe(
           Effect.catch((cause) =>
-            Effect.logWarning("worktree checkout cache failed; using git worktree add", {
+            Effect.logWarning("worktree checkout cache failed", {
               cause,
             }).pipe(Effect.as(null)),
+          ),
+          Effect.filterOrElse(
+            (result) => result !== null,
+            () => (managed ? restore(managed.checkoutEmpty) : Effect.succeed(null)),
           ),
           Effect.onExit((exit) =>
             Exit.isSuccess(exit) && exit.value !== null ? Effect.void : rollback,
@@ -669,6 +696,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (target === null) return false;
 
     // `git worktree add --no-checkout` skips this hook; a normal add runs it.
+    if (input.managed) yield* input.managed.verifyCreated;
     const hook = yield* execute({
       operation: "GitVcsDriver.createWorktree.postCheckout",
       cwd: worktreePath,

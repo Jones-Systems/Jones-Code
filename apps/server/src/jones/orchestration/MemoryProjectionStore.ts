@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import {
   idleCompactionOf,
+  isDelegatedAppThread,
   OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
@@ -1235,7 +1236,16 @@ export const makeMemoryLayer = (
                   const thread = state.projections.get(threadId)?.thread;
                   return thread === undefined || thread.deletedAt !== null
                     ? []
-                    : [[threadId, { title: thread.title, projectId: thread.projectId }]];
+                    : [
+                        [
+                          threadId,
+                          {
+                            title: thread.title,
+                            projectId: thread.projectId,
+                            ...(isDelegatedAppThread(thread) ? { isSubagent: true } : {}),
+                          },
+                        ],
+                      ];
                 }),
               ),
             ),

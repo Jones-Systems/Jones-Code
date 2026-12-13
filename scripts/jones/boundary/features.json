@@ -1117,6 +1117,7 @@
     {
       "id": "remote-host-status",
       "tests": [
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx",
         "apps/server/src/hostStatus/gateway.test.ts",
         "apps/web/src/hostStatus.test.ts",
         "apps/web/src/components/ChatView.browser.test.tsx",
@@ -1128,7 +1129,7 @@
         "apps/web/src/jones/hostStatus/useHeaderControlsClearance.browser.test.tsx",
         "apps/server/src/hostStatus/http.test.ts"
       ],
-      "scope": "Host status badges discover a registered connected gateway with configured VPS telemetry using shared HTTP authentication. Gateway selection survives thread switches and temporary disconnection; explicit removal clears selection and old samples. Host chips retain both readings through measured spacing, individual name reductions, diagonal and vertical layouts; the title keeps priority and expansion restores full detail. Header clearance follows the measured fixed controls so telemetry stays outside their hit targets. Hover and focus expose one semantic bullet per CPU, available/total RAM, Mac swap I/O and optional single-filesystem free/total storage reading; old collectors retain CPU and RAM without storage. Fresh gateway readings tolerate the same five-second future clock skew as the server and survive transient transport failures only until their original thirty-second expiry; explicit per-host unavailable responses replace retained values."
+      "scope": "The collapsed slow request warning names each affected environment using its outstanding requests, independently of telemetry. Host status badges discover a registered connected gateway with configured VPS telemetry using shared HTTP authentication. Gateway selection survives thread switches and temporary disconnection; explicit removal clears selection and old samples. Host chips retain both readings through measured spacing, individual name reductions, diagonal and vertical layouts; the title keeps priority and expansion restores full detail. Header clearance follows the measured fixed controls so telemetry stays outside their hit targets. Hover and focus expose one semantic bullet per CPU, available/total RAM, Mac swap I/O and optional single-filesystem free/total storage reading; old collectors retain CPU and RAM without storage. Fresh gateway readings tolerate the same five-second future clock skew as the server and survive transient transport failures only until their original thirty-second expiry; explicit per-host unavailable responses replace retained values."
     },
     {
       "id": "desktop-background-preparation",
@@ -3152,6 +3153,11 @@
     {
       "id": "linked-threads",
       "tests": [
+        "apps/server/src/jones/linkedThreads/sideChatDigest.test.ts",
+        "apps/server/src/jones/linkedThreads/sideChatRender.test.ts",
+        "apps/web/src/components/chat/threadDetailsItems.test.ts",
+        "apps/web/src/components/ChatView.browser.test.tsx",
+        "apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx",
         "packages/contracts/src/jones/linkedThreads.test.ts",
         "packages/shared/src/jones/linkedThreads/handoffText.test.ts",
         "packages/client-runtime/src/jones/linkedThreads/model.test.ts",
@@ -3169,7 +3175,7 @@
         "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx",
         "apps/web/src/jones/remoteAgentLineage/MachineIdentity.browser.test.tsx"
       ],
-      "scope": "Sparse Jones-owned navigation links join ordinary launch parent/child relationships, offered and receiver-accepted continuations, and manual peers. Existing fork and delegated-task lineage folds into one default-collapsed Linked section with scoped deduplication, connected-environment discovery, truthful incomplete/offline coverage, existing task controls and portable origin/return-address text. Automatic launch claims preserve creation receipts, retry fences and first-message rejection semantics. Authenticated remote origins retain current endpoint and access checks; link copies grant no connection or task authority. Soft removal prevents automatic retry resurrection. Existing toolkit embeddings without the application layers retain lineage-only behavior. Tests cover storage, migration, launch hooks, forwarding, handoff delivery, RPC/MCP registration, presentation and UI interactions; component tests do not establish installed cross-machine runtime availability. Read authorization uses canonical thread metadata without constructing historical shell counts, and complete link listings use the read-only connection while retaining existing transaction affinity."
+      "scope": "Started threads offer a digest-only side chat under project actions. Existing ChatView, ordering and relationship harnesses exercise the real composer, movable blocks and side panel. The shared Story command builder selects the fork point. Caller-scoped discovery and exact published render reads preserve side chat history. Sparse Jones-owned navigation links join ordinary launch parent/child relationships, offered and receiver-accepted continuations, and manual peers. Existing fork and delegated-task lineage folds into one default-collapsed Linked section with scoped deduplication, connected-environment discovery, truthful incomplete/offline coverage, existing task controls and portable origin/return-address text. Automatic launch claims preserve creation receipts, retry fences and first-message rejection semantics. Authenticated remote origins retain current endpoint and access checks; link copies grant no connection or task authority. Soft removal prevents automatic retry resurrection. Existing toolkit embeddings without the application layers retain lineage-only behavior. Tests cover storage, migration, launch hooks, forwarding, handoff delivery, RPC/MCP registration, presentation and UI interactions; component tests do not establish installed cross-machine runtime availability. Read authorization uses canonical thread metadata without constructing historical shell counts, and complete link listings use the read-only connection while retaining existing transaction affinity."
     },
     {
       "id": "coherent-reference-reads",
@@ -4462,6 +4468,14 @@
       "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens."
     },
     {
+      "id": "subagent-thread-links",
+      "tests": [
+        "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx",
+        "apps/server/src/orchestration-v2/ProjectionStore.test.ts"
+      ],
+      "scope": "Inline thread links identify delegated children separately from the title. The existing link and projection fixtures cover scoped peer targets, copy and navigation, and optional delegation metadata for unloaded or archived threads."
+    },
+    {
       "id": "linked-thread-workstream-menu",
       "tests": [
         "apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx",
@@ -4961,12 +4975,22 @@
     {
       "id": "connection-setup-latency",
       "tests": [
+        "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+        "apps/server/src/device/DeviceHubProxy.stream.test.ts",
+        "apps/server/src/device/DeviceHubProxy.test.ts",
+        "apps/server/src/jones/device/DeviceDirectAdmission.test.ts",
+        "apps/server/src/jones/device/DeviceDirectGrants.test.ts",
+        "apps/server/src/jones/historyMirror/wsWiring.test.ts",
+        "apps/server/src/jones/previewCompanion/stream.test.ts",
+        "apps/server/src/milestones/MilestoneEvents.test.ts",
+        "apps/server/src/preview/PreviewTunnel.test.ts",
+        "apps/server/src/preview/ServerBrowserStream.test.ts",
         "apps/server/src/jones/auth/connectionBookkeeping.test.ts",
         "apps/server/src/jones/auth/SessionPresentation.test.ts",
         "apps/server/src/auth/SessionStore.test.ts",
         "apps/server/src/ws.test.ts"
       ],
-      "scope": "An authenticated /ws upgrade no longer waits for the single SQLite writer. SessionStore.markConnected counts the socket in memory and returns; the socket's client presentation hints, last-connected time and presence upsert run afterwards in a fiber owned by the store's scope, tracked per session by apps/server/src/jones/auth/connectionBookkeeping.ts. markDisconnected decrements the count, then waits for that session's unfinished connect bookkeeping before it publishes, so a disconnect never precedes its connect's presence update. SessionPresentation.overlay reads one snapshot on a reader instead of taking the writer. Authentication, scopes, expiry, revocation and awaitInvalidation are unchanged; a hint write refused for an ended session is logged and the socket is closed by awaitInvalidation. The ws.test.ts case is a recorded Jones exception: only that file's /ws harness can serve the real store, and it holds the writer while a real socket upgrades. connectionBookkeeping.test.ts holds the writer of an on-disk store and covers presence ordering, concurrent sockets, revoked sessions and scope shutdown. No schema, wire, client or provider change."
+      "scope": "An authenticated /ws upgrade no longer waits for the single SQLite writer. SessionStore.markConnected counts the socket in memory and returns; the socket's client presentation hints, last-connected time and presence upsert run afterwards in a fiber owned by the store's scope, tracked per session by apps/server/src/jones/auth/connectionBookkeeping.ts. markDisconnected decrements the count, then waits for that session's unfinished connect bookkeeping before it publishes, so a disconnect never precedes its connect's presence update. SessionPresentation.overlay reads one snapshot on a reader instead of taking the writer. SessionStore.watchInvalidation subscribes before checking committed session state on a reader. After RPC setup the store rechecks expiry and resolves queued removals on that subscription before upgrade. The ws.test.ts cases use the real /ws harness to verify refusal after authentication and during setup, including revocation while the final read is in flight, and successful RPC dispatch while a file-backed SQLite writer is held. connectionBookkeeping.test.ts holds the writer of an on-disk store and covers presence ordering, concurrent sockets, revoked sessions and scope shutdown. No schema, wire, client or provider change."
     },
     {
       "id": "prompt-read-sync",
@@ -4975,7 +4999,7 @@
         "packages/client-runtime/src/jones/promptSync/promptReads.test.ts",
         "apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx"
       ],
-      "scope": "Prompts reads for each environment go through shared in-memory read lanes: pending drafts, recent prompts, the thread registry and workstream labels. Each lane joins reads in flight, applies results in start order, lets a refresh start past a hung read with at most two reads in flight, keeps a cadence anchored to read starts, backs off transient failures, holds refused reads (not configured, forbidden, not found) for a long interval, pauses while the document is hidden and keeps the last value for five minutes after the tab closes. One slow or forbidden source does not delay or multiply reads of the others. A release triggers a bounded recent read and two follow-ups only while a view watches. Nothing is persisted and no write is retried."
+      "scope": "Prompts reads for each environment go through shared in-memory read lanes: pending drafts, recent prompts, the thread registry and workstream labels. Each lane joins reads in flight, applies results in start order, lets a refresh start past a hung read with at most two reads in flight, keeps a cadence anchored to read starts, backs off transient failures, holds refused reads (not configured, forbidden, not found) for a long interval, pauses while the document is hidden and keeps the last value for five minutes after the tab closes. Refusals withdraw the sample unless a newer read succeeded, even when a newer timeout arrived first. Confirmed terminal revisions replace stale Pending rows without text in the cache and in reads already underway. One slow or forbidden source does not delay or multiply reads of the others. A release triggers a bounded recent read and two follow-ups only while a view watches. Nothing is persisted and no write is retried."
     }
   ]
 }

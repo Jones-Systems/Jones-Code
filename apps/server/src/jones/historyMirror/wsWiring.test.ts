@@ -106,6 +106,7 @@ import * as ServerRuntimeStartup from "../../serverRuntimeStartup.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerSelfUpdate from "../../cloud/selfUpdate.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../auth/SessionInvalidation.testkit.ts";
 import * as SettlementOrigins from "../../jones/settlementOrigins/SettlementOrigins.ts";
 import * as ShellMaterialization from "../../jones/orchestration/shellMaterialization.ts";
 import * as SourceControlDiscovery from "../../sourceControl/SourceControlDiscovery.ts";
@@ -248,7 +249,11 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
   Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
   Layer.mock(NpmRelease.NpmRelease)({}),
-  Layer.mock(SessionStore.SessionStore)({ cookieName: "config-test", legacyCookieName: undefined }),
+  Layer.mock(SessionStore.SessionStore)({
+    cookieName: "config-test",
+    legacyCookieName: undefined,
+    ...mockSessionInvalidation(),
+  }),
   Layer.mock(SourceControlDiscovery.SourceControlDiscovery)({}),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
   Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
@@ -328,7 +333,7 @@ const layerWsServices = Layer.mergeAll(
     recordClientConnection: () => Effect.void,
     markConnected: () => Effect.void,
     markDisconnected: () => Effect.void,
-    awaitInvalidation: () => Effect.never,
+    ...mockSessionInvalidation(),
   }),
   Layer.mock(AnalyticsService.AnalyticsService)({
     recordOwners: () => Effect.void,

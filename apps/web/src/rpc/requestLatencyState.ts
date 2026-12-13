@@ -1,3 +1,4 @@
+import type { EnvironmentRpcRequestObservation } from "@t3tools/client-runtime/rpc";
 import { WS_METHODS } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -12,11 +13,10 @@ const LONG_RUNNING_RPC_ACK_THRESHOLD_MS = 120_000;
 const MAX_TRACKED_RPC_ACK_REQUESTS = 256;
 let slowRpcAckThresholdMs = SLOW_RPC_ACK_THRESHOLD_MS;
 
-export interface SlowRpcAckRequest {
+export interface SlowRpcAckRequest extends EnvironmentRpcRequestObservation {
   readonly requestId: string;
   readonly startedAt: string;
   readonly startedAtMs: number;
-  readonly tag: string;
   readonly thresholdMs: number;
 }
 
@@ -68,8 +68,11 @@ function rpcAckThresholdMs(method: string): number {
     : slowRpcAckThresholdMs;
 }
 
-export function trackRpcRequestSent(requestId: string, method: string, tag = method): void {
-  if (!shouldTrackRpcAck(method)) {
+export function trackRpcRequestSent(
+  requestId: string,
+  observation: EnvironmentRpcRequestObservation,
+): void {
+  if (!shouldTrackRpcAck(observation.method)) {
     return;
   }
 
@@ -77,12 +80,12 @@ export function trackRpcRequestSent(requestId: string, method: string, tag = met
   evictOldestPendingRpcRequestIfNeeded();
 
   const startedAtMs = Date.now();
-  const thresholdMs = rpcAckThresholdMs(method);
+  const thresholdMs = rpcAckThresholdMs(observation.method);
   const request: SlowRpcAckRequest = {
+    ...observation,
     requestId,
     startedAt: new Date(startedAtMs).toISOString(),
     startedAtMs,
-    tag,
     thresholdMs,
   };
   const timeoutId = setTimeout(() => {

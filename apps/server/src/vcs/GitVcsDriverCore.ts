@@ -101,6 +101,10 @@ import {
   updateRepoFreshnessCheckout,
 } from "../jones/git/repoFreshnessCheckout.ts";
 import { fetchRepoDefault, type RepoFreshnessRemote } from "../jones/git/repoFreshnessGit.ts";
+import {
+  allocateManagedWorktree,
+  type ExecuteGitWithStream,
+} from "../jones/git/managedWorktreeDestination.ts";
 import { worktreeProjectFolder } from "../jones/git/worktreeFolders.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -1606,7 +1610,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
+  const executeRaw: ExecuteGitWithStream = Effect.fnUntraced(
+    // Managed rollback must use the same hook policy and Git permits for interactive input.
     function* (input) {
       const commandInput = {
         ...input,
@@ -1698,6 +1703,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               })
             : undefined;
 
+        // A transaction may be waiting for a reply when Git rejects its prepare.
+        const stdin =
+          input.stdinStream?.pipe(Stream.interruptWhen(child.exitCode)) ??
+          (input.stdin === undefined
+            ? undefined
+            : typeof input.stdin === "string"
+              ? Stream.encodeText(Stream.make(input.stdin))
+              : Stream.make(input.stdin));
         const [stdout, stderr, exitCode] = yield* Effect.all(
           [
             endGitOnError(
@@ -1739,15 +1752,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                       ),
               }),
             ),
-            input.stdin === undefined
+            stdin === undefined
               ? Effect.void
               : endGitOnError(
-                  Stream.run(
-                    typeof input.stdin === "string"
-                      ? Stream.encodeText(Stream.make(input.stdin))
-                      : Stream.make(input.stdin),
-                    child.stdin,
-                  ).pipe(
+                  Stream.run(stdin, child.stdin).pipe(
                     Effect.mapError(
                       (cause) =>
                         new GitCommandError({
@@ -1847,7 +1855,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // subfolders of one repository) fail with "Cannot fast-forward to multiple branches".
   const withPullLock = makeRepositoryLock();
 
-  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
+  const execute: ExecuteGitWithStream = (input) =>
     executeRaw(input).pipe(
       withMetrics({
         counter: gitCommandsTotal,
@@ -8275,13 +8283,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     operation: string,
     input: GitVcsDriver.GitCreateBranchInput,
     fallbackErrorDetail: string,
+    managed?: {
+      readonly startCommit: string;
+      readonly beforeTrack: Effect.Effect<void, GitCommandError>;
+    },
   ) {
     // `git branch` does not read a lone - as the previous checkout.
     const startPoint = input.startPoint === "-" ? "@{-1}" : input.startPoint;
     yield* executeGitWithStableDiagnostics(
       operation,
       input.cwd,
-      ["branch", "--no-track", "--", input.branch, startPoint],
+      ["branch", "--no-track", "--", input.branch, managed?.startCommit ?? startPoint],
       { fallbackErrorDetail },
     );
     const startRef = yield* executeGit(
@@ -8293,6 +8305,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.map((result) => (result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "")),
     );
     if (!startRef.startsWith("refs/remotes/")) return;
+    if (managed) yield* managed.beforeTrack;
     yield* executeGitWithStableDiagnostics(
       `${operation}.track`,
       input.cwd,
@@ -8939,9 +8952,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
-  const updateWorktreeSubmodules = Effect.fn("updateWorktreeSubmodules")(function* (
+  const updateWorktreeSubmodules = Effect.fn("updateWorktreeSubmodules")(function* <E = never>(
     worktreePath: string,
     options?: Pick<GitVcsDriver.CreateWorktreeOptions, "progress" | "submodules">,
+    verifyCreated?: Effect.Effect<void, E>,
   ) {
     const progress = options?.progress;
     // Ask HEAD, because sparse patterns can leave .gitmodules out of the working tree. ls-tree
@@ -8993,6 +9007,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (progress?.onSubmodulesStarted) {
         yield* progress.onSubmodulesStarted();
       }
+      if (verifyCreated) yield* verifyCreated;
       const onSubmoduleLine = progress?.onSubmoduleLine;
       const updateSubmodules = (paths: readonly string[], cwd = worktreePath) =>
         runGit(
@@ -9223,10 +9238,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
     }
     const targetBranch = input.newRefName ?? input.refName;
-    const resolveWorktreePath = Effect.gen(function* () {
-      if (input.path != null) return input.path;
-      // Jones: the project's name plus a digest of its root, so same-named projects stay apart.
-      const repoName = worktreeProjectFolder(input.cwd, path);
+    const prepareDestination = Effect.gen(function* () {
+      const commonDir = yield* resolveCommonDir;
+      const key = `${commonDir}\0${targetBranch}`;
+      // Git resolves explicit and reserved paths from its cwd. Keep the caller's spelling.
+      if (input.path != null) {
+        return {
+          key,
+          allocate: Effect.succeed({
+            cwd: input.cwd,
+            worktreePath: path.resolve(input.cwd, input.path),
+            managed: undefined,
+          }),
+        };
+      }
       const parentDir = resolveWorktreesDirectory(
         options?.worktreesDirectory ?? "",
         worktreesDir,
@@ -9241,47 +9266,56 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
         });
       }
-      const identity = `${yield* resolveCommonDir}\0${targetBranch}`;
-      const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
+      const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(key));
       // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
       let prefix = "";
       for (const character of targetBranch.replace(/\//g, "-")) {
         if (Buffer.byteLength(prefix + character) > 23) break;
         prefix += character;
       }
-      const basePath = path.join(parentDir, repoName, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
-      return basePath;
+      // Select a free slot only under the branch lock. Re-read the repository on each
+      // ownership check, independently of the cached identity used to key the lock.
+      const allocate = allocateManagedWorktree(
+        input.cwd,
+        parentDir,
+        worktreeProjectFolder(input.cwd, path),
+        `${prefix}-${Hex.encode(hash).slice(0, 16)}`,
+        path,
+        commonDir,
+        readGitCommonDir(input.cwd, true),
+      ).pipe(
+        Effect.map((managed) => ({
+          cwd: managed.physicalCwd,
+          worktreePath: managed.worktreePath,
+          managed,
+        })),
+      );
+      return { key, allocate };
     });
     // The native owner observes one add -b and every subsequent material command. Cache
     // cloning, separate branch creation, index refresh and recovery cannot satisfy that contract.
     if (options?.legacyPreparation !== undefined) {
-      // Git interprets a relative destination from its repository cwd. Later
-      // checkout, custody, and cleanup operations need that same physical path.
-      const observedBasePath = path.resolve(input.cwd, yield* resolveWorktreePath);
+      const destination = yield* prepareDestination;
+      const owner = options.legacyPreparation;
       return yield* withWorktreeCreationLock(
-        `${yield* resolveCommonDir}\0${targetBranch}`,
+        destination.key,
         Effect.gen(function* () {
-          let worktreePath = observedBasePath;
-          if (input.path == null) {
-            // The name is stable per branch, so a folder left by an earlier worktree must not block it.
-            for (
-              let suffix = 2;
-              yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false));
-              suffix++
-            ) {
-              worktreePath = `${observedBasePath}-${suffix}`;
-            }
-          }
-          return yield* createObservedWorktree({ ...input, path: worktreePath }, options);
+          const { cwd, worktreePath, managed } = yield* destination.allocate;
+          const created = yield* createObservedWorktree(
+            { ...input, cwd, path: worktreePath },
+            managed ? { ...options, legacyPreparation: managed.observe(owner) } : options,
+          );
+          if (managed) yield* managed.afterAdd;
+          return created;
         }),
       );
     }
     const newRefName = input.newRefName;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
-    const { rawWorktreePath, sparsePatterns, addHelp } = yield* Effect.all(
+    const { destination, sparsePatterns, addHelp } = yield* Effect.all(
       {
-        rawWorktreePath: resolveWorktreePath,
+        destination: prepareDestination,
         sparsePatterns: readWorktreeSparsePatterns(input.cwd, input.refName),
         addHelp: newRefName
           ? executeGit(
@@ -9331,46 +9365,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const fastCheckout =
       checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
-    // Each is set inside the uninterruptible step it records: a pending cancel surfaces as it ends,
-    // so the cleanup below never deletes a branch this call did not create.
-    let createdBranch = false;
-    let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
-    const worktreePath = yield* withWorktreeCreationLock(
-      `${yield* resolveCommonDir}\0${targetBranch}`,
+    const { cwd, worktreePath, registration } = yield* withWorktreeCreationLock(
+      destination.key,
       Effect.gen(function* () {
-        if (newRefName) {
-          // Kept apart from the checkout so the shared-config lock only covers the tracking write.
-          yield* createBranchAt(
-            "GitVcsDriver.createWorktree.createBranch",
-            { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
-            "git branch failed",
-          ).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                createdBranch = true;
-              }),
-            ),
-            Effect.uninterruptible,
-          );
-        }
-        // Later steps run git inside the worktree, so resolve a relative path the way
-        // worktree add does.
-        let worktreePath = path.resolve(input.cwd, rawWorktreePath);
-        if (input.path == null) {
-          // The name is stable per branch, so a folder left by an earlier worktree must not block it.
-          const basePath = worktreePath;
-          for (
-            let suffix = 2;
-            yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false));
-            suffix++
-          ) {
-            worktreePath = `${basePath}-${suffix}`;
-          }
-        }
-        const stockCheckout = executeGitWithStableDiagnostics(
+        const { cwd, worktreePath, managed } = yield* destination.allocate;
+        const beforeAdd = managed?.beforeAdd ?? Effect.void;
+        const addWorktree = executeGitWithStableDiagnostics(
           "GitVcsDriver.createWorktree",
-          input.cwd,
+          cwd,
           [
             "-c",
             `checkout.workers=${checkoutWorkers}`,
@@ -9393,6 +9396,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ...(sparsePatterns === null ? checkoutProgressOptions : {}),
           },
         );
+        // Create the branch at the very commit rollback will compare against. Resolve
+        // tracking separately from the original spelling, including Git's previous checkout.
+        const newBranch =
+          managed && newRefName
+            ? {
+                name: newRefName,
+                startCommit: (yield* resolveCommit({
+                  cwd,
+                  revision: input.refName === "-" ? "@{-1}" : input.refName,
+                })).commitSha,
+                beforeTrack: managed.beforeAdd,
+              }
+            : undefined;
+        const registration = managed?.registration(
+          executeWorktreeList("GitVcsDriver.createWorktree.registration", cwd, [
+            "--git-dir",
+            managed.commonDir,
+          ]),
+          newBranch,
+          lockReason,
+          execute,
+        );
+        const verifyCreated = registration?.verifyCreated ?? Effect.void;
+        const releaseLock = (remove: boolean) =>
+          lockReason
+            ? releaseWorktreeRegistration(cwd, resolveCommonDir, lockReason, remove)
+            : Effect.void;
+        const abandon = registration?.abandon ?? releaseLock(true);
+        const unlock =
+          registration?.release ??
+          releaseLock(false).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("could not unlock a created worktree", { cause }),
+            ),
+          );
         const sparseCheckout =
           sparsePatterns === null
             ? Effect.void
@@ -9404,6 +9442,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   ["sparse-checkout", "set", "--no-cone", "--stdin"],
                   { stdin: sparsePatterns, writesSharedConfig: true },
                 );
+                yield* verifyCreated;
                 yield* executeGitWithStableDiagnostics(
                   "GitVcsDriver.createWorktree.checkout",
                   worktreePath,
@@ -9417,28 +9456,65 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   },
                 );
               }).pipe(
-                // A worktree without its files is no use. removeWorktree refuses a locked worktree,
-                // so one that carries the lock reason is unlocked first.
+                // A generated checkout must still belong to this attempt before rollback.
                 Effect.onError(() =>
-                  (lockReason
-                    ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
-                    : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true })
+                  (registration || lockReason
+                    ? abandon
+                    : removeWorktree({ cwd, path: worktreePath, force: true })
                   ).pipe(Effect.ignore),
                 ),
+                // The checkout hook runs here for sparse worktrees, after the initial add.
+                Effect.andThen(verifyCreated),
               );
-        yield* (
-          fastCheckout
-            ? checkoutCache
-                .create({
-                  cwd: input.cwd,
-                  worktreePath,
-                  refName: checkoutRef,
-                  checkoutWorkers,
-                  lockReason,
-                })
-                .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
-            : stockCheckout
-        ).pipe(
+        const checkout = fastCheckout
+          ? checkoutCache
+              .create({
+                cwd,
+                worktreePath,
+                refName: checkoutRef,
+                checkoutWorkers,
+                lockReason,
+                ...(registration ? { managed: registration } : {}),
+              })
+              .pipe(
+                Effect.flatMap((cloned) =>
+                  cloned ? Effect.void : beforeAdd.pipe(Effect.andThen(addWorktree)),
+                ),
+              )
+          : addWorktree;
+        // Each is set inside the uninterruptible step it records: a pending cancel surfaces as it ends,
+        // so the cleanup below never deletes a branch this call did not create.
+        let createdBranch = false;
+        let claimed = false;
+        yield* Effect.gen(function* () {
+          if (newRefName) {
+            yield* beforeAdd;
+            // Kept apart from checkout so the shared-config lock only covers the tracking write.
+            yield* createBranchAt(
+              "GitVcsDriver.createWorktree.createBranch",
+              { cwd, branch: newRefName, startPoint: input.refName },
+              "git branch failed",
+              newBranch,
+            ).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  createdBranch = true;
+                }),
+              ),
+              Effect.uninterruptible,
+            );
+          }
+          yield* beforeAdd;
+          yield* checkout;
+        }).pipe(
+          // A failing hook can leave a registration. Interruption can also surface just
+          // after branch creation, before Git has had a chance to register anything.
+          Effect.onError(() =>
+            !newRefName || createdBranch
+              ? (registration?.checkFailedAdd ?? Effect.void)
+              : Effect.void,
+          ),
+          Effect.andThen(verifyCreated),
           Effect.andThen(sparseCheckout),
           Effect.andThen(
             fastCheckout ? checkoutCache.schedule(worktreePath, cacheGeneration) : Effect.void,
@@ -9447,6 +9523,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             onWorktreeClaimed
               ? Effect.uninterruptible(
                   onWorktreeClaimed(worktreePath).pipe(
+                    Effect.andThen(verifyCreated),
                     Effect.andThen(
                       Effect.sync(() => {
                         claimed = true;
@@ -9456,42 +9533,35 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 )
               : Effect.void,
           ),
+          Effect.onError((cause) =>
+            newRefName && createdBranch && !claimed
+              ? // A failed hook keeps its worktree, as Git does; only a cancel abandons it.
+                (Cause.hasInterrupts(cause) && lockReason ? abandon : Effect.void).pipe(
+                  Effect.andThen(
+                    // Generated branches can only be deleted while their registration
+                    // still reserves them. A failed add without a reservation keeps the ref.
+                    registration
+                      ? Effect.void
+                      : deleteLocalBranch({ cwd, refName: newRefName, force: true }),
+                  ),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("could not clean up a failed worktree or its branch", {
+                      cause,
+                    }),
+                  ),
+                )
+              : Effect.void,
+          ),
+          Effect.onExit(() => unlock),
         );
-        return worktreePath;
-      }).pipe(
-        Effect.onError((cause) =>
-          newRefName && createdBranch && !claimed
-            ? // A failed hook keeps its worktree, as Git does; only a cancel abandons it.
-              (Cause.hasInterrupts(cause)
-                ? lockReason
-                  ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
-                  : Effect.void
-                : Effect.void
-              ).pipe(
-                Effect.andThen(
-                  deleteLocalBranch({ cwd: input.cwd, refName: newRefName, force: true }),
-                ),
-                Effect.catch((cause) =>
-                  Effect.logWarning("could not clean up a failed worktree or its branch", {
-                    cause,
-                  }),
-                ),
-              )
-            : Effect.void,
-        ),
-        Effect.onExit(() =>
-          lockReason
-            ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, false).pipe(
-                Effect.catch((cause) =>
-                  Effect.logWarning("could not unlock a created worktree", { cause }),
-                ),
-              )
-            : Effect.void,
-        ),
-      ),
+        return { cwd, worktreePath, registration };
+      }),
     );
 
-    yield* updateWorktreeSubmodules(worktreePath, options);
+    const verifyCreated = registration?.verifyCreated ?? Effect.void;
+    if (lockReason) yield* verifyCreated;
+    yield* updateWorktreeSubmodules(worktreePath, options, registration?.verifyCreated);
+    yield* verifyCreated;
 
     // Before the worktree is returned: a refresh holds index.lock, so running it in the
     // background would race the setup script's and the agent's own git commands.
@@ -9508,16 +9578,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
 
     if (newRefName && base) {
+      yield* verifyCreated;
       yield* Effect.gen(function* () {
         yield* writeConfigValue({
-          cwd: input.cwd,
+          cwd,
           key: branchBaseConfigKey(newRefName),
           value: base.branchName,
         });
         if (base.baseRef.startsWith("refs/remotes/")) {
           // The base key names a branch on the host; this one keeps the remote it came from.
           yield* writeConfigValue({
-            cwd: input.cwd,
+            cwd,
             key: `branch.${newRefName}.t3-merge-base-ref`,
             value: base.baseRef,
           });
@@ -9530,6 +9601,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }
 
+    yield* verifyCreated;
     return {
       worktree: {
         path: worktreePath,
@@ -10728,7 +10800,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       // Share a successful common-dir lookup across naming, unlock, and invalidation; retry null/errors.
       let cachedCommonDir: string | null = null;
       const resolveCommonDir = Effect.gen(function* () {
-        return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd));
+        return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd, input.path == null));
       });
       return yield* createWorktree(input, options, resolveCommonDir).pipe(
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
