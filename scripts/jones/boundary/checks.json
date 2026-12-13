@@ -200,10 +200,11 @@
         "apps/desktop/src/window/DesktopWindow.test.ts",
         "apps/web/src/jones/superwhisper/draftRetention.test.ts",
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
+        "apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx"
       ],
       "commands": [
-        "vp test run --maxWorkers=1 --no-file-parallelism apps/desktop/src/jones/superwhisper/rootResolver.test.ts apps/desktop/src/jones/superwhisper/metaParser.test.ts apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.test.ts apps/desktop/src/jones/superwhisper/ipcMethods.test.ts apps/desktop/src/settings/DesktopAppSettings.test.ts apps/desktop/src/window/DesktopWindow.test.ts apps/web/src/jones/superwhisper/draftRetention.test.ts apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/desktop/src/jones/superwhisper/rootResolver.test.ts apps/desktop/src/jones/superwhisper/metaParser.test.ts apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.test.ts apps/desktop/src/jones/superwhisper/ipcMethods.test.ts apps/desktop/src/settings/DesktopAppSettings.test.ts apps/desktop/src/window/DesktopWindow.test.ts apps/web/src/jones/superwhisper/draftRetention.test.ts apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx",
         "vp run --filter @t3tools/contracts --filter @t3tools/desktop --filter @t3tools/web --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -1282,7 +1283,7 @@
       ],
       "commands": [
         "vp test run --root apps/web --config vite.config.ts src/jones/composer/ComposerQuickControls.browser.test.tsx src/jones/threadStatusFilter/ThreadStatusFilterPill.browser.test.tsx src/components/chat/ComposerModelEffort.browser.test.tsx --project browser --maxWorkers=1 --no-file-parallelism",
-        "vp lint apps/web/src/jones/composer/ComposerQuickControls.tsx apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx apps/web/src/jones/composer/QuickEffortLabelSlot.tsx apps/web/src/jones/composer/composerQuickControlOptions.ts apps/web/src/jones/useTimedClick.ts apps/web/src/components/chat/ComposerModelEffort.tsx apps/web/src/components/chat/ComposerControlsBar.tsx apps/web/src/components/chat/restingComposerControlsMeasurement.ts",
+        "vp lint apps/web/src/jones/composer/ComposerQuickControls.tsx apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx apps/web/src/jones/composer/composerQuickControlOptions.ts apps/web/src/jones/useTimedClick.ts apps/web/src/components/chat/ComposerModelEffort.tsx apps/web/src/components/chat/ComposerControlsBar.tsx apps/web/src/components/chat/restingComposerControlsMeasurement.ts",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "cd apps/web && vp test run --project browser src/components/chat/ProviderModelPicker.browser.test.tsx src/components/chat/ProviderModelPicker.composition.browser.test.tsx src/components/ChatView.modelPick.browser.test.tsx src/components/chat/ComposerPermissionsSection.browser.test.tsx --maxWorkers=1 --no-file-parallelism",

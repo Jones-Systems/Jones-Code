@@ -152,7 +152,7 @@
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx"
       ],
-      "scope": "macOS Desktop Superwhisper recording capture in the composer with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, and live completion-time detached dispatch to local or linked environments."
+      "scope": "macOS Desktop Superwhisper recording capture between the separate dictation mic and theme-colored Send action, with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, and live completion-time detached dispatch to local or linked environments."
     },
     {
       "id": "provider-recovery-deadlines",
@@ -896,7 +896,7 @@
     {
       "id": "composer-quick-controls",
       "tests": ["apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx"],
-      "scope": "Inline M/H/E shortcuts, P for models offering persistent reasoning, and the Fast toggle share the traits persistence path. Supported Low, Max and Ultrafast choices use the status pill's 250 ms double-click window. The shared composer model badge reserves the widths of its supported alternate labels and icons so quick controls stay under the pointer. Measured fit retains reasoning until 4px clearance, while Fast stays in the fixed footer width. Browser tests cover boolean Fast, Codex service tier, click timing and reversal, draft persistence and resize restoration. Native mobile and other model efforts retain existing menus."
+      "scope": "Inline M/H/E shortcuts, P for models offering persistent reasoning, and the Fast toggle share the traits persistence path. Supported Low, Max and Ultrafast choices use the status pill's 250 ms double-click window. The badge fits the current effort, holding its width only during a possible alternate double-click. Measured fit retains reasoning until 4px clearance, while Fast stays in the fixed footer width. Browser tests cover boolean Fast, Codex service tier, click timing and reversal, draft persistence and resize restoration. Native mobile and other model efforts retain existing menus."
     },
     {
       "id": "project-group-title",
@@ -910,7 +910,7 @@
         "apps/web/src/jones/settings/modelSelectionCorrespondence.test.ts",
         "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts"
       ],
-      "scope": "Scoped web model settings use one Jones resolver for full-catalog configured-label correspondence, destination readiness, all four selection keys and semantic Mixed display. New-thread defaults use the same provider correspondence for both saved and effective selections. Generic planner hooks resolve every environment or project member before dispatch. The Settings default reuses the Composer picker, with an accepted shared footer action slot for Done and a Jones-owned draft. Same-environment and no-resolver behavior, null inheritance and existing RPC failure reporting are preserved. Narrow accepted-shared SettingsPanels hooks retain literal text-generation reset and restore defaults; settingsLayout routes row inheritance indicators through the same semantic comparator. No server fallback, registration, migration, native mobile, MCP or installed-runtime changes."
+      "scope": "Scoped web model settings use one Jones resolver for full-catalog configured-label correspondence, destination readiness, all four selection keys and semantic Mixed display. New-thread defaults use the same provider correspondence for both saved and effective selections. Generic planner hooks resolve every environment or project member before dispatch. The Settings default shows the selected effort unless mixed and reuses the Composer picker, with an accepted shared footer action slot for Done and a Jones-owned draft. Same-environment and no-resolver behavior, null inheritance and existing RPC failure reporting are preserved. Narrow accepted-shared SettingsPanels hooks retain literal text-generation reset and restore defaults; settingsLayout routes row inheritance indicators through the same semantic comparator. No server fallback, registration, migration, native mobile, MCP or installed-runtime changes."
     },
     {
       "id": "vitest-scratch-cleanup",

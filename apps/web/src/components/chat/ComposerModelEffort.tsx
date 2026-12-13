@@ -13,8 +13,6 @@ import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react
 
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import { hasQuickAlternateEffort } from "../../jones/composer/composerQuickControlOptions";
-import { QuickEffortLabelSlot } from "../../jones/composer/QuickEffortLabelSlot";
 import {
   Menu,
   MenuPopup,
@@ -135,7 +133,6 @@ export function describeComposerEffort(
               modelSelection,
               traits.reportedModelSelection,
             ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
-  const quickAlternateEffort = reasoning?.type === "select" && hasQuickAlternateEffort(reasoning);
   const effortLabel = word ? (
     <span data-composer-control-label className="max-w-24 truncate">
       {word}
@@ -151,7 +148,7 @@ export function describeComposerEffort(
       modelSelection,
       traits.reportedModelSelection,
     );
-  if (!effortLabel && !quickAlternateEffort && !display.ultracode && !contextWindow)
+  if (!effortLabel && !display.ultracode && !contextWindow)
     return { suffix: null, detail: display.label };
   return {
     detail: display.label,
@@ -163,13 +160,7 @@ export function describeComposerEffort(
           size === "sm" && "-ms-0.5",
         )}
       >
-        {quickAlternateEffort ? (
-          <QuickEffortLabelSlot descriptor={reasoning} effortDisplay={effortDisplay} size={size}>
-            {effortLabel}
-          </QuickEffortLabelSlot>
-        ) : (
-          effortLabel
-        )}
+        {effortLabel}
         {display.ultracode ? (
           <WorkflowIcon aria-hidden="true" data-composer-control-icon className="size-3" />
         ) : null}
