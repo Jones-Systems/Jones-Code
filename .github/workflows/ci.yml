@@ -845,15 +845,20 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # Run both projects once to avoid repeating setup and Chromium startup across shards.
+  # Two shards keep every hosted runner SKU inside the 15-minute limit while
+  # avoiding the six-shard setup and Chromium startup overhead.
   test_web:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_web != 'false' }}
-    name: Test Web
+    name: Test Web ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TEST_COMMAND: vp run --filter @t3tools/web test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
+      TEST_COMMAND: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - name: Checkout
         shell: bash
