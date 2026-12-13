@@ -88,6 +88,28 @@ async function pickCodex() {
   await page.getByRole("option", { name: /GPT-6\.2-Sol/ }).click();
 }
 
+it("shows the saved effort beside the default model and restores it on dismissal", async () => {
+  const save = vi.fn();
+  await using screen = await render(
+    <DefaultModelPicker
+      environmentId={null}
+      selection={{ instanceId: codex, model, options: [{ id: "reasoningEffort", value: "high" }] }}
+      instanceEntries={deriveProviderInstanceEntries(providers)}
+      modelOptionsByInstance={new Map([[codex, [{ slug: model, name: "GPT-6.2-Sol" }]]])}
+      onSave={save}
+    />,
+  );
+  const trigger = screen.getByTestId("provider-model-picker");
+  await expect.element(trigger).toHaveTextContent("Sol");
+  await expect.element(trigger).toHaveTextContent("High");
+  await trigger.click();
+  await page.getByRole("radio", { name: "Medium", exact: true }).click();
+  await expect.element(trigger).toHaveTextContent("Medium");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(trigger).toHaveTextContent("High");
+  expect(save).not.toHaveBeenCalled();
+});
+
 it("keeps the Composer picker open and submits the whole default only on Done", async () => {
   const save = vi.fn();
   await using _screen = await render(picker(save));

@@ -76,7 +76,9 @@ use a 15% black selection overlay, increasing to 20% on hover.
 In a wide draft or thread composer, choose a model offering persistent reasoning.
 The [quick controls](../../apps/web/src/jones/composer/ComposerQuickControls.tsx)
 show **P** after **E**. Select **P** for Persistent, then **E** to return to
-Extra High. The highlight should follow the selection. Switch to a model without
+Extra High. Choose **H** and check that the model button shrinks to fit High.
+Double-click **E** on a model offering Max and verify Max is selected.
+The highlight should follow the selection. Switch to a model without
 persistent reasoning and check that **P** disappears. The
 [browser test](../../apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx)
 exercises the control and saved selection without sending a turn.
@@ -219,7 +221,8 @@ inherited items should return ordinary tool history only.
 
 On macOS desktop, open a draft or existing thread. The
 [waveform button](../../apps/web/src/jones/superwhisper/ComposerSuperwhisperButton.tsx)
-sits beside the separate voice input microphone. In the
+sits between the voice input microphone and the separate round Send button.
+The mic and waveform use the same idle styling, and Send uses the theme color. In the
 [synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
 click **Consume Superwhisper recording** with setup pending. Expect a red
 **Starting…** button, then **Waiting…** when the desktop announces the capture.

@@ -4,7 +4,6 @@
   "jonesOwnedPaths": [
     "apps/web/src/jones/composer/ComposerQuickControls.tsx",
     "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx",
-    "apps/web/src/jones/composer/QuickEffortLabelSlot.tsx",
     "apps/web/src/jones/composer/composerQuickControlOptions.ts",
     "apps/web/src/jones/useTimedClick.ts"
   ],
@@ -12,19 +11,11 @@
     "apps/web/src/components/chat/ComposerControlsBar.tsx",
     "apps/web/src/components/chat/restingComposerControlsMeasurement.ts"
   ],
-  "tombstones": [],
+  "tombstones": ["apps/web/src/jones/composer/QuickEffortLabelSlot.tsx"],
   "allowedImports": [
     {
       "from": "apps/web/src/components/chat/ComposerControlsBar.tsx",
       "to": "apps/web/src/jones/composer/ComposerQuickControls.tsx"
-    },
-    {
-      "from": "apps/web/src/components/chat/ComposerModelEffort.tsx",
-      "to": "apps/web/src/jones/composer/composerQuickControlOptions.ts"
-    },
-    {
-      "from": "apps/web/src/components/chat/ComposerModelEffort.tsx",
-      "to": "apps/web/src/jones/composer/QuickEffortLabelSlot.tsx"
     }
   ]
 }
