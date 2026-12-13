@@ -15,13 +15,26 @@ machines, then the small **Done** to apply your selection. Escape or collapsing
 the panel discards an unfinished edit. Selection applies to this plan and does
 not change host enrollment.
 
-Choose **Download on Laptop**, then **Install on Laptop** when ready. Downloading
-never installs. Other selected machines wait until the native Laptop installation
-has committed and passed its health verification before they download, stage or
-install. Their downloads can then begin; every installation still needs its own
-review and confirmation. A machine that cannot participate shows the reason.
-Enrolled hosts receive this plan's build only through plan selection; enrollment
-alone does not include them.
+Before **Download on Laptop**, choose **Auto-install all when downloaded** or
+turn on auto-install for individual machines, including Laptop. You can also
+open **Install options** beside the update button in Settings. Each checkbox
+applies to this build and plan only. Leave a machine unchecked to review its
+installation manually. Installing on Laptop restarts Jones Code and can
+interrupt active work.
+
+For a large history, select **Allow 30 minutes for Laptop migration** before
+starting. The installer normally allows 15 minutes for the new app to start,
+migrate and report readiness. The extra time applies to this attempt, even
+while the app is closed. A successful startup finishes immediately. The
+installer can still stop early if the new app exits.
+
+Laptop installs automatically only when this download created the verified
+stage and a fresh recovery check allows a clone or a full copy. If the check
+fails, the app was interrupted or the build was already staged, open Laptop
+and review the install manually. Other selected machines wait for Laptop to
+restart and verify the build. Keep the desktop app running and connected
+after restart so the remaining machines can proceed. A machine that needs
+attention shows the reason.
 
 Each machine shows one status, such as **Up to date**, **Updated**, **Lagging
 behind** or **Needs review**. Operation IDs, codes and exact builds are under the
@@ -318,11 +331,12 @@ with no existing state has no existing-data backup to claim.
 ## Update everything at once
 
 The sidebar update action lists the connected machines and providers it can
-update, with a reason for anything skipped. Jones machines are handed to
-**Install status**, where Laptop verification and each install review still
-apply. They remain visible in the confirmation and results. Provider updates
-and other supported server updates keep their existing flow; a Jones plan does
-not install Laptop from a bulk restart countdown.
+update, with a reason for anything skipped. In **Review updates**, choose a
+build and include the Jones machines you want. Laptop goes first. Choose
+auto-install for all eligible machines or individually, then confirm the
+download. Selecting a different build clears the automatic choices. Track
+the plan in **Install status**. Provider updates and other supported server
+updates keep their existing flow.
 
 Server updates can interrupt running threads. The confirmation counts the
 threads a restart will interrupt and how many can resume afterwards. See
@@ -332,8 +346,8 @@ threads a restart will interrupt and how many can resume afterwards. See
 
 Jones desktop builds can download and verify the newest main build while you work.
 Turn on **Settings → General → Prepare updates in the background**; it is off by
-default. The app never installs a build on its own. Choose **Install** when you are
-ready.
+default. Background preparation only downloads and verifies the build.
+Choose **Install** when you are ready.
 
 A build is prepared after it has been the newest for about ten minutes, so a quick
 series of builds downloads only the last one. A newer build can replace an
