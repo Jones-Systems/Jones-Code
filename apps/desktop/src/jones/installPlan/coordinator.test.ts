@@ -2735,7 +2735,18 @@ describe("Laptop install recovery", () => {
         ok: true,
         result: { state: { current: { planId: plan.planId } } },
       });
-      const current = yield* Effect.promise(() => f.coordinator.request({ type: "read" }));
+      // The mock accepts without binding. Reconciliation advances the revision once the
+      // native call returns, so exercise both cancel requests against that settled revision.
+      const current = yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          const result = await f.coordinator.request({ type: "read" });
+          expect(result.state.current?.laptop.operations[0]?.result).toMatchObject({
+            status: "held",
+            code: "native-unconfirmed",
+          });
+          return result;
+        }),
+      );
       const cancel = {
         type: "cancel-plan",
         confirmed: true,

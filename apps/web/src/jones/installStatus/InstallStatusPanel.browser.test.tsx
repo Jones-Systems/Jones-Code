@@ -19,7 +19,7 @@ import { InstallStatusPanel } from "./InstallStatusPanel";
 import { INSTALL_STATUS_PATH, InstallStatusPage } from "./InstallStatusPage";
 import { InstallStatusSidebar } from "./InstallStatusSidebar";
 import { startMainAppLocationTracking } from "../../components/sidebar/mainAppLocation";
-import type { InstallStatusStore } from "./panelUi";
+import { createInstallStatusStore, type InstallStatusStore } from "./panelUi";
 import { startInstallPlanController } from "./InstallPlanController";
 import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { bindInstallPlanServices, type InstallPlanServices } from "./services";
@@ -107,14 +107,13 @@ async function setup(
     },
     record: (action, input) => calls.push({ action, input }),
     ...(options.recoveryHistory ? { recoveryHistory: true } : {}),
+    ...(options.laptopOptions ? { laptopOptions: true } : {}),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const retainedFollower = options.retainedFollower;
-  const withCapabilities = (state: JonesInstallPlanState): JonesInstallPlanState =>
-    options.laptopOptions ? { ...state, view: { ...state.view, laptopAutoInstall: 1 } } : state;
   const withRetainedRecovery = (state: JonesInstallPlanState): JonesInstallPlanState =>
     retainedFollower === undefined
-      ? withCapabilities(state)
+      ? state
       : {
           ...state,
           view: { ...state.view, recoveryHistory: 1 },
@@ -2559,6 +2558,80 @@ describe("Install status inline confirmation and auto-install", () => {
     expect(
       fixture.snapshot().current?.devices.find((device) => device.label === "Mini")?.autoInstall,
     ).not.toBe(true);
+  });
+
+  it.each(["Auto-install all when downloaded", "Auto-install Laptop"])(
+    "allows %s to revoke Laptop during the recovery check",
+    async (control) => {
+      await using world = await setup({ laptopOptions: true });
+      const { screen, fixture, calls } = world;
+      await click(screen, "Edit");
+      await screen.getByRole("checkbox", { name: "Include VPS" }).click();
+      await click(screen, "Done");
+      await screen.getByRole("checkbox", { name: "Auto-install all when downloaded" }).click();
+      await click(screen, "Download on Laptop");
+      await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
+      await world.stageLaptop();
+      const checkbox = screen.getByRole("checkbox", { name: control, exact: true });
+      await expect.element(checkbox).toBeChecked();
+      await checkbox.click();
+      await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(false);
+      expect(fixture.snapshot().current?.devices[0]?.autoInstall === true).toBe(
+        control === "Auto-install Laptop",
+      );
+      await expect.element(button(screen, "Install on Laptop")).toBeInTheDocument();
+      expect(calls.some((call) => call.action === "fixture-laptop-install")).toBe(false);
+    },
+  );
+
+  it("recovers only the selected automatic installs after a verified Laptop restart", async () => {
+    await using world = await setup({ laptopOptions: true });
+    const { screen, fixture, calls } = world;
+    await click(screen, "Edit");
+    for (const name of ["Include VPS", "Include Mini", "Auto-install VPS", "Auto-install Laptop"])
+      await screen.getByRole("checkbox", { name, exact: true }).click();
+    await click(screen, "Done");
+    await click(screen, "Download on Laptop");
+    await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
+    await world.stageLaptop();
+    await act(async () => {
+      await fixture.beginAutomaticLaptopInstall();
+      world.controller.close();
+    });
+
+    // The replacement controller has no renderer state or preview choices.
+    const fresh = createInstallStatusStore();
+    const restarted = startInstallPlanController(world.services, fresh);
+    try {
+      await expect
+        .poll(() => fresh.get().native?.current?.laptop.operations.at(-1)?.step)
+        .toBe("install");
+      expect(fresh.get().native?.current?.laptop.gate).toBeUndefined();
+      expect(calls.some((c) => c.action === "fixture-host-operationStart")).toBe(false);
+      await world.commitLaptop();
+      await expect
+        .poll(
+          () =>
+            fixture
+              .snapshot()
+              .current?.devices.filter((d) => d.operations.at(-1)?.receipt?.phase === "running")
+              .length,
+        )
+        .toBe(2);
+      await act(() => fixture.settleHost("Mini", "staged"));
+      await act(() => fixture.settleHost("VPS", "staged"));
+      const steps = (label: string) =>
+        fixture
+          .snapshot()
+          .current?.devices.find((d) => d.label === label)
+          ?.operations.map((op) => op.step);
+      await expect.poll(() => steps("VPS")).toEqual(["download", "install"]);
+      expect(steps("Mini")).toEqual(["download"]);
+      expect(calls.filter((c) => c.action === "fixture-laptop-install")).toHaveLength(1);
+      expect(calls.some((c) => c.action === "fixture-review")).toBe(false);
+    } finally {
+      restarted.close();
+    }
   });
 
   it("drops consent for a replacement artifact and keeps a staged Laptop install manual", async () => {

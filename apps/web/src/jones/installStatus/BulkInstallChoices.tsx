@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
@@ -35,6 +36,7 @@ export function useJonesBulkReview(
   status: InstallStatusSnapshot,
   rows: readonly UpdateEverythingRow[],
 ) {
+  const gt = useGT();
   const [draft, setDraft] = useState<{ key: string; options: JonesBulkInstallOptions }>();
   const native = status.native;
   const laptopId = native?.laptop.environmentId;
@@ -42,7 +44,7 @@ export function useJonesBulkReview(
     if (draft) setDraft(undefined);
     return undefined;
   }
-  const machines = [{ environmentId: laptopId, label: "Laptop", automatic: true }];
+  const machines = [{ environmentId: laptopId, label: gt`Laptop`, automatic: true }];
   // Keep provider work in the shared table, even on a deselected Jones machine.
   const remainingRows = rows.map((row) => {
     if (!row.jonesHandoffNotice) return row;
@@ -63,8 +65,8 @@ export function useJonesBulkReview(
           issue ??
           device?.observation.message ??
           (device?.canOperate === false
-            ? "No update permission"
-            : "Waiting for verified update access"),
+            ? gt`No update permission`
+            : gt`Waiting for verified update access`),
       };
     }
     machines.push({ environmentId, label: row.label, automatic: native.view.autoInstall === 1 });
@@ -120,6 +122,7 @@ export function JonesInstallChoices({
 }: {
   readonly review: NonNullable<ReturnType<typeof useJonesBulkReview>>;
 }) {
+  const gt = useGT();
   const { options, machines, eligible } = review;
   const { autoInstall, selected, laptopId } = options;
   return (
@@ -130,9 +133,11 @@ export function JonesInstallChoices({
           indeterminate={autoInstall.size > 0 && autoInstall.size < eligible.length}
           onCheckedChange={(checked) => review.automate(checked)}
         />
-        {machines.every((machine) => machine.automatic)
-          ? "Auto-install on all selected machines"
-          : "Auto-install on all eligible machines"}
+        {machines.every((machine) => machine.automatic) ? (
+          <T>Auto-install on all selected machines</T>
+        ) : (
+          <T>Auto-install on all eligible machines</T>
+        )}
       </label>
       {machines.map(({ environmentId, label, automatic }) => (
         <div
@@ -141,12 +146,14 @@ export function JonesInstallChoices({
         >
           {environmentId === laptopId ? (
             <span>
-              Laptop <span className="text-muted-foreground text-xs">(required)</span>
+              <T>
+                Laptop <span className="text-muted-foreground text-xs">(required)</span>
+              </T>
             </span>
           ) : (
             <label className="flex min-w-0 items-center gap-2">
               <Checkbox
-                aria-label={`Include ${label}`}
+                aria-label={gt`Include ${{ label }}`}
                 checked={selected.has(environmentId)}
                 onCheckedChange={(checked) => review.include(environmentId, checked)}
               />
@@ -156,28 +163,33 @@ export function JonesInstallChoices({
           {automatic && selected.has(environmentId) ? (
             <label className="flex items-center gap-2 text-xs">
               <Checkbox
-                aria-label={`Auto-install on ${label}`}
+                aria-label={gt`Auto-install on ${{ label }}`}
                 checked={autoInstall.has(environmentId)}
                 onCheckedChange={(checked) => review.automate(checked, environmentId)}
               />
-              Auto-install
+              <T>Auto-install</T>
             </label>
           ) : !automatic && selected.has(environmentId) ? (
-            <span className="text-muted-foreground text-xs">Manual install only</span>
+            <span className="text-muted-foreground text-xs">
+              <T>Manual install only</T>
+            </span>
           ) : null}
         </div>
       ))}
       <p className="text-muted-foreground text-xs">
-        Other machines wait for Laptop verification. These choices apply only to this update.
+        <T>Other machines wait for Laptop verification. These choices apply only to this update.</T>
       </p>
       <label className="flex items-center gap-2 text-xs">
         <Checkbox checked={options.extendedMigration} onCheckedChange={review.extend} />
-        Allow 30 minutes instead of 15 for this Laptop migration
+        <T>Allow 30 minutes instead of 15 for this Laptop migration</T>
       </label>
       {autoInstall.size > 0 && (
         <p role="status" className="text-warning text-xs">
-          Automatic installs restart the app or server when ready and may interrupt running threads.
-          {autoInstall.has(laptopId) ? " Laptop may make a full backup copy first." : null}
+          <T>
+            Automatic installs restart the app or server when ready and may interrupt running
+            threads.
+          </T>
+          {autoInstall.has(laptopId) ? <T> Laptop may make a full backup copy first.</T> : null}
         </p>
       )}
     </div>

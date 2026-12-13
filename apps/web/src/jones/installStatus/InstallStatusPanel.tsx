@@ -758,7 +758,10 @@ function InstallStatusPlan({
             deselect: plan.devices
               .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
               .map((d) => d.environmentId),
-            ...(draft!.laptop === undefined ? {} : { laptop: draft!.laptop }),
+            ...(draft!.laptop === undefined ||
+            (automaticReview && draft!.laptop.autoInstall === true)
+              ? {}
+              : { laptop: draft!.laptop }),
             ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
           },
           binding,
@@ -1180,7 +1183,7 @@ function InstallStatusPlan({
     plan.target.version === snapshot.desktop?.jones?.provenance?.version &&
     plan.target.sourceSha === snapshot.desktop?.jones?.provenance?.sourceSha &&
     plan.target.sourceTree === snapshot.desktop?.jones?.provenance?.sourceTree;
-  const canAutoInstallLaptop =
+  const canEnableLaptop =
     supportsLaptopOptions &&
     exactLaptopBuild &&
     plan.laptop.autoInstallHold === undefined &&
@@ -1188,6 +1191,17 @@ function InstallStatusPlan({
     ((availableLaptop?.download === true && snapshot.desktop?.jones?.phase === "available") ||
       (laptopOperation?.step === "download" &&
         (laptopPhase === "downloading" || laptopPhase === "verifying")));
+  // A completed download can still be awaiting the native recovery check. Consent
+  // remains revocable until the coordinator reserves the install and consumes it.
+  const automaticReview =
+    supportsLaptopOptions &&
+    !canEnableLaptop &&
+    plan.laptop.autoInstall === true &&
+    plan.laptop.autoInstallHold === undefined &&
+    laptopOperation?.step === "download" &&
+    (laptopOperation.result?.status === "running" ||
+      laptopOperation.result?.status === "completed");
+  const canAutoInstallLaptop = canEnableLaptop || automaticReview;
   const laptopOptions = view.preview ? snapshot.previewLaptop : plan.laptop;
   const laptopChanges = editing ? draft!.laptop : undefined;
   const laptopAuto =
@@ -1213,14 +1227,8 @@ function InstallStatusPlan({
     autoInstallCount > 0 && autoInstallEnabledCount === autoInstallCount;
   const autoInstallIndeterminate =
     autoInstallEnabledCount > 0 && autoInstallEnabledCount < autoInstallCount;
-  const automaticReview =
-    supportsLaptopOptions &&
-    plan.laptop.autoInstall === true &&
-    laptopPhase === "staged" &&
-    plan.laptop.autoInstallHold === undefined;
   const canChangeMigration =
-    canAutoInstallLaptop ||
-    (!automaticReview && exactLaptopBuild && availableLaptop?.install === true);
+    canEnableLaptop || (!automaticReview && exactLaptopBuild && availableLaptop?.install === true);
   const allLabel = editing
     ? gt`Auto-install all included devices`
     : gt`Auto-install all when downloaded`;
@@ -1249,6 +1257,7 @@ function InstallStatusPlan({
               Checking the download for automatic installation. Jones Code may restart and interrupt
               active work.
             </T>
+            {editing ? <T> Select Done to save changes before installation starts.</T> : null}
           </p>
         ) : !canAutoInstallLaptop && availableLaptop?.install ? (
           <p>
@@ -1620,7 +1629,9 @@ function InstallStatusPlan({
                         saveInstallOptions("auto-install-all", {
                           targets,
                           enabled: enable,
-                          ...(canAutoInstallLaptop ? { laptop: { autoInstall: enable } } : {}),
+                          ...(canEnableLaptop || (automaticReview && !enable)
+                            ? { laptop: { autoInstall: enable } }
+                            : {}),
                         });
                       }
                     }}

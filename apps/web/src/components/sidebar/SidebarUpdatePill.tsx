@@ -352,7 +352,7 @@ export function JonesBuildReview({
             : choices.length === 1
               ? "No other qualified builds found."
               : "Recent qualified builds."}
-        {!review && " Download prepares the Laptop. Installation is reviewed separately."}
+        {!review && <T> Download prepares the Laptop. Installation is reviewed separately.</T>}
       </p>
       {review && <JonesInstallChoices review={review} />}
     </div>
@@ -670,10 +670,10 @@ function SidebarUpdateControl() {
       {...(reviewedBuild === undefined
         ? {}
         : {
-            title: "Review updates",
+            title: gt`Review updates`,
             confirmLabel: review?.options.autoInstall.size
-              ? "Download and auto-install"
-              : "Download selected build",
+              ? gt`Download and auto-install`
+              : gt`Download selected build`,
             buildReview: (
               <JonesBuildReview
                 build={reviewedBuild}

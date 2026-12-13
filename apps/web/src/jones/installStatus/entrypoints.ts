@@ -982,6 +982,6 @@ export async function routeNativeLaptopAction(
   } else await routeLaptopDownload(binding.services.bridge, desktop, dispatch, expected);
   return {
     kind: "handled",
-    message: "Handed to Install status on Laptop.",
+    message: m(msg("Handed to Install status on Laptop.")),
   };
 }
