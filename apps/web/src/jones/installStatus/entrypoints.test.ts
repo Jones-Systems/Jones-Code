@@ -28,6 +28,7 @@ import {
 import { describeJonesBulkTargets } from "./bulkUpdates";
 import {
   connectionsPlanDispatch,
+  handOffJonesTargets,
   routeInstallStatusPill,
   routeLaptopDownload,
   routeLaptopInstall,
@@ -145,6 +146,93 @@ describe("Connections Match laptop", () => {
     sourceTree: runningTree,
     version: "0.1.9-preview.20261119.44567304533.1",
   };
+
+  it("limits the bulk handoff to the confirmed machines and their individual choices", async () => {
+    const state = {
+      ...native(null),
+      view: { complete: false, autoInstall: 1, laptopAutoInstall: 1 },
+    } as const;
+    const unselected = EnvironmentId.make("unselected");
+    const late = EnvironmentId.make("late");
+    const manual = EnvironmentId.make("manual");
+    const observed: EnvironmentId[] = [];
+    const unused = async () => {
+      throw new Error("Unexpected host dispatch");
+    };
+    const unbind = bindInstallPlanServices(
+      {
+        bridge: {
+          installPlan: async () => ({ state }),
+          getUpdateState: async () => desktop,
+          onUpdateState: () => () => {},
+        },
+        devices: () => [],
+        observe: async (id) => {
+          observed.push(id);
+          return {
+            environmentId: id,
+            label: id,
+            canOperate: true,
+            fleetStatus: null,
+            observation: {
+              freshness: "fresh",
+              state: {
+                ...desktop.jones!,
+                environmentId: id,
+                installedSource: installed,
+                capability: { ...desktop.jones!.capability, operations: 1, exactSource: true },
+              },
+            },
+          };
+        },
+        host: unused,
+        legacy: unused,
+        operation: unused,
+        stop: unused,
+        confirm: unused,
+        chooseRecovery: unused,
+        now: () => Date.parse(observedAt),
+      },
+      createInstallStatusStore(),
+    );
+    const dispatch = vi.fn(async (_req: JonesInstallPlanRequest) => ({ state }));
+    try {
+      const targets = [hostId, manual, unselected, late].map((id) => ({
+        environmentId: id,
+        label: id,
+      }));
+      const choices = {
+        laptopId: environmentId,
+        selected: new Set([environmentId, hostId, manual]),
+        autoInstall: new Set([environmentId, hostId]),
+        extendedMigration: true,
+      };
+      const handOff = (options: typeof choices) =>
+        handOffJonesTargets(targets, dispatch, desktop.jones!.provenance!, undefined, options);
+      await expect(handOff({ ...choices, laptopId: late })).rejects.toThrow(/Review/);
+      await expect(handOff({ ...choices, autoInstall: new Set([unselected]) })).rejects.toThrow(
+        /Review/,
+      );
+      expect(dispatch).not.toHaveBeenCalled();
+      await handOff(choices);
+      expect(observed).toEqual([hostId, manual]);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: "start",
+          origin: "update-everything",
+          target: { ...target, laptopArtifactId: 99 },
+          select: [
+            { environmentId: hostId, label: hostId, route: "operations", autoInstall: true },
+            { environmentId: manual, label: manual, route: "operations" },
+          ],
+          laptop: { action: "download", autoInstall: true, extendedMigration: true },
+        },
+        state,
+      );
+    } finally {
+      unbind();
+    }
+  });
 
   it.each(["ready", "matching-source", "stale", "different-plan"] as const)(
     "uses only verified running evidence for exact handoff (%s)",
@@ -3026,16 +3114,21 @@ describe("install entrypoint routing", () => {
         ),
       };
       installStatusStore.bindDesk(bridge.installPlan);
+      installStatusStore.update({ desktop, native: state });
       installStatusStore.update({ previewSelection });
       try {
-        await routeLaptopDownload(bridge, desktop);
+        await routeLaptopDownload(bridge, desktop, undefined, {
+          planId: null,
+          environmentId,
+          preview: installStatusStore.get(),
+        });
         expect(bridge.installPlan.mock.calls).toEqual([
           [{ type: "read" }],
           [
             {
               type: "start",
-              origin: "settings",
-              target,
+              origin: "update-button",
+              target: { ...target, laptopArtifactId: 99 },
               select: previewSelection,
               laptop: { action: "download" },
             },
@@ -3051,6 +3144,85 @@ describe("install entrypoint routing", () => {
       }
     },
   );
+
+  it.each([
+    "settings",
+    "reviewed",
+    "reissued",
+    "different Laptop",
+    "edited",
+    "old desktop",
+  ] as const)("binds automatic install to the confirmed preview only (%s)", async (scenario) => {
+    const state = {
+      ...native(null),
+      view: { complete: false, autoInstall: 1, laptopAutoInstall: 1 },
+    } as const;
+    const peer = {
+      environmentId: EnvironmentId.make("test-server"),
+      label: "Test",
+      route: "operations",
+      autoInstall: true,
+    } as const;
+    const options = { autoInstall: true, extendedMigration: true };
+    const requests: JonesInstallPlanRequest[] = [];
+    const bridge = {
+      installPlan: async (request: JonesInstallPlanRequest) => {
+        requests.push(request);
+        if (scenario === "different Laptop")
+          return {
+            state: {
+              ...state,
+              laptop: { ...state.laptop, environmentId: EnvironmentId.make("another-machine") },
+            },
+          };
+        if (scenario === "old desktop") return { state: native(null) };
+        return { state };
+      },
+    };
+    installStatusStore.bindDesk(bridge.installPlan);
+    installStatusStore.update({ native: state, desktop });
+    installStatusStore.update({ previewSelection: [peer], previewLaptop: options });
+    const preview = installStatusStore.get();
+    if (scenario === "edited") installStatusStore.update({ previewSelection: [] });
+    const candidate =
+      scenario === "reissued"
+        ? {
+            ...desktop,
+            jones: {
+              ...desktop.jones!,
+              provenance: { ...desktop.jones!.provenance!, artifactId: 100 },
+            },
+          }
+        : desktop;
+    const run = routeLaptopDownload(
+      bridge,
+      candidate,
+      undefined,
+      scenario === "settings"
+        ? undefined
+        : {
+            planId: null,
+            environmentId,
+            preview,
+          },
+    );
+    if (scenario === "reviewed" || scenario === "settings") {
+      await run;
+      expect(requests).toEqual([
+        { type: "read" },
+        {
+          type: "start",
+          origin: scenario === "reviewed" ? "update-button" : "settings",
+          target: { ...target, laptopArtifactId: 99 },
+          select: scenario === "reviewed" ? [peer] : [],
+          laptop: { action: "download", ...(scenario === "reviewed" ? options : {}) },
+        },
+      ]);
+    } else {
+      await expect(run).rejects.toThrow(/changed/);
+      expect(requests).toEqual([{ type: "read" }]);
+    }
+  });
 
   it("refuses Laptop download before dispatch when Laptop has archived recovery work", async () => {
     const bridge = {

@@ -40,6 +40,7 @@
     "apps/server/src/jones/updates/preparation/lifecycle.test.ts",
     "apps/server/src/jones/updates/preparation/lifecycle.ts",
     "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
+    "apps/web/src/jones/installStatus/BulkInstallChoices.tsx",
     "apps/web/src/jones/installStatus/Elapsed.browser.test.tsx",
     "apps/web/src/jones/installStatus/Elapsed.tsx",
     "apps/web/src/jones/installStatus/InstallPlanController.tsx",
@@ -185,6 +186,30 @@
     {
       "from": "apps/web/src/routeTree.gen.ts",
       "to": "apps/web/src/routes/install-status.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/installStatus/entrypoints.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",
+      "to": "apps/web/src/jones/installStatus/BulkInstallChoices.tsx"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/useUpdateEverything.ts",
+      "to": "apps/web/src/jones/installStatus/entrypoints.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx",
+      "to": "apps/web/src/jones/installStatus/panelUi.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx",
+      "to": "packages/contracts/src/jones/installPlan.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx",
+      "to": "packages/contracts/src/jones/jonesUpdates.ts"
     },
     {
       "from": "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",

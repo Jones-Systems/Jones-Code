@@ -119,6 +119,7 @@ interface EditDraft {
   readonly revision: number;
   readonly selected: ReadonlySet<EnvironmentId>;
   readonly autoInstall: ReadonlySet<EnvironmentId>;
+  readonly laptop?: InstallStatusSnapshot["previewLaptop"];
 }
 
 type InlineConfirmScope = "laptop" | "plan" | "manual-closure" | EnvironmentId;
@@ -626,23 +627,56 @@ function InstallStatusPlan({
       ? hold
       : undefined;
   };
-  const setAutoInstallFor = (key: string, targets: readonly EnvironmentId[], enabled: boolean) =>
+  const validatePreview = async (connection: InstallPlanBinding, changingLaptop: boolean) => {
+    const read = await requestInstallPlan({ type: "read" }, connection);
+    requireWritablePlan(connection, read);
+    const current = store.get();
+    const desktopTarget = targetForDesktop(current.desktop);
+    if (
+      current.previewId !== plan.planId ||
+      read.state.current !== null ||
+      desktopTarget === undefined ||
+      desktopTarget.sourceSha !== plan.target.sourceSha ||
+      desktopTarget.sourceTree !== plan.target.sourceTree ||
+      desktopTarget.version !== plan.target.version ||
+      desktopTarget.laptopArtifactId !== plan.target.laptopArtifactId ||
+      read.state.laptop.environmentId !== laptopId ||
+      (changingLaptop &&
+        (read.state.view.laptopAutoInstall !== 1 ||
+          current.desktop?.jones?.stagedHandle !== snapshot.desktop?.jones?.stagedHandle))
+    )
+      throw new Error("The available update changed. Review the devices again.");
+  };
+  const validateOptionsEdit = async (
+    connection: InstallPlanBinding,
+    revision: number,
+    changingLaptop: boolean,
+  ) => {
+    const { state } = await readWritableTarget(connection, {
+      ...planTarget,
+      expectedRevision: revision,
+    });
+    if (changingLaptop && state.view.laptopAutoInstall !== 1)
+      throw new Error("Laptop install options changed. Refresh Install status.");
+  };
+  const saveInstallOptions = (
+    key: string,
+    {
+      targets = [],
+      enabled = false,
+      laptop,
+    }: {
+      targets?: readonly EnvironmentId[];
+      enabled?: boolean;
+      laptop?: InstallStatusSnapshot["previewLaptop"];
+    },
+  ) =>
     void perform(key, async () => {
-      if (!supportsAutoInstall || targets.length === 0) return;
+      if ((!supportsAutoInstall || targets.length === 0) && laptop === undefined) return;
       if (binding === undefined) throw new Error("Install status is not connected.");
       const targetSet = new Set(targets);
       if (view.preview) {
-        const read = await requestInstallPlan({ type: "read" }, binding);
-        requireWritablePlan(binding, read);
-        const desktopTarget = targetForDesktop(store.get().desktop);
-        if (
-          read.state.current !== null ||
-          desktopTarget === undefined ||
-          desktopTarget.sourceSha !== plan.target.sourceSha ||
-          desktopTarget.sourceTree !== plan.target.sourceTree ||
-          read.state.laptop.environmentId !== laptopId
-        )
-          throw new Error("The available update changed. Review the devices again.");
+        await validatePreview(binding, laptop !== undefined);
         const nextSelection: JonesInstallPlanSelection[] = store
           .get()
           .previewSelection.map((entry) => {
@@ -651,10 +685,15 @@ function InstallStatusPlan({
             const { autoInstall: _removed, ...rest } = entry;
             return rest;
           });
-        store.update({ previewSelection: nextSelection });
+        store.update({
+          ...(targets.length === 0 ? {} : { previewSelection: nextSelection }),
+          ...(laptop === undefined
+            ? {}
+            : { previewLaptop: { ...store.get().previewLaptop, ...laptop } }),
+        });
         return;
       }
-      await readWritableTarget(binding, planTarget);
+      await validateOptionsEdit(binding, plan.revision, laptop !== undefined);
       const result = await requestInstallPlan(
         {
           type: "edit",
@@ -662,7 +701,15 @@ function InstallStatusPlan({
           expectedRevision: plan.revision,
           select: [],
           deselect: [],
-          autoInstall: targets.map((environmentId) => ({ environmentId, autoInstall: enabled })),
+          ...(targets.length === 0
+            ? {}
+            : {
+                autoInstall: targets.map((environmentId) => ({
+                  environmentId,
+                  autoInstall: enabled,
+                })),
+              }),
+          ...(laptop === undefined ? {} : { laptop }),
         },
         binding,
       );
@@ -682,21 +729,16 @@ function InstallStatusPlan({
       });
       if (view.preview) {
         if (binding === undefined) throw new Error("Install status is not connected.");
-        const read = await requestInstallPlan({ type: "read" }, binding);
-        requireWritablePlan(binding, read);
-        const desktopTarget = targetForDesktop(store.get().desktop);
-        if (
-          read.state.current !== null ||
-          desktopTarget === undefined ||
-          desktopTarget.sourceSha !== plan.target.sourceSha ||
-          desktopTarget.sourceTree !== plan.target.sourceTree ||
-          read.state.laptop.environmentId !== laptopId
-        )
-          throw new Error("The available update changed. Review the devices again.");
-        store.update({ previewSelection: select });
+        await validatePreview(binding, draft!.laptop !== undefined);
+        store.update({
+          previewSelection: select,
+          ...(draft!.laptop === undefined
+            ? {}
+            : { previewLaptop: { ...store.get().previewLaptop, ...draft!.laptop } }),
+        });
       } else {
         if (binding === undefined) throw new Error("Install status is not connected.");
-        await readWritableTarget(binding, { ...planTarget, expectedRevision: draft!.revision });
+        await validateOptionsEdit(binding, draft!.revision, draft!.laptop !== undefined);
         const autoInstallUpdates = supportsAutoInstall
           ? choices.flatMap((c) => {
               if (!canConfigureAutoInstall(c, selected.has(c.environmentId))) return [];
@@ -716,6 +758,10 @@ function InstallStatusPlan({
             deselect: plan.devices
               .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
               .map((d) => d.environmentId),
+            ...(draft!.laptop === undefined ||
+            (automaticReview && draft!.laptop.autoInstall === true)
+              ? {}
+              : { laptop: draft!.laptop }),
             ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
           },
           binding,
@@ -1049,7 +1095,7 @@ function InstallStatusPlan({
         result,
       );
       if (store.historySelection() === selection) {
-        store.update({ previewSelection: [], error: null });
+        store.update({ previewSelection: [], previewLaptop: {}, error: null });
         store.open(true, plan.planId);
       }
     });
@@ -1129,13 +1175,138 @@ function InstallStatusPlan({
   const autoInstallableChoices = choices.filter((choice) =>
     canConfigureAutoInstall(choice, selected.has(choice.environmentId)),
   );
-  const autoInstallEnabledCount = autoInstallableChoices.filter((choice) =>
-    autoInstallSet.has(choice.environmentId),
-  ).length;
+  const supportsLaptopOptions =
+    !view.readOnly && !plan.hostOnly && native.view.laptopAutoInstall === 1;
+  const exactLaptopBuild =
+    plan.target.laptopArtifactId !== undefined &&
+    plan.target.laptopArtifactId === snapshot.desktop?.jones?.provenance?.artifactId &&
+    plan.target.version === snapshot.desktop?.jones?.provenance?.version &&
+    plan.target.sourceSha === snapshot.desktop?.jones?.provenance?.sourceSha &&
+    plan.target.sourceTree === snapshot.desktop?.jones?.provenance?.sourceTree;
+  const canEnableLaptop =
+    supportsLaptopOptions &&
+    exactLaptopBuild &&
+    plan.laptop.autoInstallHold === undefined &&
+    snapshot.desktop?.jones?.stagedHandle === undefined &&
+    ((availableLaptop?.download === true && snapshot.desktop?.jones?.phase === "available") ||
+      (laptopOperation?.step === "download" &&
+        (laptopPhase === "downloading" || laptopPhase === "verifying")));
+  // A completed download can still be awaiting the native recovery check. Consent
+  // remains revocable until the coordinator reserves the install and consumes it.
+  const automaticReview =
+    supportsLaptopOptions &&
+    !canEnableLaptop &&
+    plan.laptop.autoInstall === true &&
+    plan.laptop.autoInstallHold === undefined &&
+    laptopOperation?.step === "download" &&
+    (laptopOperation.result?.status === "running" ||
+      laptopOperation.result?.status === "completed");
+  const canAutoInstallLaptop = canEnableLaptop || automaticReview;
+  const laptopOptions = view.preview ? snapshot.previewLaptop : plan.laptop;
+  const laptopChanges = editing ? draft!.laptop : undefined;
+  const laptopAuto =
+    canAutoInstallLaptop && (laptopChanges?.autoInstall ?? laptopOptions.autoInstall ?? false);
+  const extendedMigration =
+    laptopChanges?.extendedMigration ?? laptopOptions.extendedMigration ?? false;
+  const updateLaptop = (change: InstallStatusSnapshot["previewLaptop"]) => {
+    if (editing) setDraft({ ...draft!, laptop: { ...laptopChanges, ...change } });
+    else saveInstallOptions("laptop:options", { laptop: change });
+  };
+  const optionsPending =
+    pending.has("edit") ||
+    pending.has("auto-install-all") ||
+    pending.has("laptop:options") ||
+    [...pending].some((key) => key.endsWith(":auto-install"));
+  const laptopBusy =
+    optionsPending || pending.has("laptop:download") || pending.has("laptop:install");
+  const autoInstallCount = autoInstallableChoices.length + Number(canAutoInstallLaptop);
+  const autoInstallEnabledCount =
+    autoInstallableChoices.filter((choice) => autoInstallSet.has(choice.environmentId)).length +
+    Number(laptopAuto);
   const autoInstallAllChecked =
-    autoInstallableChoices.length > 0 && autoInstallEnabledCount === autoInstallableChoices.length;
+    autoInstallCount > 0 && autoInstallEnabledCount === autoInstallCount;
   const autoInstallIndeterminate =
-    autoInstallEnabledCount > 0 && autoInstallEnabledCount < autoInstallableChoices.length;
+    autoInstallEnabledCount > 0 && autoInstallEnabledCount < autoInstallCount;
+  const canChangeMigration =
+    canEnableLaptop || (!automaticReview && exactLaptopBuild && availableLaptop?.install === true);
+  const allLabel = editing
+    ? gt`Auto-install all included devices`
+    : gt`Auto-install all when downloaded`;
+  const laptopBusyReason = optionsPending
+    ? gt`Saving install options…`
+    : laptopBusy
+      ? gt`A Laptop update request is in progress.`
+      : undefined;
+  const laptopControls =
+    supportsLaptopOptions &&
+    (canChangeMigration || automaticReview || plan.laptop.autoInstallHold !== undefined) ? (
+      <div
+        className={cn(
+          "min-w-0 space-y-1.5 text-muted-foreground [overflow-wrap:anywhere]",
+          overview && "px-2 pb-2",
+          page ? "text-xs" : "text-2xs",
+        )}
+      >
+        {plan.laptop.autoInstallHold !== undefined ? (
+          <p role="status" className="text-warning">
+            {plan.laptop.autoInstallHold}
+          </p>
+        ) : automaticReview ? (
+          <p role="status">
+            <T>
+              Checking the download for automatic installation. Jones Code may restart and interrupt
+              active work.
+            </T>
+            {editing ? <T> Select Done to save changes before installation starts.</T> : null}
+          </p>
+        ) : !canAutoInstallLaptop && availableLaptop?.install ? (
+          <p>
+            <T>This build is already downloaded. Install it manually on Laptop.</T>
+          </p>
+        ) : null}
+        {canAutoInstallLaptop ? (
+          <UnavailableAction label={gt`Auto-install Laptop`} reason={laptopBusyReason}>
+            <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
+              <Checkbox
+                aria-label={gt`Auto-install Laptop`}
+                checked={laptopAuto}
+                disabled={laptopBusy}
+                onCheckedChange={(checked) => updateLaptop({ autoInstall: checked === true })}
+              />
+              <span>
+                <T>Auto-install on Laptop when downloaded</T>
+              </span>
+            </label>
+          </UnavailableAction>
+        ) : null}
+        {canChangeMigration ? (
+          <>
+            <UnavailableAction
+              label={gt`Allow 30 minutes for Laptop migration`}
+              reason={laptopBusyReason}
+            >
+              <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
+                <Checkbox
+                  aria-label={gt`Allow 30 minutes for Laptop migration`}
+                  checked={extendedMigration}
+                  disabled={laptopBusy}
+                  onCheckedChange={(checked) =>
+                    updateLaptop({ extendedMigration: checked === true })
+                  }
+                />
+                <span>
+                  <T>Allow 30 minutes for this migration (normally 15)</T>
+                </span>
+              </label>
+            </UnavailableAction>
+            <p>
+              <T>Installing restarts Jones Code and can interrupt active work.</T>
+              {laptopAuto ? <T> Laptop may make a full backup copy first.</T> : null}
+            </p>
+          </>
+        ) : null}
+      </div>
+    ) : null;
   /** Laptop's download, install and stop for the open plan, at the row's or the card's size. */
   const laptopPlanActions = (size: "micro" | "xs" | "sm") =>
     view.readOnly || editing
@@ -1147,20 +1318,20 @@ function InstallStatusPlan({
                   key="download"
                   size={size}
                   variant="outline"
-                  disabled={pending.has("laptop:download")}
+                  disabled={laptopBusy}
                   onClick={() => action("laptop", "download")}
                 >
                   {view.laptop?.downloadLabel}
                 </Button>,
               ]
             : []),
-          ...(availableLaptop?.install
+          ...(availableLaptop?.install && !automaticReview
             ? [
                 <Button
                   key="install"
                   size={size}
                   variant="outline"
-                  disabled={pending.has("laptop:install")}
+                  disabled={laptopBusy}
                   onClick={() => action("laptop", "install")}
                 >
                   <T>Install on Laptop</T>
@@ -1423,6 +1594,62 @@ function InstallStatusPlan({
               {renderInlineConfirm("manual-closure", page ? "sm" : "micro")}
             </ManualInstallClosure>
           ) : null}
+          {overview && !view.readOnly && autoInstallCount > 0 ? (
+            <div
+              data-install-auto-bar=""
+              className={cn(
+                "flex min-h-7 items-center gap-2 px-2 pb-1 text-muted-foreground",
+                page ? "text-xs" : "text-2xs",
+              )}
+            >
+              <UnavailableAction label={allLabel} reason={laptopBusyReason}>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
+                  <Checkbox
+                    aria-label={allLabel}
+                    checked={autoInstallAllChecked}
+                    indeterminate={autoInstallIndeterminate}
+                    disabled={laptopBusy}
+                    onCheckedChange={(checked) => {
+                      const enable = checked === true;
+                      const targets = autoInstallableChoices.map((c) => c.environmentId);
+                      if (editing) {
+                        const next = new Set(draft!.autoInstall);
+                        for (const id of targets) {
+                          if (enable) next.add(id);
+                          else next.delete(id);
+                        }
+                        setDraft({
+                          ...draft!,
+                          autoInstall: next,
+                          ...(canAutoInstallLaptop
+                            ? { laptop: { ...laptopChanges, autoInstall: enable } }
+                            : {}),
+                        });
+                      } else {
+                        saveInstallOptions("auto-install-all", {
+                          targets,
+                          enabled: enable,
+                          ...(canEnableLaptop || (automaticReview && !enable)
+                            ? { laptop: { autoInstall: enable } }
+                            : {}),
+                        });
+                      }
+                    }}
+                  />
+                  <span>
+                    {autoInstallIndeterminate ? (
+                      <T>
+                        Auto-install all when downloaded (<Var>{autoInstallEnabledCount}</Var> of{" "}
+                        <Var>{autoInstallCount}</Var>)
+                      </T>
+                    ) : (
+                      <T>Auto-install all when downloaded</T>
+                    )}
+                  </span>
+                </label>
+              </UnavailableAction>
+            </div>
+          ) : null}
           {overview ? (
             <div className={page ? CARD_CLASS : undefined} data-device-card="Laptop">
               <button
@@ -1449,6 +1676,7 @@ function InstallStatusPlan({
                   timer={view.laptop?.progress?.active ? view.laptop.progress : undefined}
                 />
               </button>
+              {laptopControls}
               {laptopPlanActions("micro").length > 0 ? (
                 <div className="flex flex-wrap gap-1 px-2 pb-2">{laptopPlanActions("micro")}</div>
               ) : null}
@@ -1522,6 +1750,7 @@ function InstallStatusPlan({
                     </p>
                   ) : null}
                 </DetailCallout>
+                {laptopControls}
                 <DetailActions>
                   {page ? null : copyDetailButton}
                   {laptopPlanActions(actionSize)}
@@ -1701,55 +1930,6 @@ function InstallStatusPlan({
                   )}
                 </span>
               ) : null}
-            </div>
-          ) : null}
-          {overview &&
-          !view.readOnly &&
-          supportsAutoInstall &&
-          autoInstallableChoices.length > 0 ? (
-            <div
-              data-install-auto-bar=""
-              className={cn(
-                "flex min-h-7 items-center gap-2 px-2 pb-1 text-muted-foreground",
-                page ? "text-xs" : "text-2xs",
-              )}
-            >
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
-                <Checkbox
-                  aria-label={
-                    editing
-                      ? gt`Auto-install all included devices`
-                      : gt`Auto-install all when downloaded`
-                  }
-                  checked={autoInstallAllChecked}
-                  indeterminate={autoInstallIndeterminate}
-                  disabled={pending.has("edit") || pending.has("auto-install-all")}
-                  onCheckedChange={(checked) => {
-                    const enable = checked === true;
-                    const targets = autoInstallableChoices.map((c) => c.environmentId);
-                    if (editing) {
-                      const next = new Set(draft!.autoInstall);
-                      for (const id of targets) {
-                        if (enable) next.add(id);
-                        else next.delete(id);
-                      }
-                      setDraft({ ...draft!, autoInstall: next });
-                    } else {
-                      void setAutoInstallFor("auto-install-all", targets, enable);
-                    }
-                  }}
-                />
-                <span>
-                  {autoInstallIndeterminate ? (
-                    <T>
-                      Auto-install when downloaded (<Var>{autoInstallEnabledCount}</Var> of{" "}
-                      <Var>{autoInstallableChoices.length}</Var>)
-                    </T>
-                  ) : (
-                    <T>Auto-install when downloaded</T>
-                  )}
-                </span>
-              </label>
             </div>
           ) : null}
           <ul
@@ -2157,23 +2337,27 @@ function InstallStatusPlan({
                       </DetailCallout>
                       {!editing && autoInstallAllowed ? (
                         <div className="pt-0.5" data-device-auto-install={environmentId}>
-                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
-                            <Checkbox
-                              aria-label={gt`Auto-install ${{ label }}`}
-                              checked={autoInstallChecked}
-                              disabled={pending.has(`${environmentId}:auto-install`)}
-                              onCheckedChange={(checked) =>
-                                void setAutoInstallFor(
-                                  `${environmentId}:auto-install`,
-                                  [environmentId],
-                                  checked === true,
-                                )
-                              }
-                            />
-                            <span>
-                              <T>Auto-install when downloaded</T>
-                            </span>
-                          </label>
+                          <UnavailableAction
+                            label={gt`Auto-install ${{ label }}`}
+                            reason={laptopBusyReason}
+                          >
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
+                              <Checkbox
+                                aria-label={gt`Auto-install ${{ label }}`}
+                                checked={autoInstallChecked}
+                                disabled={laptopBusy}
+                                onCheckedChange={(checked) =>
+                                  saveInstallOptions(`${environmentId}:auto-install`, {
+                                    targets: [environmentId],
+                                    enabled: checked === true,
+                                  })
+                                }
+                              />
+                              <span>
+                                <T>Auto-install when downloaded</T>
+                              </span>
+                            </label>
+                          </UnavailableAction>
                         </div>
                       ) : null}
                       {!view.readOnly || view.archived || view.deskReadOnly ? (
@@ -2525,23 +2709,35 @@ function InstallStatusPlan({
                   {!editing && row?.sourceText && shownSummary.tone !== "success" ? (
                     <p className="px-3 pb-1 text-2xs text-muted-foreground">{row.sourceText}</p>
                   ) : null}
-                  {editing && autoInstallAllowed ? (
-                    <label className="flex cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
-                      <Checkbox
-                        aria-label={gt`Auto-install ${{ label }}`}
-                        checked={autoInstallChecked}
-                        disabled={pending.has("edit")}
-                        onCheckedChange={(checked) => {
-                          const next = new Set(draft!.autoInstall);
-                          if (checked) next.add(environmentId);
-                          else next.delete(environmentId);
-                          setDraft({ ...draft!, autoInstall: next });
-                        }}
-                      />
-                      <span>
-                        <T>Auto-install when downloaded</T>
-                      </span>
-                    </label>
+                  {(editing || supportsLaptopOptions) && autoInstallAllowed ? (
+                    <UnavailableAction
+                      label={gt`Auto-install ${{ label }}`}
+                      reason={laptopBusyReason}
+                    >
+                      <label className="flex cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
+                        <Checkbox
+                          aria-label={gt`Auto-install ${{ label }}`}
+                          checked={autoInstallChecked}
+                          disabled={laptopBusy}
+                          onCheckedChange={(checked) => {
+                            if (!editing) {
+                              saveInstallOptions(`${environmentId}:auto-install`, {
+                                targets: [environmentId],
+                                enabled: checked === true,
+                              });
+                              return;
+                            }
+                            const next = new Set(draft!.autoInstall);
+                            if (checked) next.add(environmentId);
+                            else next.delete(environmentId);
+                            setDraft({ ...draft!, autoInstall: next });
+                          }}
+                        />
+                        <span>
+                          <T>Auto-install when downloaded</T>
+                        </span>
+                      </label>
+                    </UnavailableAction>
                   ) : null}
                   {!editing && autoInstallHold !== undefined ? (
                     <p
@@ -2551,6 +2747,7 @@ function InstallStatusPlan({
                       <T>Auto-install paused · manual review needed</T>
                     </p>
                   ) : !editing &&
+                    !supportsLaptopOptions &&
                     autoInstallAllowed &&
                     autoInstallChecked &&
                     row?.phase !== "staged" ? (

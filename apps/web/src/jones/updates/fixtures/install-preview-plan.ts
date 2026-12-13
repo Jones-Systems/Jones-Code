@@ -123,6 +123,7 @@ export function createScriptedInstallPlan(input: {
   readonly nextLaptopOutcome?: (action: "download" | "install") => "accept" | "reject" | "refuse";
   readonly confirmManualClosure?: (message: string) => Promise<boolean>;
   readonly recoveryHistory?: boolean;
+  readonly laptopOptions?: boolean;
 }) {
   const now = input.now ?? Date.now;
   const iso = () => new Date(now()).toISOString();
@@ -242,6 +243,7 @@ export function createScriptedInstallPlan(input: {
         complete: native.current !== null && isPlanComplete(native.current),
         boundAdmission: 1,
         autoInstall: 1,
+        ...(input.laptopOptions ? { laptopAutoInstall: 1 } : {}),
         ...(native.current === null ? {} : { cancelPlan: 1 }),
         ...(input.recoveryHistory ? { recoveryHistory: 1 } : {}),
       },
@@ -403,7 +405,14 @@ export function createScriptedInstallPlan(input: {
         at: iso(),
       },
     };
-    revise({ ...plan, laptop: { ...plan.laptop, operations: [...plan.laptop.operations, op] } });
+    revise({
+      ...plan,
+      laptop: {
+        ...plan.laptop,
+        ...(action === "install" && input.laptopOptions ? { autoInstall: false } : {}),
+        operations: [...plan.laptop.operations, op],
+      },
+    });
     input.record(`fixture-laptop-${action}`, {
       planId: plan.planId,
       operationId: op.operationId,
@@ -499,18 +508,29 @@ export function createScriptedInstallPlan(input: {
           "laptop-action-required",
           "Start with Download on Laptop; review staged installation from Install status.",
         );
+      const started = startPlan({
+        planId: uuid(),
+        origin: request.origin,
+        target: request.target,
+        from: { version: input.readDesktop().currentVersion },
+        laptopEnvironmentId: FIXTURE_LAPTOP,
+        select: request.select,
+        now: iso(),
+      });
       native = {
         ...native,
         last: native.current ?? native.last,
-        current: startPlan({
-          planId: uuid(),
-          origin: request.origin,
-          target: request.target,
-          from: { version: input.readDesktop().currentVersion },
-          laptopEnvironmentId: FIXTURE_LAPTOP,
-          select: request.select,
-          now: iso(),
-        }),
+        current:
+          input.laptopOptions && request.laptop?.action === "download"
+            ? {
+                ...started,
+                laptop: {
+                  ...started.laptop,
+                  autoInstall: request.laptop.autoInstall === true,
+                  extendedMigration: request.laptop.extendedMigration === true,
+                },
+              }
+            : started,
       };
       notify();
       return request.laptop === undefined
@@ -534,7 +554,15 @@ export function createScriptedInstallPlan(input: {
       const edit = applyEdit(plan, request, iso());
       if (edit.refused !== undefined)
         return refuse(edit.refused, "The plan changed during Edit. Review the current rows.");
-      native = { ...native, current: edit.plan };
+      const current =
+        input.laptopOptions && request.laptop
+          ? {
+              ...edit.plan,
+              revision: plan.revision + 1,
+              laptop: { ...edit.plan.laptop, ...request.laptop },
+            }
+          : edit.plan;
+      native = { ...native, current };
       notify();
       return result({ applied: edit.applied });
     }
@@ -1551,6 +1579,27 @@ export function createScriptedInstallPlan(input: {
     publishHostReceipt: publishReceipt,
     settleHost,
     settleLaptopStop,
+    // Supply the native side of the restart boundary, without a renderer install request.
+    beginAutomaticLaptopInstall() {
+      const plan = native.current;
+      const desktop = input.readDesktop();
+      const stage = desktop.jones?.stagedHandle;
+      const from = desktop.jones?.installedSource;
+      if (
+        !plan?.laptop.autoInstall ||
+        !stage ||
+        !from ||
+        plan.laptop.operations.at(-1)?.result?.status !== "completed"
+      )
+        throw new Error("Missing scripted Laptop consent or stage.");
+      return laptop("install", {
+        stagedHandle: stage,
+        targetSource: plan.target.sourceSha,
+        currentVersion: desktop.currentVersion,
+        expectedInstalledSource: from.sha,
+        reviewedAt: iso(),
+      });
+    },
     setLaptopGatePaused(paused: boolean) {
       const plan = native.current;
       if (plan?.laptop.gate === undefined) throw new Error("Fixture Laptop was never verified.");

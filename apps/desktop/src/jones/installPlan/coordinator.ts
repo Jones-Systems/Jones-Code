@@ -123,12 +123,44 @@ const MAX_OPERATIONS = 16;
 const LEASE_MS = 120_000;
 const PAUSED_GATE_MESSAGE =
   "Laptop verification is temporarily unavailable. Check the Laptop before continuing.";
+const AUTO_INSTALL_HOLD = "Automatic install paused. Review the Laptop and install manually.";
+function withoutLaptopOptions({
+  autoInstall: _auto,
+  autoInstallHold: _hold,
+  extendedMigration: _migration,
+  ...laptop
+}: JonesInstallPlan["laptop"]) {
+  return laptop;
+}
+function holdAutoInstall(plan: JonesInstallPlan): JonesInstallPlan {
+  const { autoInstall: _auto, ...laptop } = plan.laptop;
+  return {
+    ...plan,
+    revision: plan.revision + 1,
+    laptop: { ...laptop, autoInstallHold: AUTO_INSTALL_HOLD },
+  };
+}
 const DEVICE_RECOVERY_HOLD = "An earlier plan still needs recovery on this device.";
 const PUBLICATION_WITHHELD_MESSAGE =
   "Follower publication requires an unmanaged, natively verified active build.";
 
 const verificationBlocked = (evidence: JonesInstallPlanLaptopEvidence) =>
   evidence.activationBlocked || evidence.reopenToCheckInstall === true;
+
+function matchesLaptopBuild(
+  plan: JonesInstallPlan,
+  native: JonesDesktopUpdateController["state"]["jones"],
+) {
+  const { target } = plan;
+  return (
+    target.laptopArtifactId !== undefined &&
+    native?.environmentId === plan.laptop.environmentId &&
+    native.provenance?.artifactId === target.laptopArtifactId &&
+    native.provenance.version === target.version &&
+    native.provenance.sourceSha === target.sourceSha &&
+    native.provenance.sourceTree === target.sourceTree
+  );
+}
 
 type RolloutGate = NonNullable<JonesInstallPlan["laptop"]["gate"]>;
 function rolloutGateStatus(
@@ -430,6 +462,7 @@ export function createInstallPlanCoordinator(options: {
               boundAdmission: 1 as const,
               matchRunningLaptop: 1 as const,
               autoInstall: 1 as const,
+              laptopAutoInstall: 1 as const,
             }
           : {}),
         ...(manualClose === undefined ? {} : { manualClose }),
@@ -748,6 +781,17 @@ export function createInstallPlanCoordinator(options: {
       if (!current && !planHasLaptopRecoveryDuty(plan)) continue;
       let next = await reconcile(plan, evidence, inspected);
       if (current) {
+        // A persisted preference cannot recreate the completing download callback after restart.
+        const latest = next.laptop.operations.at(-1);
+        if (
+          next.laptop.autoInstall === true &&
+          latest?.step === "download" &&
+          (localPending(latest) ||
+            latest.result?.status === "completed" ||
+            latest.result?.status === "interrupted") &&
+          !active.has(latest.operationId)
+        )
+          next = holdAutoInstall(next);
         next = gate(next, evidence);
         if (
           next.laptop.operations.some(
@@ -841,6 +885,7 @@ export function createInstallPlanCoordinator(options: {
       };
     });
     announce(state);
+    return state;
   };
   const finishLaptop = async (
     planId: string,
@@ -849,7 +894,8 @@ export function createInstallPlanCoordinator(options: {
     worker?: JonesInstallPlanLaptopOperation["worker"],
     createdStagedHandle?: string,
   ) => {
-    await nativeChange(
+    let finished = false;
+    const state = await nativeChange(
       (plan) => plan.planId === planId,
       (plan) => {
         const operation = plan.laptop.operations.find((entry) => entry.operationId === operationId);
@@ -859,11 +905,17 @@ export function createInstallPlanCoordinator(options: {
           (operation.step === "install" && disposed)
         )
           return plan;
+        finished = true;
         return {
           ...plan,
           revision: plan.revision + 1,
           laptop: {
             ...plan.laptop,
+            ...(operation.step === "download" &&
+            result.status !== "completed" &&
+            plan.laptop.autoInstall === true
+              ? { autoInstall: false, autoInstallHold: AUTO_INSTALL_HOLD }
+              : {}),
             operations: plan.laptop.operations.map((entry) =>
               entry !== operation
                 ? entry
@@ -878,6 +930,14 @@ export function createInstallPlanCoordinator(options: {
         };
       },
     );
+    return finished ? state : undefined;
+  };
+  type AutoDownload = {
+    planId: string;
+    operationId: string;
+    stagedHandle: string;
+    from: JonesInstallPlanLaptopEvidence;
+    target: JonesInstallPlan["target"];
   };
   type LaptopEffect = {
     planId: string;
@@ -888,6 +948,9 @@ export function createInstallPlanCoordinator(options: {
     of?: string;
     artifactId?: number;
     stagedHandle?: string;
+    from?: JonesInstallPlanLaptopEvidence;
+    automatic?: AutoDownload;
+    extendedMigration?: boolean;
   };
   const withStageAbandonmentResult = (
     plan: JonesInstallPlan,
@@ -923,6 +986,164 @@ export function createInstallPlanCoordinator(options: {
   };
   const trackLaptop = <A>(work: () => Promise<A>) =>
     options.track(() => (disposed ? Promise.resolve(undefined) : work()));
+  // Only the native completion callback holds this download's original generation and artifact.
+  // Recheck the committed reservation inside the tracked dispatch, which can run much later.
+  const automaticBinding = (
+    proof: AutoDownload,
+    plan: JonesInstallPlan | null,
+    evidence: JonesInstallPlanLaptopEvidence,
+    install?: LaptopEffect,
+  ) => {
+    if (
+      disposed ||
+      plan?.planId !== proof.planId ||
+      plan.cancelled === true ||
+      plan.dismissedAt !== undefined ||
+      plan.supersededAt !== undefined ||
+      plan.hostOnly === true ||
+      plan.laptop.gate !== undefined ||
+      plan.laptop.gateClosed !== undefined ||
+      plan.laptop.gatePause === true ||
+      !same(plan.target, proof.target)
+    )
+      return undefined;
+    const { operations, environmentId, stageAbandonment } = plan.laptop;
+    const latest = operations.at(-1);
+    const download = install === undefined ? latest : operations.at(-2);
+    const { from, stagedHandle, target } = proof;
+    if (install === undefined) {
+      if (plan.laptop.autoInstall !== true || !active.has(proof.operationId)) return undefined;
+    } else if (
+      latest?.step !== "install" ||
+      latest.operationId !== install.operationId ||
+      latest.result?.status !== "running" ||
+      latest.extendedMigration !== install.extendedMigration ||
+      !same(latest.review, install.review) ||
+      !matchesPrebinding(plan, latest, evidence)
+    )
+      return undefined;
+    if (
+      download?.step !== "download" ||
+      download.operationId !== proof.operationId ||
+      download.result?.status !== "completed" ||
+      download.createdStagedHandle !== stagedHandle ||
+      (stageAbandonment !== undefined && stageAbandonment.status !== "retired")
+    )
+      return undefined;
+    const { currentVersion, jones: native } = options.controller.state;
+    const staged = options.controller.stagedBuild;
+    if (
+      options.localEnvironmentId() !== environmentId ||
+      from.environmentId !== environmentId ||
+      evidence.environmentId !== environmentId ||
+      from.activeGeneration === undefined ||
+      evidence.activeGeneration !== from.activeGeneration ||
+      evidence.activeVersion !== currentVersion ||
+      from.activeVersion !== currentVersion ||
+      evidence.activeSource === undefined ||
+      evidence.activeSource !== from.activeSource ||
+      evidence.activeTree === undefined ||
+      evidence.activeTree !== from.activeTree ||
+      verificationBlocked(from) ||
+      verificationBlocked(evidence) ||
+      options.controller.busy !== null ||
+      !matchesLaptopBuild(plan, native) ||
+      native?.phase !== "staged" ||
+      native.capability.recoveryPolicy !== 1 ||
+      !native.capability.install ||
+      native.installedSource?.sha !== evidence.activeSource ||
+      native.installedSource.tree !== evidence.activeTree ||
+      native.stagedHandle !== stagedHandle ||
+      staged?.handle !== stagedHandle ||
+      staged.version !== target.version ||
+      staged.source !== target.sourceSha ||
+      !options.controller.isStaged({
+        stagedHandle,
+        targetSource: target.sourceSha,
+        targetTree: target.sourceTree,
+        currentVersion,
+        expectedInstalledSource: evidence.activeSource,
+      })
+    )
+      return undefined;
+    return {
+      environmentId,
+      stagedHandle,
+      currentVersion,
+      expectedInstalledSource: evidence.activeSource,
+    };
+  };
+  const reviewDownload = async (
+    effect: LaptopEffect,
+    state: JonesInstallPlanState,
+    stagedHandle: string | undefined,
+  ) => {
+    if (stagedHandle === undefined || effect.from === undefined) return undefined;
+    const proof: AutoDownload = {
+      planId: effect.planId,
+      operationId: effect.operationId,
+      target: effect.target,
+      from: effect.from,
+      stagedHandle,
+    };
+    const binding = automaticBinding(proof, state.current, state.laptop);
+    if (binding === undefined) return undefined;
+    // Keep the store unlocked during inspection so opt-out and cancellation can win.
+    const started = options.now();
+    const preflight = await options.controller.recoveryPreflight(binding);
+    const time = options.now();
+    const measured = Date.parse(preflight.measuredAt);
+    if (
+      disposed ||
+      preflight.firstInstall !== false ||
+      preflight.policies.cloneOrCopy.admissible !== true ||
+      !same(preflight.binding, binding) ||
+      !(started <= measured && measured <= time && time < Date.parse(preflight.expiresAt))
+    )
+      return undefined;
+    const review: JonesInstallPlanReview = {
+      stagedHandle,
+      targetSource: effect.target.sourceSha,
+      expectedInstalledSource: binding.expectedInstalledSource,
+      currentVersion: binding.currentVersion,
+      reviewedAt: now(),
+      recovery: { policy: "clone-or-copy", preflightId: preflight.preflightId },
+    };
+    return { proof, review };
+  };
+  const installAfterDownload = async (
+    effect: LaptopEffect,
+    state: JonesInstallPlanState,
+    stagedHandle: string | undefined,
+  ) => {
+    const plan = state.current;
+    if (
+      disposed ||
+      plan?.planId !== effect.planId ||
+      plan.laptop.autoInstall !== true ||
+      plan.laptop.operations.at(-1)?.operationId !== effect.operationId
+    )
+      return;
+    // Keep native diagnostics and filesystem details out of the shared plan.
+    const reviewed = await reviewDownload(effect, state, stagedHandle).catch(() => undefined);
+    if (reviewed !== undefined && !disposed) {
+      const result = await handleRequest(
+        { type: "laptop", action: "install", planId: plan.planId, review: reviewed.review },
+        reviewed.proof,
+      );
+      if (result.refused === undefined) return;
+    }
+    if (!disposed)
+      await nativeChange(
+        (current) => current.planId === effect.planId,
+        (current, _evidence, archived) =>
+          !archived &&
+          current.laptop.autoInstall === true &&
+          current.laptop.operations.at(-1)?.operationId === effect.operationId
+            ? holdAutoInstall(current)
+            : current,
+      );
+  };
   const runLaptop = async (effect: LaptopEffect) => {
     try {
       if (disposed) return;
@@ -938,7 +1159,7 @@ export function createInstallPlanCoordinator(options: {
           ),
         );
         if (result === undefined) return;
-        await finishLaptop(
+        const finished = await finishLaptop(
           effect.planId,
           effect.operationId,
           {
@@ -957,6 +1178,14 @@ export function createInstallPlanCoordinator(options: {
           result.held,
           result.createdStagedHandle,
         );
+        if (
+          finished !== undefined &&
+          result.accepted &&
+          result.completed &&
+          !result.held &&
+          !result.stopped
+        )
+          await installAfterDownload(effect, finished, result.createdStagedHandle);
       } else if (effect.action === "stop") {
         const result = await options.controller.stopDownload({
           ...(effect.of === undefined ? {} : { operationId: effect.of }),
@@ -980,11 +1209,32 @@ export function createInstallPlanCoordinator(options: {
             at: now(),
           });
       } else {
-        const result = await trackLaptop(() =>
-          options.controller.install(effect.review!.stagedHandle, undefined, {
-            operationId: effect.operationId,
-            ...(effect.review!.recovery === undefined ? {} : { recovery: effect.review!.recovery }),
-          }),
+        const result = await trackLaptop(
+          async (): ReturnType<JonesDesktopUpdateController["install"]> => {
+            if (effect.automatic !== undefined) {
+              const { document, evidence, readOnly } = await transact(
+                async (snapshot, evidence) => ({
+                  ...snapshot,
+                  result: { ...snapshot, evidence },
+                }),
+              );
+              if (
+                readOnly !== undefined ||
+                hasLaptopHold(document, effect.operationId) ||
+                !automaticBinding(effect.automatic, document.current, evidence, effect) ||
+                Date.parse(effect.review!.reviewedAt) > options.now() ||
+                options.now() - Date.parse(effect.review!.reviewedAt) > LEASE_MS
+              )
+                return { accepted: false, completed: false, failed: false };
+            }
+            return options.controller.install(effect.review!.stagedHandle, undefined, {
+              operationId: effect.operationId,
+              ...(effect.review!.recovery === undefined
+                ? {}
+                : { recovery: effect.review!.recovery }),
+              ...(effect.extendedMigration ? { extendedMigration: true } : {}),
+            });
+          },
         );
         if (result === undefined || disposed) return;
         await nativeChange(
@@ -1010,6 +1260,7 @@ export function createInstallPlanCoordinator(options: {
               revision: plan.revision + 1,
               laptop: {
                 ...plan.laptop,
+                ...(effect.automatic === undefined ? {} : { autoInstallHold: AUTO_INSTALL_HOLD }),
                 operations: plan.laptop.operations.map((operation) =>
                   operation.operationId === effect.operationId
                     ? {
@@ -1084,7 +1335,10 @@ export function createInstallPlanCoordinator(options: {
         )
       );
     });
-  const request = async (req: JonesInstallPlanRequest): Promise<JonesInstallPlanResult> => {
+  const handleRequest = async (
+    req: JonesInstallPlanRequest,
+    automatic?: AutoDownload,
+  ): Promise<JonesInstallPlanResult> => {
     let effect: LaptopEffect | undefined;
     try {
       if (req.type === "recovery-preflight") {
@@ -1274,6 +1528,10 @@ export function createInstallPlanCoordinator(options: {
           )
             return refuse("outstanding-operation", "Laptop work still requires settlement.");
           const native = options.controller.state.jones;
+          const requested =
+            req.type === "start" ? req.laptop : req.type === "laptop" ? req : undefined;
+          const extendedMigration =
+            (requested?.extendedMigration ?? current.laptop.extendedMigration) === true;
           let of: string | undefined;
           let prebinding: JonesInstallPlanLaptopOperation["prebinding"];
           if (action === "download") {
@@ -1292,6 +1550,7 @@ export function createInstallPlanCoordinator(options: {
               );
           } else if (action === "install") {
             if (
+              (automatic !== undefined && !automaticBinding(automatic, current, evidence)) ||
               review === undefined ||
               !Number.isFinite(Date.parse(review.reviewedAt)) ||
               options.now() - Date.parse(review.reviewedAt) > LEASE_MS ||
@@ -1348,6 +1607,17 @@ export function createInstallPlanCoordinator(options: {
             );
             if (latest?.operationId !== stopOperationId)
               return refuse("invalid-evidence", "The Laptop download changed. Check it again.");
+            if (
+              latest.result?.status === "completed" &&
+              current.laptop.autoInstall === true &&
+              current.laptop.operations.at(-1) === latest &&
+              active.has(latest.operationId)
+            ) {
+              // The transfer won the race, but its pending automatic review can still be stopped.
+              save(holdAutoInstall(current));
+              dispositions = markLaptopStopped(dispositions, current);
+              return;
+            }
             if (!localPending(latest) || latest.result?.status === "held")
               return refuse("outstanding-operation", "No running Laptop transfer can be stopped.");
             if (current.laptop.operations.some((operation) => operation.of === latest.operationId))
@@ -1359,6 +1629,7 @@ export function createInstallPlanCoordinator(options: {
             operationId,
             step: action,
             requestedAt: now(),
+            ...(action === "install" && extendedMigration ? { extendedMigration: true } : {}),
             ...(of === undefined ? {} : { of }),
             ...(review === undefined ? {} : { review }),
             ...(prebinding === undefined ? {} : { prebinding }),
@@ -1367,7 +1638,15 @@ export function createInstallPlanCoordinator(options: {
           save({
             ...current,
             revision: current.revision + 1,
-            laptop: { ...current.laptop, operations: [...current.laptop.operations, operation] },
+            laptop: {
+              ...withoutLaptopOptions(current.laptop),
+              ...(action === "download" &&
+              (requested?.autoInstall ?? current.laptop.autoInstall) === true
+                ? { autoInstall: true }
+                : {}),
+              ...(action === "download" && extendedMigration ? { extendedMigration: true } : {}),
+              operations: [...current.laptop.operations, operation],
+            },
           });
           // An explicit retry has its own permit. It must not clear the background suppression
           // before its reservation commits, since dispositions are written ahead of the plan.
@@ -1377,6 +1656,13 @@ export function createInstallPlanCoordinator(options: {
             operationId,
             action,
             target: current.target,
+            ...(action === "download" &&
+            matchesLaptopBuild(current, native) &&
+            options.controller.stagedBuild === undefined
+              ? { from: evidence }
+              : {}),
+            ...(automatic === undefined ? {} : { automatic }),
+            ...(operation.extendedMigration ? { extendedMigration: true } : {}),
             ...(review === undefined ? {} : { review }),
             ...(of === undefined ? {} : { of }),
             ...(native?.provenance === undefined
@@ -1691,7 +1977,30 @@ export function createInstallPlanCoordinator(options: {
           );
         else if (req.type === "edit") {
           const autoInstallIds = req.autoInstall?.map((entry) => entry.environmentId) ?? [];
+          const latest = plan.laptop.operations.at(-1);
+          const native = options.controller.state.jones;
+          const downloading =
+            latest?.step === "download" &&
+            latest.result?.status === "running" &&
+            active.has(latest.operationId);
           if (
+            req.laptop !== undefined &&
+            (plan.hostOnly === true ||
+              (req.laptop.autoInstall === true &&
+                (native === undefined ||
+                  !matchesLaptopBuild(plan, native) ||
+                  native.stagedHandle !== undefined ||
+                  plan.laptop.autoInstallHold !== undefined ||
+                  (!downloading && (native.phase !== "available" || pendingLaptop())) ||
+                  plan.laptop.gate !== undefined ||
+                  plan.laptop.gateClosed !== undefined)) ||
+              (latest?.step === "install" && localPending(latest)))
+          )
+            refuse(
+              "not-selectable",
+              "Choose automatic install before the Laptop download finishes.",
+            );
+          else if (
             req.select.some(
               (s) =>
                 s.environmentId === plan!.laptop.environmentId ||
@@ -1723,7 +2032,28 @@ export function createInstallPlanCoordinator(options: {
             else if (command !== undefined && held.has(command.environmentId))
               refuse("outstanding-operation", DEVICE_RECOVERY_HOLD);
             else {
-              if (edited.plan !== plan) save(edited.plan);
+              const laptop = edited.plan.laptop;
+              if (
+                req.laptop !== undefined &&
+                ((req.laptop.autoInstall !== undefined &&
+                  req.laptop.autoInstall !== (laptop.autoInstall === true)) ||
+                  (req.laptop.extendedMigration !== undefined &&
+                    req.laptop.extendedMigration !== (laptop.extendedMigration === true)))
+              ) {
+                save({
+                  ...edited.plan,
+                  revision: plan.revision + 1,
+                  laptop: {
+                    ...laptop,
+                    ...(req.laptop.autoInstall === undefined
+                      ? {}
+                      : { autoInstall: req.laptop.autoInstall }),
+                    ...(req.laptop.extendedMigration === undefined
+                      ? {}
+                      : { extendedMigration: req.laptop.extendedMigration }),
+                  },
+                });
+              } else if (edited.plan !== plan) save(edited.plan);
               extras = {
                 applied: [
                   ...edited.applied,
@@ -1831,7 +2161,7 @@ export function createInstallPlanCoordinator(options: {
                   ...plan,
                   revision: plan.revision + 1,
                   laptop: {
-                    ...plan.laptop,
+                    ...withoutLaptopOptions(plan.laptop),
                     stageAbandonment: { operationId, handle, selectionName, status: "pending" },
                   },
                 });
@@ -2660,7 +2990,7 @@ export function createInstallPlanCoordinator(options: {
     }
   };
   return {
-    request,
+    request: (req: JonesInstallPlanRequest) => handleRequest(req),
     dispose: () => {
       disposed = true;
     },

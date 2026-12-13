@@ -239,6 +239,8 @@ def historical_warm(identifier, prior, template, phase='rolled-back'):
 
 const activationScenario = String.raw`
 root, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
+extended_migration = fault.startswith('extended-')
+fault = fault.removeprefix('extended-')
 def seed_record(path, value, exclusive=False):
     # These isolated input records have no observer until synchronous setup ends.
     # Restore real fsync before every tested transition and durability fault.
@@ -511,8 +513,8 @@ def synthetic_launch(active, descriptor=None):
             assert 0 < delay <= 1, 'A stopped candidate must be noticed promptly'
             assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
             elapsed += 60
-            if elapsed > 900: raise AssertionError('Trial exceeded its startup budget')
-            if fault == 'slow-migration' and elapsed == 720:
+            if elapsed > (1800 if extended_migration else 900): raise AssertionError('Trial exceeded its startup budget')
+            if fault == 'slow-migration' and elapsed == (1200 if extended_migration else 720):
                 durable(tx / 'trial-receipt.json', receipt, True)
         time.monotonic = lambda: elapsed
         time.sleep = advance_trial
@@ -581,7 +583,14 @@ if fault in ('stale-home', 'candidate-gate-missing', 'candidate-gate-wrong', 'ca
     if fault != 'stale-home': assert read(manifest_path) == expected
     print(json.dumps({'phase': 'refused', 'events': events}))
 else:
-    activate(tx / 'intent.json')
+    if extended_migration:
+        from types import SimpleNamespace
+        sys.argv = ['helper', '--manifest', str(manifest_path), '--activate', str(tx / 'intent.json'), '--extended-migration']
+        # Only the CLI sees Darwin and a stable bundle. State recovery uses the real fixture platform.
+        cli = dict(globals(), sys=SimpleNamespace(platform='darwin'), bundle_identity=lambda active: None)
+        exec(${JSON.stringify(jonesNativeHelperSource.slice(jonesNativeHelperSource.indexOf("\nparser = argparse.ArgumentParser()")))}, cli)
+    else:
+        activate(tx / 'intent.json')
     journal = read(tx / 'journal.json')
     with sqlite3.connect(database) as db: state = db.execute('SELECT value FROM identity').fetchone()[0]
     if fault in ('retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'):
@@ -617,7 +626,7 @@ else:
         if fault == 'trial-exit':
             assert time.monotonic() == 120 and 'Candidate app stopped' in journal['message']
         else:
-            assert time.monotonic() == 900 and 'Candidate did not prove native readiness' in journal['message']
+            assert time.monotonic() == (1800 if extended_migration else 900) and 'Candidate did not prove native readiness' in journal['message']
     if fault in ('success', 'slow-migration'):
         activate(tx / 'intent.json')
         assert events.count('candidate-launch') == 1
@@ -4158,6 +4167,9 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
     ["slow-migration", "resumed"],
     ["trial-timeout", "rolled-back"],
     ["trial-exit", "rolled-back"],
+    ["extended-slow-migration", "resumed"],
+    ["extended-trial-timeout", "rolled-back"],
+    ["extended-trial-exit", "rolled-back"],
     ["trial-mismatch", "rolled-back"],
     ["restart-refused", "rolled-back"],
     ["snapshot-restart-refused", "rolled-back"],
@@ -5429,6 +5441,11 @@ print('kernel-errors-and-races')
       `${kernelCliHarness()}\n` +
         String.raw`
 for argv in [
+    ['--manifest','/unread','--launch','--extended-migration'],
+    ['--manifest','/unread','--manual-install','plan','--extended-migration'],
+    ['--manifest','/unread','--claim-activation','request','--extended-migration'],
+    ['--manifest','/unread','--settle-interrupted-activation','x','--extended-migration'],
+    ['--process-identity','4321','--extended-migration'],
     ['--process-identity','0'], ['--process-identity','-1'], ['--process-identity','2147483648'],
     ['--process-identity','1.0'], ['--process-identity','+1'], ['--process-identity','１２'],
     ['--process-identity','4321','--manifest','/unread'], ['--process-identity','4321','--launch'],
