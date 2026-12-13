@@ -100,13 +100,17 @@ it("shows the saved effort beside the default model and restores it on dismissal
     />,
   );
   const trigger = screen.getByTestId("provider-model-picker");
-  await expect.element(trigger).toHaveTextContent("Sol");
-  await expect.element(trigger).toHaveTextContent("High");
+  async function expectSelection(effort: string) {
+    await expect.element(trigger.getByText("6.2 Sol", { exact: true })).toBeVisible();
+    await expect.element(trigger.getByText(effort, { exact: true })).toBeVisible();
+  }
+
+  await expectSelection("High");
   await trigger.click();
   await page.getByRole("radio", { name: "Medium", exact: true }).click();
-  await expect.element(trigger).toHaveTextContent("Medium");
+  await expectSelection("Medium");
   await userEvent.keyboard("{Escape}");
-  await expect.element(trigger).toHaveTextContent("High");
+  await expectSelection("High");
   expect(save).not.toHaveBeenCalled();
 });
 
