@@ -400,6 +400,8 @@ export const makeRpcInstrumentationLayer = (client: {
               ...connectionAttributes,
               "rpc.method": method,
               "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
+              // Streaming spans last for the subscription. Trace queries can exclude them from latency.
+              "rpc.stream": RpcSchema.isStreamSchema(rpc.successSchema),
             },
           }),
         ),

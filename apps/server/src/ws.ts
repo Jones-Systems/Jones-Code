@@ -1745,13 +1745,6 @@ const projectLiveShellEvent = (stored: ApplicationStoredEvent) => {
   liveShellEvents.set(stored, compact);
   return compact;
 };
-type ShellRead = ReturnType<
-  ThreadManagementService.ThreadManagementService["Service"]["getThreadShell"]
->;
-const shellReads = new WeakMap<
-  Extract<ShellApplicationEvent, { event: unknown }>["event"],
-  ShellRead
->();
 
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
@@ -1864,42 +1857,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
       const coalesced = coalesceShellApplicationEvents(events);
-      const missing = coalesced.flatMap((stored) =>
-        "event" in stored && !shellReads.has(stored.event) ? [stored.event] : [],
+      const shells = yield* shellReader.getManyVersioned(
+        coalesced.flatMap((stored) =>
+          "aggregateKind" in stored
+            ? []
+            : [{ threadId: stored.event.threadId, sequence: stored.sequence }],
+        ),
       );
-      // Share work only for this exact commit. Each socket still filters and
-      // coalesces independently, and a new commit gets its own read immediately.
-      if (missing.length > 0) {
-        const threadIds = missing.map(({ threadId }) => threadId);
-        const readBatch = yield* Effect.cached(
-          threadIds.length > 1
-            ? threadManagement.getShellSnapshot({ threadIds }).pipe(
-                Effect.map(
-                  (batch) =>
-                    new Map(
-                      [...batch.threads, ...batch.archivedThreads].map(
-                        (shell) => [shell.id, shell] as const,
-                      ),
-                    ),
-                ),
-                Effect.orElseSucceed(() => null),
-              )
-            : Effect.succeed(null),
-        );
-        for (const key of missing) {
-          if (shellReads.has(key)) continue;
-          const read = yield* Effect.cached(
-            readBatch.pipe(
-              Effect.flatMap((batch) =>
-                batch === null
-                  ? threadManagement.getThreadShell(key.threadId)
-                  : Effect.succeed(batch.get(key.threadId) ?? null),
-              ),
-            ),
-          );
-          shellReads.set(key, read);
-        }
-      }
       return yield* Effect.forEach(
         coalesced,
         (stored) =>
@@ -1907,8 +1871,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             if ("aggregateKind" in stored) {
               return yield* projectItem(stored);
             }
-            const shell = yield* shellReads.get(stored.event)!;
-            return shellStreamItemFromThreadShell({ stored, shell });
+            const result = shells.get(stored.event.threadId) ?? { shell: null, version: undefined };
+            return shellDelivery.record(
+              shellStreamItemFromThreadShell({ stored, shell: result.shell }),
+              result.version ?? stored.sequence,
+            );
           }),
         { concurrency: 8 },
       );
@@ -2691,7 +2658,7 @@ export const layerWsRpc = (
                   withMcpFailures,
                 )
               : providerRegistry.getProviders,
-            currentSettings: serverSettings.getSettings,
+            currentSettings: settingsForClients,
             environment: serverEnvironment.getDescriptor,
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
@@ -3351,54 +3318,80 @@ export const layerWsRpc = (
             Effect.andThen(
               startup
                 .enqueueCommand(
-                  Effect.gen(function* () {
-                    const projectCheckStartedAt =
-                      input.workspaceStrategy.type === "worktree" &&
-                      input.workspaceStrategy.baseRef === undefined
-                        ? DateTime.formatIso(yield* DateTime.now)
-                        : undefined;
-                    const workspaceStrategy =
-                      yield* threadLaunch.resolveClientWorkspaceStrategy(input);
-                    yield* threadLaunch.checkWorktreeBase({
-                      commandId: input.commandId,
-                      projectId: input.projectId,
-                      workspaceStrategy,
-                    });
-                    return yield* ThreadMessageIntake.launchThread({
-                      ...(projectCheckStartedAt && { projectCheckStartedAt }),
-                      commandId: input.commandId,
-                      ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                      ...(input.reuseExistingThread === undefined
-                        ? {}
-                        : { reuseExistingThread: input.reuseExistingThread }),
-                      projectId: input.projectId,
-                      title: input.title,
-                      ...(input.generateTitle === undefined
-                        ? {}
-                        : { generateTitle: input.generateTitle }),
-                      modelSelection: input.modelSelection,
-                      runtimeMode: input.runtimeMode,
-                      interactionMode: input.interactionMode,
-                      workspaceStrategy,
-                      ...(input.group === undefined ? {} : { group: input.group }),
-                      ...(input.initialMessage === undefined
-                        ? {}
-                        : {
-                            initialMessage: {
-                              ...(input.initialMessage.messageId === undefined
-                                ? {}
-                                : { messageId: input.initialMessage.messageId }),
-                              text: input.initialMessage.text,
-                              attachments: input.initialMessage.attachments,
-                              ...(input.initialMessage.context === undefined
-                                ? {}
-                                : { context: input.initialMessage.context }),
-                            },
+                  resolveLaunchAutoAccount(input, threadLaunch, request).pipe(
+                    Effect.provide(autoLaunchContext),
+                    Effect.flatMap(({ modelSelection, binding, workspace }) =>
+                      Effect.gen(function* () {
+                        const projectCheckStartedAt =
+                          input.workspaceStrategy.type === "worktree" &&
+                          input.workspaceStrategy.baseRef === undefined
+                            ? DateTime.formatIso(yield* DateTime.now)
+                            : undefined;
+                        const workspaceStrategy =
+                          yield* threadLaunch.resolveClientWorkspaceStrategy(input);
+                        yield* threadLaunch.checkWorktreeBase({
+                          commandId: input.commandId,
+                          projectId: input.projectId,
+                          workspaceStrategy,
+                        });
+                        return yield* withAccountLaunchBinding(
+                          ThreadMessageIntake.launchThread({
+                            ...(projectCheckStartedAt && { projectCheckStartedAt }),
+                            commandId: input.commandId,
+                            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                            ...(input.reuseExistingThread === undefined
+                              ? {}
+                              : { reuseExistingThread: input.reuseExistingThread }),
+                            projectId: input.projectId,
+                            title: input.title,
+                            ...(input.generateTitle === undefined
+                              ? {}
+                              : { generateTitle: input.generateTitle }),
+                            modelSelection,
+                            runtimeMode: input.runtimeMode,
+                            interactionMode: input.interactionMode,
+                            workspaceStrategy:
+                              workspaceStrategy.type === "existing_worktree" &&
+                              workspace?.worktreePath != null
+                                ? { ...workspaceStrategy, worktreePath: workspace.worktreePath }
+                                : workspaceStrategy,
+                            ...(input.group === undefined ? {} : { group: input.group }),
+                            ...(workspaceStrategy.type === "worktree" &&
+                            workspaceStrategy.baseFreshness === "fetch-now" &&
+                            currentSession.scopes.includes(AuthSourceControlWriteScope)
+                              ? { syncPrimaryOnFreshFetch: true as const }
+                              : {}),
+                            ...(input.initialMessage === undefined
+                              ? {}
+                              : {
+                                  initialMessage: {
+                                    ...(input.initialMessage.messageId === undefined
+                                      ? {}
+                                      : { messageId: input.initialMessage.messageId }),
+                                    text: input.initialMessage.text,
+                                    attachments: input.initialMessage.attachments,
+                                    ...(input.initialMessage.context === undefined
+                                      ? {}
+                                      : { context: input.initialMessage.context }),
+                                  },
+                                }),
+                            createdBy: "user",
+                            creationSource: input.creationSource ?? "web",
                           }),
-                      createdBy: "user",
-                      creationSource: input.creationSource ?? "web",
-                    });
-                  }).pipe(Effect.provide(intakeContext)),
+                          input.commandId,
+                          binding,
+                        ).pipe(
+                          Effect.provideService(
+                            AutoLaunchIntent,
+                            request === undefined
+                              ? undefined
+                              : { request, ...(workspace === undefined ? {} : { workspace }) },
+                          ),
+                        );
+                      }),
+                    ),
+                    Effect.provide(intakeContext),
+                  ),
                 )
                 .pipe(
                   // A resumed launch is a retry of one already counted.

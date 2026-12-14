@@ -796,11 +796,14 @@ const make = Effect.gen(function* () {
           ? matchedLinks[0]
           : undefined;
     const named =
-      known != null
-        ? { url: known.url, repository: known.repository, number: known.number }
-        : input.number !== undefined
-          ? { number: input.number, repository: targetRepository }
-          : null;
+      // An explicit host names its own PR; otherwise a known link supplies the URL and host.
+      input.number !== undefined && host !== undefined
+        ? { number: input.number, repository: targetRepository, host }
+        : known != null
+          ? { url: known.url, repository: known.repository, number: known.number }
+          : input.number !== undefined
+            ? { number: input.number, repository: targetRepository }
+            : null;
     if (named === null) return yield* new PullRequestBranchHasNoneError();
     const target = yield* resolveTarget(named, project);
     const ref: PullRequestRef = {

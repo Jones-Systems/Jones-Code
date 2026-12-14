@@ -19,7 +19,12 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  hasPendingMigrations,
+  migrationManifest,
+  runMigrations,
+  BUILD_MIGRATION_HEAD,
+} from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
@@ -172,13 +177,15 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  // Upstream refuses any unknown newer migration at every limit (see "rejects unknown
+  // migrations but permits a lower partial target"); divergence is still checked only in range.
   it.effect("only checks V2 migrations within the requested limit", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 55 });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
-        VALUES (56, 'SiteLocalMigration'), (${newerMigrationId}, 'NewerV2Migration')
+        VALUES (56, 'SiteLocalMigration')
       `;
       const before = yield* history;
 

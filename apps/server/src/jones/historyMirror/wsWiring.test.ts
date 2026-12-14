@@ -157,6 +157,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Ws from "../../ws.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import * as HistoryMirrorRegistration from "./registration.ts";
@@ -360,6 +361,8 @@ const layerWsServices = Layer.mergeAll(
   }),
   ProviderInstallationGate.layer,
   FetchHttpClient.layer,
+  // Upstream /ws reports MCP startup through the provider session registry.
+  McpProviderSessions.layer,
 );
 
 /** The mirror and its workers, on the server's database, as HistoryMirrorRegistration builds them. */

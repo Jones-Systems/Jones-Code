@@ -262,7 +262,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       Effect.logInfo("orchestration-v2.restart-continuation.skipped", { ...ids, reason });
     const settings = yield* ServerSettings.ServerSettingsService;
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (!enabled) return yield* skip("settings-unavailable");
+    if (!enabled && !input.continueWithoutPreference) return yield* skip("settings-unavailable");
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
@@ -280,16 +280,19 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return yield* skip("already-dispatched");
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
     if (!source) return yield* skip("source-not-found");
+    const silence = isSilenceFailure(source, projection.turnItems);
     if (
-      !isRestartContinuationSource(source, projection.providerTurns) &&
-      !continuationFailedBeforePrompt(source, projection.providerTurns)
+      !(silence
+        ? silenceBudgetAvailable(source, projection.runs, projection.turnItems)
+        : isRestartContinuationSource(source, projection.providerTurns) ||
+          continuationFailedBeforePrompt(source, projection.providerTurns))
     )
       return yield* skip("source-ineligible");
     const reason = restartContinuationBlockReason(
       projection,
       source,
       yield* DateTime.now,
-      isRestartNoteSource(source, projection.providerTurns),
+      silence || isRestartNoteSource(source, projection.providerTurns),
     );
     if (reason) return yield* skip(reason);
     if (
@@ -332,7 +335,10 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const sourceMessage = (yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);
-    if (sourceMessage !== undefined && isNativeMaintenanceCommand(sourceMessage))
+    if (
+      sourceMessage !== undefined &&
+      (isNativeMaintenanceCommand(sourceMessage) || isWorkModeKeepWarm(sourceMessage))
+    )
       return yield* skip("maintenance-command");
     const note = restartContinuationNote(
       source,

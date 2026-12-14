@@ -17,11 +17,9 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderThread,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2TurnItem,
+  ProviderThreadId,
+  type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -554,30 +552,26 @@ it.effect("refuses an unowned outer transaction before invoking commit hooks or 
         .commitCommand({
           commandId,
           threadId,
-          occurredAt: now,
-          payload: thread,
-        },
-        ...question({ request: "pending", node: "waiting", item: "waiting" }),
-      ],
-    });
-    // The turn's terminal read the question as pending, then the user's answer committed first.
-    const staleCancellation = question({
-      request: "cancelled",
-      node: "cancelled",
-      item: "cancelled",
-    });
-    yield* sink.write({
-      events: question({ request: "resolved", node: "completed", item: "completed" }),
-    });
-    const stored = yield* sink.write({
-      guardPendingRequestCancellations: true,
-      events: staleCancellation,
-    });
-    assert.deepEqual(stored, []);
-    const projection = yield* projections.getThreadProjection(threadId);
-    assert.equal(
-      projection.runtimeRequests.find((entry) => entry.id === request.id)?.status,
-      "resolved",
+          commandType: "thread.create",
+          acceptedAt: now,
+          effects: [],
+          events: [
+            {
+              id: EventId.make("unowned-outer-birth"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: makeThread(threadId, ProviderInstanceId.make("codex"), now),
+            },
+          ],
+          taskContinuation: {
+            accept: () =>
+              Effect.sync(() => {
+                accepted = true;
+              }),
+          },
+        })
+        .pipe(Effect.result),
     );
     assert.equal(result._tag, "Failure");
     assert.isFalse(accepted);

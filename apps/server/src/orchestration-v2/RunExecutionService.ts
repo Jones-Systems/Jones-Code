@@ -1072,7 +1072,15 @@ export const layer: Layer.Layer<
           `command:effect:checkpoint.capture:${input.run.id}`,
         );
         // Every settled run, failed or stopped included, captures a rollback point for the next message; enqueue before later starts on this effect lane.
+        const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
+        // A live Cursor shell update may have committed after the run cached its snapshot.
+        const keepCursorBackgroundRoster =
+          input.providerThread.driver === "cursor"
+            ? { keepCursorBackgroundRoster: true as const }
+            : {};
         const finalization = {
+          ...keepCursorBackgroundRoster,
+          ...(runtimeEvidence === undefined ? {} : { runtimeEvidence }),
           // Stored usage is never older than this run's snapshot, and a report that arrived
           // after the turn settled may only be in the store.
           keepStoredContextUsage: true,
@@ -1087,6 +1095,16 @@ export const layer: Layer.Layer<
                 scopeId: input.checkpointScope.id,
               },
             },
+            // Jones: a confirmed silent local failure also queues its bounded wake recovery.
+            ...(input.writeIfRunCurrent !== undefined &&
+            input.terminal.status === "failed" &&
+            input.terminal.evidenceKind === "local_failure" &&
+            input.terminal.promptDropped !== true &&
+            !childTurnsContinue(input.terminal) &&
+            isConfirmedSilence(input.terminal.failure.code) &&
+            (yield* admitSilence(finalizedRun, "enqueue"))
+              ? [silenceEffect(finalizedRun)]
+              : []),
           ],
           events: [
             ...cascadedSubagentEvents,
@@ -1268,18 +1286,23 @@ export const layer: Layer.Layer<
             ...(persistedStatus === "failed"
               ? {
                   cancelUnsettledEffects: {
-                    effectTypes: ["provider-turn.steer"],
+                    effectTypes: ["provider-turn.steer" as const],
                     reason: `Run ${input.run.id} failed during steer delivery.`,
                   },
                 }
               : {}),
             keepStoredContextUsage: true,
-          });
-          if (!result.committed) {
-            if (restoredHandoffEvents.length > 0) {
-              yield* eventSink.writeWithEffects({
-                effects: [],
-                events: restoredHandoffEvents,
+          } satisfies Parameters<typeof eventSink.writeIfRunCurrent>[0];
+          const publicationStage =
+            input.publicationStage ??
+            (input.writeIfRunCurrent.unlessInterruptRequested
+              ? "handoff-finalization"
+              : "finalization");
+          const result = yield* input.publicationTerminal === undefined
+            ? eventSink.writeIfRunCurrent(finalWrite)
+            : publishTerminal(input.publicationTerminal, publicationStage, {
+                type: "current",
+                input: finalWrite,
               });
           if (!result.committed) {
             // Jones: a terminal whose provider thread lost its producer evidence still settles
@@ -1584,7 +1607,8 @@ export const layer: Layer.Layer<
         // Owned child threads whose last snapshot reported pending work, such as a queued native
         // continuation. Unlike the root's, these must hold the stream past owner loss.
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
-        let rootTurnOwnershipChecked = false;
+        let rootTurnOwnershipTracked = false;
+        let rootTurnOwnershipRetry: Fiber.Fiber<void, unknown> | undefined;
         const usage = makeTurnUsageCheckpoints();
         const assistantStreaming = makeAssistantStreamingFilter(responseStreamingMode);
         // Set when ingestion ends or finalization settles the run's open items, which a later
@@ -2413,6 +2437,25 @@ export const layer: Layer.Layer<
               const attemptIsLive = Ref.get(eventRouting).pipe(
                 Effect.map((routing) => !routing.rootTurnEnded),
               );
+              rootTurnOwnershipRetry = yield* threadCommands
+                .withLock(
+                  input.run.threadId,
+                  Effect.flatMap(attemptIsLive, (live) =>
+                    live ? checkOwnership : Effect.succeed(true),
+                  ),
+                )
+                .pipe(
+                  // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
+                  Effect.retry({
+                    schedule: Schedule.exponential("1 second").pipe(
+                      Schedule.modifyDelay(({ duration }) =>
+                        Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+                      ),
+                    ),
+                  }),
+                  Effect.flatMap((stillOwned) => (stillOwned ? Effect.void : interruptStoppedTurn)),
+                  Effect.forkIn(scope),
+                );
             } else if (
               input.run.restartContinuationOfRunId !== undefined &&
               startedRootTurn.status === "running"
@@ -2461,8 +2504,7 @@ export const layer: Layer.Layer<
             );
           }
           if (event.type === "turn.terminal") {
-            yield* Ref.set(rootTerminalSeen, true);
-            yield* finalizeRootRun(event);
+            yield* completeRootTerminal(event);
           }
           if (event.type === "background_work.updated") {
             if (event.pending) {
@@ -2696,22 +2738,20 @@ export const layer: Layer.Layer<
                                 { runId: input.run.id, cause: interruptCause },
                               ).pipe(Effect.as(false)),
                             ),
-                            Effect.map((interrupted) => {
-                              // Replay even a snapshot that superseded held counters before its
-                              // write failed. A failed interrupt must leave a live turn retryable.
-                              if (
-                                !interrupted ||
-                                rootProviderTurn === null ||
-                                isTerminalProviderTurnStatus(rootProviderTurn.status)
-                              ) {
-                                return rootProviderTurn;
-                              }
-                              return {
-                                ...rootProviderTurn,
-                                status: "interrupted" as const,
-                                completedAt,
-                              };
-                            }),
+                            // A failed interrupt confirms no native settlement. Preserve the
+                            // stored turn; an uncertainty fence can require reconciliation before
+                            // another start. A cached terminal snapshot may still need persistence.
+                            Effect.map((interrupted) =>
+                              !interrupted || rootProviderTurn === null
+                                ? null
+                                : isTerminalProviderTurnStatus(rootProviderTurn.status)
+                                  ? rootProviderTurn
+                                  : {
+                                      ...rootProviderTurn,
+                                      status: "interrupted" as const,
+                                      completedAt,
+                                    },
+                            ),
                           )
                       : terminal && pendingTurn?.id === terminal.providerTurnId
                         ? {
@@ -2724,7 +2764,9 @@ export const layer: Layer.Layer<
                   const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                   const openSubagents = yield* Ref.get(openRunOwnedSubagents);
                   const droppedPrompt =
-                    terminal?.promptDropped === true || rootProviderTurn?.promptDropped === true;
+                    acceptedTerminal?.promptDropped === true ||
+                    (yield* Ref.get(terminalEvent))?.promptDropped === true ||
+                    rootProviderTurn?.promptDropped === true;
                   const recoveredHandoffs =
                     droppedPrompt && input.loadDroppedInlineHandoffs !== undefined
                       ? yield* input.loadDroppedInlineHandoffs()

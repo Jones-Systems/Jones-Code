@@ -25,15 +25,14 @@ import * as Tool from "effect/ai/Tool";
 
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import {
-  DEFAULT_WAIT_TIMEOUT_MS,
-  MAX_WAIT_TIMEOUT_MS,
-  readCaller,
-  unavailable,
-  validateThreadWaitTimeoutMs,
-} from "../mcp/threadAccess.ts";
+import { readCaller, validateThreadWaitTimeoutMs } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+
+// Match local waits: return before MCP client timeouts and T3 Connect's ~100 s idle drop.
+const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
+const MAX_WAIT_TIMEOUT_MS = 60 * 60 * 1_000;
+const FORWARDED_WAIT_CHUNK_MS = 45_000;
 
 type Scope = McpInvocationContext.McpInvocationScope;
 

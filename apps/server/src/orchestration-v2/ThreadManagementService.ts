@@ -511,12 +511,22 @@ export interface ThreadManagementServiceShape
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
+  readonly promoteQueuedBatch?: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly targetRunId: RunId;
+    readonly queuedRunIds: ReadonlyArray<RunId>;
+  }) => Effect.Effect<
+    { readonly sequence: number; readonly promotedCount: number; readonly remainingCount: number },
+    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
   readonly getThreadHistoryPage: (
     ...args: [
       ...Parameters<Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"]>,
       throughStart?: boolean,
     ]
   ) => ReturnType<Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"]>;
+  readonly getTimelinePages: Orchestrator.OrchestratorV2["Service"]["getTimelinePages"];
   readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
   readonly getMessageCount: Orchestrator.OrchestratorV2["Service"]["getMessageCount"];
   readonly getRunCount: Orchestrator.OrchestratorV2["Service"]["getRunCount"];

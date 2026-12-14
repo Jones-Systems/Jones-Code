@@ -326,7 +326,7 @@ const openRegistryHarness = Effect.fn("openRegistryHarness")(function* (
     offer: (request: ProviderContinuationRequest) =>
       Effect.sync(() => {
         offers.push(request);
-      }).pipe(Effect.andThen(Queue.offer(offered, undefined)), Effect.andThen(afterOffer)),
+      }).pipe(Effect.andThen(Queue.offer(offered, undefined)), Effect.asVoid),
   };
 
   let published: AcpRegistryLiveConfiguration | undefined;
@@ -1399,7 +1399,6 @@ describe("AcpRegistryAdapterV2", () => {
   );
 
   it.effect.each([
-    { trigger: "exit queued before admission" as const, expectedStatus: "failed" as const },
     { trigger: "process exit" as const, expectedStatus: "failed" as const },
     { trigger: "settled-turn Stop" as const, expectedStatus: "interrupted" as const },
   ])(

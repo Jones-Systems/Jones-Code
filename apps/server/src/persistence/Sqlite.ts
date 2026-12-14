@@ -12,7 +12,9 @@ import {
   BUILD_MIGRATION_HEAD,
   checkMigrations,
   checkDatabaseFile,
+  hasPendingMigrations,
   isDatabaseBusy,
+  migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
@@ -74,19 +76,7 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
-// CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
-const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
-  const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
-  yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
-    Effect.catchTags({
-      ServerAlreadyRunningError: ({ stateDir }) =>
-        Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
-    }),
-  );
-  yield* runMigrations();
-}, Effect.scoped);
-
-const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
+const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>, maintenance = true) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -110,7 +100,8 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       yield* sql`PRAGMA temp_store = MEMORY;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-      if (latest < BUILD_MIGRATION_HEAD) yield* migrate;
+      // Jones: the separate Jones ledger can be pending while upstream is at its head.
+      if (latest < BUILD_MIGRATION_HEAD || (yield* hasPendingMigrations())) yield* migrate;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
       // Connections cache stats; reload after deleting them.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
@@ -157,6 +148,45 @@ const makeLayerFromPath = <E, R>(
         Effect.mapError(openError),
       );
     }
+    const infrastructure = yield* Effect.serviceOption(Incarnation.OpenInfrastructure);
+    // Raw paths (including schema-only CLI opens) acquire no managed authority.
+    // Root provides this port only after real account infrastructure admission.
+    const open = Option.isSome(infrastructure)
+      ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+        yield* Effect.gen(function* () {
+          const owner = yield* Effect.serviceOption(CheckedOwner.HeldRuntimeOwner);
+          if (Option.isNone(owner))
+            return yield* new AdmissionError({ reason: "persistence_held_owner_missing" });
+          const coordinates = yield* Effect.try({
+            try: () => CheckedOwner.inspectHeldDatabaseOwner(owner.value.token),
+            catch: (cause) =>
+              new AdmissionError({ reason: "persistence_owner_unavailable", cause }),
+          });
+          if (coordinates.dbPath !== dbPath)
+            return yield* new AdmissionError({ reason: "persistence_open_coordinate_mismatch" });
+          return yield* Incarnation.prepareOpen(
+            owner.value.token,
+            infrastructure.value.permit,
+          ).pipe(Effect.provideService(Incarnation.OpenInfrastructure, infrastructure.value));
+        })
+      : undefined;
+    let setup: Layer.Layer<never, AdmissionError | E, SqlClient.SqlClient | R> = makeSetup(dbPath);
+    if (open !== undefined) {
+      // Certify the actual client before setup, then revalidate after both migration sets.
+      setup = Layer.effectDiscard(Incarnation.bindOpen(open)).pipe(
+        (before) => Layer.provideMerge(makeSetup(dbPath), before),
+        (migrated) =>
+          Layer.provideMerge(Layer.effectDiscard(Incarnation.revalidateOpen(open)), migrated),
+      );
+    } else if (managed) {
+      // Ordinary servers have a held runtime owner independently of shared enrollment.
+      const owner = yield* Effect.serviceOption(CheckedOwner.HeldRuntimeOwner);
+      if (Option.isSome(owner)) {
+        const bind = yield* CheckedOwner.prepareLocalDatabaseOpen(owner.value.token, dbPath);
+        setup = Layer.provideMerge(setup, Layer.effectDiscard(bind));
+      }
+    }
+
     return Layer.provideMerge(
       setup,
       NodeSqliteClient.layer({

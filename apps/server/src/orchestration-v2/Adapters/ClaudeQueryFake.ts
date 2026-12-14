@@ -949,6 +949,8 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
             ? options.onClose(controller, processIndex).pipe(Effect.andThen(finish))
             : finish;
         }),
+        // Jones: the fake process terminates when the fake exits.
+        termination: Deferred.await(exited),
         exited: Deferred.await(exited),
       };
       return querySession;

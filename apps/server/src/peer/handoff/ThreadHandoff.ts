@@ -1333,6 +1333,8 @@ const make = Effect.gen(function* () {
   const start_: ThreadHandoff["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
+        // Keep terminal events that arrive while the startup recovery is scanning.
+        const events = yield* threads.acquireDomainEvents;
         const snapshot = yield* projections.getPendingHandoffSnapshot().pipe(Effect.option);
         // Moves a restart cut short, or that were waiting for a turn that ended meanwhile.
         yield* Effect.forEach(

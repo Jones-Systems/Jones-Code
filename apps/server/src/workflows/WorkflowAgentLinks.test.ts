@@ -878,6 +878,7 @@ it.effect("a turn that ended without its result is waited past until a later tur
     assert.deepStrictEqual(result.output, { head: "abc" });
     const waits = there.calls.filter((call) => call.tool === "t3_thread_wait");
     assert.isTrue(waits.slice(1).every((call) => call.arguments.untilOutput === true));
+    assert.isTrue(there.calls.every((call) => call.expectedGeneration === "generation-1"));
     assert.isTrue(waits.every((call) => Number(call.arguments.timeoutMs) <= 45_000));
   }),
 );

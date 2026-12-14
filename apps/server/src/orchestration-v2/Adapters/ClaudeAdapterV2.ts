@@ -492,7 +492,7 @@ const CLAUDE_SUBAGENT_TRANSCRIPT_LOCATE_ATTEMPTS = 10;
 // Claude Code can take about three seconds to register a shell as a movable task.
 const STEER_TOOL_GRACE_MS = 3_000;
 const STEER_MOVE_RETRY_WINDOW = "15 seconds";
-// How long a Stop waits for the CLI to exit before the user is offered Force stop.
+// How long the retry budget waits for a Stop, then for the CLI to close, before it settles the turn.
 const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 // A wake turn waits at most this long for the CLI to apply a changed model selection.
 const CLAUDE_LIVE_SELECTION_TIMEOUT_MS = 10_000;
@@ -1074,6 +1074,8 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** Owned process exit (or a proved failure before spawn), independent of SDK close and stream drain. */
+  readonly termination: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
 }
@@ -2661,7 +2663,11 @@ export const layerQueryRunner: Layer.Layer<
             }),
           ),
         ),
-        exited: Effect.promise(() => processExit ?? Promise.resolve()),
+        // Jones: process exit comes from the owned termination barrier.
+        exited: Deferred.await(spawnObserved).pipe(
+          Effect.andThen(awaitCapturedExits),
+          Effect.ignore,
+        ),
       } satisfies ClaudeAgentSdkQuerySession;
     });
 
@@ -4708,7 +4714,7 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
  * What a thread shows when it was asked for Auto and Claude is not running in it. The row shows
  * one line, so the consequence and the reason come first.
  */
-function claudeAutoModeUnavailableNotice(
+export function claudeAutoModeUnavailableNotice(
   reason: ProviderRuntimeModeLimitReason | undefined,
 ): string {
   const switchMode = "Switch this thread to Supervised or Auto-accept edits";
@@ -6458,6 +6464,16 @@ function claudeObservedRuntimeIdentity(model: string | undefined) {
 }
 
 interface ClaudeLiveQueryContext {
+  observedNativeSessionId: string | null;
+  readonly openingNativeSessionProof: ClaudeNativeSessionProof | undefined;
+  nativeSessionFailure:
+    | Cause.Cause<NativeSessionIdentityRejected | ProviderAdapter.ProviderAdapterV2Error>
+    | undefined;
+  readonly eventProducer: ProviderEventOrigin.ProviderEventProducer;
+  readonly terminalDrain: ProviderControlTerminalDrain;
+  readonly runtimeGeneration: string;
+  readonly providerThread: OrchestrationV2ProviderThread;
+  acceptingEvidence: boolean;
   // What the process was opened with; a background compaction runs its copy the same way.
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
@@ -7047,6 +7063,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   ).pipe(Effect.provideService(Path.Path, path));
   const hostPlatform = yield* HostProcess.Platform;
   const hostHome = yield* HostProcess.HomeDirectory;
+  const hostEnvironment = yield* HostProcess.Environment;
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     !(yield* usesClaudeHostConfig(adapterOptions.environment));
@@ -16779,6 +16796,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // A new process reads its own compaction point; the old one's is not carried over.
           autoCompactThresholds.delete(nativeThreadId);
           const context: ClaudeLiveQueryContext = {
+            observedNativeSessionId: null,
+            openingNativeSessionProof: nativeSessionProof,
+            nativeSessionFailure: undefined,
+            eventProducer,
+            terminalDrain: makeProviderControlTerminalDrain(),
+            runtimeGeneration,
+            providerThread: boundThread,
+            acceptingEvidence: true,
             options: queryOptions,
             queryPolicy,
             nativeThreadId,
@@ -17907,6 +17932,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const steerTurn = Effect.fn("ClaudeAdapterV2.steerTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
             modelCatalog = yield* loadModelCatalog;
+            const decline = () =>
+              new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
             const existing = yield* Ref.get(queryContext);
             if (existing === null || existing.stopping) {
               if (turnInput.onNativeSteerOutcome !== undefined) return yield* decline();
@@ -18027,9 +18058,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 currentTurn.appContextOffered = appContextOffered;
               }
             };
+            yield* turnInput.revalidateSteerAdmission ?? Effect.void;
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
             }
+            yield* turnInput.revalidateSteerAdmission ?? Effect.void;
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never
             // asked for, so the steer fails and the orchestrator starts the follow-up turn.
@@ -18081,6 +18114,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
             );
             yield* scheduleSteerBackgroundMoves(currentTurn, existing);
+            if (turnInput.onNativeSteerOutcome !== undefined)
+              return "awaiting_native_delivery" as const;
           },
           (effect, turnInput) =>
             effect.pipe(
@@ -18724,6 +18759,64 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return false;
           }),
           hasPendingBackgroundWorkForThread,
+          captureRuntimeStop: Effect.fn("ClaudeAdapterV2.captureRuntimeStop")(
+            function* (providerThread) {
+              const captured = yield* Ref.get(queryContext);
+              const revision = providerThread.runtimeIdentity?.evidenceRevision;
+              if (
+                captured === null ||
+                !captured.acceptingEvidence ||
+                captured.stopping ||
+                captured.providerThread.id !== providerThread.id ||
+                captured.nativeThreadId !== providerThread.nativeThreadRef?.nativeId ||
+                captured.runtimeGeneration !== providerThread.runtimeIdentity?.runtimeGeneration ||
+                revision === undefined
+              )
+                return null;
+              const binding = ProviderAdapter.runtimeBinding(
+                providerThread,
+                captured.runtimeGeneration,
+              );
+              if (binding === undefined) return null;
+              const isCurrent = Ref.get(queryContext).pipe(
+                Effect.map(
+                  (current) =>
+                    current?.query === captured.query &&
+                    captured.acceptingEvidence &&
+                    !captured.stopping,
+                ),
+              );
+              return {
+                binding,
+                evidenceRevision: revision,
+                isCurrent,
+                stop: Effect.gen(function* () {
+                  if (
+                    captured.retirement === undefined &&
+                    !(
+                      (yield* Ref.get(queryContext)) === captured &&
+                      captured.acceptingEvidence &&
+                      !captured.stopping
+                    )
+                  )
+                    return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CLAUDE_PROVIDER,
+                      detail: "Captured Claude query was replaced before stop.",
+                    });
+                  yield* closeCapturedQuery(captured);
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver: CLAUDE_PROVIDER,
+                        detail: "Captured Claude query stop completion is unknown.",
+                        cause,
+                      }),
+                  ),
+                ),
+              };
+            },
+          ),
           ensureThread: Effect.fn("ClaudeAdapterV2.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) {
               const required = yield* RequiredNativeSession;
@@ -19444,8 +19537,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 });
               }
 
-              const sourceNativeThreadId = yield* getNativeThreadId(forkInput.sourceProviderThread);
-              yield* closeLiveQueryForNativeThread(sourceNativeThreadId);
+              const source = forkInput.sourceProviderThread;
+              const target = forkInput.targetProviderThread;
+              if (
+                target !== undefined &&
+                (target.id === source.id ||
+                  target.driver !== CLAUDE_PROVIDER ||
+                  target.appThreadId !== forkInput.targetThreadId ||
+                  target.appThreadId === source.appThreadId ||
+                  target.providerInstanceId !== adapterOptions.instanceId ||
+                  target.providerSessionId !== input.providerSessionId ||
+                  target.nativeThreadRef !== null)
+              )
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail: "The managed fork needs its original unbound destination.",
+                });
+              const sourceNativeThreadId = yield* getNativeThreadId(source);
+              if (
+                source.driver !== CLAUDE_PROVIDER ||
+                source.providerInstanceId !== adapterOptions.instanceId ||
+                source.nativeThreadRef?.driver !== CLAUDE_PROVIDER
+              )
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail:
+                    "The native fork source does not belong to this Claude provider instance.",
+                });
+              const registration = sourceQueries.get(source.id);
+              if (registration !== undefined) yield* registration.retire(source);
+              else if (source.runtimeIdentity?.runtimeGeneration !== undefined)
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail:
+                    "The claimed live source generation has no owned retirement barrier; native fork must not run.",
+                });
               const recordedCursor = yield* resolveClaudeForkUpToMessageId(forkInput);
               const upToMessageId =
                 recordedCursor === undefined

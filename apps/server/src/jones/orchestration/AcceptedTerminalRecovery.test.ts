@@ -201,7 +201,7 @@ it.effect.each([1, 3])(
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         // A terminal compares itself with the stored turn first; none is stored here.
         getThreadRecords: () => Effect.succeed({ providerTurns: [] }) as never,
-        getPendingNativeUserInputs: () =>
+        getPendingNativeRequests: () =>
           Effect.suspend(() =>
             ++reads <= failures
               ? Effect.fail(
@@ -442,7 +442,7 @@ it.effect(
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         // The seed stores no provider turn, so the root turn's terminal has none to end.
         getThreadRecords: () => Effect.succeed({ providerTurns: [] }) as never,
-        getPendingNativeUserInputs: () =>
+        getPendingNativeRequests: () =>
           Effect.sync(() => ({
             runtimeRequests: [],
             turnItems: [],

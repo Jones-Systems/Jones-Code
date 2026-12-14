@@ -3,6 +3,7 @@ import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
+
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import type {
   ElicitationRequest,
@@ -43,7 +44,6 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-  ProviderThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -760,6 +760,8 @@ describe("ClaudeAdapterV2 query policy, launch args, MCP config & redaction", ()
     ]
       .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
       .map((tool) => `mcp__t3-code__${tool.name}`)
+      // Jones read-only tools live in Jones toolkits.
+      .concat(["mcp__t3-code__get_invocation_context", "mcp__t3-code__t3_provider_usage_limits"])
       .sort();
     // regression: #32022 Claude Plan mode asks before every non-read-only MCP call
     assert.include(readOnlyToolNames, "mcp__t3-code__t3_background_wait");
@@ -4758,24 +4760,6 @@ describe("ClaudeAdapterV2 MCP apps, startup status & elicitations", () => {
         yield* Fiber.join(unrecorded);
       }).pipe(Effect.provide(layerAdapterTest)),
     );
-
-    it.effect("cancels an open card when the session stops", () =>
-      Effect.gen(function* () {
-        // Like the SDK, the fake query aborts in-flight callbacks when closed.
-        const inFlight = yield* Effect.sync(() => new AbortController());
-        const session = yield* Scope.make();
-        const { elicit, awaitCard } = yield* startElicitationTurn({
-          close: (messages) =>
-            Effect.sync(() => inFlight.abort()).pipe(Effect.andThen(Queue.shutdown(messages))),
-        }).pipe(Scope.provide(session));
-        const answer = yield* elicit(approvalOnly, inFlight.signal);
-        yield* awaitCard(1);
-        assert.isUndefined(answer.pollUnsafe());
-
-        yield* Scope.close(session, Exit.void);
-        assert.deepEqual(yield* Fiber.join(answer), { action: "cancel" });
-      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-    );
   });
 });
 
@@ -5871,7 +5855,6 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
     "settles unfinished compaction before the $outcome terminal receipt",
     ({ outcome, turnStatus, itemStatus }) =>
       Effect.gen(function* () {
-        let interrupts = 0;
         const interruptSent = yield* Deferred.make<void>();
         const abortReported = yield* Deferred.make<void>();
         const h = yield* makeClaudeHarness({

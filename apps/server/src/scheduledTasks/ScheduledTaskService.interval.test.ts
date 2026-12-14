@@ -1,7 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { ScheduledTaskUpsertInput } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import { ProviderInstanceId, ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -23,6 +22,9 @@ import { ServerActivation } from "../serverActivation.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { scanAndSettle } from "../jones/scheduledTasks/dueDispatch.ts";
+import * as DateTime from "effect/DateTime";
+import * as ProcessRunner from "../processRunner.ts";
+import * as Stream from "effect/Stream";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -172,76 +174,48 @@ it.effect("runs a one-time schedule once and rejects past times", () =>
   ),
 );
 
-it.effect("keeps a one-time task due when an edited-out gate skips the run", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const finish = yield* Deferred.make<void>();
-    const prompts = yield* Ref.make<ReadonlyArray<string>>([]);
-    const gatedLayer = ScheduledTaskService.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          dependencies,
-          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-            launch: (request) =>
-              Ref.update(prompts, (all) => [...all, request.initialMessage?.text ?? ""]).pipe(
-                Effect.andThen(Effect.die("synthetic")),
-              ),
-          }),
-          Layer.mock(ProcessRunner.ProcessRunner)({
-            run: () =>
-              Deferred.succeed(started, undefined).pipe(
-                Effect.andThen(Deferred.await(finish)),
-                Effect.as({ code: 1, timedOut: false } as never),
-              ),
-          }),
-        ),
-      ),
-    );
-    yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
-    yield* Effect.gen(function* () {
-      const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const original = yield* decodeInput({
-        ...input,
-        gateScript: "test -f ready",
-        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo" },
-        schedule: { type: "once", runAt: "2026-11-01T08:01:00.000Z" },
-      });
-      const { task } = yield* service.upsert(original);
-      yield* TestClock.adjust("66 seconds");
-      yield* Deferred.await(started);
-      const edited = yield* service.upsert({
-        ...original,
-        id: task.id,
-        gateScript: null,
-        prompt: "Updated",
-      });
-      expect(edited.task.nextRunAt).toBe(task.nextRunAt);
-      yield* Deferred.succeed(finish, undefined);
-      yield* TestClock.adjust("15 seconds");
-      expect(yield* Ref.get(prompts)).toEqual(["Updated"]);
-    }).pipe(Effect.provide(gatedLayer));
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
+const ONCE = { type: "once", runAt: "2026-11-01T08:00:00Z" } as const;
+/** A next run that only the simulated concurrent write produces. */
+const MOVED = "2030-01-01T00:00:00.000Z";
 
-it.effect("starts a timed run only after its gate script exits 0", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
-    const gateExit = yield* Ref.make(1);
-    const gateCwds = yield* Queue.unbounded<string | undefined>();
-    const launched = yield* Deferred.make<void>();
-    const gatedLayer = ScheduledTaskService.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          dependencies,
-          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-            launch: () =>
-              Deferred.succeed(launched, undefined).pipe(Effect.andThen(Effect.die("synthetic"))),
-          }),
-          Layer.mock(ProcessRunner.ProcessRunner)({
-            run: ({ cwd }) =>
-              Queue.offer(gateCwds, cwd).pipe(
-                Effect.andThen(Ref.get(gateExit)),
-                Effect.map((code) => ({ code, timedOut: false }) as never),
+const onceInput = {
+  ...input,
+  commandId: "once-race",
+  schedule: { type: "once", runAt: "2026-11-01T08:00:00Z" },
+};
+
+it.effect.each([
+  { change: "a run completes", saved: ONCE, edited: ONCE, pause: false, expected: MOVED },
+  {
+    change: "a run completes during a padded-time edit",
+    saved: { type: "fixed_time", timeOfDay: "9:00" },
+    edited: { type: "fixed_time", timeOfDay: "09:00" },
+    pause: false,
+    expected: MOVED,
+  },
+  {
+    change: "another client pauses the task",
+    saved: ONCE,
+    edited: ONCE,
+    pause: true,
+    expected: "2026-11-01T08:00:00.000Z",
+  },
+] as const)(
+  "a title save keeps the stored next run only while nothing else changed: $change",
+  ({ saved, edited, pause, expected }) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+      // The project check runs between the save's read and write, so it stands in for
+      // a concurrent write in that gap.
+      const writeMidSave = Layer.unwrap(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () =>
+              sql`UPDATE scheduled_tasks SET next_run_at = ${MOVED}, enabled = ${pause ? 0 : 1}`.pipe(
+                Effect.as(false),
+                Effect.orDie,
               ),
           });
         }),

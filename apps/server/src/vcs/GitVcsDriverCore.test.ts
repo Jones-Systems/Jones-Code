@@ -6568,7 +6568,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           { transfer: "cut short", unpackLimit: "1", behindCount: 0 },
           { transfer: "complete as a pack", unpackLimit: "1", behindCount: 1 },
           { transfer: "complete as loose objects", unpackLimit: "100", behindCount: 1 },
-          { transfer: "followed by a push", unpackLimit: "100", behindCount: 1 },
+          { transfer: "followed by a push", unpackLimit: "100", behindCount: 0 },
+          { transfer: "followed by a refspec change", unpackLimit: "100", behindCount: 0 },
         ] as const)(
           "leaves only finished objects after a background upstream fetch that is $transfer",
           ({ transfer, unpackLimit, behindCount }) =>

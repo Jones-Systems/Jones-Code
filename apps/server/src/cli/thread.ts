@@ -1063,6 +1063,16 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Model slug. Defaults to the project's default model."),
     Flag.optional,
   ),
+  family: Flag.Literals("family", AutoRoutingFamily.literals).pipe(
+    Flag.withDescription("Choose an account automatically in this family. Pass with --model."),
+    Flag.optional,
+  ),
+  accountRouting: Flag.Literals("account-routing", ["auto"]).pipe(
+    Flag.withDescription(
+      "Choose an eligible account in the family of --provider. Needs --provider and --model.",
+    ),
+    Flag.optional,
+  ),
   option: modelOptionFlag,
   worktree: Flag.String("worktree").pipe(
     Flag.withDescription(

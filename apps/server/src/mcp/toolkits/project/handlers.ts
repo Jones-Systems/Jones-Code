@@ -7,7 +7,6 @@ import { inheritsLinkedDelegationModes } from "../../../jones/mcp/delegatedTaskS
 import {
   CommandId,
   type EnvironmentId,
-  GitRefName,
   linkOriginIsFenced,
   MessageId,
   ThreadId,
@@ -494,228 +493,29 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
           text: input.message ?? "",
           attachments: input.attachments,
         });
-      const schemaProblem =
-        input.outputSchema === undefined
-          ? null
-          : outputRequestProblem(input.outputSchema, {
-              text: input.message ?? "",
-              attachments: input.attachments,
-            });
-      if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
-        });
-      if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "A new thread accepts only pending attachment uploads.",
-        });
-      if (
-        input.scratch === true &&
-        (input.projectId !== undefined || input.workspaceStrategy !== undefined)
-      )
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
-        });
-      const projectId =
-        input.scratch === true
-          ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
-              Effect.flatMap((folders) => folders.ensureScratchProject),
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: error.message,
-                  }),
-              ),
-            )).projectId
-          : yield* resolveProjectId(context, input.projectId);
-      // A retry of an accepted launch replays it: it keeps the model it started
-      // with and skips the checks only a new launch needs, which the project
-      // may no longer pass, such as a base branch deleted since.
-      const launched =
-        input.clientRequestId === undefined
-          ? null
-          : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
-      const launchedModel =
-        launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
-      const replaying = launchedModel !== undefined;
-      if (launched !== null && replaying && launched.projectId !== projectId)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "A launch retry must use the original project.",
-        });
-      const project =
-        replaying && input.workspaceStrategy?.type !== "existing_worktree"
-          ? undefined
-          : yield* Project.ProjectService.pipe(
-              Effect.flatMap((projects) => projects.getById(projectId)),
-              Effect.mapError(unavailable),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () =>
-                    Effect.fail(
-                      new OrchestratorMcpFailure({
-                        code: "invalid_request",
-                        message: "The project was not found.",
-                      }),
-                    ),
-                  onSome: Effect.succeed,
-                }),
-              ),
-            );
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
-        workspaceStrategy = {
-          ...input.workspaceStrategy,
-          worktreePath: yield* projectWorktreePath(
-            project.workspaceRoot,
-            input.workspaceStrategy.worktreePath,
-          ),
-        };
-      } else if (input.workspaceStrategy?.type === "worktree") {
-        if (input.workspaceStrategy.baseRef !== undefined) {
-          workspaceStrategy = {
-            ...input.workspaceStrategy,
-            baseRef: input.workspaceStrategy.baseRef,
-          };
-        } else if (replaying) {
-          workspaceStrategy = {
-            ...input.workspaceStrategy,
-            baseRef: GitRefName.make("HEAD"),
-          };
-        } else if (project !== undefined) {
-          const git = yield* GitVcsDriver.GitVcsDriver;
-          const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
-            Effect.flatMap((remoteName) =>
-              git
-                .resolveDefaultBranchName(project.workspaceRoot, remoteName)
-                .pipe(
-                  Effect.map((branch) =>
-                    branch === null ? null : GitRefName.make(`${remoteName}/${branch}`),
-                  ),
-                ),
-            ),
-            Effect.orElseSucceed(() => null),
-          );
-          let baseRef: typeof GitRefName.Type;
-          if (remoteDefault !== null) {
-            baseRef = remoteDefault;
-          } else {
-            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
-            baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
-          }
-          workspaceStrategy = {
-            ...input.workspaceStrategy,
-            baseRef,
-          };
-        }
-      } else {
-        workspaceStrategy = input.workspaceStrategy;
-      }
-      let validatedModelSelection = input.modelSelection;
-      if (!replaying && input.modelSelection !== undefined) {
-        const requestedSelection = input.modelSelection;
-        const { instanceId, model } = requestedSelection;
-        const registry = yield* ProviderRegistry.ProviderRegistry;
-        // The thread runs in this folder, whose own provider config can add models.
-        const cwd =
-          workspaceStrategy?.type === "existing_worktree"
-            ? workspaceStrategy.worktreePath
-            : project?.workspaceRoot;
-        const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
-          providers: ReadonlyArray<ServerProvider>,
-        ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
-          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-            (candidate) => candidate.instanceId === instanceId,
-          );
-          // Checked with the same provider snapshot that validates the options below.
-          yield* refuseAgentModePick({
-            callerRuntimeMode: context.limits.runtimeMode,
-            picked: requestedSelection.options,
-            descriptors: providerOptionDescriptors(provider),
-            held:
-              caller?.modelSelection.instanceId === instanceId
-                ? caller.modelSelection.options
-                : undefined,
-          });
-          if (provider === undefined) return requestedSelection;
-          const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
-            provider,
-            model,
-            requestedSelection.options,
-          );
-          if (optionCatalogModel === undefined) {
-            yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
-          }
-          const options = yield* OrchestrationMcp.validateModelOptions(
-            provider,
-            model,
-            requestedSelection.options,
-            optionCatalogModel,
-          );
-          return options === undefined || options === requestedSelection.options
-            ? requestedSelection
-            : { ...requestedSelection, options };
-        });
-        const checked = validateSelection(yield* registry.getProviders);
-        validatedModelSelection = yield* cwd === undefined
-          ? checked
-          : checked.pipe(
-              Effect.catchIf(
-                (error) => error.code === "model_unavailable",
-                () =>
-                  Project.ProjectService.pipe(
-                    Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),
-                    Effect.flatMap((scanCwd) =>
-                      registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
-                    ),
-                    Effect.flatMap(validateSelection),
-                  ),
-              ),
-            );
-      }
-      const projectSettings =
-        replaying || project === undefined
-          ? undefined
-          : yield* ServerSettings.ServerSettingsService.pipe(
-              Effect.flatMap((settings) => settings.getSettings),
-              Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
-            );
-      // An outside caller that names no workspace follows the new-threads-in-a-worktree
-      // default, as the composer does.
-      const requestedStrategy =
-        workspaceStrategy === undefined &&
-        caller === undefined &&
-        project !== undefined &&
-        projectSettings !== undefined &&
-        (projectSettings.defaultThreadEnvMode ??
-          (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
-          ? yield* defaultWorktreeStrategy(project.workspaceRoot)
-          : workspaceStrategy;
-      // An omitted startFromOrigin follows the new-worktree setting, as the composer and
-      // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
-      const strategy =
-        projectSettings !== undefined &&
-        requestedStrategy?.type === "worktree" &&
-        requestedStrategy.startFromOrigin === undefined
-          ? {
-              ...requestedStrategy,
-              startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
-            }
-          : requestedStrategy;
-      // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-      if (!replaying && strategy?.type === "worktree")
-        yield* ThreadLaunch.ThreadLaunchService.pipe(
-          Effect.flatMap((launches) =>
-            launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
-          ),
+  if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
+    });
+  if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "A new thread accepts only pending attachment uploads.",
+    });
+  if (
+    input.scratch === true &&
+    (input.projectId !== undefined || input.workspaceStrategy !== undefined)
+  )
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
+    });
+  const projectId =
+    input.scratch === true
+      ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
+          Effect.flatMap((folders) => folders.ensureScratchProject),
           Effect.mapError(
             (error) =>
               new OrchestratorMcpFailure({

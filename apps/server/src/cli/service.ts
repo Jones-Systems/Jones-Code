@@ -142,12 +142,14 @@ export const writeServiceEnv = Effect.fn("cli.service.write_env")(function* (
   yield* fs.writeFileString(current.path, next);
 });
 
-export const reconcileService = Effect.fn("cli.service.reconcile")(function* (options?: {
-  readonly allowDowngrade?: boolean;
-  readonly start?: boolean;
-  readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
-}) {
-  const { baseDir } = yield* ServerConfig.ServerConfig;
+export const reconcileServiceAt = Effect.fn("cli.service.reconcileAt")(function* (
+  baseDir: string,
+  options?: {
+    readonly allowDowngrade?: boolean;
+    readonly start?: boolean;
+    readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
+  },
+) {
   const service = yield* BootService.BootService;
   const status = yield* service.status;
   // Before the downgrade check, which reads this home's state, not the service's.

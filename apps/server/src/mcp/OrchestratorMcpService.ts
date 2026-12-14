@@ -1330,7 +1330,6 @@ function threadDetail(
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
-  const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
   return {
     threadId: projection.thread.id,
     ...(shell.goal === undefined
@@ -1387,7 +1386,15 @@ function threadDetail(
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
-    ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
+    // Jones: a known roster, even an empty one, publishes its completion hold; an unknown
+    // roster stays absent.
+    ...(backgroundWork.pendingBackgroundTasks === undefined
+      ? {}
+      : {
+          pendingBackgroundTasks: backgroundWork.pendingBackgroundTasks,
+          backgroundHoldsCompletion: backgroundWork.backgroundHoldsCompletion,
+          pendingBackgroundTasksTruncated: backgroundWork.pendingBackgroundTasksTruncated,
+        }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
   };
@@ -2187,10 +2194,7 @@ const make = Effect.gen(function* () {
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
         ? inheritedSelection.model
-        : input.skipProjectEnablementFilter === true
-          ? // A retry only replays its accepted command, so it resolves as before preferences.
-            provider.models[0]?.slug
-          : yield* instanceDefaultModel(provider));
+        : yield* instanceDefaultModel(provider));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
@@ -2212,21 +2216,16 @@ const make = Effect.gen(function* () {
       input.target?.options,
       optionCatalogModel,
     );
-    // A retry only replays its accepted command; options it can no longer validate must not refuse it.
-    const requestedOptions = yield* input.skipAgentModeRefusal === true
-      ? validatedOptions.pipe(Effect.orElseSucceed(() => undefined))
-      : validatedOptions;
-    if (input.skipAgentModeRefusal !== true) {
-      yield* refuseAgentModePick({
-        callerRuntimeMode: input.parent.thread.runtimeMode,
-        picked: requestedOptions,
-        descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
-      });
-    }
+    const requestedOptions = yield* validatedOptions;
+    yield* refuseAgentModePick({
+      callerRuntimeMode: input.parent.thread.runtimeMode,
+      picked: requestedOptions,
+      descriptors: descriptors ?? [],
+      held:
+        instanceId === input.parent.thread.modelSelection.instanceId
+          ? input.parent.thread.modelSelection.options
+          : undefined,
+    });
 
     const inheritsOptions =
       input.inheritOptions !== false &&
@@ -2922,14 +2921,24 @@ const make = Effect.gen(function* () {
       model: task.model,
       options: task.modelSelection?.options ?? [],
       executedModel: task.executedModel ?? null,
-      options: task.modelSelection?.options ?? [],
-      summary: task.result,
+      // While admission there is pending, its progress says why.
+      summary: task.result ?? (task.status === "waiting" ? (task.progress ?? null) : null),
       resultContextTransferId: null,
-      latestTerminalRunId: null,
-      latestTerminalStatus: terminal
-        ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
-        : null,
-      latestTerminalSummary: null,
+      latestTerminalRunId: observation?.childProgress?.latestTerminalRunId ?? null,
+      // Observed child progress is authoritative, including no terminal run yet.
+      latestTerminalStatus:
+        observation?.childProgress !== undefined
+          ? observation.childProgress.latestTerminalStatus
+          : terminal
+            ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
+            : null,
+      latestTerminalSummary:
+        latestSummary ??
+        (terminal &&
+        (observation?.childProgress === undefined ||
+          observation.childProgress.latestTerminalRunId === task.remoteChild?.runId)
+          ? task.result
+          : null),
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.
@@ -4954,6 +4963,18 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
+      const cancellations =
+        requestCancellations === undefined
+          ? undefined
+          : yield* requestCancellations
+              .read(
+                timeline.items.flatMap(({ item }) =>
+                  item.type === "user_input_request" && item.status === "cancelled"
+                    ? [item.requestId]
+                    : [],
+                ),
+              )
+              .pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
       const firstPage =
         input.afterPosition === undefined &&
         input.itemId === undefined &&
@@ -4975,17 +4996,33 @@ const make = Effect.gen(function* () {
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
               .map((run) => threadRun(target, run));
-      const { items, start } = timelineItemsWithinBudget(
-        {
-          thread,
-          recentRuns,
-          nextPosition: null,
-          hasMore: false,
-          ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
-          note: THREAD_READ_TRUNCATED_NOTE,
-        },
-        timeline.items.map((row) => ({
-          row,
+      let items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
+      let start: number;
+      // Listing activity stays lightweight. An exact read pages the selected snapshot
+      // through the same redaction, character and response byte limits as tool text.
+      const savedHtml =
+        view === "activity" &&
+        input.itemId !== undefined &&
+        input.contentEvidence === undefined &&
+        timeline.items.length === 1
+          ? yield* readSideChatRender(parent?.thread.id, shell, input.itemId, timeline.items[0])
+          : undefined;
+      const rows = timeline.items.map((row) => ({
+        row,
+        messagesByThreadId,
+        cancellations,
+        savedHtml,
+      }));
+      if (input.contentEvidence !== undefined) {
+        const rendered = rows.map((row) =>
+          timelineItem({ ...row, maxChars: Number.MAX_SAFE_INTEGER }),
+        );
+        const offset = input.itemId === undefined ? 0 : (input.textOffset ?? 0);
+        const admission = admitThreadEvidencePage({
+          items: rendered.map((item) => ({
+            ...item,
+            text: item.text === null ? null : item.text.slice(offset),
+          })),
           maxChars,
           newestFirst,
           budgetBytes: Math.max(
@@ -5020,7 +5057,7 @@ const make = Effect.gen(function* () {
             recentRuns,
             nextPosition: null,
             hasMore: false,
-            earlierPosition: null,
+            ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
             note: THREAD_READ_TRUNCATED_NOTE,
           },
           rows.map((row) => ({
@@ -5132,6 +5169,17 @@ const make = Effect.gen(function* () {
           }
         }
       }
+      const latestRun = recentRuns[0];
+      const threadHostAdmission =
+        latestRun !== undefined &&
+        (latestRun.status === "preparing" ||
+          latestRun.status === "starting" ||
+          latestRun.status === "queued")
+          ? yield* hostAdmission.getHoldStatus({
+              threadId: target.thread.id,
+              runId: latestRun.runId,
+            })
+          : undefined;
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
       return {
@@ -5377,6 +5425,33 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      const namedRun = input.runId === input.childProgressForRunId ? input.runId : undefined;
+      let delegatedResultForSend:
+        | {
+            messageId: MessageId;
+            origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>;
+          }
+        | undefined;
+      if (input.remoteTaskSend !== undefined) {
+        const origin = delegatedPeerOrigin(scope);
+        if (
+          origin === undefined ||
+          namedRun === undefined ||
+          input.untilDelegatedWorkSettled !== true ||
+          Option.isNone(dependencySql)
+        )
+          return yield* failure("capability_denied", "A linked task and named run are required.");
+        const receipt = yield* readTaskSendReceipt(
+          dependencySql.value,
+          scope,
+          target.thread,
+          namedRun,
+          input.remoteTaskSend,
+        ).pipe(Effect.mapError(unavailable));
+        if (receipt === undefined)
+          return yield* failure("request_conflict", "No accepted SEND matches this linked task.");
+        delegatedResultForSend = { messageId: receipt.messageId, origin };
+      }
       // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
       const timeoutMs =
         scope.client?.linked === true

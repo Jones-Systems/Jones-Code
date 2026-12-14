@@ -1,4 +1,5 @@
 import {
+  type ModelSelection,
   type MessageId,
   type NodeId,
   type OrchestrationV2ProviderCapabilities,

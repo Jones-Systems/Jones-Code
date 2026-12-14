@@ -38,7 +38,8 @@ import type { AntigravityInstallationError } from "./AntigravityInstallation.ts"
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
 const PROBE_TIMEOUT_MS = 30_000;
-const STATUS_TIMEOUT_MS = 5_000;
+// Used by upstream's deferred `login --status` email fallback (repair ledger).
+const _STATUS_TIMEOUT_MS = 5_000;
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
@@ -159,23 +160,24 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
   const clear = fs.remove(usageTokenPath(usageHome), { force: true }).pipe(Effect.ignore);
 
-  let cliEmail: string | undefined;
-  const run = Effect.fn("AntigravityUsage.run")(function* (
+  const runUsage = Effect.fn("AntigravityUsage.run")(function* (
     executablePath: string,
-    env: NodeJS.ProcessEnv,
-    args: readonly string[],
+    home: string | undefined,
+    checkedAt: string,
   ) {
-    const resolved = yield* resolveSpawnCommand(executablePath, args, { env });
+    // Without a home the CLI reads its own sign-in from the real home (see the Keychain read below).
+    const env = antigravityUsageEnvironment(input.environment, home, caBundlePath);
+    const resolved = yield* resolveSpawnCommand(executablePath, ["usage", "--json"], { env });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
-        cwd: usageHome,
+        cwd: home ?? usageHome,
         env,
         extendEnv: false,
         shell: resolved.shell,
         stdin: "ignore",
       }),
     );
-    return yield* Effect.all(
+    const [stdout, stderr, exitCode] = yield* Effect.all(
       [
         collectUint8StreamText({ stream: child.stdout, maxBytes: 256 * 1024 }),
         collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
@@ -183,83 +185,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-  });
-
-  const read = Effect.gen(function* () {
-    const started = yield* DateTime.now;
-    const checkedAt = DateTime.formatIso(started);
-    // API-key and Agent Platform sign-ins have no account quota.
-    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
-      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
-    }
-    const hasToken = yield* fs.exists(tokenPath);
-    if (!hasToken) {
-      yield* fs.remove(usageTokenPath, { force: true });
-      // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
-      if (input.authMethod !== "oauth-personal") {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: SIGN_IN_MESSAGE,
-        });
-      }
-    }
-    const executable = yield* input.executable;
     if (
-      executable.version !== null &&
-      compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
+      /please sign in|\binvalid_grant\b|token (?:has been )?(?:expired or )?revoked/i.test(
+        stderr.text,
+      )
     ) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
-    }
-    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    if (hasToken) {
-      cliEmail = undefined;
-      // Copy each time so the read follows the instance's current sign-in, not an older account.
-      yield* fs.copyFile(tokenPath, usageTokenPath);
-      yield* fs.chmod(usageTokenPath, 0o600);
-    }
-    // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
-    // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in".
-    const env = antigravityUsageEnvironment(
-      input.environment,
-      hasToken ? usageHome : undefined,
-      caBundlePath,
-    );
-    // Status verifies the login online. Keep it off the session and health check paths.
-    const statusEmail = run(executable.executablePath, env, ["login", "--status"]).pipe(
-      Effect.scoped,
-      Effect.timeout(STATUS_TIMEOUT_MS),
-      Effect.map(([status, , code]) =>
-        Number(code) === 0
-          ? /^Signed in as ([^\s@]+@[^\s@]+) \(Google OAuth\)\.$/u.exec(status.text.trim())?.[1]
-          : undefined,
-      ),
-      Effect.orElseSucceed(() => undefined),
-    );
-    const before = hasToken ? undefined : yield* statusEmail;
-    const [stdout, stderr, exitCode] = yield* run(executable.executablePath, env, [
-      "usage",
-      "--json",
-    ]);
-    if (Number(exitCode) === 0) {
-      const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
-      if (hasToken || !limits.windows.length) return limits;
-
-      // A shared Keychain login can change outside T3 during the quota read. Only merge
-      // windows when both checks agree, and never let the last check time out the quota.
-      const elapsed = DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(started);
-      cliEmail =
-        before && elapsed + STATUS_TIMEOUT_MS < PROBE_TIMEOUT_MS && (yield* statusEmail) === before
-          ? before
-          : undefined;
-      return { ...limits, cliEmail };
-    }
-    if (/please sign in/i.test(stderr.text)) {
-      cliEmail = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -373,15 +303,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
               (text) =>
                 Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined,
             ),
-            Effect.orElseSucceed((error) =>
-              error.reason._tag === "NotFound" ? cliEmail : undefined,
-            ),
+            // Jones defers upstream's `login --status` email fallback (repair ledger).
+            Effect.orElseSucceed(() => undefined),
           )
         : Effect.undefined,
-    // Sign-out removes the copied credential with the instance's own.
-    clear: Effect.gen(function* () {
-      cliEmail = undefined;
-      yield* fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore);
-    }),
+    // Sign-out also removes copies left by versions that put the token directly in usage-home.
+    clear,
   };
 });

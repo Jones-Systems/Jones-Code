@@ -52,8 +52,11 @@ export const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
   find: () => Effect.succeed(null),
 });
 
-export const layer = Layer.mergeAll(
+// Replay composition supplies real durable admission; only workspace setup is synthetic.
+export const layerWorkspace = Layer.mergeAll(
   BackgroundCompactionService.layer,
+  // Memoized with the event sink's copy, so viewers share one registry.
+  ThreadViewers.layer,
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
   }),

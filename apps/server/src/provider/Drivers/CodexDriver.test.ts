@@ -479,6 +479,111 @@ it.layer(layerTest)("CodexDriver", (it) => {
     checkManagedAccount,
   );
 
+  // regression: managed Codex showed the catalog's default effort but, without a catalog hook,
+  // dispatched none. The adapter reads the hook at turn start, so it must see the live snapshot.
+  it.effect("managed Codex gives turn dispatch its live model catalog", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("managed-dispatch-catalog");
+      const credentials = new Map<string, Uint8Array>();
+      const secrets = ServerSecretStore.ServerSecretStore.of({
+        get: (key) => Effect.sync(() => Option.fromUndefinedOr(credentials.get(key))),
+        set: (key, value) =>
+          Effect.sync(() => {
+            credentials.set(key, value);
+          }),
+        remove: (key) =>
+          Effect.sync(() => {
+            credentials.delete(key);
+          }),
+        create: () => Effect.die("unused"),
+        getOrCreateRandom: () => Effect.die("unused"),
+      });
+      yield* Effect.gen(function* () {
+        const store = yield* ProviderCredentialStore.make("codex-chatgpt", instanceId);
+        const json = yield* encodeCredentials({
+          clientId: "oaiapp_test",
+          accessToken: "dummy-owned-access",
+          refreshToken: "dummy-refresh",
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          earliestRefreshAt: null,
+          scopes: ["chatgpt.tokens.use.direct"],
+          subject: "test-user",
+          email: "account@example.test",
+        });
+        yield* store.set(new TextEncoder().encode(json));
+        const executable = {
+          executablePath: "/user/bin/codex",
+          managedVersionDirectory: null,
+          source: "local" as const,
+          version: "0.156.1",
+        };
+        const installation = yield* CodexInstallation.CodexInstallation;
+        const sharedHome = NodePath.join(
+          (yield* ServerConfig.ServerConfig).stateDir,
+          "shared-codex-home",
+        );
+        const hooksBefore = adapterHooks.length;
+        const instance = yield* CodexDriver.create({
+          instanceId,
+          displayName: "Managed catalog",
+          enabled: true,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
+        }).pipe(
+          Effect.provideService(
+            CodexInstallation.CodexInstallation,
+            CodexInstallation.CodexInstallation.of({
+              ...installation,
+              managedDirectory: "unused-managed-installation",
+              resolve: () => Effect.succeed(executable),
+              acquire: () => Effect.succeed(executable),
+            }),
+          ),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              PlatformError.badArgument({
+                module: "ChildProcessSpawner",
+                method: "spawn",
+                description: "The fixture app-server is unavailable",
+              }),
+            ),
+          ),
+        );
+        expect(adapterHooks).toHaveLength(hooksBefore + 1);
+        // The adapter's `models` hook is the one catalog read; dispatch uses it for effort.
+        const models = adapterHooks[hooksBefore]?.models;
+        expect(models).toBeDefined();
+        const refreshed = yield* instance.snapshot.refresh;
+        expect(refreshed.models.map((model) => model.slug)).toEqual(["gpt-5.4"]);
+        expect(yield* models!).toEqual(refreshed.models);
+      }).pipe(
+        Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() =>
+              HttpClientResponse.fromWeb(
+                request,
+                request.url.endsWith("/models")
+                  ? Response.json({
+                      models: [{ slug: "gpt-5.4", display_name: "GPT-5.4", visibility: "list" }],
+                    })
+                  : Response.json({
+                      issuer: "https://auth.openai.com",
+                      authorization_endpoint: "https://auth.openai.com/api/accounts/authorize",
+                      token_endpoint: "https://auth.openai.com/api/accounts/oauth/token",
+                      jwks_uri: "https://auth.openai.com/jwks",
+                      revocation_endpoint: "https://auth.openai.com/revoke",
+                    }),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
+
   // regression: the sidebar Update button and "Check for updates" read versionAdvisory.
   it.effect("an outdated managed Codex reports the offered release as an update", () =>
     Effect.gen(function* () {

@@ -11,7 +11,13 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import {
+  limitRecoveryRefused,
+  limitResumeStartedWork,
+} from "../jones/orchestration/LimitResumeOutcome.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+
+export { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>

@@ -2024,6 +2024,64 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
     ),
   );
 
+  it.effect("keeps a submodule's pin in its repository's checkpoint", () =>
+    withTrackedRepositories("capture-submodule", (thread) =>
+      Effect.gen(function* () {
+        const { root } = thread;
+        const submodule = `${root}/vendor/lib`;
+        const source = `${root}/../library`;
+        yield* thread.initLinkedRepository(root);
+        yield* thread.initRepository(source);
+        yield* thread.git(
+          root,
+          "-c",
+          "protocol.file.allow=always",
+          "submodule",
+          "add",
+          source,
+          "vendor/lib",
+        );
+        yield* thread.git(root, "commit", "-m", "Add lib");
+
+        const recorded = yield* thread.turn(
+          1,
+          Effect.gen(function* () {
+            yield* thread.write(`${submodule}/README.md`, "# lib\n");
+            yield* thread.git(submodule, "add", "README.md");
+            yield* thread.git(
+              submodule,
+              "-c",
+              "user.email=test@test.com",
+              "-c",
+              "user.name=Test",
+              "commit",
+              "-m",
+              "Describe lib",
+            );
+          }),
+        );
+
+        assert.deepEqual(
+          recorded.flatMap((entry) =>
+            entry.run === true ? [{ label: entry.label, files: entry.files }] : [],
+          ),
+          [{ label: "root", files: ["vendor/lib"] }],
+        );
+        // The linked parent's authority also captures the physical child under the same ref.
+        const context = yield* ProjectionStore.ProjectionStoreV2.use((store) =>
+          store.getCheckpointContext(thread.threadId),
+        );
+        const checkpoint = context.checkpoints.find((snapshot) => snapshot.appRunOrdinal === 1);
+        assert.equal(checkpoint?.status, "ready");
+        assert.equal(
+          yield* thread.git(root, "rev-parse", `${checkpoint!.ref}:vendor/lib`),
+          yield* thread.git(submodule, "rev-parse", "HEAD"),
+        );
+        assert.equal(yield* thread.git(submodule, "show", `${checkpoint!.ref}:README.md`), "# lib");
+      }),
+    ),
+  );
+
   // regression: #55490 git rejects an exclude pathspec inside a submodule, so every capture failed.
   it.effect("checkpoints a project whose submodule has its own submodule", () =>
     withTrackedRepositories("capture-nested-submodules", (thread) =>
@@ -2243,6 +2301,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
               capture: () => Effect.succeed(checkpoint(1)),
             }),
             Layer.mock(EventSink.EventSinkV2)({
+              supersededTerminalTrace: SupersededTerminalTrace.make(),
               commitCommand: (input) =>
                 Effect.forEach(input.events, (event) => projectionStore.apply(event)).pipe(
                   Effect.as({ committed: true } as never),

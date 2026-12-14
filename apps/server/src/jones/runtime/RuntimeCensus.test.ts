@@ -98,6 +98,7 @@ const ports = (input: {
 }) =>
   Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
     checkCompatible: () => Effect.void,
+    holdForTurnStart: (_input, effect) => effect,
     isMcpCallerAttached: () => Effect.succeed(false),
     releaseUnlessBusy: () => Effect.die("Unexpected releaseUnlessBusy"),
     forgetLoadedProviderThread: () => Effect.die("Unexpected provider retirement"),

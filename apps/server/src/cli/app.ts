@@ -84,26 +84,32 @@ function isDesktopPlatform(platform: NodeJS.Platform): platform is DesktopAppAct
   return platform === "darwin" || platform === "linux" || platform === "win32";
 }
 
-async function sendDesktopAppActivationRequest(
+export async function sendDesktopAppControlRequest<Response extends { readonly requestId: string }>(
   input: {
     readonly address: DesktopAppControlAddress;
-    readonly fallbackAddress?: DesktopAppControlAddress;
+    readonly fallbackAddress?: DesktopAppControlAddress | undefined;
     readonly userId: number | undefined;
-    readonly request: DesktopAppActivationRequest;
+    readonly request: { readonly requestId: string; readonly platform?: string };
+    readonly isResponse: (value: unknown) => value is Response;
+    readonly maxResponseBytes?: number;
+    readonly timeoutMs?: number;
   },
   retryMs = input.request.platform === "darwin"
     ? MACOS_SOCKET_RECLAIM_INTERVAL_MS + SOCKET_RETRY_MS
     : 0,
-): Promise<DesktopAppActivationResponse> {
+): Promise<Response> {
   // An older desktop may need one poll to reclaim the socket. Never replay a sent request.
-  const unavailable = async (error: Error) => {
+  const unavailable = async (error: Error): Promise<Response> => {
     if (retryMs > 0) {
       await new Promise<void>((resolve) => setTimeout(resolve, SOCKET_RETRY_MS));
-      return sendDesktopAppActivationRequest(input, retryMs - SOCKET_RETRY_MS);
+      return sendDesktopAppControlRequest(input, retryMs - SOCKET_RETRY_MS);
     }
-    const { fallbackAddress, userId, request } = input;
+    const { fallbackAddress } = input;
     if (fallbackAddress === undefined) throw error;
-    return sendDesktopAppActivationRequest({ address: fallbackAddress, userId, request }, 0);
+    return sendDesktopAppControlRequest(
+      { ...input, address: fallbackAddress, fallbackAddress: undefined },
+      0,
+    );
   };
   if (input.address.directory !== null) {
     let stat;
@@ -149,7 +155,7 @@ async function sendDesktopAppActivationRequest(
         type: "failure",
         error: new Error("The desktop app did not respond in time."),
       });
-    }, CLI_RESPONSE_TIMEOUT_MS);
+    }, input.timeoutMs ?? CLI_RESPONSE_TIMEOUT_MS);
 
     socket.once("connect", () => {
       connected = true;

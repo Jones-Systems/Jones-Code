@@ -315,12 +315,23 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   // A slow service-manager probe under the lock can make the launcher's own trial exit 78.
   const service = yield* bootServiceForStateDir(stateDir);
   yield* checkBootService(service);
-  const lock = yield* Effect.acquireRelease(openOwnershipLock(stateDir), ({ db }) =>
-    readPersistedServerRuntimeState(statePath).pipe(
-      Effect.flatMap((state) =>
-        Option.isSome(state) && state.value.ownerId === ownerId
-          ? clearPersistedServerRuntimeState(statePath)
-          : Effect.void,
+  const scope = yield* Scope.Scope;
+  let active = true;
+  const lock = yield* Effect.acquireRelease(
+    openOwnershipLock(stateDir, scope),
+    ({ db, heldRuntimeOwner }) =>
+      Effect.sync(() => {
+        active = false;
+        invalidateCheckedServerOwnership(heldRuntimeOwner);
+      }).pipe(
+        Effect.andThen(readPersistedServerRuntimeState(statePath)),
+        Effect.flatMap((state) =>
+          Option.isSome(state) && state.value.ownerId === ownerId
+            ? clearPersistedServerRuntimeState(statePath)
+            : Effect.void,
+        ),
+        Effect.ignore({ log: true }),
+        Effect.ensuring(Effect.sync(() => db.close())),
       ),
   );
 

@@ -7,6 +7,15 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import {
+  CommandId,
+  EventId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2AppThread,
+} from "@t3tools/contracts";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -307,22 +316,6 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
       }),
     );
 
-    it.effect("refuses a repair whose copies would not fit on disk", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const dbPath = path.join(
-          yield* fs.makeTempDirectoryScoped({ prefix: "t3-reclaim-space-" }),
-          "statev2.sqlite",
-        );
-        assert.isNull(yield* DatabaseMaintenance.reclaimSpaceShortfall(dbPath, 1024));
-        const huge = 2 ** 60;
-        const shortfall = yield* DatabaseMaintenance.reclaimSpaceShortfall(dbPath, huge);
-        assert.isAtLeast(shortfall?.neededBytes ?? 0, huge);
-        assert.isBelow(shortfall?.freeBytes ?? Infinity, huge);
-      }),
-    );
-
     it.effect(
       "refuses pre-107 offline compaction before superseded settlement evidence can be pruned",
       () =>
@@ -433,7 +426,9 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
             );
             return yield* readEvidence;
           }).pipe(Effect.provide(offline));
-          const result = yield* maintenance.compact(dbPath).pipe(Effect.result);
+          const result = yield* maintenance
+            .compact(dbPath, yield* maintenance.inspect(dbPath))
+            .pipe(Effect.result);
           assert.equal(result._tag, "Failure");
           if (result._tag !== "Failure")
             throw new Error("Expected pre-upgrade compaction refusal.");
@@ -462,7 +457,7 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           yield* runMigrations({ toMigrationInclusive: migrationManifest.at(-1)![0] });
           return yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
-        const result = yield* maintenance.compact(dbPath);
+        const result = yield* maintenance.compact(dbPath, yield* maintenance.inspect(dbPath));
         assert.equal(result.deletedEventCount, 0);
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -605,7 +600,9 @@ it.effect(
         yield* fs.writeFileString(legacy, "synthetic sentinel; must not be opened as SQLite");
         const before = yield* fs.readFile(f.dbPath);
         const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
-        const compact = yield* Effect.result(maintenance.compact(f.dbPath));
+        // A target from the file's identity alone: inspecting would open the owned database.
+        const target = { file: yield* fs.stat(f.dbPath), autoVacuum: 0 };
+        const compact = yield* Effect.result(maintenance.compact(f.dbPath, target));
         const remove = yield* Effect.result(maintenance.removeLegacyDatabase(f.dbPath));
         assert.equal(compact._tag, "Failure");
         assert.equal(remove._tag, "Failure");

@@ -54,6 +54,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -269,6 +270,7 @@ export const historyScenario = ({
     sinkLayer,
     layerIdAllocatorWithRandom,
     ThreadCommandExecutor.layer,
+    ThreadViewers.layer,
     Layer.mock(GitVcsDriver.GitVcsDriver)({
       resolveBranchName: () => Effect.die("Unexpected Git access"),
     }),
@@ -278,10 +280,10 @@ export const historyScenario = ({
     ProviderEventIngestor.layer.pipe(
       Layer.updateService(ProjectionStore.ProjectionStoreV2, (projections) => ({
         ...projections,
-        getPendingNativeUserInputs: (threadId, turnId) =>
+        getPendingNativeRequests: (threadId, turnId, retained) =>
           Effect.suspend(() => {
             if (pendingReadFailures === 0)
-              return projections.getPendingNativeUserInputs(threadId, turnId);
+              return projections.getPendingNativeRequests(threadId, turnId, retained);
             pendingReadFailures--;
             return Deferred.succeed(ordinaryObserved, undefined).pipe(
               Effect.andThen(Deferred.await(releaseOrdinary)),
@@ -883,15 +885,16 @@ export const historyScenario = ({
           providerSessionId,
           eventOriginMode: "captured",
           events: Stream.empty,
-          subscribeEvents: Effect.succeed({
-            events: (ordinaryRace
-              ? Stream.empty
-              : Stream.fromEffect(Deferred.await(releaseOrdinary)).pipe(Stream.drain)
-            ).pipe(
-              Stream.concat(Stream.fromIterable([terminalEvent, logicalTerminalForIngestion])),
-            ),
-            close: Deferred.succeed(consumerClosed, undefined).pipe(Effect.asVoid),
-          }),
+          subscribeEvents: () =>
+            Effect.succeed({
+              events: (ordinaryRace
+                ? Stream.empty
+                : Stream.fromEffect(Deferred.await(releaseOrdinary)).pipe(Stream.drain)
+              ).pipe(
+                Stream.concat(Stream.fromIterable([terminalEvent, logicalTerminalForIngestion])),
+              ),
+              close: Deferred.succeed(consumerClosed, undefined).pipe(Effect.asVoid),
+            }),
           startTurn: () =>
             Effect.sync(() => {
               starts++;

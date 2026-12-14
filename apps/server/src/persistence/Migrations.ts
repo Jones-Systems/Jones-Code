@@ -15,6 +15,10 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+import { inspectMigrationHistory } from "../jones/persistence/migrationHistory.ts";
+import { inspectJonesMigrations } from "../jones/persistence/JonesMigrationGuard.ts";
+import * as JonesMigrations from "../jones/persistence/JonesMigrations.ts";
+import * as MigrationTiming from "../jones/updates/migrationTiming.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration0002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -382,8 +386,60 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   return { latest: result.latest, preview: result.preview };
 });
 
+const inspectPendingMigrations = Effect.fn("inspectPendingMigrations")(function* (
+  upstreamOnly = false,
+  throughId?: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const tables =
+    yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'`;
+  const rows =
+    tables.length === 0
+      ? []
+      : yield* sql<{
+          readonly migration_id: number;
+          readonly name: string;
+        }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+  const recorded = rows
+    .filter(({ migration_id }) => throughId === undefined || migration_id <= throughId)
+    .map(({ migration_id: id, name }) => ({ id, name }));
+  const reconciled = reconciledV2PreviewHistory(recorded);
+  if (reconciled === null)
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: "Unexpected V2 preview migration history",
+    });
+  const result = inspectMigrationHistory(
+    migrationManifest.filter(([id]) => throughId === undefined || id <= throughId),
+    reconciled,
+    "upstream",
+  );
+  if (result.error !== undefined) {
+    // Upstream's check names the exact unsupported or skipped migration when it applies.
+    yield* checkMigrations(throughId);
+    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.error });
+  }
+  const pendingJones = upstreamOnly
+    ? []
+    : yield* inspectJonesMigrations(JonesMigrations.jonesMigrationEntries);
+  return {
+    pendingUpstream: result.pending,
+    pendingJones,
+    previewId: recorded.find(
+      ({ id, name }) => (id === 53 || id === 54) && name === "OrchestrationV2",
+    )?.id,
+  };
+});
+
 export const isDatabaseBusy = (cause: unknown) =>
   SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
+
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+  const plan = yield* inspectPendingMigrations();
+  return (
+    plan.previewId !== undefined || plan.pendingUpstream.length > 0 || plan.pendingJones.length > 0
+  );
+});
 
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
@@ -409,12 +465,40 @@ export interface RunMigrationsOptions {
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
-  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
-    yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  }
+  const plan = yield* inspectPendingMigrations(
+    toMigrationInclusive !== undefined,
+    toMigrationInclusive,
+  );
+  const hasPending =
+    plan.previewId !== undefined ||
+    plan.pendingUpstream.some(
+      (id) => toMigrationInclusive === undefined || id <= toMigrationInclusive,
+    ) ||
+    plan.pendingJones.length > 0;
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const includesV2 =
+    toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
+  const preview = includesV2 && plan.previewId !== undefined;
+  const migrations = executeMigrations(toMigrationInclusive, hasPending);
+  if (!hasPending) return yield* migrations;
+  return yield* MigrationTiming.observe(
+    {
+      ...plan,
+      previewRepairs: preview ? (plan.previewId === 53 ? [53, 54] : [54]) : [],
+    },
+    migrations,
+  );
+});
+
+const executeMigrations = Effect.fn("executeMigrations")(function* (
+  toMigrationInclusive: number | undefined,
+  hasPending: boolean,
+) {
+  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
+  const timing = yield* MigrationTiming.CurrentObserver;
+  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   const pending = migrationEntries.filter(
     ([id]) =>
@@ -451,9 +535,12 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     yield* JonesMigrations.runMigrations();
   }
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
-    ? Effect.logDebug("Database schema is current")
-    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
-
+  if (hasPending) {
+    yield* Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(
+      Effect.annotateLogs({ migrations }),
+    );
+  } else {
+    yield* Effect.logDebug("Database schema is current");
+  }
   return executedMigrations;
 });

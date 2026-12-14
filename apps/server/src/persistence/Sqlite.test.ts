@@ -139,6 +139,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 
+  it.effect("refuses Jones-only pending history before setup writes", () =>
+    Effect.gen(function* () {
+      yield* migrateTo();
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM jones_sql_migrations WHERE migration_id = (SELECT MAX(migration_id) FROM jones_sql_migrations)`;
+        yield* sql`CREATE TABLE s1_stat_probe(value TEXT)`;
+        yield* sql`INSERT INTO s1_stat_probe VALUES ('retained')`;
+        yield* sql`ANALYZE s1_stat_probe`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      const before = NodeFS.readFileSync(dbPath);
+      yield* ownT3Home();
+      const result = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.result,
+      );
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        assert.instanceOf(result.failure, SqlitePersistence.ServerOwnsDatabaseError);
+      assert.deepEqual(NodeFS.readFileSync(dbPath), before);
+    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
   it.effect("rejects a newer schema before changing the journal mode or clearing statistics", () =>
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
@@ -156,7 +180,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.provide(SqlitePersistence.layerCliConfig),
         Effect.flip,
       );
-      assert.include(failure.message, "FutureLayout");
+      // Jones: the plan gate refuses by id before upstream's named refusal.
+      assert.include(failure.message, `migration ${BUILD_MIGRATION_HEAD + 1}`);
       assert.deepEqual(yield* fs.readFile(dbPath), before);
     }).pipe(Effect.provide(layerT3Home)),
   );
@@ -183,7 +208,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.provide(SqlitePersistence.layerCliConfig),
         Effect.flip,
       );
-      assert.include(failure.message, "FutureInWal");
+      // Jones: the plan gate refuses by id before upstream's named refusal.
+      assert.include(failure.message, `migration ${BUILD_MIGRATION_HEAD + 1}`);
       expect(workerData.slice(startedBefore)).not.toContainEqual(
         expect.objectContaining({ filename: dbPath, readOnly: false }),
       );
