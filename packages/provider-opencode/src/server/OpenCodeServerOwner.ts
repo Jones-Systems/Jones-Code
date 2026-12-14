@@ -199,6 +199,10 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   const startServer = (creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        // Read at each spawn so a setting change reaches the next server without a rebuild.
+        const environment = Effect.isEffect(input.environment)
+          ? yield* input.environment
+          : input.environment;
         const serverScope = yield* Scope.make();
         const hooks = input.authority?.creationHooks ?? creationHooks;
         const failed: { attempt?: OpenCodeRuntime.FailedOpenCodeServerAttempt } = {};
@@ -212,7 +216,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
                 ...(input.serverPassword !== undefined
                   ? { serverPassword: input.serverPassword }
                   : {}),
-                ...(input.environment ? { environment: input.environment } : {}),
+                ...(environment ? { environment } : {}),
                 ...(input.verify ? { verify: input.verify } : {}),
                 // The runtime leaves the attempt's cleanup to the retirement below, so a stalled
                 // finalizer never holds the owner lock.
@@ -281,39 +285,18 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     return { _tag: "Lent", server: yield* startServer(creationHooks) };
   });
 
-      const environment = Effect.isEffect(input.environment)
-        ? yield* input.environment
-        : input.environment;
-      return yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const serverScope = yield* Scope.make();
-          const started = yield* Effect.exit(
-            restore(
-              runtime
-                .startOpenCodeServerProcess({
-                  binaryPath: input.binaryPath,
-                  directory: input.directory,
-                  ...(input.serverPassword !== undefined
-                    ? { serverPassword: input.serverPassword }
-                    : {}),
-                  ...(environment ? { environment } : {}),
-                  ...(input.verify ? { verify: input.verify } : {}),
-                })
-                .pipe(Effect.provideService(Scope.Scope, serverScope)),
-            ),
-          );
-          if (Exit.isFailure(started)) {
-            yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore);
-            return yield* Effect.failCause(started.cause);
-          }
-
-          const server = started.value;
-          state.server = server;
-          state.serverScope = serverScope;
-          state.borrowers = 1;
-          yield* watchServerExit(server).pipe(Effect.forkIn(ownerScope));
-          return server;
-        }),
+  const acquireServer = Effect.fn("OpenCodeServerOwner.acquireServer")(function* (
+    creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks,
+  ) {
+    let databaseLockRetries = 0;
+    for (;;) {
+      const lease: Lease = yield* mutex.withPermit(lendOrStart(creationHooks)).pipe(
+        Effect.catchIf(
+          (error) =>
+            error.reason === "databaseLocked" &&
+            databaseLockRetries < OPENCODE_DATABASE_LOCK_RETRIES,
+          () => Effect.succeed({ _tag: "DatabaseLocked" } as const),
+        ),
       );
       if (lease._tag === "Lent") return lease.server;
       if (lease._tag === "DatabaseLocked") {

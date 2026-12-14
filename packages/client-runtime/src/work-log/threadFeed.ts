@@ -1,4 +1,6 @@
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
+import { threadActivityLabel } from "../jones/threadActivityLabel.ts";
+import { isWorkModeSentinelMessage } from "@t3tools/shared/jones/workMode";
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
 import {
@@ -2631,6 +2633,11 @@ export function deriveThreadFeedPresentation(
     )
   ) {
     const waitingOn = activeRunId === null ? 0 : runningSubagentsAtRunTail(feed, activeRunId);
+    const activityLabel = threadActivityLabel(
+      latestRun?.status,
+      runlessWorkActive,
+      latestRun?.providerActivityStarted,
+    );
     const providerStartingLabel =
       latestRun?.providerStartingLabelMsg === undefined
         ? latestRun?.providerStartingLabel
@@ -2649,9 +2656,13 @@ export function deriveThreadFeedPresentation(
           activeRunId,
           waitingOn > 0
             ? waitingOnSubagentsLabel(waitingOn, resolve)
-            : zen
-              ? liveAnswerPreview(feed)
-              : null,
+            : activityLabel === "Thinking"
+              ? zen
+                ? liveAnswerPreview(feed)
+                : null
+              : activityLabel === "Starting"
+                ? resolve(msg("Starting"))
+                : resolve(msg("Connecting")),
           providerStartingLabel,
           latestRun?.providerStarting?.driver,
         ),

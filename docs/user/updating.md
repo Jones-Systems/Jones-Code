@@ -615,7 +615,23 @@ Open **Settings → Providers** and click **Update now** on individual providers
 
 ## Troubleshooting
 
-- **Version mismatch**: Update whichever side (app or server) the connection notice names.
-- **Failed update**: Retry once; confirm you updated the host machine (not just the client) and that only one server owns the T3 home directory.
-- **macOS Alpha → Beta**: Open `/Applications/T3 Code (Beta).app` manually and re-pin it to the Dock.
-- **Desktop won't start?** If the recovery window reports an incompatible migration history, use the build that last wrote to the database or install a compatible update. Select **Update** if available or **Copy details** for a bug report.
+To update an environment from your phone, open **Settings → Environments** and
+select it. **Check for updates** finds the latest release on that environment's
+current release channel. Keep the app open while the environment updates and
+reconnects. Hosts that cannot update remotely show instructions for updating on
+the machine instead.
+
+The same page lets you refresh provider status and update supported providers.
+These controls update the selected host and require a fresh connection, its
+advertised update capabilities, and permission to operate it. They do not install
+a phone binary.
+Provider update checks and restart continuation preferences are in
+**Settings → Maintenance**. If provider update checks are disabled, enable them
+there before refreshing to find newer versions. In Jones Code this setting does
+not download model catalog updates; the catalog comes with the installed build.
+
+Phone binaries remain managed by the App Store or Google Play. The mobile app
+can also download updates in the background and apply them when you next leave the app.
+It saves drafts and queued messages before restarting. If you keep the app open
+for a long time, it may ask to install immediately; choosing **Later** leaves the
+update queued for the next suitable moment.

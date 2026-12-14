@@ -35,7 +35,6 @@ import {
 } from "./jones/signing/cli.ts";
 import {
   assertStagedPathWithinStageDir,
-  createStagePatchedDependencies,
   createStageWorkspaceConfig,
   pruneOnnxBindings,
   resolveFffNativeDependencies,

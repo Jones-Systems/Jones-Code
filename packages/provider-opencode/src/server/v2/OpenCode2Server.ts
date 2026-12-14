@@ -158,6 +158,8 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly serverPassword: string;
   readonly directory: string;
   readonly environment: NodeJS.ProcessEnv;
+  /** Shared by owners that replace one another or share files; see `OpenCodeServerOwner.make`. */
+  readonly retirementKeys?: ReadonlyArray<string>;
   readonly disableBackgroundCompaction?: Effect.Effect<boolean>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;

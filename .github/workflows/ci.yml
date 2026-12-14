@@ -476,6 +476,10 @@ jobs:
       - name: Verify preload bundle output
         run: node apps/desktop/scripts/verify-preload-bundle.mjs
 
+      # Upstream startup chunk budget; reads the web manifest the desktop pipeline builds.
+      - name: Check the web app's startup chunk budget
+        run: node apps/web/scripts/verify-eager-chunks.ts
+
   # Standalone checks always run; the package batch consumes conservative
   # dependency selection. Desktop, mobile and client-runtime have their own jobs.
   test:

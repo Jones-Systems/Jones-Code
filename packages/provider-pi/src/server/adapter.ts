@@ -103,6 +103,7 @@ import {
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
 const PI_DRIVER_KIND = PI_PROVIDER;
+const equivalentRuntimeBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 
 // Inherit Pi's configured defaultProvider/defaultModel without calling set_model.
 const PI_INHERIT_MODEL_SLUG = "default";
@@ -662,7 +663,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               scopeUnit === undefined
                 ? trackAgentProcess(agentScope, connectionScope, pid, "pi", input.threadId)
                 : agentScope.hold(scopeUnit, pid),
-          });
+          }).pipe(
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              runtimeGeneration === undefined
+                ? spawner
+                : ChildProcessSpawner.make((command) =>
+                    spawner.spawn(command).pipe(
+                      Effect.tap((spawned) =>
+                        Effect.sync(() => {
+                          child ??= spawned;
+                        }),
+                      ),
+                    ),
+                  ),
+            ),
+          );
           // Its tools carry T3CODE_THREAD_ID, so port discovery must scan while Pi runs.
           const trackAgent = host.trackAgent;
           if (trackAgent !== undefined) {
@@ -3339,6 +3355,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               if (activeConnection !== connection) return;
               // Tracked here rather than in handleSessionEvent, which also
               // replays buffered wake events after they were observed.
+              promptAcknowledgments.observeNativeEvent(event);
               if (event["type"] === "compaction_start") {
                 nativeCompacting = true;
                 nativeCompactions += 1;
@@ -3964,125 +3981,35 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           resumeId != null || initialActivationPending
             ? yield* request({ type: "get_state" }, PI_SESSION_TIMEOUT_MS)
             : undefined;
-        const liveSessionFile = recordString(stateData, "sessionFile");
+        const liveSessionFile = stateSessionFile(stateData);
         // Switching replaces the session and reloads extensions, so keep an already attached file.
         const alreadyOnResumeFile =
           resumeId != null &&
           liveSessionFile !== undefined &&
-          path.resolve(cwd, liveSessionFile) === path.resolve(cwd, resumeId);
+          liveSessionFile === path.resolve(cwd, resumeId);
         if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
           if (pendingWake !== null) {
             return yield* protocolError(
               "Cannot switch Pi threads while native work is awaiting a turn",
             );
           }
-          const existing = threadInput.existingProviderThread;
-          const resumeId = existing?.nativeThreadRef?.nativeId;
-          const needsNewSession = resumeId == null && registrationAttempted;
-          registrationAttempted = true;
-          // This probe replaces switch_session as a resume's first request, so it keeps the lifecycle deadline.
-          // It also recovers a failed spawn session before lifecycleRequest offers to its dead queue.
-          let stateData =
-            resumeId != null || initialActivationPending
-              ? yield* request({ type: "get_state" }, PI_SESSION_TIMEOUT_MS)
-              : undefined;
-          const liveSessionFile = stateSessionFile(stateData);
-          // Switching replaces the session and reloads extensions, so keep an already attached file.
-          const alreadyOnResumeFile =
-            resumeId != null &&
-            liveSessionFile !== undefined &&
-            liveSessionFile === path.resolve(cwd, resumeId);
-          if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
-            if (pendingWake !== null) {
-              return yield* protocolError(
-                "Cannot switch Pi threads while native work is awaiting a turn",
-              );
-            }
-            lastNativeThreadId = resumeId ?? lastNativeThreadId;
-            // Failed lifecycle operations can still change native sessions; invalidate bindings and defaults.
-            threadState = null;
-            appliedModel = null;
-            appliedThinking = null;
-            appliedSessionName = null;
-            baselineModel = null;
-            baselineThinking = null;
-            contextWindow = null;
-            compactionPoint = null;
-            const lifecycle =
-              resumeId != null && existing !== undefined
-                ? reportingResume(
-                    lifecycleRequest({
-                      type: "switch_session",
-                      sessionPath: yield* sessionFileInCwd(resumeId, existing.createdAt),
-                    }),
-                  )
-                : lifecycleRequest({ type: "new_session" });
-            const gate = yield* Deferred.make<void>();
-            registrationLifecycle = gate;
-            const result = yield* lifecycle.pipe(
-              // The failed request terminated Pi; a fresh-session fallback needs a live one.
-              Effect.tapError((error) =>
-                (error._tag === "PiRpcError" || error._tag === "PiRpcTimeoutError") &&
-                !closed &&
-                !stopRequested &&
-                !unsolicitedActivityDetected
-                  ? replaceConnection().pipe(Effect.ignore)
-                  : Effect.void,
-              ),
-              Effect.ensuring(
-                Effect.suspend(() => {
-                  if (registrationLifecycle === gate) registrationLifecycle = null;
-                  return Deferred.succeed(gate, undefined);
-                }),
-              ),
-            );
-            if (recordField(result, "cancelled") === true) {
-              return yield* protocolError("A Pi extension cancelled the session switch");
-            }
-            stateData = undefined;
-          }
-          stateData ??= yield* request({ type: "get_state" });
-          if (discoveredModels === null) yield* discoverModels();
-          contextWindow = rememberModelContextWindow(recordField(stateData, "model"));
-          // Capture each baseline before applying selections so our own choices cannot become Pi defaults.
-          if (baselineModel === null && appliedModel === null) {
-            const stateModel = recordField(stateData, "model");
-            const provider = recordString(stateModel, "provider");
-            const modelId = recordString(stateModel, "id");
-            if (provider !== undefined && modelId !== undefined) {
-              baselineModel = { provider, modelId };
-            }
-          }
-          if (baselineThinking === null && appliedThinking === null) {
-            baselineThinking = recordString(stateData, "thinkingLevel") ?? null;
-            appliedThinking = baselineThinking;
-          }
-          // switch_session accepts a file path, not Pi's display session UUID.
-          const nativeId = stateSessionFile(stateData);
-          if (nativeId === undefined) {
-            return yield* protocolError("get_state returned no persisted sessionFile", stateData);
-          }
-          if (needsNewSession && nativeId === lastNativeThreadId) {
-            return yield* protocolError("Pi did not create a distinct session file");
-          }
-          lastNativeThreadId = nativeId;
-          const createdAt = yield* DateTime.now;
-          const providerThread: OrchestrationV2ProviderThread =
-            existing !== undefined
-              ? {
-                  ...existing,
-                  providerSessionId: input.providerSessionId,
-                  nativeThreadRef: providerRef(nativeId),
-                  ...(needsNewSession
-                    ? { nativeConversationHeadRef: null, contextUsage: null }
-                    : {}),
-                  status: "idle",
-                  updatedAt: createdAt,
-                }
-              : {
-                  id: idAllocator.derive.providerThread({
-                    driver: PI_PROVIDER,
-                    nativeThreadId: nativeId,
+          lastNativeThreadId = resumeId ?? lastNativeThreadId;
+          // Failed lifecycle operations can still change native sessions; invalidate bindings and defaults.
+          threadState = null;
+          appliedModel = null;
+          appliedThinking = null;
+          appliedSessionName = null;
+          baselineModel = null;
+          baselineThinking = null;
+          contextWindow = null;
+          compactionPoint = null;
+          if (publish) yield* admitThread(threadInput.threadId);
+          const switchRequest =
+            resumeId != null && existing !== undefined
+              ? reportingResume(
+                  lifecycleRequest({
+                    type: "switch_session",
+                    sessionPath: yield* sessionFileInCwd(resumeId, existing.createdAt),
                   }),
                 )
               : lifecycleRequest({ type: "new_session" });
@@ -4127,7 +4054,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           appliedThinking = baselineThinking;
         }
         // switch_session accepts a file path, not Pi's display session UUID.
-        const nativeId = recordString(stateData, "sessionFile");
+        const nativeId = stateSessionFile(stateData);
         if (nativeId === undefined) {
           return yield* protocolError("get_state returned no persisted sessionFile", stateData);
         }

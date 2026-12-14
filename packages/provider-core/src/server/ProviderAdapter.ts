@@ -170,6 +170,11 @@ export const ProviderAdapterV2Event = Schema.Union([
     runtimeEvidence: Schema.optional(ProviderRuntimeEvidenceCapture),
     threadId: Schema.optional(ThreadId),
     providerTurn: OrchestrationV2ProviderTurn,
+    evidenceKind: Schema.optional(
+      Schema.Literals(["provider_result", "attributed_abort", "local_failure"]),
+    ),
+    /** True only when shell admission has closed and every shell for this attempt has exited. */
+    backgroundShellRosterQuiescent: Schema.optional(Schema.Literal(true)),
     /** Questions and approvals the adapter keeps open after this turn ends. */
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),
@@ -960,6 +965,36 @@ export interface ProviderAdapterV2ForkThreadInput {
   readonly ownerNodeId?: NodeId;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
+}
+
+/** Verify the loader's destination and source point before recording a native fork. */
+export function matchesForkDestination(
+  loaded: OrchestrationV2ProviderThread,
+  target: OrchestrationV2ProviderThread,
+  source: OrchestrationV2ProviderThread,
+  forkedFrom: OrchestrationV2ProviderThread["forkedFrom"],
+): boolean {
+  return (
+    (target.nativeThreadRef === null ||
+      (loaded.runtimeIdentity?.runtimeGeneration !== undefined &&
+        target.runtimeIdentity?.runtimeGeneration === loaded.runtimeIdentity.runtimeGeneration &&
+        target.nativeThreadRef.driver === loaded.driver &&
+        target.nativeThreadRef.nativeId === loaded.nativeThreadRef?.nativeId)) &&
+    loaded.id === target.id &&
+    loaded.driver === target.driver &&
+    loaded.providerInstanceId === target.providerInstanceId &&
+    loaded.providerSessionId === target.providerSessionId &&
+    loaded.appThreadId === target.appThreadId &&
+    loaded.ownerNodeId === target.ownerNodeId &&
+    loaded.nativeThreadRef?.driver === target.driver &&
+    loaded.nativeThreadRef.strength === "strong" &&
+    !!loaded.nativeThreadRef.nativeId?.trim() &&
+    loaded.nativeThreadRef.nativeId !== source.nativeThreadRef?.nativeId &&
+    (forkedFrom === null
+      ? loaded.forkedFrom === null
+      : loaded.forkedFrom?.providerThreadId === forkedFrom.providerThreadId &&
+        loaded.forkedFrom.providerTurnId === forkedFrom.providerTurnId)
+  );
 }
 
 /** A native compaction run on a copy of a session while the session kept working. */

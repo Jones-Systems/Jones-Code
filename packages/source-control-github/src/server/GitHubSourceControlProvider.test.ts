@@ -435,7 +435,8 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
         .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true));
       assert.include(paths[2], "repos/me/web/pulls?head=me%3Amain");
       // Background open lookups leave the quota reserve to the user's own actions.
-      assert.deepStrictEqual(reserves, [false, false, true]);
+      // Jones: qualified-head discovery respects pauses even under an interactive request.
+      assert.deepStrictEqual(reserves, [false, false, false]);
       assert.lengthOf(graphqlCalls, 0);
     }).pipe(Effect.provide(layer));
   });

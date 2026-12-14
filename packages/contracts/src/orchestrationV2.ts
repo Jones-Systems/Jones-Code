@@ -626,7 +626,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
-  branch: Schema.NullOr(GitRefName),
+  threadMessagesBlocked: Schema.optional(Schema.Boolean),
+  branch: Schema.NullOr(TrimmedNonEmptyString),
   worktreePath: Schema.NullOr(NonBlankString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
@@ -928,21 +929,15 @@ export const OrchestrationV2RunBackgroundWorkCancelled = Schema.Struct({
 export type OrchestrationV2RunBackgroundWorkCancelled =
   typeof OrchestrationV2RunBackgroundWorkCancelled.Type;
 
-const WorktreeLaunchStrategy = Schema.Struct({
-  type: Schema.Literal("worktree"),
-  baseRef: GitRefName,
-  branch: Schema.optional(GitRefName),
-  startFromOrigin: Schema.optional(Schema.Boolean),
-  repositories: Schema.optional(
-    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
-      .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
-      .annotate({
-        description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
-      }),
-  ),
-});
+export const OrchestrationV2WorktreeBaseFreshness = Schema.Literals(["verified", "fetch-now"]);
+export type OrchestrationV2WorktreeBaseFreshness = typeof OrchestrationV2WorktreeBaseFreshness.Type;
 
-const ExistingWorkspaceLaunchStrategies = [
+const nonWorktreeLaunchStrategies = [
+  Schema.Struct({
+    type: Schema.Literal("auto"),
+    branch: Schema.optional(TrimmedNonEmptyString),
+    baseRef: Schema.optional(TrimmedNonEmptyString),
+  }),
   Schema.Struct({
     type: Schema.Literal("root"),
     branch: Schema.optional(GitRefName),
@@ -953,10 +948,41 @@ const ExistingWorkspaceLaunchStrategies = [
     branch: Schema.optional(GitRefName),
   }),
 ] as const;
-export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
-  ...ExistingWorkspaceLaunchStrategies,
-  WorktreeLaunchStrategy,
+
+const worktreeLaunchFields = {
+  type: Schema.Literal("worktree"),
+  baseRef: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(TrimmedNonEmptyString),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+  repositories: Schema.optional(
+    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+      .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
+      .annotate({
+        description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
+      }),
+  ),
+};
+
+export const OrchestrationV2ThreadLaunchToolWorkspaceStrategy = Schema.Union([
+  ...nonWorktreeLaunchStrategies,
+  Schema.Struct(worktreeLaunchFields),
 ]);
+
+export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
+  ...nonWorktreeLaunchStrategies,
+  Schema.Struct({
+    ...worktreeLaunchFields,
+    // Capability-aware clients select this policy and preparation retains it for replay.
+    baseFreshness: Schema.optional(OrchestrationV2WorktreeBaseFreshness),
+  }),
+]);
+// Upstream names for the launch-input variant below; Jones keeps `auto` and the
+// optional, freshness-aware worktree strategy above.
+const ExistingWorkspaceLaunchStrategies = nonWorktreeLaunchStrategies;
+const WorktreeLaunchStrategy = Schema.Struct({
+  ...worktreeLaunchFields,
+  baseFreshness: Schema.optional(OrchestrationV2WorktreeBaseFreshness),
+});
 export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
@@ -2779,7 +2805,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
-  branch: Schema.NullOr(GitRefName),
+  threadMessagesBlocked: Schema.optional(Schema.Boolean),
+  branch: Schema.NullOr(TrimmedNonEmptyString),
   worktreePath: Schema.NullOr(NonBlankString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
@@ -4694,7 +4721,6 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
     ...ExistingWorkspaceLaunchStrategies,
     WorktreeLaunchStrategy.mapFields((fields) => ({
       ...fields,
-      baseRef: Schema.optionalKey(GitRefName),
       plainProjectBaseRef: Schema.optionalKey(GitRefName),
     })),
   ]),

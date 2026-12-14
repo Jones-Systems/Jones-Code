@@ -374,7 +374,10 @@ describe("v2 thread shell lists", () => {
           ...v2ShellSnapshot,
           threads: [root, inactive],
         });
-        expect(registry.get(threads.threadShellAtom(ref))?.pendingSubagentRequest).toBeNull();
+        // A user-only link card outlives the run that posted it; it clears only with the card.
+        expect(registry.get(threads.threadShellAtom(ref))?.pendingSubagentRequest).toBe(
+          userOnly === true && inactive.pendingRuntimeRequest !== null ? "user_input" : null,
+        );
         expect(registry.get(threads.threadShellAtom(ref))?.hasPendingUserInput).toBe(true);
       }
       dispose();

@@ -1660,7 +1660,11 @@ export const assertStagedPathWithinStageDir = Effect.fn("assertStagedPathWithinS
   },
 );
 
-/** electron-builder omits pnpm-nested platform packages; stage keyring's binary beside its loader, which checks there first. */
+/**
+ * pnpm nests the platform package under @napi-rs/keyring, but electron-builder retains
+ * only collected top-level dependencies. Stage keyring.<platform>.node beside index.js
+ * so the generated loader's sibling lookup succeeds before package fallback.
+ */
 const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(function* (
   stageAppDir: string,
   platform: typeof BuildPlatform.Type,

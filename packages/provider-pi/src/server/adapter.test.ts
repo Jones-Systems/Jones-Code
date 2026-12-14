@@ -291,16 +291,6 @@ const wasDispatched = Effect.fn("PiTest.wasDispatched")(function* (
   return committed;
 });
 
-export type PiPromptAcknowledgmentTestHarness = {
-  readonly makeFakePi: typeof makeFakePi;
-  readonly openRuntime: typeof openRuntime;
-  readonly startTurn: typeof startTurn;
-  readonly threadId: typeof THREAD_ID;
-  readonly modelSelection: typeof modelSelection;
-  readonly runtimePolicy: typeof runtimePolicy;
-  readonly layerTest: typeof layerTest;
-};
-
 describe("PiAdapterV2", () => {
   piTest(
     "rejects unsupported Plan mode before opening a session or starting a turn",

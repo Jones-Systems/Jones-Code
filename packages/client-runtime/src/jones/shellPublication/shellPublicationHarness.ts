@@ -31,6 +31,7 @@ import { createOptimisticThreadLifecycle } from "../../state/threadLifecycle.ts"
 import * as ShellSnapshotLoader from "../../state/shellSnapshotHttp.ts";
 import { createEnvironmentThreadShellAtoms } from "../../state/threadShell.ts";
 import { v2ShellSnapshot, v2ThreadShell } from "../../state/orchestrationV2TestFixtures.ts";
+import { initialThreadFamilyAtom, liveShellStateAtom } from "../threadShellTestInputs.ts";
 
 export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make")(
   function* (options: {
@@ -236,6 +237,8 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       ),
     });
     const threads = createEnvironmentThreadShellAtoms({
+      shellStateAtom: liveShellStateAtom,
+      threadFamilyAtom: initialThreadFamilyAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
       threadGroupsEnabledAtom: () => Atom.make(false),
       catalogValueAtom: catalog,

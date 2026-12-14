@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import { childThreadInputsTitle, createEnvironmentThreadShellAtoms } from "../state/threadShell.ts";
+import { initialThreadFamilyAtom, liveShellStateAtom } from "./threadShellTestInputs.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
@@ -43,6 +44,8 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     snapshotAtom,
     catalogValueAtom,
     threads: createEnvironmentThreadShellAtoms({
+      shellStateAtom: liveShellStateAtom,
+      threadFamilyAtom: initialThreadFamilyAtom,
       connectionPhaseAtom: () => Atom.make(undefined),
       hiddenThreadTagsAtom: () => Atom.make(null),
       threadGroupsEnabledAtom: () => Atom.make(false),
@@ -261,6 +264,8 @@ describe("delegated requests remain reachable", () => {
       Atom.make<"connected" | "offline">("connected"),
     );
     const threads = createEnvironmentThreadShellAtoms({
+      shellStateAtom: liveShellStateAtom,
+      threadFamilyAtom: initialThreadFamilyAtom,
       catalogValueAtom,
       snapshotAtom,
       connectionPhaseAtom,

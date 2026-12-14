@@ -341,11 +341,6 @@ export interface CancelQueuedRunInput extends ThreadCommandInput {
   readonly runId: RunId;
 }
 
-export interface ReorderQueuedRunInput extends ThreadCommandInput {
-  readonly runId: RunId;
-  readonly beforeRunId: RunId | null;
-}
-
 export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
   readonly runId: RunId;
 }
@@ -969,6 +964,7 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
   if (
     prepareWorktree !== undefined &&
     prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.plainProjectBaseBranch === undefined &&
     prepareWorktree.baseFreshness === undefined &&
     input.serverResolvesWorktreeBase !== true
   ) {
@@ -994,20 +990,8 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     const workspaceStrategy =
       conversation !== undefined
         ? {
-            type: "worktree" as const,
-            ...(prepareWorktree.baseBranch === undefined
-              ? {}
-              : { baseRef: prepareWorktree.baseBranch }),
-            ...(prepareWorktree.plainProjectBaseBranch === undefined
-              ? {}
-              : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
-            ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
-            ...(prepareWorktree.startFromOrigin === undefined
-              ? {}
-              : { startFromOrigin: prepareWorktree.startFromOrigin }),
-            ...(prepareWorktree.repositories === undefined
-              ? {}
-              : { repositories: prepareWorktree.repositories }),
+            type: "auto" as const,
+            ...conversation,
           }
         : prepareWorktree !== undefined
           ? {
@@ -1015,6 +999,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
                 : { baseRef: prepareWorktree.baseBranch }),
+              ...(prepareWorktree.plainProjectBaseBranch === undefined
+                ? {}
+                : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
               ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
               ...(prepareWorktree.baseFreshness === undefined
                 ? {}
@@ -1534,18 +1521,6 @@ export const cancelQueuedRun = Effect.fn("EnvironmentCommands.cancelQueuedRun")(
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     runId: input.runId,
-  });
-});
-
-export const reorderQueuedRun = Effect.fn("EnvironmentCommands.reorderQueuedRun")(function* (
-  input: ReorderQueuedRunInput,
-) {
-  return yield* dispatch({
-    type: "queued-run.reorder",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    runId: input.runId,
-    beforeRunId: input.beforeRunId,
   });
 });
 

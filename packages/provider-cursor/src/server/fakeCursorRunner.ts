@@ -47,15 +47,43 @@ export interface CursorSendContext {
   readonly sendIndex: number;
 }
 
+// Jones runs carry a native exit witness (`nativeWait`) for retirement. A double owns no
+// native process, so its physical exit is independent of `wait` and its callback failures.
+export type FakeCursorRun = Omit<CursorAgentSdk.CursorAgentSdkRun, "nativeWait"> & {
+  readonly nativeWait?: CursorAgentSdk.CursorAgentSdkRun["nativeWait"];
+};
+
+export type FakeCursorSession = Omit<CursorAgentSdk.CursorAgentSdkSession, "send"> & {
+  readonly send: <Error>(
+    input: CursorAgentSdk.CursorAgentSdkSendInput<Error>,
+  ) => Effect.Effect<FakeCursorRun, CursorAgentSdk.CursorAgentSdkRunnerError>;
+};
+
+const withNativeWait = (run: FakeCursorRun): CursorAgentSdk.CursorAgentSdkRun => ({
+  ...run,
+  nativeWait: run.nativeWait ?? Effect.succeed(cursorRunResult("finished", { id: run.runId })),
+});
+
+const withNativeWaitSession = (
+  session: FakeCursorSession,
+): CursorAgentSdk.CursorAgentSdkSession => ({
+  ...session,
+  send: (input) => Effect.map(session.send(input), withNativeWait),
+});
+
 export interface FakeCursorRunnerOptions {
   readonly agentId?: string;
-  readonly open?: CursorAgentSdk.CursorAgentSdkRunner["Service"]["open"];
+  readonly open?: (
+    input: CursorAgentSdk.CursorAgentSdkOpenInput,
+  ) => Effect.Effect<FakeCursorSession, CursorAgentSdk.CursorAgentSdkRunnerError>;
   readonly onSend?: (
     ctx: CursorSendContext,
-  ) => Effect.Effect<CursorAgentSdk.CursorAgentSdkRun, CursorAgentSdk.CursorAgentSdkRunnerError>;
+  ) => Effect.Effect<FakeCursorRun, CursorAgentSdk.CursorAgentSdkRunnerError>;
   readonly readContextUsage?: CursorAgentSdk.CursorAgentSdkSession["readContextUsage"];
   readonly runCheckpointed?: CursorAgentSdk.CursorAgentSdkSession["runCheckpointed"];
   readonly rewindAfterRun?: CursorAgentSdk.CursorAgentSdkSession["rewindAfterRun"];
+  // Jones: the SDK's close ends the session's runs; a double that keeps runs open supplies it.
+  readonly close?: CursorAgentSdk.CursorAgentSdkSession["close"];
 }
 
 export const makeCursorRunner = (
@@ -66,55 +94,63 @@ export const makeCursorRunner = (
   return CursorAgentSdk.CursorAgentSdkRunner.of({
     assertComplete: Effect.void,
     open:
-      options.open ??
-      ((openInput) =>
-        Effect.sync((): CursorAgentSdk.CursorAgentSdkSession => {
-          const agentId = options.agentId ?? openInput.agentId ?? `cursor-agent-${++agentCounter}`;
-          return {
-            agentId,
-            listMessages: Effect.succeed([]),
-            close: Effect.void,
-            ...(options.readContextUsage === undefined
-              ? {}
-              : { readContextUsage: options.readContextUsage }),
-            ...(options.runCheckpointed === undefined
-              ? {}
-              : { runCheckpointed: options.runCheckpointed }),
-            ...(options.rewindAfterRun === undefined
-              ? {}
-              : { rewindAfterRun: options.rewindAfterRun }),
-            send: Effect.fn("CursorFake.send")(function* (sendInput) {
-              const sendIndex = ++runCounter;
-              const runId = `native-cursor-run-${sendIndex}`;
-              const emitDelta = (update: InteractionUpdate) =>
-                sendInput.onDelta === undefined
-                  ? Effect.void
-                  : sendInput.onDelta(update).pipe(Effect.ignore);
-              if (options.onSend !== undefined) {
-                return yield* options.onSend({
-                  input: sendInput,
-                  emitDelta,
-                  agentId,
-                  runId,
-                  sendIndex,
-                });
-              }
-              const promptText =
-                typeof sendInput.message === "string" ? sendInput.message : sendInput.message.text;
-              yield* emitDelta({
-                type: "text-delta",
-                text: `Reply to: ${promptText}`,
-              } as unknown as InteractionUpdate);
+      options.open !== undefined
+        ? (openInput) => Effect.map(options.open!(openInput), withNativeWaitSession)
+        : (openInput) =>
+            Effect.sync((): CursorAgentSdk.CursorAgentSdkSession => {
+              const agentId =
+                options.agentId ?? openInput.agentId ?? `cursor-agent-${++agentCounter}`;
               return {
-                runId,
                 agentId,
-                wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
-                cancel: Effect.void,
-                steer: () => Effect.succeed("complete_delivered"),
+                listMessages: Effect.succeed([]),
+                close: options.close ?? Effect.void,
+                ...(options.readContextUsage === undefined
+                  ? {}
+                  : { readContextUsage: options.readContextUsage }),
+                ...(options.runCheckpointed === undefined
+                  ? {}
+                  : { runCheckpointed: options.runCheckpointed }),
+                ...(options.rewindAfterRun === undefined
+                  ? {}
+                  : { rewindAfterRun: options.rewindAfterRun }),
+                send: Effect.fn("CursorFake.send")(function* (sendInput) {
+                  const sendIndex = ++runCounter;
+                  const runId = `native-cursor-run-${sendIndex}`;
+                  const emitDelta = (update: InteractionUpdate) =>
+                    sendInput.onDelta === undefined
+                      ? Effect.void
+                      : sendInput.onDelta(update).pipe(Effect.ignore);
+                  if (options.onSend !== undefined) {
+                    return withNativeWait(
+                      yield* options.onSend({
+                        input: sendInput,
+                        emitDelta,
+                        agentId,
+                        runId,
+                        sendIndex,
+                      }),
+                    );
+                  }
+                  const promptText =
+                    typeof sendInput.message === "string"
+                      ? sendInput.message
+                      : sendInput.message.text;
+                  yield* emitDelta({
+                    type: "text-delta",
+                    text: `Reply to: ${promptText}`,
+                  } as unknown as InteractionUpdate);
+                  const wait = Effect.succeed(cursorRunResult("finished", { id: runId }));
+                  return {
+                    runId,
+                    agentId,
+                    wait,
+                    nativeWait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+                    cancel: Effect.void,
+                    steer: () => Effect.succeed("complete_delivered"),
+                  };
+                }),
               };
             }),
-          };
-        })),
   });
 };
 

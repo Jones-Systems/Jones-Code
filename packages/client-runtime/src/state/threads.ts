@@ -599,21 +599,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       history: patch(current.history),
     }));
 
-  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
-  let httpMisses = 0;
-  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
-    yield* Ref.set(awaitingCompletion, false);
-    const sequence = yield* SubscriptionRef.get(lastSequence);
-    yield* SubscriptionRef.update(state, () => {
-      snapshotGeneration += 1;
-      return {
-        data: Option.none(),
-        status: "deleted" as const,
-        error: Option.none(),
-        history: EMPTY_THREAD_HISTORY_META,
-        sequence,
-      };
-    });
+  const deletedState = (): EnvironmentThreadState => {
+    awaitingCompletion = false;
+    snapshotGeneration += 1;
+    return {
+      data: Option.none(),
+      appliedSequence: null,
+      status: "deleted",
+      error: Option.none(),
+      history: EMPTY_THREAD_HISTORY_META,
+      sequence: lastSequence,
+    };
+  };
+  const forgetDeletedThread = Effect.fn("EnvironmentThreadState.forgetDeletedThread")(function* () {
     yield* remember();
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     yield* cache.removeThread(environmentId, threadId).pipe(
@@ -1030,7 +1028,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           yield* producerGuard.retire();
           awaitingCompletion = true;
         }
-        yield* remember(items);
+        if (resyncing || producerGuard.isCurrent(producer)) yield* remember(items);
       }),
     );
   });
@@ -1258,7 +1256,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                         ...reloadResult.history,
                       })
                     : EMPTY_THREAD_HISTORY_META;
-                yield* setThread(reloadResult.snapshot.projection, { history });
+                yield* setThread(reloadResult.snapshot.projection, {
+                  history,
+                  snapshotSequence: reloadResult.snapshot.snapshotSequence,
+                });
                 yield* remember();
                 yield* Queue.offer(resubscribes, undefined);
                 return { _tag: "loaded" } as const;
@@ -1651,8 +1652,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     httpResult.history !== undefined
                       ? historyMetaFromSnapshot({ ...httpResult.snapshot, ...httpResult.history })
                       : EMPTY_THREAD_HISTORY_META;
-                  yield* setThread(httpResult.snapshot.projection, { history });
-                  yield* remember();
+                  yield* setThread(
+                    httpResult.snapshot.projection,
+                    { history, snapshotSequence: httpResult.snapshot.snapshotSequence },
+                    producer,
+                  );
+                  if (producerGuard.isCurrent(producer)) yield* remember();
                 }),
               );
               break;

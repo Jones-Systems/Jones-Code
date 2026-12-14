@@ -1522,12 +1522,13 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           threadId: input.threadId,
         });
 
+        // NoInfer: contextual typing (as in Effect.all) must not widen the Jones pre-send error.
         const sdkCall = <A, E = never>(
           method: string,
           payload: unknown,
           call: (signal: AbortSignal) => Promise<A>,
           beforeSend?: Effect.Effect<void, E>,
-        ) =>
+        ): Effect.Effect<A, OpenCodeRuntime.OpenCodeRuntimeError | NoInfer<E>> =>
           logProtocolEvent({
             direction: "outgoing",
             messageKind: "request",
@@ -2744,11 +2745,15 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 anotherTurnIsActive ? "running" : status === "failed" ? "error" : "ready",
                 status === "failed" ? lastError : null,
               );
+              // Jones: the terminal carries the last emitted turn; emitProviderTurn no longer mutates
+              // turn.providerTurn.
+              const terminalProviderTurn =
+                state.providerTurns.get(String(turn.providerTurnId)) ?? turn.providerTurn;
               yield* emitProviderEvent(
                 status === "failed"
                   ? {
                       type: "turn.terminal",
-                      providerTurn: turn.providerTurn,
+                      providerTurn: terminalProviderTurn,
                       driver: OPENCODE_PROVIDER,
                       providerThreadId: turn.providerThreadId,
                       providerTurnId: turn.providerTurnId,
@@ -2770,7 +2775,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                     }
                   : {
                       type: "turn.terminal",
-                      providerTurn: turn.providerTurn,
+                      providerTurn: terminalProviderTurn,
                       driver: OPENCODE_PROVIDER,
                       providerThreadId: turn.providerThreadId,
                       providerTurnId: turn.providerTurnId,

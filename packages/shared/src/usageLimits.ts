@@ -838,7 +838,7 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
         )
       : undefined;
   if (!spentWeekly)
-    return { account, reported, window: reported, refillPercent: reported.usedPercent };
+    return { account, reported, window: reported, checkedAt, refillPercent: reported.usedPercent };
 
   const weeklyReset = resetMillis(spentWeekly);
   const sessionReset = resetMillis(reported);

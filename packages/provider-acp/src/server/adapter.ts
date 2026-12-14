@@ -13098,7 +13098,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   Effect.gen(function* () {
                     const liveWork = agentWork;
                     const liveBackgroundWork = agentBackgroundWork;
-                    yield* Effect.forEach(yield* takeWakeBuffer, handleSessionUpdate, {
+                    const buffered = yield* takeWakeBuffer;
+                    // Dispatch can outlive the agent that offered this wake. A fresh
+                    // agent received no prompt and owes us no idle notification.
+                    if (
+                      !continuationWasRequested &&
+                      liveWork === null &&
+                      (liveBackgroundWork === null || liveBackgroundWork.length === 0) &&
+                      buffered.length === 0 &&
+                      agentRequests.size === 0
+                    ) {
+                      return yield* finalizeTurn(
+                        context,
+                        "failed",
+                        makeProviderFailure({
+                          class: "transport_error",
+                          message:
+                            "The ACP agent no longer has work to resume for this continuation.",
+                        }),
+                      );
+                    }
+                    yield* Effect.forEach(buffered, handleSessionUpdate, {
                       discard: true,
                     });
                     agentWork = liveWork;

@@ -499,6 +499,8 @@ export const makeFakeAcpRuntime = Effect.fn("AcpTesting.makeFakeAcpRuntime")(fun
   };
 
   const runtime: AcpSessionRuntime["Service"] = {
+    // Jones: the fake owns no native process tree to contain.
+    processContainment: "none",
     handleRequestPermission: (handler) =>
       Effect.sync(() => {
         permissionHandler = handler;

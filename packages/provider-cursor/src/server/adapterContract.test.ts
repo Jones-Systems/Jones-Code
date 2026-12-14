@@ -35,6 +35,8 @@ AdapterContract.suite("CursorAdapterV2", {
       const started = yield* Deferred.make<void>();
       const cancelled = yield* Deferred.make<void>();
       const { adapter } = yield* makeTestCursorAdapter({
+        // Jones waits for the open run on close; the SDK's close ends it like a cancel.
+        close: Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid),
         onSend: ({ agentId, runId }) =>
           Effect.succeed({
             runId,

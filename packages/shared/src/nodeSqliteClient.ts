@@ -327,6 +327,15 @@ parentPort.on("message", (request) => {
     parentPort.close();
     return;
   }
+  if (request.type === "reset-writer") {
+    try {
+      resetWriter();
+      parentPort.postMessage({ id: request.id, rows: [], isTransaction: false });
+    } catch (error) {
+      parentPort.postMessage({ id: request.id, error: { operation: "open", ...describe(error) } });
+    }
+    return;
+  }
   const { id, values, raw, safeIntegers, received, savepoints, batch } = request;
   let sql = request.sql;
   let operation = "open";
@@ -397,8 +406,8 @@ parentPort.on("message", (request) => {
       db.exec("COMMIT");
       atomic = false;
     }
-    if (counts) parentPort.postMessage({ id, rows, counts });
-    else parentPort.postMessage({ id, rows: canceled() ? [] : rows });
+    if (counts) parentPort.postMessage({ id, rows, counts, isTransaction: db.isTransaction, ...timing() });
+    else parentPort.postMessage({ id, rows: canceled() ? [] : rows, isTransaction: db.isTransaction, ...timing() });
   } catch (error) {
     // A step that throws leaves its statement active; an active write blocks every later COMMIT.
     try {
@@ -465,9 +474,28 @@ interface WorkerStatement {
   readonly cached: boolean;
 }
 
-type WorkerRequest =
-  | (WorkerStatement & { readonly values: boolean; readonly raw: boolean })
+type WorkerQuery = WorkerStatement & { readonly values: boolean; readonly raw: boolean };
+
+type WorkerInput =
+  | WorkerQuery
   | { readonly batch: ReadonlyArray<WorkerStatement>; readonly atomic?: boolean };
+
+type WorkerRequest = WorkerInput & {
+  readonly id: number;
+  readonly safeIntegers: boolean;
+  readonly received: Int32Array;
+  readonly savepoints: ReadonlyArray<string>;
+};
+
+const postWorkerRequest = (worker: NodeWorkerThreads.Worker, request: WorkerRequest) => {
+  // Batched statements carry their own cache decision.
+  const message =
+    "sql" in request
+      ? { ...request, cached: request.cached && !hasLargeBinding(request.params) }
+      : request;
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
+  worker.postMessage(message);
+};
 
 interface WorkerFailure {
   readonly message: string;
@@ -483,15 +511,10 @@ type WorkerStartup =
 type WorkerReply =
   | {
       readonly id: number;
-      readonly rows: ReadonlyArray<any>;
-      readonly more?: boolean;
-      readonly counts?: ReadonlyArray<number>;
-    }
-  | {
-      readonly id: number;
       readonly isTransaction?: boolean;
       readonly rows: ReadonlyArray<any>;
       readonly more?: boolean;
+      readonly counts?: ReadonlyArray<number>;
       readonly durationMs?: number;
       readonly sentAtMs?: number;
     }
@@ -657,12 +680,13 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
     worker.on("error", (cause) => stop(`${label} failed: ${cause.message}`));
     worker.on("exit", (code) => stop(`${label} exited with code ${code}`));
 
-    const request = (input: WorkerStatement | "reset-writer") =>
+    const request = (input: WorkerInput | "reset-writer") =>
       Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
         const reset = input === "reset-writer";
         if (writerFailure !== undefined) return Effect.fail(writerFailure);
         // A COMMIT that never reached a writer must fail; only its ROLLBACK is moot.
         const endsTransaction =
+          !reset &&
           "sql" in input &&
           (readOnly ? endsReadTransaction(input.sql) : /^\s*ROLLBACK\b/i.test(input.sql));
         if (stoppedMessage !== undefined) {
@@ -682,6 +706,13 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             resume: (reply) => {
               if ("error" in reply)
                 return resume(Effect.fail(failedWith(reply.error, reply.error.operation)));
+              if (reset && reply.isTransaction !== false) {
+                return resume(
+                  Effect.fail(
+                    failedWith({ message: "SQLite writer did not confirm autocommit" }, "open"),
+                  ),
+                );
+              }
               if (!reply.counts) return resume(Effect.succeed(reply.rows));
               let offset = 0;
               return resume(
@@ -696,15 +727,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             },
           });
           if (pending.size === 1) worker.ref();
-          const cached = "sql" in input && input.cached && !hasLargeBinding(input.params);
-          const message = {
-            id,
-            safeIntegers,
-            ...input,
-            cached,
-            received,
-            savepoints: [...pendingSavepoints],
-          };
+          if (options.role === "writer") transactionState = undefined;
           try {
             if (reset) {
               // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers have no target origin.
@@ -725,8 +748,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             if (pending.size === 0) worker.unref();
             resume(Effect.die(cause));
           }
-          // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
-          pendingSavepoints.length = 0;
+          // Writes run to the end; a read's cancellation flag lets the worker stop early.
           if (options.role === "writer") return;
           return Effect.sync(() => {
             Atomics.store(received, 1, 1);
@@ -1131,7 +1153,7 @@ const makeJonesReader = Effect.fnUntraced(function* (
       }
     });
 
-    const request = (input: WorkerStatement) =>
+    const request = (input: WorkerQuery) =>
       Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
         const endsTransaction = endsReadTransaction(input.sql);
         if (stoppedMessage !== undefined) {
@@ -1167,7 +1189,10 @@ const makeJonesReader = Effect.fnUntraced(function* (
         return Effect.uninterruptible(
           Effect.callback<ReadonlyArray<any>, SqlError>((resume) => {
             const id = nextRequestId++;
-            const received = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+            // The worker reads its cancellation flag from slot 1; these reads never set it.
+            const received = new Int32Array(
+              new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
+            );
             pending.set(id, {
               received,
               rows: [],
