@@ -28,7 +28,7 @@ import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testk
 import * as StartRefusals from "../startRefusal/Store.ts";
 import { withActiveEffectClaim } from "./ActiveEffectClaim.ts";
 import * as Boundary from "./NativeBoundary.ts";
-import { fixture } from "./ManagedConsumer.testkit.ts";
+import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 import { nativeStartFixture } from "./NativeStart.testkit.ts";
 
 it.effect.each(["current", "revoked", "retired"] as const)(
