@@ -5014,8 +5014,12 @@
     },
     {
       "id": "server-test-startup",
-      "tests": ["apps/server/src/jones/persistence/migrationTemplate.test.ts"],
-      "scope": "Server Vitest workers enable Node's compile cache, and later empty SQLite databases in a test process restore the first migrated schema and seed rows instead of rerunning migrations. Each process verifies its first restore against a full fingerprint of the migrated database and falls back to real migrations on any mismatch or restore failure; migration logs are replayed. Only the server test setup sets the flag, so production migrations are unchanged. The apps/server/vite.config.ts setup-file hook refreshes its resolution anchor hashes."
+      "tests": [
+        "apps/server/src/jones/persistence/migrationTemplate.test.ts",
+        "apps/server/src/jones/persistence/migrationTemplateStore.test.ts",
+        "apps/server/src/jones/serverTestStartup/compileCacheEnv.test.ts"
+      ],
+      "scope": "Server Vitest workers start with Node's compile cache on, so Vitest's runtime and every setup file reuse cached V8 code; the setup removes the injected variables before tests run. Later empty SQLite databases restore the first migrated schema and seed rows instead of rerunning migrations, and the processes of one non-watch run share that template through a private temporary directory keyed by a digest of the persistence sources, SQLite and Node versions; writes are atomic renames. Each process verifies its first restore against a full fingerprint of the migrated database and falls back to real migrations on any mismatch, restore failure or unreadable stored template; migration logs are replayed. Only the server test setup sets the flag, so production migrations are unchanged. The apps/server/vite.config.ts setup-file and global-setup hooks refresh its resolution anchor hashes."
     },
     {
       "id": "server-boot-check",
