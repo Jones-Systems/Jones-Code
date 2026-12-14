@@ -149,7 +149,8 @@ jobs:
         if: steps.detect.outputs.test_server != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_SERVER_SHARDS: ${{ inputs.server_shards }}
+          # The main and manual controls retain serial timing measurements.
+          INPUT_SERVER_SHARDS: ${{ inputs.server_shards || (github.event_name == 'pull_request' && runner.environment == 'github-hosted' && '6') || '8' }}
           INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
           PR_WEIGHTS_CREATED_AT: >-
             ${{ github.repository == 'Jones-Systems/Jones-Code' &&
@@ -940,12 +941,8 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # apps/server sets `fileParallelism: false`, so its test files run strictly
-  # one at a time. Sharding spreads them over separate runners instead of
-  # separate workers, so no two server test files ever share a machine and the
-  # isolation that flag buys is preserved exactly. The shards
-  # split files by recorded duration (apps/server/src/testUtils/weightedShardSequencer.ts),
-  # using the weights `linux_changes` picked, and each records its own timings.
+  # Split the normal weighted shard only after discovery. Main and manual
+  # controls keep serial timings for the next run's weights.
   test_server:
     name: Test Server ${{ matrix.shard }}
     needs: linux_changes
@@ -962,6 +959,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.linux_changes.outputs.server_shards || '[1]') }}
     env:
+      JONES_RESULT_CACHE_SHARDS: ${{ strategy.job-total }}
       TEST_COMMAND: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=../../scripts/jones/ci-test-progress-reporter.ts --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - &server_checkout
@@ -1222,6 +1220,10 @@ jobs:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
           T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
           JONES_SERVER_SHARD_TIMINGS_PATH: ${{ runner.temp }}/server-timings.ndjson
+          # The advisory cold/warm comparison consumes a serial control.
+          JONES_SERVER_FRESH_CONTROL: >-
+            ${{ needs.linux_changes.outputs.server_cache_pilot == 'true' &&
+                (vars.JONES_SERVER_RESULT_CACHE != 'on' || needs.linux_changes.outputs.server_cache_eligible != 'true') }}
           JONES_RESULT_CACHE_READY: >-
             ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
                 (steps.result_check.outputs.key != '' || steps.seed_check.outcome == 'success') }}
@@ -1241,6 +1243,10 @@ jobs:
               echo "TEST_COMMAND=node scripts/jones/ci/server-result-cache.mjs run-rollout --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
               env -u JONES_SERVER_SHARD_TIMINGS_PATH VITE_CACHE_PATH="$JONES_RESULT_CACHE_PATH" VP_REMOTE_CACHE=off \
                 node scripts/jones/ci/server-result-cache.mjs run-rollout
+            elif [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux && "${ImageOS:-}" == ubuntu24 &&
+                    "$GITHUB_EVENT_NAME" == pull_request && "$JONES_SERVER_FRESH_CONTROL" != true ]]; then
+              echo "TEST_COMMAND=node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
+              node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
             else
               echo "Running the server shard fresh."
               ${{ env.TEST_COMMAND }}
@@ -1297,6 +1303,7 @@ jobs:
           name: server-timings-a${{ github.run_attempt }}-s${{ matrix.shard }}-of-${{ strategy.job-total }}
           path: |
             ${{ runner.temp }}/server-timings.ndjson
+            ${{ runner.temp }}/hosted/server-timings.ndjson
             ${{ runner.temp }}/server-case-events.ndjson
             ${{ runner.temp }}/server-result-cache.json
           if-no-files-found: warn
