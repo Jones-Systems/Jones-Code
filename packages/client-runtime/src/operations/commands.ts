@@ -223,6 +223,7 @@ interface StartThreadBootstrap {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
+    readonly plainProjectBaseBranch?: string;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
     readonly repositories?: ReadonlyArray<{ readonly path: string }>;
@@ -963,6 +964,7 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
   if (
     prepareWorktree !== undefined &&
     prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.plainProjectBaseBranch === undefined &&
     prepareWorktree.baseFreshness === undefined &&
     input.serverResolvesWorktreeBase !== true
   ) {
@@ -997,6 +999,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
                 : { baseRef: prepareWorktree.baseBranch }),
+              ...(prepareWorktree.plainProjectBaseBranch === undefined
+                ? {}
+                : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
               ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
               ...(prepareWorktree.baseFreshness === undefined
                 ? {}

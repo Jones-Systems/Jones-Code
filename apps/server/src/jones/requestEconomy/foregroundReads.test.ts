@@ -24,6 +24,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ShellMaterialization from "../orchestration/shellMaterialization.ts";
+import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -123,6 +124,8 @@ const layerSuite = ThreadManagementService.layerWithLegacyImporter.pipe(
     Layer.mergeAll(
       layerOrchestratorReads,
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+      // Reads attach no live command output.
+      Layer.mock(CommandOutputHub.CommandOutputHub)({ withLiveOutput: Effect.succeed }),
       // Only sends restore a worktree; these reads must never reach it.
       Layer.mock(ThreadWorktreeRestore)({}),
       ServerSettings.layerTest(),

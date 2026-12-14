@@ -118,7 +118,7 @@ export interface ThreadActionMenuState {
   /** Explains, as a disabled first entry, why a read-only menu cannot change the thread. */
   readonly environmentAccessStatus?: EnvironmentScopeAccess["status"];
   readonly canFind?: boolean;
-  /** Labs pop-out windows are on and this surface can open one. */
+  /** Labs pop-out windows are on, or the thread has a window to return from. */
   readonly canPopout?: boolean;
   readonly isPoppedOut?: boolean;
   /** False where no inline title editor is rendered, such as sidebar search results. */
@@ -366,6 +366,7 @@ function projectFilterItems(
 
 /** Thread actions whose keyboard shortcut runs the same action on the open thread. */
 export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, KeybindingCommand>> = {
+  popout: "thread.popout",
   settle: "thread.settle",
   unsettle: "thread.settle",
   pin: "thread.pin",
@@ -421,11 +422,6 @@ function copyChildren(
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   return [
     { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
-    {
-      id: "copy-thread",
-      label: resolve(msg({ context: "copy a link to the thread" })`Thread link`),
-      icon: "message-square",
-    },
     ...(branch
       ? [
           {
@@ -640,9 +636,10 @@ export function buildSidebarThreadMenuItems(
         },
         handOff,
       ),
+      { id: "copy-thread", label: resolve(msg("Copy link")) },
       {
         id: "copy",
-        label: resolve(msg({ context: "submenu of things to copy" })`Copy`),
+        label: resolve(msg({ context: "submenu of other things to copy" })`Copy other`),
         children: copyChildren(state.branch, resolve).map(({ icon: _icon, ...child }) => child),
       },
     ],
@@ -682,6 +679,16 @@ export function buildThreadActionMenuItems(
   const organizeLead = [...assignment, ...groupItems];
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...environmentAccessItems(state),
+    // The way back leads a popped-out thread's menu.
+    ...(state.canPopout && state.isPoppedOut
+      ? [
+          {
+            id: "popout" as const,
+            label: resolve(msg("Return to main window")),
+            icon: "square-arrow-down-left",
+          },
+        ]
+      : []),
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
       : []),
@@ -819,26 +826,25 @@ export function buildThreadActionMenuItems(
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),
     // Labs OS-window pop-out. Jones's gutter pop-outs ("Open in Left/Right Gutter") follow it.
-    ...(state.canPopout
+    ...(state.canPopout && !state.isPoppedOut
       ? [
-          state.isPoppedOut
-            ? {
-                id: "popout" as const,
-                label: resolve(msg("Return to main window")),
-                icon: "square-arrow-down-left",
-              }
-            : {
-                id: "popout" as const,
-                label: resolve(msg("Pop out into window")),
-                icon: "square-arrow-out-up-right",
-              },
+          {
+            id: "popout" as const,
+            label: resolve(msg("Pop out into window")),
+            icon: "square-arrow-out-up-right",
+          },
         ]
       : []),
     {
-      id: "copy",
-      label: resolve(msg({ context: "submenu of things to copy" })`Copy`),
-      icon: "copy",
+      id: "copy-thread",
+      label: resolve(msg("Copy link")),
+      icon: "message-square",
       separatorBefore: true,
+    },
+    {
+      id: "copy",
+      label: resolve(msg({ context: "submenu of other things to copy" })`Copy other`),
+      icon: "copy",
       children: copyChildren(state.branch, resolve),
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },

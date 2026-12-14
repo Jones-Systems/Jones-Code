@@ -273,7 +273,8 @@ describe("buildSidebarThreadMenuItems", () => {
       ["filter-by-project", false],
       ["move-workspace", false],
       ["stop-thread", true],
-      ["copy", true],
+      ["copy-thread", true],
+      ["copy", false],
       ["archive", true],
       ["delete", false],
     ]);

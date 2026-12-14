@@ -25,7 +25,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"389a0c08bd2d50f9928fd93b80b71b0724dba150aef01f503df22d420ef87386","name":"list_scheduled_tasks"}
 {"enabledWhen":"always","inputSchemaSha256":"d634fba76a9028cc17786063992b96a53fd0d7d7fd4514b3c959b917e89ff080","name":"list_thread_issues"}
 {"enabledWhen":"always","inputSchemaSha256":"0221ecd6c67314a8a90dfbc3a079daeae63718434ea1c352bc800509d5252fbb","name":"list_thread_pull_requests"}
-{"enabledWhen":"always","inputSchemaSha256":"81e2623a695a6acbb741cffcc7712e6ca9455d0a071a41d7b4313ecb8c34e9d4","name":"orchestrator_capabilities"}
+{"enabledWhen":"always","inputSchemaSha256":"56301b579ed361a613a626712933a3953a07ab6bbf5a9f12b5cb45f2de0eaba3","name":"orchestrator_capabilities"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"46ca7f75bceb3aae2338f6c50c22b9ff6ba3dd2a9da211ec5a820163d67d94ab","name":"pool_create"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"358437869472219e4f392a0e14303550e3c8e46e20e4425933ad152952fbf0a5","name":"pool_drain"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9c79c5d5737b5fd1de48984da68bd19a1c4b60c954079c523ae42aac6ca1a6d6","name":"pool_set_target"}
@@ -127,7 +127,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"c98ed255a5d2710f2c20d310c666b34106113b5a124cea719208f5e9a30edefb","name":"t3_thread_handoff"}
 {"enabledWhen":"linkedCallersOnly","inputSchemaSha256":"c0348b142386c9eb98b0875d9e2069ffcde482edf55aedf23bd5f473a67616cc","name":"t3_thread_import"}
 {"enabledWhen":"always","inputSchemaSha256":"8ad9ec3e908cb460beb5e0c22eea93e900fbb8ccff0833476fd7d08d981455ef","name":"t3_thread_interrupt"}
-{"enabledWhen":"always","inputSchemaSha256":"4559c221d3cbaa29bf27886d34af570a3828f93bf3c3519122fb995767138813","name":"t3_thread_launch"}
+{"enabledWhen":"always","inputSchemaSha256":"c2d3aec372716eaa040ba2b7cf7434baff15d5b051de03a7947c36becae7407d","name":"t3_thread_launch"}
 {"enabledWhen":"always","inputSchemaSha256":"f8bd84bacac400129ec8ffc6f1d3dbf290f4df524ea4ac79a8e8a1614e71865b","name":"t3_thread_launch_fence"}
 {"enabledWhen":"always","inputSchemaSha256":"f8bd84bacac400129ec8ffc6f1d3dbf290f4df524ea4ac79a8e8a1614e71865b","name":"t3_thread_launch_lookup"}
 {"enabledWhen":"always","inputSchemaSha256":"a30043d828c7afc43ee0245f79684443892c873afe8c0f55e74ffa7ed796efb5","name":"t3_thread_link"}

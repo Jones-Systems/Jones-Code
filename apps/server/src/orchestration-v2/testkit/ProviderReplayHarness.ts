@@ -82,6 +82,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
+import * as CommandOutputHub from "../CommandOutputHub.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
 import * as ProviderSwitchService from "../ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
@@ -514,6 +515,7 @@ export function layerWithRegistry<Error>(
   | EventStore.EventStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
+  | CommandOutputHub.CommandOutputHub
   | ThreadCommandExecutor.ThreadCommandExecutor
   | PreviewAgentActivity.PreviewAgentActivity
   | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
@@ -541,6 +543,8 @@ export function layerWithRegistry<Error>(
       CommandOutputRecorder.CommandOutputRecorder,
       CommandOutputRecorder.CommandOutputRecorder,
     ),
+    // Upstream thread management reads live command output from the recorder's hub.
+    Layer.effect(CommandOutputHub.CommandOutputHub, CommandOutputHub.CommandOutputHub),
     Layer.effect(
       ThreadCommandExecutor.ThreadCommandExecutor,
       ThreadCommandExecutor.ThreadCommandExecutor,
@@ -643,6 +647,7 @@ export function layerWithRegistryAndServices<Error>(
   | EventStore.EventStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
+  | CommandOutputHub.CommandOutputHub
   | ThreadCommandExecutor.ThreadCommandExecutor
   | PreviewAgentActivity.PreviewAgentActivity
   | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,

@@ -163,6 +163,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 thread start",
   "t3 thread send",
   "t3 thread show",
+  "t3 thread configure",
   "t3 routing",
   "t3 routing status",
   "t3 routing burn",

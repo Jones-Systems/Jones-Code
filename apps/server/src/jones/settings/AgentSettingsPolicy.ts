@@ -15,6 +15,8 @@ export const agentSettingsPolicy = {
   automaticGitFetchInterval: "read_write",
   backgroundActivity: "read_write",
   backgroundActivityProfile: "read_write",
+  // Upstream beta added by the 597f909ce78f sync; agent access awaits an owner decision.
+  backgroundCompactionEnabled: "excluded",
   branchNameInstructions: "read_write",
   branchNamePrefix: "read_write",
   branchNamingMode: "read_write",

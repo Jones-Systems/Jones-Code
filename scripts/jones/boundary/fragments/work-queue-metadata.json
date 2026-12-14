@@ -40,7 +40,9 @@
     "apps/web/src/jones/workQueue/sentWorkstreams.ts",
     "apps/web/src/jones/workQueue/useWorkQueueMetadata.ts",
     "packages/client-runtime/src/jones/workQueueMetadata.test.ts",
-    "packages/client-runtime/src/jones/workQueueMetadata.ts"
+    "packages/client-runtime/src/jones/workQueueMetadata.ts",
+    "apps/web/src/jones/workQueue/standaloneQueuePreview.ts",
+    "apps/web/src/jones/workQueue/standaloneQueuePreview.test.ts"
   ],
   "hookPaths": ["apps/web/src/routes/_chat.settings.jones-code.tsx"],
   "tombstones": [],
@@ -52,6 +54,18 @@
     {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/workQueueMetadata.ts"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/workQueue/standaloneQueuePreview.ts"
+    },
+    {
+      "from": "apps/web/src/routes/work-queue.tsx",
+      "to": "apps/web/src/jones/workQueue/standaloneQueuePreview.ts"
+    },
+    {
+      "from": "apps/web/src/routes/work-queue.tsx",
+      "to": "apps/web/src/components/workQueue/WorkQueuePreview.tsx"
     }
   ]
 }

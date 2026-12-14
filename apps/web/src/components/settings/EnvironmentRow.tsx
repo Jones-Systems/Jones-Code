@@ -15,6 +15,7 @@ import { usePreparedConnection } from "~/state/session";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { m, type MessageResolver } from "../../i18n/messages";
+import { textDirection } from "~/textDirection";
 
 const T3_CONNECT_NAME = "T3 Connect";
 
@@ -98,7 +99,14 @@ export function EnvironmentRow({
   readonly children?: ReactNode;
 }) {
   const header = below !== undefined;
-  const name = <p className="min-w-0 truncate text-sm font-medium text-foreground">{label}</p>;
+  const name = (
+    <p
+      className="min-w-0 truncate text-left text-sm font-medium text-foreground"
+      dir={textDirection(label)}
+    >
+      {label}
+    </p>
+  );
   const line = <div className="truncate text-xs text-muted-foreground">{subtitle}</div>;
   return (
     <div
