@@ -88,13 +88,13 @@ describe("UiVariationsSettingsSection", () => {
       .toBeVisible();
     await expect.element(screen.getByText("UI Variations Switcher")).toBeVisible();
 
-    const composerButton = screen.getByRole("listitem", {
+    const composerButton = screen.getByRole("button", {
       name: /Compact Model Picker & Separate Mic\/Send/,
     });
     await composerButton.click();
     expect(select).toHaveBeenCalledWith("composer-model-picker");
 
-    const defaultButton = screen.getByRole("listitem", { name: /Default \(Bundled\)/ });
+    const defaultButton = screen.getByRole("button", { name: /Default \(Bundled\)/ });
     await expect.element(defaultButton).toBeEnabled();
     await defaultButton.click();
     expect(select).toHaveBeenCalledWith(null);
