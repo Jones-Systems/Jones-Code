@@ -5042,6 +5042,11 @@
         "scripts/jones/pr-visuals/select.node-test.mjs"
       ],
       "scope": "Capture exact revisions with a shared camera and synthetic renderer fixtures, report bounded pixel comparisons, and publish verified hosted evidence using the current PR body and head."
+    },
+    {
+      "id": "antigravity-transient-invalid-argument",
+      "tests": ["apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts"],
+      "scope": "Antigravity's Google backend intermittently aborts mid-turn streaming responses with a bare HTTP 400 INVALID_ARGUMENT (Request contains an invalid argument.) and no structured error details. Once the model has already answered in the current turn (including across a mid-turn steer), AntigravityTurnOutcome classifies that bare 400 as retryable with resumeWith='continue' via apps/server/src/jones/provider/antigravityTransientInvalidArgument.ts so AcpAdapterV2 auto-resumes once on the reusable session. Pre-model 400s, specific messages, and responses with structured error details stay non-retryable."
     }
   ]
 }
