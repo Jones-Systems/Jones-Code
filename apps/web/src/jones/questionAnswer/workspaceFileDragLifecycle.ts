@@ -1,9 +1,9 @@
-export function listenForWorkspaceFileDragEnd(clearDrag: () => void) {
+export function listenForWorkspaceFileDragEnd(clearDrag: () => void, view: Window = window) {
   // Nested reply/composer drops stop bubbling; OS file drags may never emit dragend.
-  window.addEventListener("drop", clearDrag, true);
-  window.addEventListener("dragend", clearDrag);
+  view.addEventListener("drop", clearDrag, true);
+  view.addEventListener("dragend", clearDrag);
   return () => {
-    window.removeEventListener("drop", clearDrag, true);
-    window.removeEventListener("dragend", clearDrag);
+    view.removeEventListener("drop", clearDrag, true);
+    view.removeEventListener("dragend", clearDrag);
   };
 }

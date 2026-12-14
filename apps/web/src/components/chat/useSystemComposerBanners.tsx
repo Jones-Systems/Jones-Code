@@ -1,7 +1,9 @@
+import { ClientServerBuildLabels } from "../../jones/updates/ClientServerBuildLabels";
+import {
+  useClientUpdateBanners,
+  type ClientUpdateBannerInput,
+} from "../../jones/updates/clientUpdateBanner";
 import { useOwnerWindow } from "../../lib/ownerWindow";
-import { T, msg, useGT, useMessages } from "gt-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";

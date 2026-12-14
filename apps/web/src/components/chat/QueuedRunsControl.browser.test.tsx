@@ -625,6 +625,7 @@ describe("QueuedRunsControl empty composer Enter", () => {
         thread.registry,
         <QueuedRunsControl
           ref={ref}
+          canOperateThread
           environmentId={"environment:test" as never}
           optimisticMessages={[]}
           threadId={"thread:test" as never}
@@ -1034,11 +1035,57 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await act(async () => {
     expect(ref.current?.steerNext(false)).toBe(true);
   });
-  expect(state.commandCalls).toBe(1);
+  expect(state.promote).toHaveBeenCalledTimes(1);
   const moveDown = page.getByRole("button", { name: "Move down" });
   await expect.element(moveDown).toBeEnabled();
   await screen.rerender(<QueuedRunsControl {...baseProps} canOperateThread={false} />);
   await expect.element(moveDown).not.toBeInTheDocument();
+});
+
+it("shares the hover tooltip between Remove and Edit and keeps it when Edit is disabled", async () => {
+  setup();
+  const reason = "Answer the question to edit queued messages";
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued", userMessageId: "message:queued" },
+        text: "Follow up",
+        attachments: [],
+      },
+    ],
+  };
+  await using screen = await renderUi(
+    <SharedTooltipProvider>
+      <QueuedRunsControl {...baseProps} editBlockedReason={reason} />
+    </SharedTooltipProvider>,
+  );
+  using _timers = fakeTimers();
+
+  const editButton = screen.getByRole("button", { name: "Edit queued message", exact: true });
+  const removeButton = screen.getByRole("button", { name: "Remove queued message", exact: true });
+  expect(editButton.element()).toBeDisabled();
+
+  await userEvent.hover(editButton.element().parentElement!);
+  await act(() => vi.advanceTimersByTime(600));
+  expect(page.getByText(reason).element()).toBeVisible();
+
+  await userEvent.hover(removeButton);
+  // Moving between triggers waits out the safe-polygon idle window before the tooltip follows.
+  await act(() => vi.advanceTimersByTime(100));
+  expect(page.getByText("Remove from queue").element()).toBeVisible();
+  expect(page.getByText(reason).query()).toBeNull();
+
+  await screen.rerender(
+    <SharedTooltipProvider>
+      <QueuedRunsControl {...baseProps} />
+    </SharedTooltipProvider>,
+  );
+  await userEvent.hover(editButton);
+  await act(() => vi.advanceTimersByTime(100));
+  expect(page.getByText("Edit in the composer").element()).toBeVisible();
+  expect(page.getByText("Remove from queue").query()).toBeNull();
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

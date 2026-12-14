@@ -1171,12 +1171,19 @@ export function useComposerSend(input: ComposerSendInput) {
       environmentContexts: composerEnvironmentContextsSnapshot,
       messageText: messageTextForSend,
     } = sendSnapshot;
+    const conversationAvailable =
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+        .conversationWorkspace === true;
+    const effectiveSendEnvMode =
+      sendEnvMode === "auto" && !conversationAvailable ? "worktree" : sendEnvMode;
+    // Undefined while Git status loads: a server that launches worktrees without a base ref
+    // detects a plain folder itself.
     let projectIsGitRepo = knownIsGitRepo;
     if (
       knownIsGitRepo === undefined &&
       readEnvironmentPresentation(environmentId)?.serverConfig?.environment.capabilities
         .worktreeLaunchWithoutBaseRef !== true &&
-      sendEnvMode === "worktree" &&
+      effectiveSendEnvMode === "worktree" &&
       !activeThreadBranch &&
       !activeThread.worktreePath &&
       !activeProjectIsScratch
@@ -1246,11 +1253,19 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
-    const prepareWorktree = baseBranchForWorktree !== null;
+    if (
+      missingWorktreeBaseBranch &&
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+        .worktreeDefaultBase !== true
+    ) {
+      setThreadError(threadIdForSend, "Select a base branch before sending in New worktree mode.");
+      return;
+    }
     // A project may set its worktrees up with its own commands, which run only once a person
     // has approved their text. Asking takes as long as the user does, so the draft is compared
     // across it like any other wait before a send.
-    if (prepareWorktree || multipleModelSelections !== null) {
+    let hasCustomLayout = false;
+    if (shouldCreateWorktree || multipleModelSelections !== null) {
       const draftBeforeApproval = useComposerDraftStore
         .getState()
         .getComposerDraft(composerDraftTarget);
@@ -1307,6 +1322,7 @@ export function useComposerSend(input: ComposerSendInput) {
       hasCustomLayout,
       repositories: worktreeRepositories,
       baseBranch: baseBranchForWorktree,
+      plainProjectBaseBranch,
       startFromOrigin,
     });
     // Records bind attachments by the id each side knows: the local id for the optimistic
@@ -1642,15 +1658,15 @@ export function useComposerSend(input: ComposerSendInput) {
     } else if (isCurrentRouteThread()) {
       beginLocalDispatch({
         providerInstanceId: ctxSelectedModelSelection.instanceId,
-        preparingWorktree: multipleModelSelections !== null || prepareWorktree,
+        preparingWorktree: multipleModelSelections !== null || shouldCreateWorktree,
         submissionIntent:
           submissionIntent === "background" && !isLocalDraftThread
             ? "foreground"
             : submissionIntent,
       });
       beginWorktreeSetup(
-        multipleModelSelections === null && prepareWorktree
-          ? { environmentId, threadId: threadIdForSend }
+        multipleModelSelections === null && shouldCreateWorktree
+          ? { environmentId: activeThread.environmentId, threadId: threadIdForSend }
           : null,
       );
     }
@@ -2052,7 +2068,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
-        isLocalDraftThread || prepareWorktree
+        isLocalDraftThread || shouldCreateWorktree || shouldStartConversation
           ? {
               ...(shouldStartConversation
                 ? {
@@ -2080,16 +2096,9 @@ export function useComposerSend(input: ComposerSendInput) {
                       title: activeThread.title,
                     },
                   }),
-              ...(prepareWorktree
+              ...(worktreePreparation
                 ? {
-                    prepareWorktree: {
-                      projectCwd: activeProject.workspaceRoot,
-                      ...(baseBranchForWorktree === undefined
-                        ? plainProjectBaseBranch && { plainProjectBaseBranch }
-                        : { baseBranch: baseBranchForWorktree }),
-                      ...(startFromOrigin ? { startFromOrigin: true } : {}),
-                      ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
-                    },
+                    prepareWorktree: worktreePreparation,
                     runSetupScript: true,
                   }
                 : {}),
@@ -2106,38 +2115,8 @@ export function useComposerSend(input: ComposerSendInput) {
             draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
           )
         : null;
-      if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
-      const finishProjectCheck =
-        baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
-          ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
-          : undefined;
-      const launch = startThreadTurn({
-        environmentId,
-        input: {
-          threadId: threadIdForSend,
-          message: {
-            messageId: messageIdForSend,
-            role: "user",
-            attachments: turnAttachmentsResult.value,
-            ...withMessageContext({
-              text: outgoingMessageText,
-              context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
-              ),
-            }),
-          },
-          modelSelection: ctxSelectedModelSelection,
-          titleSeed: title,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: turnDispatchMode,
-          ...(freshArm === undefined ? {} : { freshContext: true }),
-          ...(bootstrap ? { bootstrap } : {}),
-          createdAt: messageCreatedAt,
-        },
-      });
-      const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
-      if (backgroundThreadRef) {
+      const openBackgroundDraft = async () => {
+        if (!backgroundThreadRef) return;
         try {
           backgroundDraftOpened = Boolean(
             await handleNewThread(
@@ -2214,7 +2193,13 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         }
       });
-      const startPromise = startThreadTurn({
+      // While the server checks whether a plain folder can take a worktree, the thread shows
+      // worktree setup until the launch settles.
+      const finishProjectCheck =
+        baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
+          ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
+          : undefined;
+      const launch = startThreadTurn({
         environmentId,
         ...(accountRouting && draftId
           ? {
@@ -2338,6 +2323,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
         return result;
       });
+      const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
       if (backgroundThreadRef && !accountRouting) await openBackgroundDraft();
       const startResult = await startPromise;
       if (autoBackgroundDraftOpening) await autoBackgroundDraftOpening;

@@ -383,7 +383,8 @@ export function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    updateState?.status === "manual" && updateState.availableVersion && !updatesDenial ? (
+    getJonesDesktopUpdateBlockedMessage(updateState, action) ??
+    (updateState?.status === "manual" && updateState.availableVersion && !updatesDenial ? (
       <>
         {gt`Update ${{ version: updateState.availableVersion }} available`}.{" "}
         {messages(manualUpdateGuidance)}{" "}
@@ -403,7 +404,7 @@ export function AboutVersionSection() {
       gt`Update available.`
     ) : (
       (disabledReason ?? gt`Current version of the application.`)
-    );
+    ));
 
   return (
     <>
@@ -609,6 +610,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const projectOrder = useUiStateStore((state) => state.projectOrder);
   const environmentOrder = useUiStateStore((state) => state.environmentOrder);
   const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
+  const boardAppearance = useBoardAppearanceRestore();
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
   const {
     theme,
@@ -942,6 +944,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
     setHiddenNavigationEntries([]);
+    boardAppearance.restore();
     setResizeImageAttachments(DEFAULT_RESIZE_IMAGE_ATTACHMENTS);
     onRestored?.();
   };

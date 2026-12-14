@@ -70,7 +70,11 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
-import { SidebarProvider } from "./ui/sidebar";
+import { SidebarProvider, useSidebar } from "./ui/sidebar";
+import { readLocalApi } from "../localApi";
+import type { LocalApi } from "@t3tools/contracts";
+import { createWorkspaceFocusController } from "../lib/workspaceFocus";
+import { workspaceAreaProps } from "../lib/workspaceFocus";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
@@ -706,7 +710,10 @@ describe("sidebar settle sweep", () => {
       new Map([
         [
           activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+          // Jones shows the Settle control only where the server reports thread settlement.
+          {
+            environment: { capabilities: { threadSettlement: true } },
+          } as unknown as EnvironmentServerConfig,
         ],
       ]),
     );
@@ -1199,6 +1206,8 @@ describe("sidebar settled pagination", () => {
           {
             scratchWorkspaceRoot: null,
             shellThreadFamilies: false,
+            // Jones rows read the environment's capabilities.
+            environment: { capabilities: {} },
           } as unknown as EnvironmentServerConfig,
         ],
       ]),

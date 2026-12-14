@@ -43,7 +43,10 @@ interface ScopedSettingsEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: {
     readonly settings: ServerSettings;
-    readonly environment?: { readonly serverVersion: string };
+    readonly environment?: {
+      readonly capabilities?: Partial<ExecutionEnvironmentCapabilities>;
+      readonly serverVersion?: string;
+    };
   } | null;
 }
 
@@ -453,7 +456,7 @@ export function planScopedSettingsPatch(
               const { autoUpdateProviders, ...otherSettings } = resolved;
               const destinationPatch =
                 autoUpdateProviders !== undefined &&
-                config.environment?.capabilities.providerAutoUpdate === true
+                config.environment?.capabilities?.providerAutoUpdate === true
                   ? resolved
                   : otherSettings;
               if (Object.keys(destinationPatch).length === 0) return [];

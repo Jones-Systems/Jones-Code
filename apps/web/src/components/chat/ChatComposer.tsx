@@ -1,4 +1,30 @@
-import { copySnapshot } from "./copySnapshot";
+import { useThreadReferenceCapture } from "../../jones/threadReferenceExcerpt/useThreadReferenceCapture";
+import {
+  insertWorkstreamReference,
+  type WorkstreamReference,
+} from "../../jones/workstreams/workstreamReferenceDrop";
+import type { ReactNode } from "react";
+import { requiredComposerProvider } from "../../jones/threadConfiguration/composerSelection";
+import {
+  accountRoutingChoices,
+  accountRoutingFamily,
+  AUTO_ACCOUNT_ROUTING,
+  type AccountRoutingModelSelectOptions,
+  type ComposerAccountRoutingPicker,
+} from "../../jones/accountRouting/composerAccountRouting";
+import { ComposerShortcutRails } from "../../jones/composer/ComposerShortcutPlate";
+import {
+  ComposerLayoutBody,
+  ComposerLayoutActions,
+  composerLayoutPromptClassName,
+  composerLayoutPlaceholderClassName,
+} from "../../jones/composer/ComposerLayout";
+import { ReasoningEffortShortcuts } from "../../jones/composer/ReasoningEffortShortcuts";
+import { ProviderInstanceShortcuts } from "../../jones/composer/ProviderInstanceShortcuts";
+import { useComposerShortcutRails } from "../../jones/composer/composerShortcutRails";
+import { useComposerCardViewport } from "../../jones/composer/useComposerCardViewport";
+import { getComposerEffectiveTraitsOptions } from "./composerProviderState";
+import type { ComposerModelSelectOptions } from "../../jones/composer/composerModelEffortShortcuts";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { VoiceInputSetup } from "./VoiceInputSetup";
@@ -2548,6 +2574,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
         {showMic ? (
           <ComposerSpeechControls
+            size={isComposerPrimaryActionsCompact ? "compact" : "default"}
             floatingStatus
             download={speechDownload}
             state={speechInput.state}
@@ -5214,6 +5241,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
                     {speechControls}
+                    <ComposerSuperwhisperButton
+                      target={
+                        typeof composerDraftTarget === "string"
+                          ? { kind: "draft", draftId: composerDraftTarget, environmentId }
+                          : { kind: "thread", ...composerDraftTarget }
+                      }
+                      compact={isComposerPrimaryActionsCompact}
+                      disabled={!canOperateThread || isEditingQueuedMessage}
+                    />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

@@ -3,6 +3,7 @@ import { useJonesBulkUpdates } from "../../jones/installStatus/bulkUpdates";
 import type { JonesBulkInstallOptions } from "../../jones/installStatus/entrypoints";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
+import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { Atom } from "effect/reactivity";
@@ -137,7 +138,8 @@ export function useUpdateEverything(
 
   const view = describeUpdateEverything(
     {
-      localVersion: localUpdateVersion,
+      localVersion: jones.managesLocal ? null : localUpdateVersion,
+      jonesMachines: jones.reviewMachines,
       localMachines: machines.filter((machine) => machine.hostedByThisApp),
       servers: moving,
       skipped,
@@ -221,7 +223,7 @@ export function useUpdateEverything(
             const runs = await providers.updateAll();
             const outcomes = runs.map((run) => {
               const runOutcome = getProviderUpdateRunOutcome(run);
-              if (runOutcome.status === "updated") return { status: "updated" as const };
+              if (runOutcome.status === "updated") return runOutcome;
               const line =
                 runOutcome.status === "failed" || runOutcome.status === "unchanged"
                   ? runOutcome.line

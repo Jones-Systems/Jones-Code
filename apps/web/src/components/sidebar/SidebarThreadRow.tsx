@@ -1589,69 +1589,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SharedTooltipTrigger
         render={
           <span
-            className={cn(
-              "truncate font-normal text-secondary-label text-xs",
-              sidebarRowItemFlexClassName(token, titleStretches),
-            )}
-            dir={textDirection(props.projectDisplayName)}
-          >
-            {props.projectDisplayName}
-          </span>
-        ) : null;
-      case "environment":
-        if (props.environmentLabel === null) return null;
-        return token.form === "compact" ? (
-          compactEnvironment
-        ) : (
-          <span
-            className={cn(
-              "flex items-center gap-1.5 text-secondary-label text-xs",
-              sidebarRowItemFlexClassName(token, titleStretches),
-            )}
-          >
-            {environmentIcon}
-            <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
-              {props.environmentLabel}
-            </span>
-          </span>
-        );
-      case "branch":
-        if (!checkoutThread.branch) return null;
-        return token.form === "compact" ? (
-          compactBranch
-        ) : (
-          <span
-            className={cn(
-              "flex items-center gap-1.5 text-secondary-label text-xs",
-              sidebarRowItemFlexClassName(token, titleStretches),
-            )}
-          >
-            {worktreeIndicator}
-            <span className="flex min-w-0">{branchName}</span>
-          </span>
-        );
-      case "terminals":
-        return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
-      case "subagents":
-        return subagentsBadge;
-      case "pullRequest":
-        return prBadge;
-      case "issues":
-        return issueBadge;
-      case "agents":
-        return (
-          <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
-            {providerIcon}
-          </span>
-        );
-      case "spacer":
-        return (
-          <span
-            className={cn(
-              sidebarRowItemFlexClassName(token, titleStretches),
-              // An empty spacer still adds a gap, which would cut a truncated title short.
-              variant === "card" && "-ml-1.5",
-            )}
+            role="img"
+            aria-label={subagentsLabel}
+            className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
           />
         }
         side="top"
@@ -1736,6 +1676,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 "truncate font-normal text-secondary-label text-xs",
                 sidebarRowItemFlexClassName(token, titleStretches),
               )}
+              dir={textDirection(props.projectDisplayName)}
             >
               {props.projectDisplayName}
             </span>
@@ -1760,7 +1701,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {showDevice &&
               token.form !== "compact" &&
               (!routedPill || !devicePresentation.hidden) ? (
-                <span data-jones-device-label className="min-w-0 truncate">
+                <span
+                  data-jones-device-label
+                  className="min-w-0 truncate"
+                  dir={textDirection(deviceLabel)}
+                >
                   {devicePresentation.hidden ? null : deviceLabel}
                 </span>
               ) : null}

@@ -54,6 +54,7 @@ import {
 } from "../../components/chat/QueuedRunsControl";
 
 const props = {
+  canOperateThread: true,
   editBlockedReason: null,
   timestampFormat: "locale",
   onOpenThread: vi.fn(),

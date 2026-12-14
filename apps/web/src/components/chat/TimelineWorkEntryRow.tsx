@@ -573,12 +573,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     showWarningIndicator || showDestructiveRowStyle
       ? undefined
       : (workEntry.toolIcon ?? workEntry.toolSource?.icon ?? serverIcon);
+  const questionDefinitions = userInputRequestQuestions(item);
   const answerPreview = workEntry.questionAnswer
-    ? getQuestionAnswerHistory(
-        workEntry.questionAnswer,
-        userInputRequestQuestions(workEntry.structuredPayload),
-        m,
-      ).preview
+    ? getQuestionAnswerHistory(workEntry.questionAnswer, questionDefinitions, m).preview
     : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;

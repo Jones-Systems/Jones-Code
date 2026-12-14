@@ -116,10 +116,6 @@ import { UsageModelRow } from "../../jones/usage/UsageModelRow";
 import { UsageModelTableHead } from "../../jones/usage/UsageModelTableHead";
 import { UsageTotals } from "../../jones/usage/UsageTotals";
 
-function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
-  return WINDOW_OPTIONS.some((option) => option.days === value);
-}
-
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
 
 function usageLoading(
@@ -205,7 +201,6 @@ export function UsagePage() {
   const locale = useLocale();
   const m = useMessages();
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
-  const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const shortcutTitle = (
     option: (typeof METRIC_OPTIONS)[number] | (typeof WINDOW_OPTIONS)[number],
   ) => {
@@ -225,8 +220,6 @@ export function UsagePage() {
   );
   const selectedEnvironmentIds = showingLimits ? null : environmentFilter;
   const hiddenProviders = new Set(showingLimits ? [] : preferences.hiddenProviders);
-  const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
   const {
     merged: answeredUsage,
     environments,
@@ -373,7 +366,26 @@ export function UsagePage() {
     shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
       ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
       : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
-  const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
+  const desktopWindowLabel =
+    windowSelection.kind === "hours"
+      ? `Past ${windowSelection.hours}h · ${windowLabel}`
+      : windowSelection.kind === "custom"
+        ? `Custom range · ${windowLabel}`
+        : windowLabel;
+  const windowPeriodValue = windowSelection.kind === "day" ? String(windowDays) : "";
+  const rangePickerProps = {
+    selection: windowSelection,
+    timeZone: window.timeZone,
+    sinceValue: customSinceValue,
+    untilValue: customUntilValue,
+    validation: customWindowValidation,
+    disabled: showingLimits,
+    onSinceValueChange: setCustomSinceValue,
+    onUntilValueChange: setCustomUntilValue,
+    onSelectHours: selectHourWindow,
+    onApplyCustom: applyCustomWindow,
+    onClear: clearCustomWindow,
+  };
   const topbarContent = (
     <>
       <h1 className="shrink-0 text-sm font-medium @max-xs/usage-header:sr-only">
@@ -405,13 +417,13 @@ export function UsagePage() {
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
           <span className="hidden min-w-0 truncate text-xs text-muted-foreground @7xl/usage-header:block">
-            {windowLabel}
+            {desktopWindowLabel}
           </span>
-          <div className="ms-auto hidden shrink-0 @4xl/usage-header:block">
+          <div className="ms-auto hidden shrink-0 items-center gap-2 @4xl/usage-header:flex">
             <ToggleGroup
               aria-label={gt`Usage period`}
               variant="segmented"
-              value={[String(windowDays)]}
+              value={windowPeriodValue ? [windowPeriodValue] : []}
               onValueChange={(next) => {
                 const value = next[0];
                 if (value) selectWindow(Number(value));
@@ -423,14 +435,21 @@ export function UsagePage() {
                 </Toggle>
               ))}
             </ToggleGroup>
+            <UsageRangePicker {...rangePickerProps} />
           </div>
-          <div className="ms-auto shrink-0 @4xl/usage-header:hidden">
+          <div className="ms-auto flex shrink-0 items-center gap-1 @4xl/usage-header:hidden">
             <Select
-              value={String(windowDays)}
+              value={windowPeriodValue}
               onValueChange={(value) => selectWindow(Number(value))}
             >
               <SelectTrigger aria-label={gt`Usage period`} size="compact" variant="ghost">
-                <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
+                <SelectValue>
+                  {windowSelection.kind === "day"
+                    ? windowOptionLabel && m(windowOptionLabel)
+                    : windowSelection.kind === "hours"
+                      ? `Past ${windowSelection.hours}h`
+                      : "Custom range"}
+                </SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
                 {WINDOW_OPTIONS.map((option) => (
@@ -444,6 +463,7 @@ export function UsagePage() {
                 ))}
               </SelectPopup>
             </Select>
+            <UsageRangePicker {...rangePickerProps} />
           </div>
         </div>
       )}
@@ -494,6 +514,14 @@ export function UsagePage() {
             width="wide"
             className={showingLimits ? "max-w-none pt-5 pb-6 sm:px-5" : undefined}
           >
+            {!showingLimits && windowSelection.kind === "custom" ? (
+              <p
+                aria-label="Applied custom usage range"
+                className="mb-4 text-xs text-muted-foreground"
+              >
+                Custom range: {windowLabel} ({shownWindow.timeZone}; end exclusive)
+              </p>
+            ) : null}
             {selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {environments.length === 0

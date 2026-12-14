@@ -1022,6 +1022,8 @@ export function describeUpdateEverything(
   readonly jonesMachineCount: number;
   readonly rows: ReadonlyArray<UpdateEverythingRow>;
 } {
+  const jonesMachineCount =
+    plan.jonesMachines?.filter((machine) => machine.skipped === undefined).length ?? 0;
   const rows = new Map<EnvironmentId | null, UpdateEverythingRow>();
   const update = (
     environmentId: EnvironmentId | null,
@@ -1050,6 +1052,19 @@ export function describeUpdateEverything(
       app: server.selfUpdate === "desktop-managed" ? "desktop-app" : "server",
     });
   }
+  for (const machine of plan.jonesMachines ?? []) {
+    update(
+      machine.environmentId,
+      machine.label,
+      machine.skipped !== undefined
+        ? { skipped: machine.skipped }
+        : {
+            jonesHandoffNotice: machine.hostedByThisApp
+              ? "Install status on Laptop; review before installing"
+              : "Install status after Laptop verification; every install needs review",
+          },
+    );
+  }
   const drivers = new Set<ProviderDriverKind>();
   for (const machine of plan.providerMachines) {
     const providers = machine.candidates.map(({ driver }) => {
@@ -1063,17 +1078,60 @@ export function describeUpdateEverything(
   }
 
   const providerCount = drivers.size;
+  const serverCount = plan.servers.length;
   const summary =
-    updateTargetsSentence(
-      "update",
-      {
-        app: Boolean(plan.localVersion),
-        servers: plan.servers.length,
-        providers: providerCount,
-        providerMachines: plan.providerMachines.length,
-      },
-      resolve,
-    ) ?? resolve(msg`Update ${{ items: "" }}`);
+    jonesMachineCount === 0
+      ? (updateTargetsSentence(
+          "update",
+          {
+            app: Boolean(plan.localVersion),
+            servers: serverCount,
+            providers: providerCount,
+            providerMachines: plan.providerMachines.length,
+          },
+          resolve,
+        ) ?? resolve(msg`Update ${{ items: "" }}`))
+      : resolve(
+          msg`Update ${{
+            items: joinList(
+              [
+                plan.localVersion ? resolve(msg("this app")) : null,
+                serverCount > 0
+                  ? resolve(
+                      msg`${plural(
+                        { count: serverCount },
+                        {
+                          one: part`${{ count: serverCount }} server`,
+                          other: part`${{ count: serverCount }} servers`,
+                        },
+                      )}`,
+                    )
+                  : null,
+                resolve(
+                  msg`${plural(
+                    { count: jonesMachineCount },
+                    {
+                      one: part`${{ count: jonesMachineCount }} Jones machine`,
+                      other: part`${{ count: jonesMachineCount }} Jones machines`,
+                    },
+                  )}`,
+                ),
+                providerCount > 0
+                  ? resolve(
+                      msg`${plural(
+                        { count: providerCount },
+                        {
+                          one: part`${{ count: providerCount }} provider`,
+                          other: part`${{ count: providerCount }} providers`,
+                        },
+                      )}`,
+                    )
+                  : null,
+              ].filter((part) => part !== null),
+              resolve,
+            ),
+          }}`,
+        );
 
   return {
     summary,

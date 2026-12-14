@@ -636,6 +636,8 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
+  const popout = parentPanel?.popout;
+  const ownsPanels = !embedded || !!popout;
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
@@ -987,10 +989,10 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (!isWorkspaceFileDragActive) return;
     const clearWorkspaceFileDrag = () => setIsWorkspaceFileDragActive(false);
-    view.addEventListener("dragend", clearWorkspaceFileDrag);
-    return () => view.removeEventListener("dragend", clearWorkspaceFileDrag);
+    return listenForWorkspaceFileDragEnd(clearWorkspaceFileDrag, view);
   }, [isWorkspaceFileDragActive, view]);
-  const prefersPlanSidebarSheet = useRightPanelSheetLayout();
+  // A docked pop-out column takes width from the workspace, so the sheet breakpoint counts it.
+  const prefersPlanSidebarSheet = usePopoutAwareSheetPreference(useRightPanelSheetLayout());
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
@@ -2132,10 +2134,23 @@ export default function ChatView(props: ChatViewProps) {
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  // A thread dragged from a sidebar onto the transcript opens here (main chat) or swaps in (pop-out).
+  const { attach: attachThreadPaneDrop, props: threadPaneDropProps } = useThreadPaneDrop({
+    threadRef: routeThreadRef,
+    embedded,
+    background: backgroundThread,
+    draft: draftId !== null,
+  });
+  // Tells the Focus Mode shell where the inline right panel is, so its gutter can host the panel.
+  useReportFocusRightPanel({
+    enabled:
+      !embedded && !backgroundThread && activeThreadRef !== null && !shouldUsePlanSidebarSheet,
+    occupied: rightPanelPresent && rightPanelOpen && !rightPanelMaximized,
+    maximized: rightPanelPresent && rightPanelMaximized,
+  });
+  const composerEnvironmentConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const scriptKeybindings = composerEnvironmentConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
   const ownerDocument = view.document;
-  const scriptKeybindings =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
-    DEFAULT_RESOLVED_KEYBINDINGS;
   const openInEnvironmentId = activeThread?.environmentId ?? environmentId;
   const availableEditors =
     useAtomValue(serverEnvironment.configValueAtom(openInEnvironmentId))?.availableEditors ?? [];
@@ -4122,7 +4137,8 @@ export default function ChatView(props: ChatViewProps) {
       showHostStatus={!popout}
       rightPanelOpen={!popout && inlineRightPanelOwnsTitleBar}
       titlebarControlsElement={titlebarControlsElement}
-      onNewThreadInProject={handleNewThreadInActiveProjectStable}
+      // A pop-out is pinned to its thread, so its project is a label there.
+      {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
       {...(activeDraftLogicalProjectKey
         ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
         : {})}
@@ -4219,11 +4235,11 @@ export default function ChatView(props: ChatViewProps) {
                 open: () => openThreadFind(activeThreadKey),
                 active: isThreadFindActive,
                 dismiss: () => {
-                  closeThreadFind();
+                  closeThreadFindIn(activeThreadKey);
                   focusComposerStable();
                 },
                 close: () => {
-                  if (isThreadFindActive) closeThreadFind();
+                  if (isThreadFindActive) closeThreadFindIn(activeThreadKey);
                 },
               }
             : undefined
@@ -4268,27 +4284,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
-            <ChatHeader
-              activeThreadEnvironmentId={activeThread.environmentId}
-              activeThreadId={activeThread.id}
-              isServerThread={isServerThread}
-              activeThreadTitle={activeThread.title}
-              activeThreadLinkOrigin={
-                activeThreadShell?.linkOrigin == null
-                  ? null
-                  : (delegatedFromEnvironment?.label ?? activeThreadShell.linkOrigin.label)
-              }
-              activeProject={activeProject ?? null}
-              parentThreadLink={headerParentThreadLink}
-              onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
-              // A pop-out is pinned to its thread, so its project is a label there.
-              {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
-              {...(activeDraftLogicalProjectKey
-                ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
-                : {})}
-              {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-            />
+            {chatHeader}
           </header>
         )}
 

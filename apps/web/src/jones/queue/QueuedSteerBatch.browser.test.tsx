@@ -141,6 +141,7 @@ function setupTest() {
 async function render(props: Partial<React.ComponentProps<typeof QueuedRunsControl>> = {}) {
   return renderTest(
     <QueuedRunsControl
+      canOperateThread
       environmentId={"environment:test" as never}
       threadId={"thread:test" as never}
       optimisticMessages={[]}

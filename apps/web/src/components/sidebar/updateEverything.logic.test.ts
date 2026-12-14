@@ -1,4 +1,8 @@
-import { EnvironmentId, type ServerSelfUpdateCapability } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  type ServerSelfUpdateCapability,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -305,7 +309,13 @@ describe("runUpdateEverything", () => {
         servers: [
           { environmentId: npm, serverLabel: "npm", selfUpdate: "respawn", targetVersion: "0.1.0" },
         ],
-        providerMachines: [{ environmentId: vps, label: "VPS", providers: ["Codex"] }],
+        providerMachines: [
+          {
+            environmentId: vps,
+            label: "VPS",
+            candidates: [{ driver: ProviderDriverKind.make("codex") }],
+          },
+        ],
         skipped: [],
       });
       expect(view.summary).toContain("2 Jones machines");

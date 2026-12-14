@@ -6,8 +6,7 @@ import { matchesProviderModelLock } from "../../jones/composer/ProviderInstanceS
 import { type ProviderInstanceEntry, isProviderInstancePickerReady } from "../../providerInstances";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts";
-import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
-import { useMessages } from "gt-react";
+import { normalizeSelectionOptions, resolveSelectableModel } from "@t3tools/shared/model";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -238,26 +237,44 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
-    const rememberedOptions =
-      useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
-    const threadSelection = activeThread.modelSelection;
-    // This pick replaces the stored options, so the thread's own model carries them over.
-    const pickOptions =
-      rememberedOptions !== undefined && rememberedOptions.length > 0
-        ? rememberedOptions
-        : threadSelection.instanceId === instanceId &&
-            entry !== undefined &&
-            isSameModel(
-              { providers: providerStatuses, selectedProvider: entry.driver, settings },
-              threadSelection,
-              { instanceId, model: resolvedModel },
-            )
-          ? threadSelection.options
-          : undefined;
+    // Resolve remembered traits first; a shortcut supplies its explicit effort
+    // before the complete model selection is persisted.
+    const store = useComposerDraftStore.getState();
+    const currentInstance = pickerDraft?.activeProvider ?? activeThread.modelSelection.instanceId;
+    const currentSelection =
+      pickerDraft?.modelSelectionByProvider?.[currentInstance] ?? activeThread.modelSelection;
+    const rememberedOptions = store.stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
+    const selection = { instanceId, model: resolvedModel };
+    const storedSelection = activeThread.modelSelection;
+    const returnsToStoredModel =
+      storedSelection.instanceId === instanceId &&
+      (shownInstanceId !== instanceId || storedSelection.model !== resolvedModel) &&
+      (storedSelection.model === resolvedModel ||
+        resolveSelectableModel(
+          resolvedDriverKind,
+          storedSelection.model,
+          getAppModelOptionsForInstance(settings, configuredEntry, storedSelection.model),
+        ) === resolvedModel);
+    const pickerSelection =
+      (options?.accountRouting || storedDraft?.accountRouting) &&
+      shownInstanceId === instanceId &&
+      shownSelection.model === resolvedModel
+        ? shownSelection
+        : returnsToStoredModel && storedSelection.options?.length
+          ? { ...selection, options: storedSelection.options }
+          : resolveComposerPickerModelSelection({
+              ...selection,
+              currentSelection,
+              rememberedOptions,
+            });
+    const shortcutSelection = options?.effort
+      ? withShortcutEffort(pickerSelection, resolvedModel, entry.models, options.effort)
+      : pickerSelection;
+    if (!shortcutSelection) return;
     const nextModelSelection = normalizeSelectionOptions(
-      createModelSelection(instanceId, resolvedModel, pickOptions),
-      entry?.driver,
-      entry?.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
+      shortcutSelection,
+      entry.driver,
+      entry.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
     );
     const modelChangeBlockReason = getStartedThreadModelChangeBlockReason({
       hasStartedSession: activeRuntime !== null,

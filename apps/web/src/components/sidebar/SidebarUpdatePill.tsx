@@ -1,7 +1,21 @@
+import { classifiedCheckFeedback } from "../../jones/installStatus/checkFeedback";
+import {
+  JonesInstallChoices,
+  useJonesBulkReview,
+} from "../../jones/installStatus/BulkInstallChoices";
+import {
+  canOpenInstallStatusPill,
+  routeInstallStatusPill,
+  targetForDesktop,
+} from "../../jones/installStatus/entrypoints";
+import { useInstallPlan } from "../../jones/installStatus/useInstallPlan";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
+import type {
+  JonesUpdateBuildList,
+  JonesUpdateProvenance,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
@@ -464,7 +478,17 @@ function SidebarUpdateControl() {
   );
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
-  const runsEverything = everything.hasUpdates && !isDownloading;
+  const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  const offeredBuild =
+    action === "download" &&
+    state?.jones?.provenance?.version !== undefined &&
+    bridge?.installPlan !== undefined &&
+    bridge.listJonesUpdateBuilds !== undefined &&
+    bridge.selectJonesUpdateBuild !== undefined
+      ? state.jones.provenance
+      : undefined;
+  const hasUpdates = everything.hasUpdates || offeredBuild !== undefined;
+  const runsEverything = hasUpdates && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
@@ -700,7 +724,7 @@ function SidebarUpdateControl() {
       version={everything.version}
       serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
-      rows={everything.rows}
+      rows={review?.remainingRows ?? everything.rows}
       notes={
         manualVersion
           ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]

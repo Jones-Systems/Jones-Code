@@ -59,15 +59,19 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 // The palette has its own rows for these, and no inline title editor for rename.
-const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
+const SKIPPED: ReadonlySet<ThreadActionMenuSelection> = new Set([
   "rename",
   "project-settings",
   "copy-thread",
 ]);
 
-const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
+const SEARCH_TERMS: Partial<Record<ThreadActionMenuSelection, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
 };
+
+// Jones's Undo settle entry has no shortcut of its own.
+const SHORTCUTS: Partial<Record<ThreadActionMenuSelection, KeybindingCommand>> =
+  THREAD_ACTION_SHORTCUTS;
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */
 export function useCommandPaletteThreadActions(input: {

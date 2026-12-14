@@ -97,7 +97,12 @@ export function tokenTypeSegments(tokens: UsageTokenTotals): readonly ShareSegme
       color: TYPE_COLORS.input,
     },
     { label: msg("Cache read"), value: tokens.cachedInputTokens, color: TYPE_COLORS.cacheRead },
-    { label: msg("Cache write"), value: tokens.cacheCreationTokens, color: TYPE_COLORS.cacheWrite },
+    {
+      label: msg("Cache write"),
+      value: tokens.cacheCreationTokens,
+      color: TYPE_COLORS.cacheWrite,
+      zeroLabel: "0 reported",
+    },
     { label: msg("Thinking"), value: thinking, color: TYPE_COLORS.other },
     {
       label: thinking > 0 ? msg("Other output") : msg("Output"),

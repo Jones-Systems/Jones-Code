@@ -1513,7 +1513,7 @@ function useKeybindingCatalog() {
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
   const m = useMessages();
-  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
+  const merged = filterThreadJumpKeybindings(mergeWithDefaultKeybindings(serverKeybindings ?? []));
   return {
     commandOptions: filterThreadJumpCommands(buildKeybindingCommandOptions(merged, m)),
     allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),

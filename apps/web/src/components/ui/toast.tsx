@@ -644,7 +644,7 @@ function ToastWindowPortal({
   );
 }
 
-function Toasts({ position }: { position: ToastPosition }) {
+function Toasts({ position, limit }: { position: ToastPosition; limit: number }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   // Toasts show in the window the user is working in, for the thread that window shows.
   const workingPopout = useWorkingThreadPopout();
