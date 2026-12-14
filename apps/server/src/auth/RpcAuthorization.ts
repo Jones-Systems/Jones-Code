@@ -50,6 +50,7 @@ export const RPC_REQUIRED_SCOPES = {
   "workstreamsPersonal.put": AuthOrchestrationOperateScope,
   "workstreamsPersonal.assign": AuthOrchestrationOperateScope,
   "workstreamsPersonal.acknowledgeRouted": AuthOrchestrationOperateScope,
+  "workstreamsPersonal.setAlwaysShow": AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.listLinkedThreads]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.stopCurrentThreadRuntime]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.previewProviderConversationReselection]: AuthOrchestrationReadScope,

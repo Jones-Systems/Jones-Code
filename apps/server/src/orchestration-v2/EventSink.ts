@@ -79,6 +79,11 @@ import { makeDependencyStore } from "../jones/threadResultDependencies/Dependenc
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import { ChangedThreads } from "../jones/threadResultDependencies/ChangeTracking.ts";
 import { acceptEvents as acceptDependencyEvents } from "../jones/threadResultDependencies/TransactionHooks.ts";
+import {
+  AlwaysShowChanged,
+  clearAlwaysShowForEvents,
+} from "../jones/workstreams/personal/alwaysShowEvents.ts";
+import * as PersonalWorkstreams from "../jones/workstreams/personal/service.ts";
 import type {
   OpenRequest,
   WakeCommit,
@@ -792,6 +797,9 @@ const layerBase: Layer.Layer<
       Option.isSome(startRefusals) ? startRefusals.value.establish : undefined,
     );
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
+    const personalWorkstreams = yield* Effect.serviceOption(
+      PersonalWorkstreams.PersonalWorkstreams,
+    );
     const settlementRestores = makeSettlementRestoreStore(sql, tables);
     const queueHolds = makeQueueHoldStore(sql, tables);
     const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
@@ -861,6 +869,7 @@ const layerBase: Layer.Layer<
     ) =>
       Effect.uninterruptibleMask((restore) => {
         const changedThreadIds = new Set<ThreadId>();
+        const alwaysShowChanged = { cleared: false };
         let dependencySequence = 0;
         let holdsLane = false;
         const takeLane = publishLane.take(1).pipe(
@@ -877,6 +886,7 @@ const layerBase: Layer.Layer<
         const body = restore(transaction).pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.provideService(ChangedThreads, changedThreadIds),
+          Effect.provideService(AlwaysShowChanged, alwaysShowChanged),
           Effect.tap(() =>
             changedThreadIds.size === 0
               ? Effect.void
@@ -914,6 +924,11 @@ const layerBase: Layer.Layer<
                   threadIds: [...changedThreadIds],
                   sequence: dependencySequence,
                 })
+              : Effect.void,
+          ),
+          Effect.tap(() =>
+            alwaysShowChanged.cleared && Option.isSome(personalWorkstreams)
+              ? personalWorkstreams.value.notifyChanged()
               : Effect.void,
           ),
           Effect.ensuring(Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void))),
@@ -1314,6 +1329,11 @@ const layerBase: Layer.Layer<
         }
         yield* RetirementEvents.events(
           sql,
+          storedEvents.map((stored) => stored.event),
+        );
+        yield* clearAlwaysShowForEvents(
+          sql,
+          tables,
           storedEvents.map((stored) => stored.event),
         );
         yield* settlementRestores.capture(storedEvents, projectionStore.getThread);

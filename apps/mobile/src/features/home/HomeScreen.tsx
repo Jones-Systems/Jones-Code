@@ -575,6 +575,7 @@ export function HomeScreen(props: HomeScreenProps) {
     secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
     confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
     routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+    alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
     selectedThreadKey: selectedThreadKey,
     searching: props.searchQuery.trim().length > 0,
   });

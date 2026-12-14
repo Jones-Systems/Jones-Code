@@ -5231,8 +5231,10 @@
         "apps/web/src/jones/threadMonitor/MonitorUI.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/actions.test.ts",
         "apps/web/src/jones/threadMonitor/answers.test.ts",
+        "apps/web/src/jones/threadMonitor/cohort.test.ts",
         "apps/web/src/jones/threadMonitor/peerStore.test.ts",
         "apps/web/src/jones/threadMonitor/planFollowUp.test.ts",
+        "apps/web/src/jones/threadMonitor/snapshots.test.ts",
         "apps/web/src/jones/threadMonitor/store.test.ts",
         "apps/web/src/jones/threadMonitor/viewState.test.ts",
         "packages/client-runtime/src/jones/threadMonitor/guardedSettle.test.ts",
@@ -6520,6 +6522,7 @@
         "apps/web/src/jones/workstreams/personalSnooze.test.ts",
         "apps/desktop/src/jones/workstreams/personalStartup.test.ts",
         "apps/mobile/src/features/workstreams/personalPresentation.test.ts",
+        "apps/server/src/jones/workstreams/personal/alwaysShowEvents.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/workstreamsLegacyHttp.test.ts",
         "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
@@ -6555,7 +6558,7 @@
       "commands": [
         "vp test run apps/server/scripts/jones/workstreamOrderFixture.test.ts apps/server/src/jones/workstreams/personal/guardedReorder.integration.test.ts packages/contracts/src/orchestrationV2.test.ts packages/client-runtime/src/operations/commands.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/hooks/useHandleNewThread.test.ts apps/web/src/jones/workstreams/useStartWorkstreamThread.test.ts apps/web/src/jones/workstreams/workstreamNameIconList.test.ts apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx apps/web/src/jones/composer/newThreadWorkstream.test.ts apps/web/src/jones/workstreams/personalSnooze.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/desktop/src/jones/workstreams/personalStartup.test.ts apps/mobile/src/features/workstreams/personalPresentation.test.ts apps/server/src/jones/workstreams/personal/service.test.ts apps/server/src/jones/workstreamsLegacyHttp.test.ts apps/web/src/jones/workstreams/personalNotifications.test.ts apps/web/src/jones/workstreams/personalPresentation.test.ts packages/client-runtime/src/jones/workstreams/personal/controller.test.ts packages/contracts/src/jones/workstreamsPersonal.test.ts packages/contracts/src/jones/workstreamsPersonalRpc.test.ts packages/contracts/src/jones/workstreamsPersonalHttp.test.ts apps/server/src/jones/workstreams/personal/bearerHttp.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/desktop/src/jones/workstreams/personalStartup.test.ts apps/mobile/src/features/workstreams/personalPresentation.test.ts apps/server/src/jones/workstreams/personal/alwaysShowEvents.test.ts apps/server/src/jones/workstreams/personal/service.test.ts apps/server/src/jones/workstreamsLegacyHttp.test.ts apps/web/src/jones/workstreams/personalNotifications.test.ts apps/web/src/jones/workstreams/personalPresentation.test.ts packages/client-runtime/src/jones/workstreams/personal/controller.test.ts packages/contracts/src/jones/workstreamsPersonal.test.ts packages/contracts/src/jones/workstreamsPersonalRpc.test.ts packages/contracts/src/jones/workstreamsPersonalHttp.test.ts apps/server/src/jones/workstreams/personal/bearerHttp.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/workstreams/personalNative.browser.test.tsx src/jones/workstreams/personalSettings.browser.test.tsx src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "cd apps/mobile && vp test run --project unit src/features/workstreams/personalStorage.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/workstreams/personalSidebarOrder.browser.test.tsx src/jones/workstreams/personalSidebarPlacement.browser.test.tsx src/jones/workstreams/personalThreadDrag.browser.test.tsx src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx src/jones/workstreams/personalThreadWindow.browser.test.tsx src/jones/workstreams/personalInlineRename.browser.test.tsx src/jones/workstreams/personalBulkControls.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
@@ -7592,6 +7595,18 @@
         "vp run --filter @t3tools/web test src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
         "vp lint",
         "vp run --filter @t3tools/client-runtime typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-desktop-thread-keep-alive",
+      "tests": [
+        "apps/web/src/jones/desktopKeepAlive/selection.test.ts",
+        "apps/web/src/state/threads.test.ts"
+      ],
+      "commands": [
+        "vp run --filter @t3tools/web test src/jones/desktopKeepAlive/selection.test.ts src/state/threads.test.ts",
+        "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

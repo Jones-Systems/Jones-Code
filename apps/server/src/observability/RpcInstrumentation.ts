@@ -335,6 +335,7 @@ const RPC_AGGREGATES = {
   "workstreamsPersonal.put": "workstreamsPersonal",
   "workstreamsPersonal.assign": "workstreamsPersonal",
   "workstreamsPersonal.acknowledgeRouted": "workstreamsPersonal",
+  "workstreamsPersonal.setAlwaysShow": "workstreamsPersonal",
   "workstreamsPersonal.request": "workstreamsPersonal",
   "workstreamsPersonal.cancel": "workstreamsPersonal",
   "workstreamsPersonal.fleet": "workstreamsPersonal",

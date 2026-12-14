@@ -5,6 +5,7 @@ import {
 } from "./jones/historyMirror/rpcHandlers.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
+import { setThreadAlwaysShow } from "./jones/workstreams/personal/alwaysShowEvents.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
 import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.ts";
@@ -2876,6 +2877,30 @@ export const layerWsRpc = (
             markRoutedUnseen: false,
           }),
         "workstreamsPersonal.acknowledgeRouted": personalWorkstreams.acknowledgeRouted,
+        "workstreamsPersonal.setAlwaysShow": (input) =>
+          setThreadAlwaysShow(input, {
+            getThreadSettledOverride: (threadId) =>
+              orchestrationEngine.getThreadProjection(threadId).pipe(
+                Effect.map((projection) => projection.thread.settledOverride),
+                Effect.orElseSucceed(() => null),
+              ),
+            unsettleThread: (threadId, commandId) =>
+              startup
+                .enqueueCommand(
+                  orchestrationEngine.dispatch({
+                    type: "thread.unsettle",
+                    commandId,
+                    threadId,
+                    reason: "user",
+                  }),
+                )
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                ),
+            makeCommandId: () => serverCommandId("workstreams-always-show-unsettle"),
+            setAlwaysShow: personalWorkstreams.setAlwaysShow,
+          }),
         "workstreamsPersonal.request": personalWorkstreams.requestOperation,
         "workstreamsPersonal.cancel": personalWorkstreams.cancelOperation,
         "workstreamsPersonal.fleet": workstreamFleet.manage,

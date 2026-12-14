@@ -74,6 +74,12 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("requires orchestration operate permission to toggle thread always-show", () => {
+    expect(requiredScopeForRpcMethod("workstreamsPersonal.setAlwaysShow")).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,
