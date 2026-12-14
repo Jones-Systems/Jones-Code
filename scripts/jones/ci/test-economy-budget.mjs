@@ -1,8 +1,5 @@
-// Test-economy guardrail: keeps Jones-owned test file counts, tiny-file sprawl,
-// test-to-production LOC density and optional suite runtimes within the ceilings
-// in test-economy-budget.json. Ownership follows the boundary accounting that
-// scripts/jones/check-boundary.ts enforces (inventory.json plus fragments).
-// The scan reads the filesystem directly and starts no subprocesses.
+// Keeps Jones-owned test counts, tiny files, LOC density and runtimes within test-economy-budget.json.
+// Ownership follows scripts/jones/check-boundary.ts; the scan starts no subprocesses.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
