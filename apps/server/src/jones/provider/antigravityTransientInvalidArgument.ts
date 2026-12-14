@@ -4,6 +4,24 @@ import * as Schema from "effect/Schema";
 const BARE_INVALID_ARGUMENT_MESSAGE = "Request contains an invalid argument.";
 const GO_NON_EMPTY_DETAILS = /\bDetails:\s*\[\s*(?!\])/;
 const ERROR_JSON_START = /\{\s*"error"\s*:/g;
+const KNOWN_GRPC_STATUSES = new Set([
+  "ABORTED",
+  "ALREADY_EXISTS",
+  "CANCELLED",
+  "DATA_LOSS",
+  "DEADLINE_EXCEEDED",
+  "FAILED_PRECONDITION",
+  "INTERNAL",
+  "INVALID_ARGUMENT",
+  "NOT_FOUND",
+  "OUT_OF_RANGE",
+  "PERMISSION_DENIED",
+  "RESOURCE_EXHAUSTED",
+  "UNAUTHENTICATED",
+  "UNAVAILABLE",
+  "UNIMPLEMENTED",
+  "UNKNOWN",
+]);
 
 const decodeJsonError = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -61,6 +79,31 @@ function hasDetailedJsonError(text: string): boolean {
 }
 
 /**
+ * In protobuf-encoded Antigravity step blobs, a string field's single-byte varint length prefix
+ * immediately precedes the status string. For 65–90 byte messages (including the 66-byte
+ * `INVALID_ARGUMENT (code 400): Request contains an invalid argument.`, length `0x42` = `'B'`),
+ * that length byte is an ASCII `[A-Z_]` character and gets absorbed into the captured status name.
+ * Strip that leading length byte only when it immediately follows a protobuf tag control byte.
+ */
+export function normalizeAntigravityErrorStatus(
+  status: string | undefined,
+  text: string,
+): string | undefined {
+  if (status === undefined || status.length <= 1 || KNOWN_GRPC_STATUSES.has(status)) {
+    return status;
+  }
+  const candidate = status.slice(1);
+  if (!KNOWN_GRPC_STATUSES.has(candidate)) return status;
+  const needle = `${status} (code `;
+  let offset = text.indexOf(needle);
+  while (offset !== -1) {
+    if (offset > 0 && text.charCodeAt(offset - 1) < 0x20) return candidate;
+    offset = text.indexOf(needle, offset + 1);
+  }
+  return status;
+}
+
+/**
  * Antigravity's Google backend intermittently aborts mid-turn streaming responses with a bare
  * HTTP 400 `INVALID_ARGUMENT: Request contains an invalid argument.` and no field-level details.
  * Resuming the same session succeeds immediately, so once the model has already answered in this
@@ -74,7 +117,8 @@ export function isTransientAntigravityInvalidArgument(input: {
   readonly reachedModel: boolean;
 }): boolean {
   if (!input.reachedModel) return false;
-  if (input.httpStatus !== "400" || input.status !== "INVALID_ARGUMENT") return false;
+  const normalizedStatus = normalizeAntigravityErrorStatus(input.status, input.text);
+  if (input.httpStatus !== "400" || normalizedStatus !== "INVALID_ARGUMENT") return false;
   if (input.message.trim() !== BARE_INVALID_ARGUMENT_MESSAGE) return false;
   if (GO_NON_EMPTY_DETAILS.test(input.text)) return false;
   return !hasDetailedJsonError(input.text);

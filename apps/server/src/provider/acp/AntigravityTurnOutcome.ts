@@ -13,7 +13,10 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { antigravityPlannerStepHasToolCalls } from "./AntigravityChildWork.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
-import { isTransientAntigravityInvalidArgument } from "../../jones/provider/antigravityTransientInvalidArgument.ts";
+import {
+  isTransientAntigravityInvalidArgument,
+  normalizeAntigravityErrorStatus,
+} from "../../jones/provider/antigravityTransientInvalidArgument.ts";
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
@@ -322,7 +325,8 @@ function turnFailure(
       }),
     );
   }
-  const [, httpStatus, message, status] = apiError;
+  const [, httpStatus, message, rawStatus] = apiError;
+  const status = normalizeAntigravityErrorStatus(rawStatus, text);
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;

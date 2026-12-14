@@ -7,7 +7,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
-import { isTransientAntigravityInvalidArgument } from "./antigravityTransientInvalidArgument.ts";
+import {
+  isTransientAntigravityInvalidArgument,
+  normalizeAntigravityErrorStatus,
+} from "./antigravityTransientInvalidArgument.ts";
 
 const USER_INPUT = 14;
 const PLANNER_RESPONSE = 15;
@@ -26,8 +29,10 @@ const LEGACY_BARE_INVALID_ARGUMENT = errorPayload(
   "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: []",
 );
 
+// Exact protobuf framing: `"INVALID_ARGUMENT (code 400): Request contains an invalid argument."`
+// is 66 bytes long (`0x42` = ASCII `'B'`), so field 2 (`0x12`) encodes `\x12BINVALID_ARGUMENT...`.
 const STATUS_BARE_INVALID_ARGUMENT = Buffer.concat([
-  Buffer.from([0x12, 0x45]),
+  Buffer.from([0x12, 0x42]),
   Buffer.from(
     'INVALID_ARGUMENT (code 400): Request contains an invalid argument.\u001a\u0080\u0001HTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}',
   ),
@@ -40,44 +45,72 @@ const STATUS_BARE_EMPTY_DETAILS = Buffer.concat([
   ),
 ]);
 
+const PLAIN_STATUS_BARE_INVALID_ARGUMENT = Buffer.from(
+  'INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}',
+);
+
 const DETAILED_GO_INVALID_ARGUMENT = errorPayload(
   "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.BadRequest fieldViolations:[map[field:contents]]]]",
 );
 
 const DETAILED_JSON_INVALID_ARGUMENT = Buffer.concat([
-  Buffer.from([0x12, 0x45]),
+  Buffer.from([0x12, 0x42]),
   Buffer.from(
     'INVALID_ARGUMENT (code 400): Request contains an invalid argument.\u001aHTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"contents"}]}]}}',
   ),
 ]);
 
 const SPECIFIC_MESSAGE_INVALID_ARGUMENT = Buffer.concat([
-  Buffer.from([0x12, 0x45]),
+  Buffer.from([0x12, 0x42]),
   Buffer.from(
     'INVALID_ARGUMENT (code 400): Request payload size exceeds the limit.\u001aHTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request payload size exceeds the limit.","status":"INVALID_ARGUMENT"}}',
   ),
 ]);
 
 const MISMATCHED_JSON_MESSAGE_INVALID_ARGUMENT = Buffer.concat([
-  Buffer.from([0x12, 0x45]),
+  Buffer.from([0x12, 0x42]),
   Buffer.from(
     'INVALID_ARGUMENT (code 400): Request contains an invalid argument.\u001aHTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Please ensure that function call turn comes immediately after a user turn.","status":"INVALID_ARGUMENT"}}',
   ),
 ]);
 
 const TRUNCATED_JSON_INVALID_ARGUMENT = Buffer.concat([
-  Buffer.from([0x12, 0x45]),
+  Buffer.from([0x12, 0x42]),
   Buffer.from(
     'INVALID_ARGUMENT (code 400): Request contains an invalid argument.\u001aHTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT","details":[',
   ),
 ]);
 
 describe("antigravityTransientInvalidArgument", () => {
+  it("strips a protobuf length-varint byte before a known gRPC status only after a control tag", () => {
+    assert.equal(
+      normalizeAntigravityErrorStatus(
+        "BINVALID_ARGUMENT",
+        new TextDecoder().decode(STATUS_BARE_INVALID_ARGUMENT),
+      ),
+      "INVALID_ARGUMENT",
+    );
+    assert.equal(
+      normalizeAntigravityErrorStatus(
+        "XINVALID_ARGUMENT",
+        "XINVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      ),
+      "XINVALID_ARGUMENT",
+    );
+    assert.equal(
+      normalizeAntigravityErrorStatus(
+        "INVALID_ARGUMENT",
+        new TextDecoder().decode(PLAIN_STATUS_BARE_INVALID_ARGUMENT),
+      ),
+      "INVALID_ARGUMENT",
+    );
+  });
+
   it("classifies only bare mid-turn 400 INVALID_ARGUMENT payloads without details", () => {
     assert.isTrue(
       isTransientAntigravityInvalidArgument({
         httpStatus: "400",
-        status: "INVALID_ARGUMENT",
+        status: "BINVALID_ARGUMENT",
         message: "Request contains an invalid argument.",
         text: new TextDecoder().decode(STATUS_BARE_INVALID_ARGUMENT),
         reachedModel: true,
@@ -95,7 +128,7 @@ describe("antigravityTransientInvalidArgument", () => {
     assert.isFalse(
       isTransientAntigravityInvalidArgument({
         httpStatus: "400",
-        status: "INVALID_ARGUMENT",
+        status: "BINVALID_ARGUMENT",
         message: "Request contains an invalid argument.",
         text: new TextDecoder().decode(STATUS_BARE_INVALID_ARGUMENT),
         reachedModel: false,
@@ -113,7 +146,7 @@ describe("antigravityTransientInvalidArgument", () => {
     assert.isFalse(
       isTransientAntigravityInvalidArgument({
         httpStatus: "400",
-        status: "INVALID_ARGUMENT",
+        status: "BINVALID_ARGUMENT",
         message: "Request contains an invalid argument.",
         text: new TextDecoder().decode(DETAILED_JSON_INVALID_ARGUMENT),
         reachedModel: true,
@@ -122,7 +155,7 @@ describe("antigravityTransientInvalidArgument", () => {
     assert.isFalse(
       isTransientAntigravityInvalidArgument({
         httpStatus: "400",
-        status: "INVALID_ARGUMENT",
+        status: "BINVALID_ARGUMENT",
         message: "Request payload size exceeds the limit.",
         text: new TextDecoder().decode(SPECIFIC_MESSAGE_INVALID_ARGUMENT),
         reachedModel: true,
@@ -131,7 +164,7 @@ describe("antigravityTransientInvalidArgument", () => {
     assert.isFalse(
       isTransientAntigravityInvalidArgument({
         httpStatus: "400",
-        status: "INVALID_ARGUMENT",
+        status: "BINVALID_ARGUMENT",
         message: "Request contains an invalid argument.",
         text: new TextDecoder().decode(MISMATCHED_JSON_MESSAGE_INVALID_ARGUMENT),
         reachedModel: true,
@@ -140,7 +173,7 @@ describe("antigravityTransientInvalidArgument", () => {
     assert.isFalse(
       isTransientAntigravityInvalidArgument({
         httpStatus: "400",
-        status: "INVALID_ARGUMENT",
+        status: "BINVALID_ARGUMENT",
         message: "Request contains an invalid argument.",
         text: new TextDecoder().decode(TRUNCATED_JSON_INVALID_ARGUMENT),
         reachedModel: true,
@@ -192,6 +225,7 @@ describe("antigravityTransientInvalidArgument", () => {
           LEGACY_BARE_INVALID_ARGUMENT,
           STATUS_BARE_INVALID_ARGUMENT,
           STATUS_BARE_EMPTY_DETAILS,
+          PLAIN_STATUS_BARE_INVALID_ARGUMENT,
         ]) {
           assert.deepEqual(
             yield* runTurn([
