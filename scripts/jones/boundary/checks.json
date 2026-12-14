@@ -2,6 +2,22 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "context-menu-shortcuts",
+      "tests": [
+        "apps/web/src/jones/contextMenuShortcuts/contextMenuShortcuts.test.ts",
+        "apps/web/src/components/threadActionMenu.logic.test.ts",
+        "apps/web/src/contextMenuFallback.test.ts",
+        "apps/desktop/src/ipc/methods/window.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/contextMenuShortcuts/contextMenuShortcuts.test.ts apps/web/src/components/threadActionMenu.logic.test.ts apps/web/src/contextMenuFallback.test.ts apps/desktop/src/ipc/methods/window.test.ts",
+        "vp run --filter @t3tools/contracts typecheck",
+        "vp run --filter @t3tools/desktop typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "agent-settings",
       "tests": [
         "apps/server/src/jones/cli/settings.test.ts",

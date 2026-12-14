@@ -185,6 +185,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../env";
 import { tryHandleFocusedQuestionTraversal } from "../jones/questionAnswer/questionNavigation";
+import { shortcutAcceleratorForCommand } from "../jones/contextMenuShortcuts/contextMenuShortcuts";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
@@ -4034,6 +4035,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? {
                 shortcutLabel: (command: KeybindingCommand) =>
                   shortcutLabelForCommand(keybindings, command),
+                shortcutAccelerator: (command: KeybindingCommand) =>
+                  shortcutAcceleratorForCommand(keybindings, command),
               }
             : {}),
           snoozePresets,

@@ -161,6 +161,8 @@ export interface ThreadActionMenuState {
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
+  /** Electron accelerator counterpart so native context menus right-align and dim shortcuts. */
+  readonly shortcutAccelerator?: (command: KeybindingCommand) => string | null;
 }
 
 /**
@@ -374,12 +376,23 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
 function withShortcutDetails(
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
   shortcutLabel: ThreadActionMenuState["shortcutLabel"],
+  shortcutAccelerator: ThreadActionMenuState["shortcutAccelerator"],
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
-  if (!shortcutLabel) return items;
+  if (!shortcutLabel && !shortcutAccelerator) return items;
   return items.map((item) => {
     const command = THREAD_ACTION_SHORTCUTS[item.id];
-    const label = command ? shortcutLabel(command) : null;
-    return label ? { ...item, detail: label } : item;
+    const label = command ? (shortcutLabel?.(command) ?? null) : null;
+    const accelerator = command ? (shortcutAccelerator?.(command) ?? null) : null;
+    const children = item.children
+      ? withShortcutDetails(item.children, shortcutLabel, shortcutAccelerator)
+      : undefined;
+    if (!label && !accelerator && children === undefined) return item;
+    return {
+      ...item,
+      ...(label ? { detail: label } : {}),
+      ...(accelerator ? { accelerator } : {}),
+      ...(children !== undefined ? { children } : {}),
+    };
   });
 }
 
@@ -648,7 +661,7 @@ export function buildSidebarThreadMenuItems(
       },
     ],
   ]);
-  const items = withShortcutDetails(groupedItems, state.shortcutLabel);
+  const items = withShortcutDetails(groupedItems, state.shortcutLabel, state.shortcutAccelerator);
   return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
 }
 
@@ -843,6 +856,6 @@ export function buildThreadActionMenuItems(
       icon: "trash",
     },
   ];
-  const items = withShortcutDetails(menuItems, state.shortcutLabel);
+  const items = withShortcutDetails(menuItems, state.shortcutLabel, state.shortcutAccelerator);
   return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
 }
