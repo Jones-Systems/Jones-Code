@@ -123,9 +123,7 @@
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
     "apps/web/src/jones/workstreams/threadMenuBridge.ts",
     "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts",
-    "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx",
-    "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.test.ts",
-    "apps/web/src/jones/workstreams/workstreamCommandPalette.browser.test.tsx"
+    "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx"
   ],
   "hookPaths": [
     "apps/web/src/components/CommandPalette.logic.ts",

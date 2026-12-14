@@ -31,8 +31,12 @@ import {
 
 const EMPTY_WORKSTREAM_GROUPS: ReadonlyArray<CommandPaletteGroup> = [];
 
-function hasEnabledWorkstreams(state: PersonalWorkstreamsState): boolean {
-  return state.environments.some((entry) => entry.status !== "update_required");
+function hasEnabledWorkstreams(state: PersonalWorkstreamsState | null | undefined): boolean {
+  return (
+    Array.isArray(state?.environments) &&
+    Array.isArray(state.workstreams) &&
+    state.environments.some((entry) => entry.status !== "update_required")
+  );
 }
 
 function describeWorkstream(
