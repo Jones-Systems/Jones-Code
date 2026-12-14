@@ -29,6 +29,7 @@ import { isNavigationEntryShown, navigationEntryForPath } from "./navigationEntr
 
 import { RemoteAdmissionCount } from "../remoteAdmission/RemoteAdmissionAttention";
 import { SidebarUiVariationsButton } from "../uiVariations/SidebarUiVariationsButton";
+import { SidebarSlowRequestWarning } from "../hostStatus/SidebarSlowRequestWarning";
 
 const destinations = [
   {
@@ -80,7 +81,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu() {
 
   return (
     // Keep room for undo and updates at the minimum sidebar width.
-    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
+    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure],[data-slow-requests]]:[&_[data-size=icon]]:max-w-6">
       {destinations.map(({ path, label, icon: Icon, description }) => {
         if (path === "/pull-requests" && !pullRequestsSupported) return null;
         const active =
@@ -136,6 +137,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu() {
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
       <SidebarHostPressureWarning />
+      <SidebarSlowRequestWarning />
     </SidebarMenu>
   );
 });

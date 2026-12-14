@@ -41,7 +41,8 @@ const longRunningRpcAckMethods = new Set<string>([
   WS_METHODS.vcsRefreshStatus,
 ]);
 
-const slowRpcAckRequestsAtom = Atom.make<ReadonlyArray<SlowRpcAckRequest>>([]).pipe(
+/** Requests still waiting for their machine past their threshold, oldest first. */
+export const slowRpcAckRequestsAtom = Atom.make<ReadonlyArray<SlowRpcAckRequest>>([]).pipe(
   Atom.keepAlive,
   Atom.withLabel("slow-rpc-ack-requests"),
 );
@@ -138,10 +139,4 @@ function evictOldestPendingRpcRequestIfNeeded(): void {
 
     clearTrackedRpcRequest(oldestRequestId);
   }
-}
-
-export function subscribeSlowRpcAckRequests(
-  listener: (requests: ReadonlyArray<SlowRpcAckRequest>) => void,
-): () => void {
-  return appAtomRegistry.subscribe(slowRpcAckRequestsAtom, listener);
 }

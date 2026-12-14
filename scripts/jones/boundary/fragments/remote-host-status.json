@@ -6,16 +6,13 @@
     "packages/client-runtime/src/jones/hostStatus/",
     "apps/web/src/components/chat/HostStatusIndicators.tsx"
   ],
-  "hookPaths": ["apps/web/src/appInit.tsx", "apps/web/src/connection/platform.ts"],
+  "hookPaths": ["apps/web/src/connection/platform.ts"],
   "tombstones": [
     "apps/web/src/components/SlowRpcRequestToastCoordinator.tsx",
-    "apps/web/src/rpc/requestLatencyState.ts"
+    "apps/web/src/rpc/requestLatencyState.ts",
+    "apps/web/src/jones/hostStatus/SlowRpcRequestToastCoordinator.tsx"
   ],
   "allowedImports": [
-    {
-      "from": "apps/web/src/appInit.tsx",
-      "to": "apps/web/src/jones/hostStatus/SlowRpcRequestToastCoordinator.tsx"
-    },
     {
       "from": "apps/web/src/connection/platform.ts",
       "to": "apps/web/src/jones/hostStatus/rpcRequestObserver.ts"
