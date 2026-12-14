@@ -296,7 +296,7 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
 const SETTINGS_SEARCH_ITEMS = [
   {
     id: "ui-variations",
-    title: "UI variations",
+    title: msg("UI variations"),
     to: "/settings/jones-code/appearance",
     searchTerms: [
       "ui variations variation variations custom frontend frontend swap switch preview bundled default folder",

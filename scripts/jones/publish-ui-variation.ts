@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- Standalone Node CLI runnable without workspace dependencies.
 /**
  * Publishes a built web frontend directory (for example `apps/web/dist`) into
  * the Jones Code UI variations folder (`~/.t3/ui-variations/<id>/` by default)
@@ -10,7 +11,7 @@
  *     --id composer-model-picker \
  *     --name "Compact Model Picker & Separate Mic/Send" \
  *     --description "Fits High effort width and separates mic from Send." \
- *     --source-label "PR #1709"
+ *     --source-label "Local preview"
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

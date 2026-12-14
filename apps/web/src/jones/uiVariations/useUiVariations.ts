@@ -1,5 +1,6 @@
 import type { UiVariationId, UiVariationsSnapshot } from "@t3tools/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useGT } from "gt-react";
+import { useEffect, useState } from "react";
 import {
   loadUiVariations,
   openUiVariationsFolder,
@@ -20,24 +21,27 @@ export interface UseUiVariationsResult {
 }
 
 export function useUiVariations(): UseUiVariationsResult {
+  const gt = useGT();
   const [loading, setLoading] = useState(true);
   const [transport, setTransport] = useState<UiVariationsTransport>("unsupported");
   const [snapshot, setSnapshot] = useState<UiVariationsSnapshot | null>(null);
   const [selectingId, setSelectingId] = useState<UiVariationId | "default" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
+  const loadErrorFallback = gt`Could not load UI variations.`;
+
+  const refresh = async () => {
     setError(null);
     try {
       const result = await loadUiVariations();
       setTransport(result.transport);
       setSnapshot(result.snapshot);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load UI variations.");
+      setError(cause instanceof Error ? cause.message : loadErrorFallback);
     } finally {
       setLoading(false);
     }
-  }, []);
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial variations snapshot and subscribes to host folder updates
   useEffect(() => {
@@ -52,7 +56,7 @@ export function useUiVariations(): UseUiVariationsResult {
         })
         .catch((cause) => {
           if (!active) return;
-          setError(cause instanceof Error ? cause.message : "Could not load UI variations.");
+          setError(cause instanceof Error ? cause.message : loadErrorFallback);
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -64,31 +68,28 @@ export function useUiVariations(): UseUiVariationsResult {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [loadErrorFallback]);
 
-  const select = useCallback(
-    async (variationId: UiVariationId | null) => {
-      setSelectingId(variationId ?? "default");
-      setError(null);
-      try {
-        await selectUiVariation(variationId);
-        await refresh();
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Could not switch UI variation.");
-      } finally {
-        setSelectingId(null);
-      }
-    },
-    [refresh],
-  );
+  const select = async (variationId: UiVariationId | null) => {
+    setSelectingId(variationId ?? "default");
+    setError(null);
+    try {
+      await selectUiVariation(variationId);
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : gt`Could not switch UI variation.`);
+    } finally {
+      setSelectingId(null);
+    }
+  };
 
-  const openFolder = useCallback(async () => {
+  const openFolder = async () => {
     try {
       await openUiVariationsFolder();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not open variations folder.");
+      setError(cause instanceof Error ? cause.message : gt`Could not open variations folder.`);
     }
-  }, []);
+  };
 
   return {
     loading,

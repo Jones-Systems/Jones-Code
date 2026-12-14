@@ -1626,7 +1626,7 @@ function OpenCommandPaletteDialog(props: {
     kind: "action",
     value: "action:ui-variations",
     searchTerms: ["ui variations", "variation", "custom frontend", "swap ui", "preview"],
-    title: "UI Variations…",
+    title: gt`UI Variations…`,
     icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({ to: "/settings/jones-code/appearance", hash: "ui-variations" });

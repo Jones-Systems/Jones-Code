@@ -9,7 +9,9 @@ import {
   type UiVariationId,
   type UiVariationMetadata,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -86,14 +88,15 @@ const resolveVariationCandidate = Effect.fn("jones.uiVariations.resolveCandidate
   }
 
   const createdAt = trimToNull(metadata?.createdAt);
-  const updatedMs = indexMtimeMs ?? Option.getOrUndefined(entryStat.mtime)?.getTime() ?? Date.now();
+  const nowMs = yield* Clock.currentTimeMillis;
+  const updatedMs = indexMtimeMs ?? Option.getOrUndefined(entryStat.mtime)?.getTime() ?? nowMs;
   const entry: UiVariationEntry = {
     id,
     name: trimToNull(metadata?.name) ?? humanizeUiVariationId(id),
     description: trimToNull(metadata?.description),
     directory: assetDir,
     createdAt,
-    updatedAt: new Date(updatedMs).toISOString(),
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(updatedMs)),
     branch: trimToNull(metadata?.branch),
     commit: trimToNull(metadata?.commit),
     source: trimToNull(metadata?.source),
@@ -155,7 +158,7 @@ export class UiVariationsService extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<UiVariationEntry>>;
     readonly resolveAssetDirectory: (id: string) => Effect.Effect<string | null>;
   }
->()("@t3tools/server/jones/uiVariations/UiVariationsService") {}
+>()("t3/jones/uiVariations/UiVariationsService") {}
 
 export const layer = Layer.effect(
   UiVariationsService,
@@ -174,7 +177,9 @@ export const layer = Layer.effect(
     return UiVariationsService.of({
       variationsDir,
       list: provide(scanUiVariations(variationsDir)),
-      resolveAssetDirectory: (id) => provide(resolveUiVariationDirectory(variationsDir, id)),
+      resolveAssetDirectory: Effect.fn("UiVariationsService.resolveAssetDirectory")((id: string) =>
+        provide(resolveUiVariationDirectory(variationsDir, id)),
+      ),
     });
   }),
 );

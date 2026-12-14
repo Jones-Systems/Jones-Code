@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { CheckIcon, LayersIcon, Loader2Icon, RefreshCwIcon, Settings2Icon } from "lucide-react";
 import { memo, useState } from "react";
 import { Button } from "../../components/ui/button";
@@ -9,6 +10,7 @@ import { cn } from "../../lib/utils";
 import { useUiVariations } from "./useUiVariations";
 
 export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton() {
+  const gt = useGT();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
@@ -30,10 +32,10 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
     (entry) => entry.id === snapshot.activeVariationId,
   );
   const tooltipText = activeVariation
-    ? `UI Variation: ${activeVariation.name}`
+    ? gt`UI Variation: ${{ name: activeVariation.name }}`
     : snapshot.activeCustomFrontend
-      ? "UI Variations · Custom frontend active"
-      : `UI Variations (${snapshot.variations.length})`;
+      ? gt`UI Variations · Custom frontend active`
+      : gt`UI Variations (${{ count: snapshot.variations.length }})`;
 
   return (
     <SidebarMenuItem className="shrink-0">
@@ -50,7 +52,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
               <PopoverTrigger
                 render={
                   <SidebarMenuButton
-                    aria-label="UI Variations"
+                    aria-label={gt`UI Variations`}
                     isActive={!isDefaultActive}
                     size="icon"
                     className="relative"
@@ -73,13 +75,15 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
         <PopoverPopup side="top" align="start" width="sm" padding="compact">
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 px-1">
-              <span className="text-xs font-semibold text-foreground">UI Variations</span>
+              <span className="text-xs font-semibold text-foreground">
+                <T>UI Variations</T>
+              </span>
               <div className="flex items-center gap-1">
                 <Button
                   type="button"
                   size="icon-xs"
                   variant="ghost-muted"
-                  aria-label="Refresh UI variations"
+                  aria-label={gt`Refresh UI variations`}
                   onClick={() => void refresh()}
                 >
                   <RefreshCwIcon />
@@ -88,7 +92,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                   type="button"
                   size="icon-xs"
                   variant="ghost-muted"
-                  aria-label="Manage UI variations in Settings"
+                  aria-label={gt`Manage UI variations in Settings`}
                   onClick={() => {
                     setOpen(false);
                     if (isMobile) setOpenMobile(false);
@@ -124,7 +128,9 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                     : "text-foreground hover:bg-accent/60 cursor-pointer",
                 )}
               >
-                <span className="truncate">Default (Bundled)</span>
+                <span className="truncate">
+                  <T>Default (Bundled)</T>
+                </span>
                 {selectingId === "default" ? (
                   <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
                 ) : isDefaultActive ? (
@@ -154,7 +160,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{variation.name}</span>
                       {variation.description ? (
-                        <span className="block truncate text-[11px] font-normal text-muted-foreground">
+                        <span className="block truncate text-2xs font-normal text-muted-foreground">
                           {variation.description}
                         </span>
                       ) : null}

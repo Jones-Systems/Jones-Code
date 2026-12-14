@@ -4,6 +4,7 @@ import {
   UI_VARIATIONS_LIST_ROUTE,
   UI_VARIATIONS_RESTORE_QUERY_PARAM,
   UI_VARIATIONS_SELECT_ROUTE,
+  type UiVariationsSnapshot,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -83,10 +84,10 @@ describe("UiVariations HTTP and static override", () => {
           ),
         );
         assert.strictEqual(listRes.status, 200);
-        const listBody = yield* Effect.promise(() => listRes.json());
+        const listBody = (yield* Effect.promise(() => listRes.json())) as UiVariationsSnapshot;
         assert.strictEqual(listBody.activeVariationId, null);
         assert.strictEqual(listBody.variations.length, 1);
-        assert.strictEqual(listBody.variations[0].name, "Compact Composer");
+        assert.strictEqual(listBody.variations[0]?.name, "Compact Composer");
 
         const selectRes = yield* Effect.promise(() =>
           handler(
