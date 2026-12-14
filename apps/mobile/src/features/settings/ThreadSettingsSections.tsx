@@ -14,7 +14,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import type { ComponentProps } from "react";
-import { Platform, View } from "react-native";
+import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
@@ -118,17 +118,7 @@ export function SettingsLabsRouteScreen() {
             {gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
           </Text>
         </View>
-        <MachineBetaSection
-          title={gt`Thread groups`}
-          icon="square.grid.2x2"
-          capability="threadGroups"
-          setting="threadGroupsEnabled"
-          description={
-            Platform.OS === "ios"
-              ? gt`Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.`
-              : gt`Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.`
-          }
-        />
+        {/* Jones: Workstreams own thread grouping, so the Thread groups beta stays hidden. */}
         <MachineBetaSection
           title={gt`Fast worktree checkout`}
           icon="bolt.circle"
@@ -164,7 +154,7 @@ function LabsWarningPoint(props: {
   );
 }
 
-const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
+const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays ?? 3;
 
 /**
  * Usage-limit and auto-settle rows. The Threads page owns their writes, so they share its queue

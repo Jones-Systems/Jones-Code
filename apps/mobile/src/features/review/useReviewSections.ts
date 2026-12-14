@@ -14,7 +14,7 @@ import type { EnvironmentId, ReviewDiffPreviewSource, ThreadId } from "@t3tools/
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useCheckpointDiff } from "../../state/queries";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { lastReviewGitSectionsAtom, reviewEnvironment } from "../../state/review";
 import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";

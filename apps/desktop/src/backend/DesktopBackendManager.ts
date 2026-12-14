@@ -41,6 +41,17 @@ import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/http
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
 import { manageTailscaleServe } from "@t3tools/tailscale";
 
+import {
+  startJonesColdBackend,
+  type JonesColdBackendPermit,
+  type JonesColdBackendOwner,
+  type JonesColdBackendResult,
+} from "../jones/updates/jonesColdBackendCustody.ts";
+import * as BackendSupervision from "../jones/backendSupervision/backendSupervision.ts";
+import { holdBackendAppNapGuard } from "../jones/backendAppNap/backendAppNapGuard.ts";
+
+import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
+
 import { m } from "../i18n/messages.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -356,7 +367,7 @@ export interface BackendInstanceSpec {
   readonly onShutdown?: () => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
   readonly onStateDirOwned?: () => Effect.Effect<void>;
-  /** Reports refusals immediately, as well as repeated crashes and readiness timeouts. */
+  /** Reports refusals immediately, as well as repeated crashes, readiness timeouts and stalled migrations until a run stays ready. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: DatabaseMigrationProgress | null,
@@ -1255,32 +1266,67 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               },
             ]);
 
-          const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
-            reason: string,
-            exitCode?: number,
-          ) {
-            const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
-            const incompatibleDatabase = exitCode === SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
-            yield* mutex.withPermits(1)(
-              Effect.gen(function* () {
-                const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
-                  yield* SubscriptionRef.modify(
-                    state,
-                    (
-                      latest,
-                    ): readonly [
-                      {
-                        readonly isCurrentRun: boolean;
-                        readonly nextState: BackendManagerState;
-                        readonly pid: Option.Option<number>;
-                        readonly exitObserved: boolean;
-                        readonly stopRequested: boolean;
-                        readonly wasReady: boolean;
-                      },
-                      BackendManagerState,
-                    ] => {
-                      const currentRun = Option.getOrUndefined(latest.active);
-                      if (currentRun?.id !== runId) {
+            // Timers stay on schedule while the backend runs; released with the run's scope.
+            yield* holdBackendAppNapGuard.pipe(Scope.provide(runScope));
+
+            const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
+              reason: string,
+              exitCode?: number,
+            ) {
+              const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
+              const incompatibleDatabase = exitCode === SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
+              yield* mutex.withPermits(1)(
+                Effect.gen(function* () {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  const readyAt = yield* Ref.get(readySince);
+                  const readySinceMs = readyAt?.runId === runId ? readyAt.atMs : undefined;
+                  const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
+                    yield* SubscriptionRef.modify(
+                      state,
+                      (
+                        latest,
+                      ): readonly [
+                        {
+                          readonly isCurrentRun: boolean;
+                          readonly nextState: BackendManagerState;
+                          readonly pid: Option.Option<number>;
+                          readonly exitObserved: boolean;
+                          readonly stopRequested: boolean;
+                          readonly wasReady: boolean;
+                        },
+                        BackendManagerState,
+                      ] => {
+                        const currentRun = Option.getOrUndefined(latest.active);
+                        if (currentRun?.id !== runId) {
+                          return [
+                            {
+                              isCurrentRun: false,
+                              nextState: latest,
+                              pid: Option.none<number>(),
+                              exitObserved: false,
+                              stopRequested: false,
+                              wasReady: false,
+                            },
+                            latest,
+                          ] as const;
+                        }
+
+                        const next = {
+                          ...latest,
+                          active: currentRun.coldCustody?.incomplete
+                            ? latest.active
+                            : Option.none<ActiveBackendRun>(),
+                          ready: false,
+                          restartAttempt: BackendSupervision.restartAttemptAfterRunEnd({
+                            restartAttempt: latest.restartAttempt,
+                            readySinceMs,
+                            nowMs,
+                          }),
+                          // Consuming cold runs are terminal, including refusal and failed closure.
+                          desiredRunning:
+                            config.value.jonesColdBackendPermit === undefined &&
+                            latest.desiredRunning,
+                        };
                         return [
                           {
                             isCurrentRun: true,
@@ -1313,25 +1359,77 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     }
                   }
 
-                if (isCurrentRun && nextState.desiredRunning) {
-                  if ((stateDirOwned || incompatibleDatabase) && !stopRequested) {
-                    yield* SubscriptionRef.update(state, (latest) => ({
-                      ...latest,
-                      desiredRunning: false,
-                    }));
-                    if (stateDirOwned) {
-                      yield* (spec.onStateDirOwned?.() ?? Effect.void).pipe(Effect.ignore);
-                    } else {
-                      yield* logInstanceError("backend refused incompatible database", { reason });
-                      yield* reportStartupFailure(
-                        m(
-                          msg(
-                            "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+                  if (isCurrentRun && nextState.desiredRunning) {
+                    if ((stateDirOwned || incompatibleDatabase) && !stopRequested) {
+                      yield* SubscriptionRef.update(state, (latest) => ({
+                        ...latest,
+                        desiredRunning: false,
+                      }));
+                      if (stateDirOwned) {
+                        yield* (spec.onStateDirOwned?.() ?? Effect.void).pipe(Effect.ignore);
+                      } else {
+                        yield* logInstanceError("backend refused incompatible database", {
+                          reason,
+                        });
+                        yield* reportStartupFailure(
+                          m(
+                            msg(
+                              "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+                            ),
                           ),
-                        ),
-                        "incompatible-database",
-                      );
+                          "incompatible-database",
+                        );
+                      }
+                      return;
                     }
+                    yield* scheduleRestart(reason, exitCode);
+                  }
+                }),
+              );
+            });
+
+            const program = runBackendProcess(
+              {
+                ...config.value,
+                ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
+                desktopTelemetryStream: desktopTelemetryPublisher.encoded,
+                desktopBrowserStream: desktopBrowserHost.events,
+                onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
+                onDesktopTelemetryControl: (message) =>
+                  desktopTelemetryPublisher.handleControlForSource(spec.id, message),
+                onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
+                  yield* updateActiveRun(runId, (run) => ({
+                    ...run,
+                    pid: Option.some(pid),
+                  }));
+                  yield* Ref.set(outputTail, "");
+                  yield* Ref.set(migrationProgress, null);
+                  const startedAt = yield* Clock.currentTimeMillis;
+                  yield* Ref.set(outputAt, startedAt);
+                  yield* Ref.set(migrationActivityAt, startedAt);
+                  yield* Ref.set(migrationRunning, false);
+                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                  outputDecoders = makeOutputDecoders();
+                  yield* backendOutputLog.beginSession({
+                    details: `pid=${pid} port=${config.value.bootstrap.port} cwd=${config.value.cwd}`,
+                  });
+                }),
+                onExitObserved: () =>
+                  updateActiveRun(runId, (run) => ({
+                    ...run,
+                    exitObserved: true,
+                  })),
+                onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
+                  const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
+                    const activeRun = Option.getOrUndefined(latest.active);
+                    if (activeRun?.id !== runId) {
+                      return [false, latest] as const;
+                    }
+
+                    // The restart count resets only after the run stays ready; see finalizeRun.
+                    return [true, { ...latest, ready: true }] as const;
+                  });
+                  if (!isCurrentRun) {
                     return;
                   }
                   yield* Ref.set(readySince, { runId, atMs: yield* Clock.currentTimeMillis });

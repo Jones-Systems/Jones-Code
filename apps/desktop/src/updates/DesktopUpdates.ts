@@ -25,7 +25,6 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -415,38 +414,109 @@ export const make = Effect.gen(function* () {
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
   const releaseFloorRef = yield* Ref.make(Option.none<string>());
-  const updateStateRef = yield* Ref.make<DesktopUpdateState>(
-    createInitialDesktopUpdateState(
-      environment.appVersion,
-      environment.runtimeInfo,
-      environment.defaultDesktopSettings.updateChannel,
-    ),
-  );
-
-  const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
-  // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
-  const stateMutex = yield* Semaphore.make(1);
-
-  const emitState = Ref.get(updateStateRef).pipe(
-    Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
-  );
-
-  const setState = (state: DesktopUpdateState): Effect.Effect<void> =>
-    stateMutex
-      .withPermits(1)(
-        Ref.set(updateStateRef, state).pipe(Effect.andThen(PubSub.publish(stateChanges, state))),
-      )
-      .pipe(Effect.andThen(emitState));
-
-  const updateState = (
-    f: (state: DesktopUpdateState) => DesktopUpdateState,
-  ): Effect.Effect<DesktopUpdateState> =>
-    Ref.get(updateStateRef).pipe(
-      Effect.flatMap((state) => {
-        const nextState = f(state);
-        return setState(nextState).pipe(Effect.as(nextState));
-      }),
+  const { updateStateRef, stateChanges, stateMutex, emitState, setState, updateState } =
+    yield* makeDesktopUpdateStateCell(
+      createInitialDesktopUpdateState(
+        environment.appVersion,
+        environment.runtimeInfo,
+        environment.defaultDesktopSettings.updateChannel,
+      ),
+      (state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state),
     );
+
+  // Unsigned Jones previews use qualified Actions artifacts and a native activation
+  // helper. They never create a synthetic Electron/Squirrel update feed.
+  if (
+    isJonesPreviewUpdateTarget({
+      platform: environment.platform,
+      isPackaged: environment.isPackaged,
+      isDevelopment: environment.isDevelopment,
+      mockUpdates,
+      appVersion: environment.appVersion,
+    })
+  ) {
+    const context = yield* Effect.context<never>();
+    // Native preparation authenticates with the desktop's own local session. main.ts provides
+    // it; looking it up optionally keeps it out of this layer's requirements for upstream tests.
+    const localAuth = yield* Effect.serviceOption(
+      DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth,
+    );
+    const processEnv = yield* HostProcess.Environment;
+    const executablePath = yield* HostProcess.ExecutablePath;
+    const profile = yield* DesktopUserData.resolveUserDataPath(environment);
+    return yield* makeJonesDesktopUpdates({
+      createController: (options) => new JonesDesktopUpdateController(options),
+      home: environment.baseDir,
+      appRoot: environment.appRoot,
+      appPath: environment.path.resolve(environment.resourcesPath, "../.."),
+      executablePath,
+      profile,
+      bundleDirectory: environment.dirname,
+      stateDirectory: environment.stateDir,
+      activeGeneration: processEnv.T3CODE_JONES_ACTIVE_GENERATION,
+      trialDescriptorPath: processEnv.T3CODE_JONES_TRIAL_DESCRIPTOR,
+      architecture: environment.runtimeInfo.hostArch === "arm64" ? "arm64" : "x64",
+      disabledByEnv: config.disableAutoUpdate || policy.mode === "off",
+      cell: { updateStateRef, stateChanges, stateMutex, emitState, setState, updateState },
+      timestamp: () => Effect.runPromiseWith(context)(currentIsoTimestamp),
+      now: Date.now,
+      uuid: NodeCrypto.randomUUID,
+      broadcastPlan: (state) =>
+        Effect.runPromiseWith(context)(
+          electronWindow.sendAll("desktop:jones-install-plan-state", state),
+        ),
+      schedule: {
+        startupDelay: AUTO_UPDATE_STARTUP_DELAY,
+        pollInterval: AUTO_UPDATE_POLL_INTERVAL,
+      },
+      native: {
+        ordinaryRecoveryReadiness: async () => {
+          const primary = await Effect.runPromiseWith(context)(pool.primary);
+          const before = await Effect.runPromiseWith(context)(primary.snapshot);
+          const config = await Effect.runPromiseWith(context)(primary.currentConfig);
+          if (
+            !before.ready ||
+            Option.isNone(before.activePid) ||
+            Option.isNone(config) ||
+            config.value.jonesColdBackendPermit !== undefined ||
+            config.value.bootstrapDelivery !== "fd3"
+          )
+            return undefined;
+          const owner = config.value.jonesDesktopOwner?.();
+          if (owner === undefined || currentJonesDesktopOwner()?.() !== owner) return undefined;
+          owner.assertCurrent();
+          const after = await Effect.runPromiseWith(context)(primary.snapshot);
+          const current = await Effect.runPromiseWith(context)(primary.currentConfig);
+          if (
+            !after.ready ||
+            Option.isNone(after.activePid) ||
+            after.activePid.value !== before.activePid.value ||
+            Option.isNone(current) ||
+            current.value !== config.value
+          )
+            return undefined;
+          owner.assertCurrent();
+          return { owner, backendPid: after.activePid.value, run: config.value };
+        },
+        prepareNative: jonesPrimaryNativeInstallPreparation({ pool, localAuth }),
+        processProofs: async () => {
+          const instances = await Effect.runPromiseWith(context)(pool.list);
+          const pids: number[] = [];
+          for (const instance of instances) {
+            const snapshot = await Effect.runPromiseWith(context)(instance.snapshot);
+            if (Option.isSome(snapshot.activePid)) pids.push(snapshot.activePid.value);
+          }
+          return jonesNativeProcessRoles(process.pid, pids);
+        },
+        listener: async () => {
+          const primary = await Effect.runPromiseWith(context)(pool.primary);
+          const backend = await Effect.runPromiseWith(context)(primary.currentConfig);
+          if (Option.isNone(backend)) throw new Error("Native backend listener is unavailable.");
+          return backend.value.httpBaseUrl.origin;
+        },
+      },
+    });
+  }
 
   const appUpdateYmlConfig = yield* fileSystem
     .readFileString(environment.appUpdateYmlPath, "utf-8")

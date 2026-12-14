@@ -18,7 +18,7 @@ import {
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -29,8 +29,6 @@ import Animated, {
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Chip } from "../../components/ui/Chip";
-import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListSection } from "../../components/ui/ListSection";
 import { cn } from "../../lib/cn";
@@ -140,8 +138,7 @@ function QuestionText(props: {
 
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
-  const { colorScheme } = useControlTheme();
-  const count = props.pendingUserInput.questions.length;
+  const questionCount = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
@@ -257,28 +254,67 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       pointerEvents={props.collapsed ? "auto" : "none"}
       accessibilityElementsHidden={!props.collapsed}
       importantForAccessibility={props.collapsed ? "auto" : "no-hide-descendants"}
-      className="flex-row items-center justify-center gap-2"
+      className="flex-row items-center gap-2 overflow-hidden rounded-full border border-border bg-card-alt py-1.5 pl-4 pr-1.5"
     >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={gt`${plural(
-          { count },
+          { count: questionCount },
           {
-            one: part`Expand user input, ${{ count }} question`,
-            other: part`Expand user input, ${{ count }} questions`,
+            one: part`Expand user input, ${{ count: questionCount }} question`,
+            other: part`Expand user input, ${{ count: questionCount }} questions`,
           },
         )}`}
         onPress={props.onToggleCollapsed}
         className="min-h-[44px] shrink justify-center active:opacity-70"
       >
-        <Chip
-          glass
-          colorScheme={colorScheme}
-          label={gt`${plural({ count }, { one: part`${{ count }} question`, other: part`${{ count }} questions` })}`}
-          trailingIcon="chevron.up"
+        <Text
+          numberOfLines={1}
+          className="min-w-0 shrink font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary"
+        >
+          <T>User input needed</T>
+        </Text>
+        <View className="flex-1" />
+        <SymbolView
+          name="chevron.up"
+          size={12}
+          tintColorClassName={"accent-icon-subtle"}
+          type="monochrome"
         />
       </Pressable>
+      {props.pager ? <RequestPager {...props.pager} /> : segments}
       {stopButton(true)}
+    </Animated.View>
+  );
+  const cardHeader = (
+    <View className="flex-row items-center gap-2">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Collapse user input`}
+        onPress={props.onToggleCollapsed}
+        className="flex-1 flex-row items-start gap-2"
+      >
+        <View className="flex-1 gap-2.5">
+          <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
+            <T>User input needed</T>
+          </Text>
+          {props.pager ? null : (
+            <Text className="font-t3-bold text-lg text-foreground">
+              <T>Answer one question at a time</T>
+            </Text>
+          )}
+        </View>
+        <View className="h-8 w-8 items-center justify-center rounded-full bg-subtle-strong">
+          <SymbolView
+            name="chevron.down"
+            size={13}
+            tintColorClassName={"accent-icon-subtle"}
+            type="monochrome"
+          />
+        </View>
+      </Pressable>
+      {props.pager ? <RequestPager {...props.pager} /> : null}
+      {stopButton(false)}
     </View>
   );
   const cardFooter = (
@@ -495,36 +531,6 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         })}
         {cardFooter}
       </ScrollView>
-      <View className="flex-row items-center gap-3">
-        <ControlPill
-          accessibilityLabel={gt`Collapse user input`}
-          icon="chevron.down"
-          onPress={props.onToggleCollapsed}
-        />
-        <View className="min-w-0 flex-1">
-          <Button
-            label={gt`Submit answers`}
-            fullWidth
-            tone={props.answers ? "primary" : "secondary"}
-            disabled={!props.canOperateThread || responseDisabled || props.answers === null}
-            onPress={() => void props.onSubmit()}
-          />
-        </View>
-        {stopButton(false)}
-      </View>
-      {props.pendingUserInput.dismissible ? (
-        <Button
-          label={gt`Dismiss without answering`}
-          tone="text"
-          disabled={isResponding}
-          onPress={() => void props.onDismiss()}
-        />
-      ) : null}
-      {!props.canOperateThread ? (
-        <Text className="font-sans text-xs text-foreground-tertiary">
-          <T>This connection cannot submit answers.</T>
-        </Text>
-      ) : null}
     </Animated.View>
   );
   if (props.expandedInFlow) return props.collapsed ? bar : card;

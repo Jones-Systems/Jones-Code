@@ -2,7 +2,6 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -92,7 +91,7 @@ describe("Jones home-owner remedies", () => {
 });
 
 describe("startup recovery window", () => {
-  const run = (input: { readonly lastStarted: string | null }) =>
+  const run = () =>
     Effect.scoped(
       Effect.gen(function* () {
         const loaded: string[] = [];
@@ -120,13 +119,6 @@ describe("startup recovery window", () => {
         yield* DesktopStartupRecovery.listen.pipe(
           Effect.provide(
             Layer.mergeAll(
-              FileSystem.layerNoop({
-                readFileString: () =>
-                  input.lastStarted === null
-                    ? Effect.fail(new Error("missing") as never)
-                    : Effect.succeed(input.lastStarted),
-                writeFileString: () => Effect.void,
-              }),
               Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
                 appVersion: "0.1.3",
                 platform: "darwin",
@@ -166,11 +158,11 @@ describe("startup recovery window", () => {
         yield* SubscriptionRef.set(state.primaryBackendStartup, {
           _tag: "Failing",
           reason: "Server failed before readiness",
-          managedPolicy: false,
+          kind: "generic",
           output: "Failure details",
         });
         yield* Deferred.await(shown);
-        for (const action of ["reinstall", "releases"]) {
+        for (const action of ["releases"]) {
           copySignal = Deferred.makeUnsafe<void>();
           navigate!({ preventDefault: () => {} }, `https://startup-recovery.invalid/${action}`);
           // The action runs on a forked fiber and ends in a copy.
@@ -182,28 +174,17 @@ describe("startup recovery window", () => {
 
   it.live("offers Jones install help, not upstream releases, after a failed first launch", () =>
     Effect.gen(function* () {
-      const { html, copied, opened } = yield* run({ lastStarted: null });
+      const { html, copied, opened } = yield* run();
       assert.include(html, "Copy install help");
       assert.include(html, "Jones Code has no public download page.");
       assert.notInclude(html, "Open releases");
       assert.notInclude(html, "pingdotgg");
       assert.deepStrictEqual(opened, []);
-      assert.lengthOf(copied, 2);
+      assert.lengthOf(copied, 1);
       for (const text of copied) {
         assert.include(text, "Jones Code 0.1.3 could not start.");
         assert.notInclude(text, "pingdotgg");
       }
-    }),
-  );
-
-  it.live("does not offer a download of the last started version", () =>
-    Effect.gen(function* () {
-      const { html, copied, opened } = yield* run({ lastStarted: "0.1.2" });
-      assert.notInclude(html, "Download 0.1.2");
-      assert.notInclude(html, "pingdotgg");
-      assert.include(html, "Version 0.1.2 started correctly on this computer");
-      assert.deepStrictEqual(opened, []);
-      assert.include(copied[0]!, "Version 0.1.2 started correctly on this computer before.");
     }),
   );
 });

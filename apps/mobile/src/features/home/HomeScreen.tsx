@@ -573,6 +573,7 @@ export function HomeScreen(props: HomeScreenProps) {
     settledShelfExpanded,
     selectedThreadKey,
     toggledGroupKeys,
+    workstreamsEnabled: workstreams.enabled,
   });
   const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
     enabled: workstreams.enabled,

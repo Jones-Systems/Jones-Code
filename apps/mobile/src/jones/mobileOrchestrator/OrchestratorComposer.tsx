@@ -39,12 +39,9 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import { useSoftKeyboardShowing } from "../../features/keyboard/useSoftKeyboardShowing";
 import {
-  ComposerDictationCancelAction,
+  ComposerDictationButton,
   ComposerDictationError,
-  ComposerDictationPrimaryAction,
-  ComposerDictationStartAction,
-  ComposerDictationStatus,
-  ComposerDictationToolbar,
+  ComposerDictationLevelPill,
 } from "../../features/voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../../features/voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../../features/voice-input/voiceInputPresentation";
@@ -347,8 +344,11 @@ export function OrchestratorComposer(props: {
       inputRef.current?.setSelection(selection);
     },
   });
-  const dictation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, messages);
-  const showsDictation = dictation.statusKind === "active";
+  const dictation = resolveVoiceComposerPresentation(voice.state, messages);
+  const showsDictationLevel =
+    voice.state.phase === "recording" ||
+    voice.state.phase === "transcribing" ||
+    voice.state.phase === "post-processing";
   const offline = runtime?.connectionState !== "connected";
   const legacyUnconfirmedDraft =
     continuingUnknown && recoveryDraft.lastOrchestratorRecoveryId !== undefined;
@@ -1039,82 +1039,58 @@ export function OrchestratorComposer(props: {
               error={voice.state.phase === "error" ? voice.state.error : null}
               onDismiss={voice.cancel}
             />
+            {showsDictationLevel ? (
+              <ComposerDictationLevelPill audioLevels={voice.audioLevels} />
+            ) : null}
             <OrchestratorDock onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}>
-              {showsDictation ? (
-                <ComposerDictationToolbar showsDictation>
-                  <View className="h-11 flex-row items-center">
-                    <ComposerDictationCancelAction
-                      presentation={dictation}
-                      onCancel={voice.cancel}
+              {/* One fixed-height row: a long model name truncates instead of wrapping the controls. */}
+              <View className="h-11 flex-row items-center">
+                <View className="min-w-0 flex-1 items-start">
+                  {target ? (
+                    <ComposerInlineControl
+                      label={modelLabel}
+                      accessibilityLabel={gt`Choose dispatcher model`}
+                      maxWidth="100%"
+                      onPress={() => openModelPicker(props.savedTarget)}
                     />
-                    <ComposerDictationStatus
-                      audioLevels={voice.audioLevels}
-                      elapsedSeconds={voice.elapsedSeconds}
-                      phase={voice.state.phase}
-                      presentation={dictation}
-                    />
-                    {hideKeyboardButton}
-                    <ComposerDictationPrimaryAction
-                      state={voice.state}
-                      presentation={dictation}
-                      isAvailable={voice.isAvailable}
-                      disabled={saving}
-                      onStart={voice.start}
-                      onConfirm={voice.stop}
-                      onCancel={voice.cancel}
-                    />
-                  </View>
-                </ComposerDictationToolbar>
-              ) : (
-                // One fixed-height row: a long model name truncates instead of wrapping the controls.
-                <View className="h-11 flex-row items-center">
-                  <View className="min-w-0 flex-1 items-start">
-                    {target ? (
-                      <ComposerInlineControl
-                        label={modelLabel}
-                        accessibilityLabel={gt`Choose dispatcher model`}
-                        maxWidth="100%"
-                        onPress={() => openModelPicker(props.savedTarget)}
-                      />
-                    ) : null}
-                  </View>
-                  {quickOptions.length > 0 ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Model options`}
-                      accessibilityState={{ expanded: optionsOpen }}
-                      className="min-h-11 min-w-11 items-center justify-center active:opacity-70"
-                      onPress={() => {
-                        if (!optionsOpen) dismissKeyboard();
-                        setOptionsOpen(!optionsOpen);
-                      }}
-                    >
-                      <SymbolView
-                        name="slider.horizontal.3"
-                        size={19}
-                        tintColorClassName={
-                          optionsOpen ? "accent-primary-text" : "accent-icon-muted"
-                        }
-                      />
-                    </Pressable>
                   ) : null}
-                  {hideKeyboardButton}
-                  <ComposerDictationStartAction
-                    state={voice.state}
-                    isAvailable={voice.isAvailable}
-                    disabled={saving}
-                    onStart={voice.start}
-                    onCancel={voice.cancel}
-                  />
-                  <ComposerActionButton
-                    accessibilityLabel={gt`Send`}
-                    icon="arrow.up"
-                    variant="primary"
-                    disabled={sendDisabled || saving}
-                    onPress={() => void send()}
-                  />
                 </View>
-              )}
+                {quickOptions.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Model options`}
+                    accessibilityState={{ expanded: optionsOpen }}
+                    className="min-h-11 min-w-11 items-center justify-center active:opacity-70"
+                    onPress={() => {
+                      if (!optionsOpen) dismissKeyboard();
+                      setOptionsOpen(!optionsOpen);
+                    }}
+                  >
+                    <SymbolView
+                      name="slider.horizontal.3"
+                      size={19}
+                      tintColorClassName={optionsOpen ? "accent-primary-text" : "accent-icon-muted"}
+                    />
+                  </Pressable>
+                ) : null}
+                {hideKeyboardButton}
+                <ComposerDictationButton
+                  state={voice.state}
+                  statusLabel={dictation.statusLabel}
+                  isAvailable={voice.isAvailable}
+                  disabled={saving}
+                  onStart={voice.start}
+                  onStop={voice.stop}
+                  onCancel={voice.cancel}
+                />
+                <ComposerActionButton
+                  accessibilityLabel={gt`Send`}
+                  icon="arrow.up"
+                  variant="primary"
+                  disabled={sendDisabled || saving}
+                  onPress={() => void send()}
+                />
+              </View>
             </OrchestratorDock>
           </ComposerSurface>
         </OrchestratorTabSwipeExclusion>

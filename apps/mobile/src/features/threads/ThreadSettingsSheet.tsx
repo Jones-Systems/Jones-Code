@@ -130,7 +130,10 @@ import {
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 import { isQuickModelOption, QuickModelOption } from "../../jones/modelOptions/QuickModelOptions";
-import { useModelPickerFavoritesOnly } from "../../jones/modelOptions/useModelPickerFavoritesOnly";
+import {
+  resolveInitialModelPickerRail,
+  useModelPickerFavoritesOnly,
+} from "../../jones/modelOptions/useModelPickerFavoritesOnly";
 import { orchestratorDraftKey, orchestratorOptionsKey } from "../../jones/mobileOrchestrator/draft";
 
 /** Keep measured size changes stable; let catalog mutations return underflowing filtered lists to the top. */
@@ -370,8 +373,10 @@ function ThreadSettingsSessionProvider(
     new Map<string, { favorite: boolean; settings: ServerSettings; pending: boolean }>(),
   );
   const isApplied = (option: ModelOption) =>
-    option.selection.instanceId === props.selectedModel?.instanceId &&
-    option.selection.model === props.selectedModel.model;
+    props.selectedModelKey !== undefined
+      ? option.key === props.selectedModelKey
+      : option.selection.instanceId === props.selectedModel?.instanceId &&
+        option.selection.model === props.selectedModel.model;
   const needsHiddenSelection =
     props.selectedModel && !props.providerGroups.some((group) => group.models.some(isApplied));
   const providerGroups =
@@ -425,19 +430,29 @@ function ThreadSettingsSessionProvider(
     ),
   );
   const [railChoice, setRailChoice] = useState<string>();
+  // Jones: the saved Favorites preference picks the opening rail; see useModelPickerFavoritesOnly.
+  const [savedFavoritesOnly, saveFavoritesOnly] = useModelPickerFavoritesOnly();
   const rail =
     railChoice === FAVORITES_SECTION_KEY ||
     (railChoice !== undefined && providerGroups.some((group) => group.providerKey === railChoice))
       ? railChoice
-      : favoriteCatalogModels(providerGroups, favoriteKeys).length > 0
-        ? FAVORITES_SECTION_KEY
-        : (providerGroups.find((group) => group.providerKey === props.selectedModel?.instanceId)
-            ?.providerKey ??
-          providerGroups[0]?.providerKey ??
-          FAVORITES_SECTION_KEY);
+      : resolveInitialModelPickerRail({
+          savedFavoritesOnly,
+          favorites: favoriteCatalogModels(providerGroups, favoriteKeys),
+          favoritesRail: FAVORITES_SECTION_KEY,
+          appliedProviderRail:
+            providerGroups.find((group) => group.providerKey === props.selectedModel?.instanceId)
+              ?.providerKey ??
+            providerGroups[0]?.providerKey ??
+            FAVORITES_SECTION_KEY,
+        });
+  const selectRail = (key: string) => {
+    setRailChoice(key);
+    saveFavoritesOnly(key === FAVORITES_SECTION_KEY);
+  };
   const toggleFavorite = async (option: ModelOption) => {
     const environmentId = props.environmentId;
-    if (!favoritesLoaded || !environmentId) return;
+    if (!favoritesLoaded || !environmentId || isAccountAutoOption(option)) return;
     const currentConfig = registry.get(environmentServerConfigsAtom).get(environmentId);
     const currentSettings = currentConfig?.settings;
     if (!currentSettings) return;
@@ -559,7 +574,10 @@ function ThreadSettingsSessionProvider(
     const selection = pendingModelAfterPress({
       pressed: option,
       pressedIsApplied: isApplied(option),
-      restoreSelection: props.restoreSelection,
+      restoreSelection:
+        isAccountAutoOption(option) && option.selection.options !== undefined
+          ? undefined
+          : props.restoreSelection,
     });
     if (selection && !canCommitPendingModel(selection, props.providerGroups)) {
       Dialog.alert(
@@ -583,8 +601,12 @@ function ThreadSettingsSessionProvider(
   const environmentId = props.environmentId;
   // Like the web picker's open tab: scanning every provider would spawn a probe per provider.
   const providerInstanceId = props.selectedModel?.instanceId;
-  const scannedInstanceId =
-    rail === FAVORITES_SECTION_KEY ? providerInstanceId : ProviderInstanceId.make(rail);
+  const railIsProvider =
+    rail !== FAVORITES_SECTION_KEY &&
+    !providerGroups.some(
+      (group) => group.providerKey === rail && group.models.some(isAccountAutoOption),
+    );
+  const scannedInstanceId = railIsProvider ? ProviderInstanceId.make(rail) : providerInstanceId;
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
@@ -608,7 +630,7 @@ function ThreadSettingsSessionProvider(
     isApplied,
     pressModel,
     rail,
-    selectRail: setRailChoice,
+    selectRail,
     setSearchQuery,
     toggleProvider,
     toggleFavorite,
@@ -858,21 +880,33 @@ function ThreadSettingsOptionsItem(props: {
           const promptControlsOption =
             session.promptTraits.ultrathinkPromptControlled &&
             descriptor.id === session.promptTraits.primarySelectDescriptor?.id;
-          if (isQuickModelOption(descriptor) && !promptControlsOption) {
-            return (
+          // Jones: quick choices for effort and speed; the full list stays in the menu row below.
+          const quickOption =
+            isQuickModelOption(descriptor) && !promptControlsOption ? (
               <QuickModelOption
-                key={descriptor.id}
                 descriptor={descriptor}
                 selection={session.displayedModelSelection}
                 reportedSelection={session.reportedModelSelection}
                 onChange={(value) => session.applyOptionChange(descriptor.id, value)}
-                onMore={() => props.onOpenSubmenu({ kind: "descriptor", id: descriptor.id })}
               />
+            ) : null;
+          if (quickOption && (descriptor.type !== "select" || descriptor.options.length <= 3)) {
+            return (
+              <Animated.View
+                key={descriptor.id}
+                entering={
+                  props.animationsReady ? THREAD_SETTINGS_OPTION_ENTER_TRANSITION : undefined
+                }
+                exiting={props.animationsReady ? THREAD_SETTINGS_OPTION_EXIT_TRANSITION : undefined}
+                layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
+              >
+                {quickOption}
+              </Animated.View>
             );
           }
           if (descriptor.type === "select") {
             const primary = descriptor.id === session.promptTraits.primarySelectDescriptor?.id;
-            const controlled = primary && session.promptTraits.ultrathinkPromptControlled;
+            const controlled = promptControlsOption;
             const selected = controlled
               ? "ultrathink"
               : getProviderOptionCurrentValue(
@@ -889,6 +923,7 @@ function ThreadSettingsOptionsItem(props: {
                 exiting={props.animationsReady ? THREAD_SETTINGS_OPTION_EXIT_TRANSITION : undefined}
                 layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
               >
+                {quickOption}
                 <OptionMenu
                   label={descriptor.label}
                   value={

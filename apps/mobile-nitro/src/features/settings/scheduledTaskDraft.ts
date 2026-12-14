@@ -199,7 +199,8 @@ export function unbindDraftFromThread(draft: ScheduledTaskDraft): ScheduledTaskD
 function workspaceDraft(strategy: ScheduledTask["workspaceStrategy"]) {
   return {
     workspace: strategy.type,
-    baseRef: strategy.type === "worktree" ? strategy.baseRef : "",
+    baseRef:
+      strategy.type === "worktree" || strategy.type === "auto" ? (strategy.baseRef ?? "") : "",
     checkoutPath: strategy.type === "existing_worktree" ? strategy.worktreePath : "",
     startFromOrigin: strategy.type === "worktree" ? (strategy.startFromOrigin ?? false) : true,
   } satisfies Partial<ScheduledTaskDraft>;

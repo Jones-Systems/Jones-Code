@@ -913,6 +913,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {props.draftControls}
+        <ContinuationChoiceNotice
+          environmentId={props.environmentId}
+          threadId={props.selectedThread.id}
+        />
         {showsCommandMenu && composerMenu.trigger ? (
           <ComposerPopoverAnchor>
             <ComposerCommandPopover

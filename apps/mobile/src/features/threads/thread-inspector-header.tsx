@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 
 import { AppBar, type AppBarMenu } from "../../components/ui/AppBar";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 
 /** A thread shown outside its route: in the inspector pane, or presented full screen with a close. */
@@ -39,6 +40,7 @@ export function ThreadInspectorHeader(
       title={props.title}
       subtitle={props.subtitle}
       onClose={props.onClose}
+      actions={props.actions}
       menus={menus}
       accessibilityLabel={gt`Close thread`}
     />

@@ -87,7 +87,7 @@ const layerDesktopClerk = (
     appVersion: "0.1.15",
     branding,
     displayName: branding.displayName,
-    appDataDirectory: "/tmp/app-data",
+    appDataDirectory,
     platform,
     userDataDirectoryOverride,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
@@ -340,6 +340,56 @@ describe("DesktopClerk", () => {
       }),
   );
 
+  it.effect(
+    "binds an explicit profile before Clerk without inspecting or copying default Windows state",
+    () => {
+      const events: string[] = [];
+      storageMock.mockReturnValue(storageAdapter);
+      createClerkBridgeMock.mockImplementation(() => {
+        events.push("createClerkBridge");
+        return { cleanup: vi.fn(), isPrimaryInstance: true };
+      });
+      const profile = "/isolated/client-profile";
+      const cacheMarker = `${profile}/gpu-cache-electron-version`;
+      const isolatedProfile = FileSystem.layerNoop({
+        exists: () => Effect.die("must not inspect a default profile"),
+        readFileString: (path) =>
+          Effect.sync(() => {
+            assert.equal(path, cacheMarker);
+            return "previous-electron-version";
+          }),
+        remove: (path) => Effect.sync(() => assert.equal(NodePath.posix.dirname(path), profile)),
+        makeDirectory: (path) => Effect.sync(() => assert.equal(path, profile)),
+        writeFileString: (path) => Effect.sync(() => assert.equal(path, cacheMarker)),
+      });
+      return Effect.gen(function* () {
+        yield* Effect.scoped(
+          Layer.build(
+            layerDesktopClerk(
+              false,
+              events,
+              "win32",
+              isolatedProfile,
+              undefined,
+              undefined,
+              Option.some(profile),
+            ),
+          ),
+        );
+        assert.deepEqual(events, [
+          "setPath:userData:/isolated/client-profile",
+          "requestSingleInstanceLock",
+          "on:second-instance",
+          "on:open-url",
+          "createClerkBridge",
+        ]);
+        assert.deepEqual(storageMock.mock.calls, [
+          [{ path: NodePath.posix.resolve(clerkStateDir, "clerk") }],
+        ]);
+      });
+    },
+  );
+
   it.effect("prompts to switch channels when another channel hits second-instance", () => {
     storageMock.mockReturnValue(storageAdapter);
     createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
@@ -401,6 +451,7 @@ describe("DesktopClerk", () => {
       yield* Effect.promise(() => errorShown.promise);
       yield* Effect.yieldNow;
       assert.equal(relaunch.mock.calls.length, 0);
+      NodeFS.mkdirSync(NodePath.dirname(nightly.execPath), { recursive: true });
       NodeFS.writeFileSync(nightly.execPath, "", { mode: 0o755 });
 
       // Confirm relaunches into the requested channel and keeps the guard set while shutting down.
@@ -422,6 +473,7 @@ describe("DesktopClerk", () => {
           undefined,
           undefined,
           listeners,
+          Option.none(),
           clerkStateDir,
           NodePathLayer.layer,
         ),

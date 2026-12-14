@@ -417,6 +417,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     settledShelfExpanded,
     selectedThreadKey,
     toggledGroupKeys,
+    workstreamsEnabled: workstreams.enabled,
   });
   const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
     enabled: workstreams.enabled,

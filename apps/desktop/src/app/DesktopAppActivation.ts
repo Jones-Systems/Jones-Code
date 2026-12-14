@@ -14,6 +14,10 @@ import {
   type DesktopAppActivationResponse,
 } from "@t3tools/contracts";
 import {
+  JonesInstallPlanCliRequest,
+  type JonesInstallPlanCliResponse,
+} from "@t3tools/contracts/jones/installPlan";
+import {
   MACOS_SOCKET_RECLAIM_INTERVAL_MS,
   resolveDesktopAppControlAddress,
 } from "@t3tools/shared/desktopAppControl";

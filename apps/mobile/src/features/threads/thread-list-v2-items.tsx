@@ -1450,6 +1450,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly triageOnly: boolean;
   readonly canShareWithGuest: boolean;
   readonly canMoveThreads: boolean;
+  readonly restoreCapabilities: ThreadRowPermissions["restoreCapabilities"];
   /** The thread's machine has Thread groups on and this connection may change its threads. */
   readonly canGroupThreads?: boolean;
   /** The listed groups by name, for Add to group. */
@@ -1538,7 +1539,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
-  const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, selected);
+  const rowAppearance = getThreadListV2RowAppearance(
+    theme,
+    sidebarPane,
+    selected,
+    props.routedUnseen,
+    props.routedAccentColor,
+  );
 
   const swipeContainerStyle =
     grouped && rowAppearance.swipeContainerStyle
@@ -1618,10 +1625,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     },
     m,
   );
-  const rowAccessibilityLabel =
-    hostPressure === null
-      ? baseAccessibilityLabel
-      : `${baseAccessibilityLabel}, ${hostPressure.title}`;
+  const rowAccessibilityLabel = [
+    baseAccessibilityLabel,
+    props.routedUnseen ? gt`Routed` : null,
+    hostPressure?.title,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const { available: canMarkUnread, commit: markThreadUnread } = useThreadMarkUnread({
@@ -2275,6 +2285,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
   const canUseMenu =
     canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+  const canSwipeToMarkUnread = variant === "card" && canMarkUnread && status === "ready";
+  const leadingAction = canSwipeToMarkUnread
+    ? {
+        accessibilityLabel: gt`Mark unread`,
+        icon: "envelope.badge" as const,
+        label: gt({ context: "swipe action that marks a thread unread" })`Unread`,
+        onPress: markThreadUnread,
+      }
+    : undefined;
   const swipeAccessibilityHint =
     !canUseMenu || !primaryAction
       ? gt`Opens the thread`
@@ -2811,6 +2830,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           enableTrackpadSwipe
           fullSwipeAction={buttons.primary === null ? "none" : "primary"}
           fullSwipeWidth={props.fullSwipeWidth ?? windowWidth - 32}
+          leadingAction={leadingAction}
           listAnimatesLayout
           onDelete={handleDelete}
           onSwipeableClose={props.onSwipeableClose}
@@ -3178,8 +3198,14 @@ export function ThreadRowLines(props: {
   const timeShown = VISIBLE_ROW_LINES.some((line) =>
     layout[line].some((token) => token.id === "time"),
   );
+  const showRoutedWithoutEnvironment =
+    content.routedUnseen &&
+    !(["top", "middle", "bottom"] as const).some((line) =>
+      layout[line].some((token) => token.id === "environment"),
+    );
   const trailing = slotTime ? itemNode(slotTime) : timeShown ? null : status;
-  const showsTopTrailing = trailing !== null || Boolean(props.topTrailing);
+  const showsTopTrailing =
+    trailing !== null || Boolean(props.topTrailing) || Boolean(showRoutedWithoutEnvironment);
   // Lines under the title start where the title text does.
   const titleTextInset = layout[titleLine]
     .slice(

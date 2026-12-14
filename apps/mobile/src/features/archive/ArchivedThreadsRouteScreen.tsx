@@ -3,7 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useMemo, useState } from "react";
 
-import { useEnvironments } from "../../state/environments";
+import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useArchivedThreadListActions } from "../home/useThreadListActions";
 import {
   ArchivedThreadsScreen,
@@ -16,7 +16,7 @@ import {
 } from "./useArchivedThreadSnapshots";
 
 export function ArchivedThreadsRouteScreen() {
-  const { environments: allEnvironments } = useEnvironments();
+  const savedEnvironments = useWorkspaceEnvironments();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
   const [sortOrder, setSortOrder] = useState<ArchivedThreadSortOrder>("newest");
@@ -24,24 +24,14 @@ export function ArchivedThreadsRouteScreen() {
     () =>
       // Pinned environments lead; each group keeps the order saved by dragging.
       orderPinnedEnvironmentsFirst(
-        Arr.sort(
-          allEnvironments
-            .filter(
-              (environment) =>
-                environment.entry.enabled && environment.connection.phase === "connected",
-            )
-            .map((environment) => ({
-              environmentId: environment.environmentId,
-              label: environment.label,
-              isPinned: environment.pinned,
-            })),
-          Order.mapInput(Order.String, (environment: ArchivedThreadsHeaderEnvironment) =>
-            environment.label.toLocaleLowerCase(),
-          ),
-        ),
+        savedEnvironments.map((environment) => ({
+          environmentId: environment.environmentId,
+          label: environment.environmentLabel,
+          isPinned: environment.isPinned,
+        })),
         (environment) => environment.isPinned,
       ),
-    [allEnvironments],
+    [savedEnvironments],
   );
   const activeSelectedEnvironmentId = environments.some(
     (environment) => environment.environmentId === selectedEnvironmentId,

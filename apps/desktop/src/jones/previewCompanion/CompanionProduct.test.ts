@@ -14,6 +14,7 @@ import * as DesktopClerk from "../../app/DesktopClerk.ts";
 import * as DesktopWebLinks from "../../app/DesktopWebLinks.ts";
 import * as DesktopAssets from "../../app/DesktopAssets.ts";
 import * as ElectronApp from "../../electron/ElectronApp.ts";
+import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
 import {
@@ -203,6 +204,7 @@ describe("companion product boot", () => {
           Layer.mock(ElectronApp.ElectronApp, {}),
           Layer.mock(ElectronWindow.ElectronWindow, {}),
           Layer.mock(ElectronShell.ElectronShell, {}),
+          Layer.mock(ElectronDialog.ElectronDialog, {}),
           Layer.mock(DesktopAssets.DesktopAssets, {}),
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
           FileSystem.layerNoop({}),
@@ -210,7 +212,7 @@ describe("companion product boot", () => {
         );
         yield* Effect.gen(function* () {
           const clerk = yield* DesktopClerk.make;
-          yield* clerk.configure;
+          yield* clerk.configure();
           const linux = yield* DesktopLinuxUrlHandler.make;
           yield* linux.register;
         }).pipe(Effect.provide(layer), Effect.scoped);

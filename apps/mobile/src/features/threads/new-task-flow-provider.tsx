@@ -600,14 +600,40 @@ export function NewTaskFlowProvider(
     if (!option) {
       return;
     }
-    const selection = normalizeSelectionOptions(
-      options ? { ...option.selection, options } : withRememberedModelOptions(option.selection),
+    const selection = options === undefined ? option.selection : { ...option.selection, options };
+    if (isAccountAutoOption(option)) {
+      if (
+        expectedAutomaticModel &&
+        (expectedAutomaticModel.instanceId !== option.selection.instanceId ||
+          expectedAutomaticModel.model !== option.selection.model)
+      ) {
+        return;
+      }
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        modelSelection: undefined,
+        automaticAccountModel: withImplicitFastModeSelection(
+          options === undefined ? withRememberedModelOptions(selection) : selection,
+          selectedEnvironmentServerConfig?.providers ?? [],
+        ),
+      });
+      return;
+    }
+    // Options the picker just chose win over the ones remembered for this model.
+    const explicitSelection = normalizeSelectionOptions(
+      options === undefined ? withRememberedModelOptions(selection) : selection,
       option.providerDriver,
       option.capabilities,
     );
-    rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
-    setStickyComposerModelSelection(selection);
+    rememberModelOptions(
+      explicitSelection.instanceId,
+      explicitSelection.model,
+      explicitSelection.options ?? [],
+    );
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      modelSelection: explicitSelection,
+      automaticAccountModel: undefined,
+    });
+    setStickyComposerModelSelection(explicitSelection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
     if (!selectedModel || !selectedProjectDraftKey) {
