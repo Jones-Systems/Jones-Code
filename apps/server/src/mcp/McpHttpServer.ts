@@ -17,6 +17,8 @@ import * as GoalContinuityRuntime from "../jones/goals/continuity/RuntimeIntegra
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as ThreadSelfConfigurationService from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import * as ThreadSelfConfigurationTools from "../jones/threadConfiguration/tools.ts";
+import { ThreadChecklistService } from "../jones/threadChecklists/ThreadChecklistService.ts";
+import * as ThreadChecklistTools from "../jones/threadChecklists/mcpTools.ts";
 import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts";
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
@@ -1948,6 +1950,18 @@ export const layerTools = Layer.mergeAll(
                 ),
               ),
             ),
+      ),
+    ),
+  ),
+  Layer.unwrap(
+    Effect.serviceOption(ThreadChecklistService).pipe(
+      Effect.map((service) =>
+        Option.isNone(service)
+          ? Layer.empty
+          : toolkitRegistration(
+              ThreadChecklistTools.ThreadChecklistToolkit,
+              ThreadChecklistTools.layer,
+            ).pipe(Layer.provide(Layer.succeed(ThreadChecklistService, service.value))),
       ),
     ),
   ),

@@ -976,6 +976,10 @@
       "types": "./src/jones/repoFreshness.ts",
       "default": "./src/jones/repoFreshness.ts"
     },
+    "./jones/thread-checklist": {
+      "types": "./src/jones/threadChecklist.ts",
+      "default": "./src/jones/threadChecklist.ts"
+    },
     "./jones/remoteAdmission/adapter": {
       "types": "./src/jones/remoteAdmission/adapter.ts",
       "default": "./src/jones/remoteAdmission/adapter.ts"

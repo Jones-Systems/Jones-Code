@@ -260,6 +260,7 @@ export const make = Effect.gen(function* () {
       dispatcherFailoverSyncVersion: DISPATCHER_FAILOVER_SYNC_VERSION,
       supportsDestructiveGuardHolds: true,
       supportsAttentionInbox: true,
+      supportsThreadChecklists: true,
       supportsIngressProvenance: true,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },

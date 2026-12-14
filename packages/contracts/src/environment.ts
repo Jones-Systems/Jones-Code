@@ -132,6 +132,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   supportsDestructiveGuardHolds: Schema.optionalKey(Schema.Boolean),
   /** The server-authoritative `attentionInbox.*` RPCs. */
   supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
+  /** Persistent per-thread checklists (`threadChecklist.*` RPCs and MCP tools). */
+  supportsThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
   /** A future slot version decodes as absent, so clients enable v1 RPCs only on an exact match. */

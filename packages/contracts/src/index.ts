@@ -161,6 +161,8 @@ export * from "./jones/ingressProvenance.ts";
 export * from "./jones/destructiveGuardHold.ts";
 export * from "./jones/attentionInbox.ts";
 export * from "./jones/attentionInboxRpc.ts";
+export * from "./jones/threadChecklist.ts";
+export * from "./jones/threadChecklistRpc.ts";
 
 export * from "./jones/threadWait.ts";
 export * from "./jones/progressTripwire.ts";

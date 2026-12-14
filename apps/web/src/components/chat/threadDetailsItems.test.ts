@@ -66,6 +66,7 @@ describe("thread details items", () => {
       "openIn",
       "scripts",
       "startSideChat",
+      "checklist",
       "branch",
       "git",
       "repositories",
