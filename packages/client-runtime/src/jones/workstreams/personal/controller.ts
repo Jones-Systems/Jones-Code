@@ -1522,7 +1522,8 @@ export function createPersonalWorkstreamsController(options: {
       const key = personalThreadKey(thread);
       const send = options.transport.setAlwaysShow;
       const e = entries.get(thread.environmentId);
-      if (!e || !e.connection.connected) return fail("alwaysShow", key, "offline", thread.environmentId);
+      if (!e || !e.connection.connected)
+        return fail("alwaysShow", key, "offline", thread.environmentId);
       if (!e.connection.capable || !send || (e.confirmed && !supportsAlwaysShow(e)))
         return fail("alwaysShow", key, "update_required", thread.environmentId);
       if (!e.connection.writable) return fail("alwaysShow", key, "read_only", thread.environmentId);

@@ -295,8 +295,7 @@ export const SetPersonalWorkstreamAlwaysShowInput = Schema.Struct({
   threadId: ThreadId,
   alwaysShow: Schema.Boolean,
 });
-export type SetPersonalWorkstreamAlwaysShowInput =
-  typeof SetPersonalWorkstreamAlwaysShowInput.Type;
+export type SetPersonalWorkstreamAlwaysShowInput = typeof SetPersonalWorkstreamAlwaysShowInput.Type;
 
 export const SetPersonalWorkstreamAlwaysShowResult = Schema.Struct({
   alwaysShow: Schema.Boolean,

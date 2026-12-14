@@ -3764,8 +3764,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked.value === "always-show" || clicked.value === "stop-always-show") {
         const nextAlwaysShow = clicked.value === "always-show";
         const targets = selectedThreads.filter(
-          (thread) =>
-            isPersonalThreadAlwaysShow(visibleWorkstreamState, thread) !== nextAlwaysShow,
+          (thread) => isPersonalThreadAlwaysShow(visibleWorkstreamState, thread) !== nextAlwaysShow,
         );
         clearSelection();
         await Promise.all(

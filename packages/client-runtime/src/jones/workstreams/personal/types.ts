@@ -175,10 +175,7 @@ export interface PersonalWorkstreamsController {
   remove(id: string): Promise<PersonalResult<void>>;
   assign(thread: PersonalThreadRef, workstreamId: string | null): Promise<PersonalResult<void>>;
   canAlwaysShow?(thread: PersonalThreadRef): boolean;
-  setAlwaysShow?(
-    thread: PersonalThreadRef,
-    alwaysShow: boolean,
-  ): Promise<PersonalResult<boolean>>;
+  setAlwaysShow?(thread: PersonalThreadRef, alwaysShow: boolean): Promise<PersonalResult<boolean>>;
   acknowledgeRouted?(
     arrivals: readonly PersonalRoutedArrivalRef[],
   ): Promise<PersonalRoutedAcknowledgment>;

@@ -30,46 +30,52 @@ const renamedEvent = (threadId: ThreadId): OrchestrationV2DomainEvent =>
     threadId,
   }) as unknown as OrchestrationV2DomainEvent;
 
-it.effect("clearAlwaysShowForEvents deletes rows on thread.settled and thread.deleted and bumps sequence", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* personalMigration;
-    yield* alwaysShowMigration;
-    const tables = makeJonesTablePresence(sql);
-    const first = ThreadId.make("thread-1");
-    const second = ThreadId.make("thread-2");
-    const kept = ThreadId.make("thread-3");
-    yield* sql`INSERT INTO jones_personal_workstream_always_show(thread_id, updated_at)
+it.effect(
+  "clearAlwaysShowForEvents deletes rows on thread.settled and thread.deleted and bumps sequence",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* personalMigration;
+      yield* alwaysShowMigration;
+      const tables = makeJonesTablePresence(sql);
+      const first = ThreadId.make("thread-1");
+      const second = ThreadId.make("thread-2");
+      const kept = ThreadId.make("thread-3");
+      yield* sql`INSERT INTO jones_personal_workstream_always_show(thread_id, updated_at)
       VALUES (${first}, '2026-12-13T00:00:00.000Z'),
              (${second}, '2026-12-13T00:01:00.000Z'),
              (${kept}, '2026-12-13T00:02:00.000Z')`;
 
-    const ref = { cleared: false };
-    assert.equal(
-      yield* clearAlwaysShowForEvents(sql, tables, [renamedEvent(first)]).pipe(
-        Effect.provideService(AlwaysShowChanged, ref),
-      ),
-      false,
-    );
-    assert.equal(ref.cleared, false);
+      const ref = { cleared: false };
+      assert.equal(
+        yield* clearAlwaysShowForEvents(sql, tables, [renamedEvent(first)]).pipe(
+          Effect.provideService(AlwaysShowChanged, ref),
+        ),
+        false,
+      );
+      assert.equal(ref.cleared, false);
 
-    assert.equal(
-      yield* clearAlwaysShowForEvents(sql, tables, [
-        settledEvent(first),
-        deletedEvent(second),
-      ]).pipe(Effect.provideService(AlwaysShowChanged, ref)),
-      true,
-    );
-    assert.equal(ref.cleared, true);
-    assert.deepEqual(
-      yield* sql<{ thread_id: string }>`SELECT thread_id FROM jones_personal_workstream_always_show`,
-      [{ thread_id: kept }],
-    );
-    assert.deepEqual(
-      yield* sql<{ value: string }>`SELECT value FROM jones_personal_workstream_meta WHERE key='sequence'`,
-      [{ value: "1" }],
-    );
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
+      assert.equal(
+        yield* clearAlwaysShowForEvents(sql, tables, [
+          settledEvent(first),
+          deletedEvent(second),
+        ]).pipe(Effect.provideService(AlwaysShowChanged, ref)),
+        true,
+      );
+      assert.equal(ref.cleared, true);
+      assert.deepEqual(
+        yield* sql<{
+          thread_id: string;
+        }>`SELECT thread_id FROM jones_personal_workstream_always_show`,
+        [{ thread_id: kept }],
+      );
+      assert.deepEqual(
+        yield* sql<{
+          value: string;
+        }>`SELECT value FROM jones_personal_workstream_meta WHERE key='sequence'`,
+        [{ value: "1" }],
+      );
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("setThreadAlwaysShow un-settles a settled thread before turning always-show on", () =>
