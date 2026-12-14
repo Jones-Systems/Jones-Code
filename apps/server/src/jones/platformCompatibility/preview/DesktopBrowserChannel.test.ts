@@ -4,7 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
 import { expect, it } from "@effect/vitest";
-import { PreviewAutomationRuntimeIdentity } from "@t3tools/contracts";
+import { PreviewAutomationRuntimeIdentity } from "@t3tools/contracts/previewAutomation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

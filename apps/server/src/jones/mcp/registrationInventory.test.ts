@@ -13,6 +13,7 @@ const layerTools = start === -1 || end === -1 ? "" : source.slice(start, end);
 
 const jonesRegistrations = [
   "layerWorkstreamToolkit",
+  "layerAgentSettingsToolkit",
   "UserResponseRequestToolkit",
   "OrganizationMetadataRegistrationLive",
   "ProviderUsageLimitsRegistrationLive",

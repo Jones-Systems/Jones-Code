@@ -1,4 +1,8 @@
-import { TaskFolder, TaskFolderError, TaskFolderRepository } from "@t3tools/contracts";
+import {
+  TaskFolder,
+  TaskFolderError,
+  TaskFolderRepository,
+} from "@t3tools/contracts/workspaceFolders";
 import { importedHistoryCanonicalJson as canonical } from "@t3tools/shared/jones/importedHistoryCanonical";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

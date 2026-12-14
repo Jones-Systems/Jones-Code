@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "local-vitest-workers",
+  "jonesOwnedPaths": [],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    { "from": "vite.config.ts", "to": "scripts/jones/ci/local-vitest-workers.ts" },
+    { "from": "apps/desktop/vite.config.ts", "to": "scripts/jones/ci/local-vitest-workers.ts" },
+    {
+      "from": "apps/mobile-nitro/vite.config.ts",
+      "to": "scripts/jones/ci/local-vitest-workers.ts"
+    },
+    { "from": "apps/web/vite.config.ts", "to": "scripts/jones/ci/local-vitest-workers.ts" },
+    {
+      "from": "packages/client-runtime/vite.config.ts",
+      "to": "scripts/jones/ci/local-vitest-workers.ts"
+    }
+  ]
+}

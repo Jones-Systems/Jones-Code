@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as MigrationTiming from "../jones/updates/migrationTiming.ts";
 
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import AutoSettleDisabledAt from "./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts";
@@ -44,7 +45,8 @@ export function reconciledV2PreviewHistory(
 
 export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigration")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  return yield* sql.withTransaction(
+  const timing = yield* MigrationTiming.CurrentObserver;
+  const transaction = sql.withTransaction(
     Effect.gen(function* () {
       const tables = yield* sql`
         SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
@@ -65,10 +67,10 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
       }
       const executed: Array<readonly [number, string]> = [];
       if (previewId === 53) {
-        yield* PullRequestFilesViewed;
+        yield* timing?.measure("upstream", 53, PullRequestFilesViewed) ?? PullRequestFilesViewed;
         executed.push([53, "PullRequestFilesViewed"]);
       }
-      yield* AutoSettleDisabledAt;
+      yield* timing?.measure("upstream", 54, AutoSettleDisabledAt) ?? AutoSettleDisabledAt;
       executed.push([54, "ProjectionThreadsAutoSettleDisabledAt"]);
       // Move the later entry first to avoid a primary-key collision.
       yield* sql`UPDATE effect_sql_migrations SET migration_id = 56 WHERE migration_id = 55 AND name = 'RemoveRedundantProjectionIndexes'`;
@@ -80,4 +82,5 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
       return executed;
     }),
   );
+  return yield* timing?.batch("upstream", transaction) ?? transaction;
 });
