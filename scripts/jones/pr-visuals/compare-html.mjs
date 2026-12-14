@@ -14,7 +14,8 @@ import {
  * page. The first pattern is the numeric form it checks, the second also
  * catches a bare unit such as `svh` in a variable or a calc().
  */
-export const NUMERIC_VIEWPORT_HEIGHT_UNIT_REGEX = /\b\d+(?:\.\d+)?(?:[sld]?vh|[sld]?vb|[sld]?vmax)\b/i;
+export const NUMERIC_VIEWPORT_HEIGHT_UNIT_REGEX =
+  /\b\d+(?:\.\d+)?(?:[sld]?vh|[sld]?vb|[sld]?vmax)\b/i;
 export const FORBIDDEN_VIEWPORT_HEIGHT_UNIT_REGEX =
   /(?<![a-z0-9_-])\d*(?:\.\d+)?(?:[sld]?vh|[sld]?vb|[sld]?vmax)(?![a-z0-9_-])/i;
 
@@ -25,7 +26,10 @@ const SHELL_HEADROOM_BYTES = 256 * 1024;
 
 export function assertNoViewportHeightUnits(html) {
   const text = String(html).replace(DATA_URI_PATTERN, "data:stripped");
-  for (const pattern of [NUMERIC_VIEWPORT_HEIGHT_UNIT_REGEX, FORBIDDEN_VIEWPORT_HEIGHT_UNIT_REGEX]) {
+  for (const pattern of [
+    NUMERIC_VIEWPORT_HEIGHT_UNIT_REGEX,
+    FORBIDDEN_VIEWPORT_HEIGHT_UNIT_REGEX,
+  ]) {
     const match = pattern.exec(text);
     if (match !== null) {
       throw new Error(
@@ -44,7 +48,9 @@ function mapStrings(value) {
   if (typeof value === "string") return neutralizeViewportUnits(value);
   if (Array.isArray(value)) return value.map(mapStrings);
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, mapStrings(entry)]));
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, mapStrings(entry)]),
+    );
   }
   return value;
 }
@@ -451,7 +457,9 @@ export function renderCompareHtml({ manifest, images, mode, notes = [] }) {
   const camera = manifest.revisions.camera;
   const before7 = manifest.revisions.before.sha.slice(0, 7);
   const after7 = manifest.revisions.after.sha.slice(0, 7);
-  const cameraLabel = camera?.sha ? `${camera.sha.slice(0, 7)}${camera.dirty ? "+dirty" : ""}` : "unrecorded";
+  const cameraLabel = camera?.sha
+    ? `${camera.sha.slice(0, 7)}${camera.dirty ? "+dirty" : ""}`
+    : "unrecorded";
   const pageData = mapStrings({
     bundleId: manifest.bundleId,
     mode,

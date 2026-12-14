@@ -21,7 +21,12 @@ import {
 } from "./manifest.mjs";
 import { SCENE_FILE_DIRECTORY, loadRegistry, planVisuals } from "./select.mjs";
 
-const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..", "..", "..");
+const REPO_ROOT = NodePath.resolve(
+  NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "..",
+);
 const DEFAULT_REPO = "Jones-Systems/Jones-Code";
 const WORKFLOW_FILE = "jones-pr-visuals.yml";
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -46,7 +51,14 @@ const COMMANDS = {
     summary: "Show which scenes a change needs.",
     usage:
       "plan [--base <ref|sha>] [--head <ref|sha>] [--files <csv>] [--scenarios <csv>] [--themes <csv>] [--json]",
-    options: { base: STRING, head: STRING, files: STRING, scenarios: STRING, themes: STRING, json: FLAG },
+    options: {
+      base: STRING,
+      head: STRING,
+      files: STRING,
+      scenarios: STRING,
+      themes: STRING,
+      json: FLAG,
+    },
   },
   capture: {
     summary: "Capture before and after frames and write an evidence bundle.",
@@ -115,8 +127,13 @@ const COMMANDS = {
 };
 
 function usageText() {
-  const lines = ["Usage: node scripts/jones/pr-visuals/cli.mjs <command> [options]", "", "Commands:"];
-  for (const command of Object.values(COMMANDS)) lines.push(`  ${command.usage}`, `      ${command.summary}`);
+  const lines = [
+    "Usage: node scripts/jones/pr-visuals/cli.mjs <command> [options]",
+    "",
+    "Commands:",
+  ];
+  for (const command of Object.values(COMMANDS))
+    lines.push(`  ${command.usage}`, `      ${command.summary}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -157,7 +174,9 @@ async function runGh(args) {
     });
     return String(stdout);
   } catch (error) {
-    const detail = String(error?.stderr ?? "").trim() || (error instanceof Error ? error.message : String(error));
+    const detail =
+      String(error?.stderr ?? "").trim() ||
+      (error instanceof Error ? error.message : String(error));
     throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${detail}`, { cause: error });
   }
 }
@@ -209,7 +228,8 @@ async function readAndVerifyBundle(bundleDir) {
     throw new Error(`${root} has no readable manifest.json.`, { cause: error });
   }
   const validation = validateManifest(manifest);
-  if (!validation.ok) throw new Error(`manifest.json is invalid:\n- ${validation.errors.join("\n- ")}`);
+  if (!validation.ok)
+    throw new Error(`manifest.json is invalid:\n- ${validation.errors.join("\n- ")}`);
 
   const problems = [];
   for (const frame of manifest.frames) {
@@ -228,18 +248,23 @@ async function readAndVerifyBundle(bundleDir) {
         continue;
       }
       if (info.size !== asset.bytes) {
-        problems.push(`${label}: ${asset.relativePath} is ${info.size} bytes, expected ${asset.bytes}.`);
+        problems.push(
+          `${label}: ${asset.relativePath} is ${info.size} bytes, expected ${asset.bytes}.`,
+        );
       }
       if ((await computeFileSha256(absolute)) !== asset.sha256) {
         problems.push(`${label}: ${asset.relativePath} does not match its SHA-256.`);
       }
       const header = await readPngHeader(absolute);
       if (header === null || header.width !== asset.width || header.height !== asset.height) {
-        problems.push(`${label}: ${asset.relativePath} is not a PNG of ${asset.width}x${asset.height}.`);
+        problems.push(
+          `${label}: ${asset.relativePath} is not a PNG of ${asset.width}x${asset.height}.`,
+        );
       }
     }
   }
-  if (problems.length > 0) throw new Error(`The bundle failed verification:\n- ${problems.join("\n- ")}`);
+  if (problems.length > 0)
+    throw new Error(`The bundle failed verification:\n- ${problems.join("\n- ")}`);
   return { manifest, root, digest: computeManifestDigest(manifest) };
 }
 
@@ -302,7 +327,12 @@ async function commandCapture(options) {
     scenarios = plan.scenarios;
     themes = themes ?? plan.themes;
   } else {
-    planVisuals({ changedFiles: [], registry: loadRegistry(), explicitScenarios: scenarios, themes });
+    planVisuals({
+      changedFiles: [],
+      registry: loadRegistry(),
+      explicitScenarios: scenarios,
+      themes,
+    });
   }
   themes = themes ?? ["dark", "light"];
 
@@ -352,11 +382,21 @@ async function commandDispatch(options) {
   planVisuals({ changedFiles: [], registry: loadRegistry(), explicitScenarios: scenarios, themes });
 
   const pr = JSON.parse(
-    await runGh(["pr", "view", String(prNumber), "--repo", repo, "--json", "headRefName,headRefOid,isCrossRepository,state"]),
+    await runGh([
+      "pr",
+      "view",
+      String(prNumber),
+      "--repo",
+      repo,
+      "--json",
+      "headRefName,headRefOid,isCrossRepository,state",
+    ]),
   );
   if (pr.state !== "OPEN") throw new Error(`PR ${prNumber} is ${pr.state}, not open.`);
   if (pr.isCrossRepository) {
-    throw new Error(`PR ${prNumber} comes from a fork; the advisory workflow only captures same-repository heads.`);
+    throw new Error(
+      `PR ${prNumber} comes from a fork; the advisory workflow only captures same-repository heads.`,
+    );
   }
   const inputs = {
     pr_number: String(prNumber),
@@ -383,7 +423,9 @@ async function commandDispatch(options) {
 }
 
 async function findSuccessfulRunForPr({ repo, prNumber }) {
-  const pr = JSON.parse(await runGh(["pr", "view", String(prNumber), "--repo", repo, "--json", "headRefOid"]));
+  const pr = JSON.parse(
+    await runGh(["pr", "view", String(prNumber), "--repo", repo, "--json", "headRefOid"]),
+  );
   const runs = JSON.parse(
     await runGh([
       "run",
@@ -400,9 +442,14 @@ async function findSuccessfulRunForPr({ repo, prNumber }) {
       "20",
     ]),
   );
-  const run = runs.find((candidate) => candidate.status === "completed" && candidate.conclusion === "success");
+  const run = runs.find(
+    (candidate) => candidate.status === "completed" && candidate.conclusion === "success",
+  );
   if (run === undefined) {
-    const seen = runs.map((candidate) => `${candidate.databaseId}:${candidate.status}/${candidate.conclusion ?? "none"}`);
+    const seen = runs.map(
+      (candidate) =>
+        `${candidate.databaseId}:${candidate.status}/${candidate.conclusion ?? "none"}`,
+    );
     throw new Error(
       `No successful ${WORKFLOW_FILE} run for PR ${prNumber} at ${pr.headRefOid.slice(0, 7)} (${seen.join(", ") || "no runs"}). Run dispatch first.`,
     );
@@ -417,7 +464,17 @@ async function pullRunBundle({ runId, repo, outDir }) {
       ? await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), `jones-pr-visuals-pull-${runId}-`))
       : NodePath.resolve(outDir);
   await NodeFSP.mkdir(target, { recursive: true });
-  await runGh(["run", "download", runId, "--repo", repo, "--name", `pr-visuals-${runId}`, "--dir", target]);
+  await runGh([
+    "run",
+    "download",
+    runId,
+    "--repo",
+    repo,
+    "--name",
+    `pr-visuals-${runId}`,
+    "--dir",
+    target,
+  ]);
   return { ...(await readAndVerifyBundle(target)), runId };
 }
 
@@ -427,12 +484,19 @@ async function commandPull(options) {
   }
   const repo = resolveRepo(options.repo);
   const runId =
-    options.run ?? (await findSuccessfulRunForPr({ repo, prNumber: requirePositiveInteger(options.pr, "--pr") }));
+    options.run ??
+    (await findSuccessfulRunForPr({ repo, prNumber: requirePositiveInteger(options.pr, "--pr") }));
   const bundle = await pullRunBundle({ runId, repo, outDir: options.out });
   const frames = summarizeFrames(bundle.manifest);
   emit(
     options,
-    { runId, bundleDir: bundle.root, bundleId: bundle.manifest.bundleId, digest: bundle.digest, frames },
+    {
+      runId,
+      bundleDir: bundle.root,
+      bundleId: bundle.manifest.bundleId,
+      digest: bundle.digest,
+      frames,
+    },
     [
       `Pulled run ${runId} into ${bundle.root}`,
       ...frames.map(describeFrameLine),
@@ -445,8 +509,14 @@ async function commandPull(options) {
 async function commandCompareHtml(options) {
   if (options.bundle === undefined) throw new UsageError("--bundle <dir> is required.");
   const bundle = await readAndVerifyBundle(options.bundle);
-  const outPath = options.out ? NodePath.resolve(options.out) : NodePath.join(bundle.root, "compare.html");
-  const result = await buildCompareHtml({ manifest: bundle.manifest, bundleDir: bundle.root, outPath });
+  const outPath = options.out
+    ? NodePath.resolve(options.out)
+    : NodePath.join(bundle.root, "compare.html");
+  const result = await buildCompareHtml({
+    manifest: bundle.manifest,
+    bundleDir: bundle.root,
+    outPath,
+  });
   emit(options, { ...result, bundleId: bundle.manifest.bundleId }, [
     `Wrote ${result.path} (${result.bytes} bytes, ${result.mode})`,
     "Pass that absolute path to html_preview or html_render as the page to show.",
@@ -474,13 +544,18 @@ async function commandPublish(options) {
     dryRun: Boolean(options["dry-run"]),
   });
   const lines = [
-    result.dryRun ? "Dry run: nothing was uploaded or edited." : `Published bundle ${result.bundleId}.`,
+    result.dryRun
+      ? "Dry run: nothing was uploaded or edited."
+      : `Published bundle ${result.bundleId}.`,
     `Bundle: ${bundleDir}`,
   ];
   if (result.commentUrl) lines.push(`Evidence comment: ${result.commentUrl}`);
   if (result.verified === true) lines.push("Verified: marker, rendered images and hosted URLs.");
   if (result.verified === false) {
-    lines.push("Verification failed:", ...result.verification.failures.map((failure) => `  ${failure.code}: ${failure.message}`));
+    lines.push(
+      "Verification failed:",
+      ...result.verification.failures.map((failure) => `  ${failure.code}: ${failure.message}`),
+    );
   }
   emit(options, { ...result, bundleDir }, lines);
   return result.ok === false ? 1 : 0;
@@ -495,7 +570,10 @@ async function commandVerify(options) {
   if (options.bundle !== undefined) {
     const bundle = await readAndVerifyBundle(options.bundle);
     manifest = bundle.manifest;
-    const receipt = await NodeFSP.readFile(NodePath.join(bundle.root, "publish-receipt.json"), "utf8")
+    const receipt = await NodeFSP.readFile(
+      NodePath.join(bundle.root, "publish-receipt.json"),
+      "utf8",
+    )
       .then((text) => JSON.parse(text))
       .catch(() => null);
     hostedUrlsByRelativePath = receipt?.hostedUrlsByRelativePath;
@@ -510,7 +588,9 @@ async function commandVerify(options) {
     expectedHeadSha: historical ? manifest?.revisions?.after?.sha : undefined,
   });
   emit(options, result, [
-    result.ok ? `PR ${prNumber} visuals verified at ${result.liveHeadSha.slice(0, 7)}.` : `PR ${prNumber} visuals failed verification.`,
+    result.ok
+      ? `PR ${prNumber} visuals verified at ${result.liveHeadSha.slice(0, 7)}.`
+      : `PR ${prNumber} visuals failed verification.`,
     ...result.failures.map((failure) => `  ${failure.code}: ${failure.message}`),
   ]);
   return result.ok ? 0 : 1;
@@ -533,9 +613,14 @@ async function commandDoctor(options) {
       const major = Number(process.version.slice(1).split(".")[0]);
       return major >= 22
         ? { detail: process.version }
-        : { status: "fail", detail: `${process.version} is too old; Node 22 or newer is required.` };
+        : {
+            status: "fail",
+            detail: `${process.version} is too old; Node 22 or newer is required.`,
+          };
     }),
-    await probe("git", async () => ({ detail: (await execFile("git", ["--version"])).stdout.trim() })),
+    await probe("git", async () => ({
+      detail: (await execFile("git", ["--version"])).stdout.trim(),
+    })),
     await probe("vp", async () => {
       try {
         return { detail: (await execFile("vp", ["--version"])).stdout.trim() };
@@ -552,7 +637,10 @@ async function commandDoctor(options) {
         await import("sharp");
         return { detail: "loads" };
       } catch (error) {
-        return { status: "warn", detail: `sharp did not load, so sheets use the pngjs fallback (${error?.message ?? error}).` };
+        return {
+          status: "warn",
+          detail: `sharp did not load, so sheets use the pngjs fallback (${error?.message ?? error}).`,
+        };
       }
     }),
     await probe("registry", async () => {
@@ -560,10 +648,12 @@ async function commandDoctor(options) {
       const missing = [];
       for (const scenario of registry.scenarios) {
         const scenePath = NodePath.join(REPO_ROOT, SCENE_FILE_DIRECTORY, `${scenario.id}.ts`);
-        if (!(await NodeFSP.stat(scenePath).catch(() => null))) missing.push(`${SCENE_FILE_DIRECTORY}/${scenario.id}.ts`);
+        if (!(await NodeFSP.stat(scenePath).catch(() => null)))
+          missing.push(`${SCENE_FILE_DIRECTORY}/${scenario.id}.ts`);
       }
       for (const cameraPath of CAMERA_OVERLAY_PATHS) {
-        if (!(await NodeFSP.stat(NodePath.join(REPO_ROOT, cameraPath)).catch(() => null))) missing.push(cameraPath);
+        if (!(await NodeFSP.stat(NodePath.join(REPO_ROOT, cameraPath)).catch(() => null)))
+          missing.push(cameraPath);
       }
       return missing.length === 0
         ? { detail: `${registry.scenarios.length} scenarios, camera files present` }
@@ -571,7 +661,11 @@ async function commandDoctor(options) {
     }),
     await probe("laptop-guard", async () =>
       (await checkLaptopGuard())
-        ? { status: "warn", detail: "Capture is blocked on this machine. Use vp run visuals:dispatch or a linked host." }
+        ? {
+            status: "warn",
+            detail:
+              "Capture is blocked on this machine. Use vp run visuals:dispatch or a linked host.",
+          }
         : { detail: "capture is allowed here" },
     ),
   );
@@ -582,10 +676,14 @@ async function commandDoctor(options) {
       const { createDefaultGhClient } = await import("./publish.mjs");
       ghClient = createDefaultGhClient();
       const attach = await ghClient.checkAttachSupport();
-      if (!attach.supported) return { status: "fail", detail: "gh has no `pr comment --attach`; upgrade GitHub CLI." };
+      if (!attach.supported)
+        return { status: "fail", detail: "gh has no `pr comment --attach`; upgrade GitHub CLI." };
       const token = await ghClient.checkUserToken();
       if (token.kind === "installation") {
-        return { status: "fail", detail: "gh is using an installation token (ghs_); --attach needs a user login." };
+        return {
+          status: "fail",
+          detail: "gh is using an installation token (ghs_); --attach needs a user login.",
+        };
       }
       return token.ok
         ? { detail: "gh --attach is supported and a user token is present" }
@@ -650,7 +748,9 @@ export async function runCli(argv) {
       return 2;
     }
     const code = typeof error?.code === "string" ? ` [${error.code}]` : "";
-    process.stderr.write(`${name} failed${code}: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(
+      `${name} failed${code}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
     return 1;
   }
 }

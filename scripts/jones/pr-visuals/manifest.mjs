@@ -56,7 +56,8 @@ function canonicalize(value) {
   if (value === null) return null;
   if (typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new TypeError("canonicalJson cannot encode a non-finite number.");
+    if (!Number.isFinite(value))
+      throw new TypeError("canonicalJson cannot encode a non-finite number.");
     return value;
   }
   if (Array.isArray(value)) {
@@ -124,12 +125,17 @@ function validateAsset(asset, label, errors) {
     errors.push(`${label}.sha256 must be 64 lowercase hex characters.`);
   }
   for (const field of ["bytes", "width", "height"]) {
-    if (!isPositiveInteger(asset[field])) errors.push(`${label}.${field} must be a positive integer.`);
+    if (!isPositiveInteger(asset[field]))
+      errors.push(`${label}.${field} must be a positive integer.`);
   }
 }
 
 function validateRevision(revision, label, errors) {
-  if (!isRecord(revision) || typeof revision.sha !== "string" || !GIT_SHA_PATTERN.test(revision.sha)) {
+  if (
+    !isRecord(revision) ||
+    typeof revision.sha !== "string" ||
+    !GIT_SHA_PATTERN.test(revision.sha)
+  ) {
     errors.push(`${label}.sha must be a 40-character lowercase git SHA.`);
   }
 }
@@ -142,7 +148,10 @@ function validateMetrics(metrics, label, outcome, errors) {
   if (!Number.isInteger(metrics.changedPixels) || metrics.changedPixels < 0) {
     errors.push(`${label}.changedPixels must be a non-negative integer.`);
   }
-  if (typeof metrics.diffRatio !== "number" || !(metrics.diffRatio >= 0 && metrics.diffRatio <= 1)) {
+  if (
+    typeof metrics.diffRatio !== "number" ||
+    !(metrics.diffRatio >= 0 && metrics.diffRatio <= 1)
+  ) {
     errors.push(`${label}.diffRatio must be a number from 0 to 1.`);
   }
   if (outcome === "unchanged" && metrics.changedPixels !== 0) {
@@ -168,7 +177,11 @@ function validateFrame(frame, index, seenFrameIds, errors) {
   }
   if (!isNonEmptyString(frame.title)) errors.push(`${label}.title must be a non-empty string.`);
   if (!isNonEmptyString(frame.theme)) errors.push(`${label}.theme must be a non-empty string.`);
-  if (!isRecord(frame.viewport) || !isPositiveInteger(frame.viewport.width) || !isPositiveInteger(frame.viewport.height)) {
+  if (
+    !isRecord(frame.viewport) ||
+    !isPositiveInteger(frame.viewport.width) ||
+    !isPositiveInteger(frame.viewport.height)
+  ) {
     errors.push(`${label}.viewport must have positive integer width and height.`);
   }
   if (!FRAME_OUTCOMES.includes(frame.outcome)) {
@@ -197,7 +210,9 @@ export function validateManifest(manifest) {
 
   if (manifest.schema !== SCHEMA_VERSION) errors.push(`schema must be ${SCHEMA_VERSION}.`);
   if (!isNonEmptyString(manifest.bundleId) || !BUNDLE_ID_PATTERN.test(manifest.bundleId)) {
-    errors.push("bundleId must be a non-empty identifier of letters, digits, dot, dash or underscore.");
+    errors.push(
+      "bundleId must be a non-empty identifier of letters, digits, dot, dash or underscore.",
+    );
   }
   if (!MANIFEST_MODES.includes(manifest.mode)) {
     errors.push(`mode must be one of ${MANIFEST_MODES.join(", ")}.`);
@@ -225,7 +240,9 @@ export function validateManifest(manifest) {
     }
     if (revisions.camera !== undefined && revisions.camera !== null) {
       const camera = revisions.camera;
-      const shaOk = camera?.sha === null || (typeof camera?.sha === "string" && GIT_SHA_PATTERN.test(camera.sha));
+      const shaOk =
+        camera?.sha === null ||
+        (typeof camera?.sha === "string" && GIT_SHA_PATTERN.test(camera.sha));
       if (!isRecord(camera) || !shaOk) {
         errors.push("revisions.camera.sha must be a 40-character git SHA or null.");
       }
@@ -313,7 +330,9 @@ export function buildManifest({
   const frameList = structuredClone(frames ?? []);
   const manifest = {
     schema: SCHEMA_VERSION,
-    bundleId: computeBundleId(bundleIdentity({ mode, tier, revisions, environment, frames: frameList })),
+    bundleId: computeBundleId(
+      bundleIdentity({ mode, tier, revisions, environment, frames: frameList }),
+    ),
     generatedAt,
     mode,
     tier,
@@ -387,7 +406,8 @@ function assertRenderable(manifest) {
   if (typeof manifest.bundleId !== "string" || !BUNDLE_ID_PATTERN.test(manifest.bundleId)) {
     throw new TypeError("The manifest needs a safe bundleId to render.");
   }
-  if (!Array.isArray(manifest.frames)) throw new TypeError("The manifest needs a frames list to render.");
+  if (!Array.isArray(manifest.frames))
+    throw new TypeError("The manifest needs a frames list to render.");
 }
 
 function markerAttributes(manifest) {
@@ -420,11 +440,15 @@ function outcomeNote(frame, beforeSha) {
 
 function rawCaptureTable(manifest, frame, lookup, beforeSha, afterSha) {
   const columns = [];
-  if (frame.before) columns.push({ kind: "before", label: `Before (${beforeSha})`, asset: frame.before });
+  if (frame.before)
+    columns.push({ kind: "before", label: `Before (${beforeSha})`, asset: frame.before });
   columns.push({ kind: "after", label: `After (${afterSha})`, asset: frame.after });
   if (frame.diff) columns.push({ kind: "diff", label: "Diff", asset: frame.diff });
   const cells = columns.map((column) => {
-    const url = assertHostedUrl(lookup(column.asset.relativePath), `Hosted URL for ${column.asset.relativePath}`);
+    const url = assertHostedUrl(
+      lookup(column.asset.relativePath),
+      `Hosted URL for ${column.asset.relativePath}`,
+    );
     return `![${formatAttachAltKey(manifest.bundleId, frame.frameId, column.kind)}](${url})`;
   });
   return [
@@ -446,7 +470,9 @@ function unchangedSection(manifest, unchangedFrames, lookup) {
     const url = lookup(frame.after?.relativePath);
     lines.push(`- ${label}`);
     if (typeof url === "string" && HOSTED_URL_PATTERN.test(url)) {
-      const alt = escapeHtmlAttribute(formatAttachAltKey(manifest.bundleId, frame.frameId, "after"));
+      const alt = escapeHtmlAttribute(
+        formatAttachAltKey(manifest.bundleId, frame.frameId, "after"),
+      );
       lines.push("", `  <img width="320" alt="${alt}" src="${url}">`, "");
     }
   }
@@ -514,9 +540,13 @@ export function renderPrVisualsMarkdown({
     );
   }
 
-  if (unchangedFrames.length > 0) lines.push("", unchangedSection(manifest, unchangedFrames, lookup));
+  if (unchangedFrames.length > 0)
+    lines.push("", unchangedSection(manifest, unchangedFrames, lookup));
   if (changedFrames.length === 0) {
-    lines.push("", `No visible change measured across ${unchangedFrames.length} captured frame(s).`);
+    lines.push(
+      "",
+      `No visible change measured across ${unchangedFrames.length} captured frame(s).`,
+    );
   }
   lines.push(VISUALS_MARKER_END);
   return `${lines.join("\n")}\n`;
@@ -525,7 +555,9 @@ export function renderPrVisualsMarkdown({
 function hostedLink(label, asset, lookup) {
   if (!asset) return null;
   const url = lookup(asset.relativePath);
-  return typeof url === "string" && HOSTED_URL_PATTERN.test(url) ? `[${label}](${url})` : `${label} (not hosted)`;
+  return typeof url === "string" && HOSTED_URL_PATTERN.test(url)
+    ? `[${label}](${url})`
+    : `${label} (not hosted)`;
 }
 
 function backtickFence(text) {
@@ -539,7 +571,10 @@ function evidenceFrameSection(manifest, frame, lookup) {
   if (frameNote !== null) lines.push("", frameNote);
   const sheetUrl = frame.sheet ? lookup(frame.sheet.relativePath) : undefined;
   if (typeof sheetUrl === "string" && HOSTED_URL_PATTERN.test(sheetUrl)) {
-    lines.push("", `![${formatAttachAltKey(manifest.bundleId, frame.frameId, "sheet")}](${sheetUrl})`);
+    lines.push(
+      "",
+      `![${formatAttachAltKey(manifest.bundleId, frame.frameId, "sheet")}](${sheetUrl})`,
+    );
   }
   const metrics = frame.metrics;
   const details = [];
@@ -616,7 +651,8 @@ export function renderEvidenceCommentMarkdown({
     "",
     "### Frames",
   );
-  for (const frame of manifest.frames) lines.push("", evidenceFrameSection(manifest, frame, lookup));
+  for (const frame of manifest.frames)
+    lines.push("", evidenceFrameSection(manifest, frame, lookup));
 
   const withoutManifest = `${lines.join("\n")}\n`;
   const manifestJson = prettyCanonicalJson(manifest);

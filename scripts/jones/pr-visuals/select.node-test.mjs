@@ -76,10 +76,22 @@ NodeTest.test("matchGlob anchors patterns and keeps * inside one path segment", 
   NodeAssert.equal(matchGlob("apps/web/src/a/b/c.tsx", "apps/web/src/**/*.tsx"), true);
   NodeAssert.equal(matchGlob("apps/web/src/c.tsx", "apps/web/src/**/*.tsx"), true);
   NodeAssert.equal(matchGlob("apps/web/src/c.ts", "apps/web/src/**/*.tsx"), false);
-  NodeAssert.equal(matchGlob("apps/web/src/components/Sidebar.tsx", "apps/web/src/components/Sidebar*"), true);
-  NodeAssert.equal(matchGlob("apps/web/src/components/SidebarX/Item.tsx", "apps/web/src/components/Sidebar*"), false);
-  NodeAssert.equal(matchGlob("apps/web/src/components/sidebar/Item.tsx", "apps/web/src/components/Sidebar*"), false);
-  NodeAssert.equal(matchGlob("apps/web/src/components/sidebar/Item.tsx", "apps/web/src/components/sidebar/**"), true);
+  NodeAssert.equal(
+    matchGlob("apps/web/src/components/Sidebar.tsx", "apps/web/src/components/Sidebar*"),
+    true,
+  );
+  NodeAssert.equal(
+    matchGlob("apps/web/src/components/SidebarX/Item.tsx", "apps/web/src/components/Sidebar*"),
+    false,
+  );
+  NodeAssert.equal(
+    matchGlob("apps/web/src/components/sidebar/Item.tsx", "apps/web/src/components/Sidebar*"),
+    false,
+  );
+  NodeAssert.equal(
+    matchGlob("apps/web/src/components/sidebar/Item.tsx", "apps/web/src/components/sidebar/**"),
+    true,
+  );
   NodeAssert.equal(matchGlob("apps/web/index.html", "apps/web/index.html"), true);
   NodeAssert.equal(matchGlob("apps/web/indexXhtml", "apps/web/index.html"), false);
   NodeAssert.equal(matchGlob("prefix/apps/web/index.html", "apps/web/index.html"), false);
@@ -164,7 +176,9 @@ NodeTest.test("a changed scene file selects its scene even when no UI file chang
   NodeAssert.equal(plan.selectionReason, "auto");
   NodeAssert.deepEqual(plan.scenarios, ["sidebarWorkspace"]);
   NodeAssert.equal(plan.scenarioDetails[0].reason, "scene-file");
-  NodeAssert.deepEqual(plan.scenarioDetails[0].matchedFiles, [`${SCENE_DIRECTORY}/sidebarWorkspace.ts`]);
+  NodeAssert.deepEqual(plan.scenarioDetails[0].matchedFiles, [
+    `${SCENE_DIRECTORY}/sidebarWorkspace.ts`,
+  ]);
   NodeAssert.deepEqual(plan.uiFiles, []);
 });
 
@@ -235,10 +249,7 @@ NodeTest.test("the cap follows the registry value", () => {
   const tight = structuredClone(registry);
   tight.maxAutoScenarios = 1;
   const plan = planVisuals({
-    changedFiles: [
-      "apps/web/src/components/Sidebar.tsx",
-      "apps/web/src/components/DiffPanel.tsx",
-    ],
+    changedFiles: ["apps/web/src/components/Sidebar.tsx", "apps/web/src/components/DiffPanel.tsx"],
     registry: tight,
   });
   NodeAssert.deepEqual(plan.scenarios, ["sidebarWorkspace"]);
@@ -247,10 +258,7 @@ NodeTest.test("the cap follows the registry value", () => {
 
 NodeTest.test("UI files that no scene covers fall back to the smoke scenario with a notice", () => {
   const plan = planVisuals({
-    changedFiles: [
-      "apps/web/src/styles/theme.css",
-      "apps/web/src/components/SettingsPanel.tsx",
-    ],
+    changedFiles: ["apps/web/src/styles/theme.css", "apps/web/src/components/SettingsPanel.tsx"],
     registry,
   });
   NodeAssert.equal(plan.shouldRun, true);
@@ -272,19 +280,22 @@ NodeTest.test("the page shell counts as a UI file", () => {
   NodeAssert.deepEqual(plan.unmappedUiFiles, ["apps/web/index.html"]);
 });
 
-NodeTest.test("a mixed change reports its uncovered UI files without dropping the matched scene", () => {
-  const plan = planVisuals({
-    changedFiles: [
-      "apps/web/src/components/Sidebar.tsx",
-      "apps/web/src/components/SettingsPanel.tsx",
-    ],
-    registry,
-  });
-  NodeAssert.equal(plan.selectionReason, "auto");
-  NodeAssert.deepEqual(plan.scenarios, ["sidebarWorkspace"]);
-  NodeAssert.deepEqual(plan.unmappedUiFiles, ["apps/web/src/components/SettingsPanel.tsx"]);
-  NodeAssert.match(plan.notices[0], /not covered by any registered scenario/);
-});
+NodeTest.test(
+  "a mixed change reports its uncovered UI files without dropping the matched scene",
+  () => {
+    const plan = planVisuals({
+      changedFiles: [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/SettingsPanel.tsx",
+      ],
+      registry,
+    });
+    NodeAssert.equal(plan.selectionReason, "auto");
+    NodeAssert.deepEqual(plan.scenarios, ["sidebarWorkspace"]);
+    NodeAssert.deepEqual(plan.unmappedUiFiles, ["apps/web/src/components/SettingsPanel.tsx"]);
+    NodeAssert.match(plan.notices[0], /not covered by any registered scenario/);
+  },
+);
 
 NodeTest.test("changes with no UI or visual files do not run", () => {
   const plan = planVisuals({
@@ -326,7 +337,10 @@ NodeTest.test("a themes override applies to every selected scene and is validate
   });
   NodeAssert.deepEqual(plan.themes, ["light"]);
   NodeAssert.deepEqual(plan.scenarioDetails[0].themes, ["light"]);
-  NodeAssert.throws(() => planVisuals({ registry, themes: ["sepia"] }), /unsupported themes: sepia/);
+  NodeAssert.throws(
+    () => planVisuals({ registry, themes: ["sepia"] }),
+    /unsupported themes: sepia/,
+  );
   NodeAssert.throws(() => planVisuals({ registry, themes: [] }), /non-empty list of themes/);
 });
 

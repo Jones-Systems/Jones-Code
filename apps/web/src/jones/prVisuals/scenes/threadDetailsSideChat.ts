@@ -1,10 +1,7 @@
-// PR #1657 qualification scene: "Start Side Chat" in Thread Details.
-//
-// The base (ea6450e6b6) has the Thread Details panel and its project-actions block but no side
-// chat action, so the first frame is `anchored` there: the healthy panel, anchored on the
-// project actions the new action sits below. The head (dd0fb12ad5) and current main have the
-// action, so the first frame is `captured` and the second shows its result: a side chat opens
-// while the parent's unsent draft stays in its composer. The second frame is `not_in_base`.
+// oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
+
+// The scripts block anchors revisions without the side-chat action. The second frame
+// requires opening a side chat while the parent keeps its draft.
 import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
 import type { VisualScene } from "../kit/sdk";
@@ -16,7 +13,7 @@ const textOf = (locator: Locator) => locator.elements()[0]?.textContent ?? "";
 
 export const threadDetailsSideChat: VisualScene = {
   id: "threadDetailsSideChat",
-  title: "Thread Details — Start Side Chat",
+  title: "Thread Details: Start Side Chat",
   async run(ctx) {
     await ctx.prepare({ width: 1440, height: 900, theme: ctx.theme });
 
@@ -66,16 +63,16 @@ export const threadDetailsSideChat: VisualScene = {
 
     if (!(await ctx.isVisible(PROJECT_ACTIONS, 3_000))) app.openThreadDetails(parentId);
 
-    const startSideChat = page.getByRole("button", { name: /start side chat/i }).first();
+    const startSideChat = page.getByRole("button", { name: "Start Side Chat", exact: true });
     await ctx.captureAnchored("details-panel", {
-      title: "Thread Details — Start Side Chat action",
+      title: "Thread Details: Start Side Chat action",
       anchor: PROJECT_ACTIONS,
       target: startSideChat,
       absentOnBaseReason: "Thread Details has no Start Side Chat action on the base.",
     });
 
     await ctx.captureWhenPresent("side-chat-open", {
-      title: "Start Side Chat — side chat open, main draft kept",
+      title: "Start Side Chat (side chat open, main draft kept)",
       target: startSideChat,
       absentOnBaseReason: "There is no Start Side Chat action to start a side chat from.",
       actAndCapture: async () => {

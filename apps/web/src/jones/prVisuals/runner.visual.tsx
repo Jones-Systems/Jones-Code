@@ -1,9 +1,4 @@
-// Entry point of one PR visuals side: `vp test run --config vite.visuals.config.ts`.
-//
-// It renders every selected scene in every selected theme against the real app and the
-// in-process fake environment, takes the scenes' frames, and finishes by writing
-// `<JONES_PR_VISUALS_OUT>/side-result.json`. The file is written only when every scene run
-// completed, so a half-finished side can never be mistaken for evidence.
+// Write the side result only after every selected scene and theme has completed.
 import type * as Context from "effect/Context";
 import { afterAll, describe, it, vi } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
@@ -18,14 +13,17 @@ import {
 import { SCENES, SCENE_IDS, isSceneId, type SceneId } from "./scenes";
 
 // The socket is the only fake layer; everything above it is the app's own.
-vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
-  const [actual, { fakeDriver }, Layer] = await Promise.all([
-    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
-    import("../../../test/fakeEnvironment"),
-    import("effect/Layer"),
-  ]);
-  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
-});
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
 
 // A request-latency readout that follows live requests would differ from one run to the next.
 vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({

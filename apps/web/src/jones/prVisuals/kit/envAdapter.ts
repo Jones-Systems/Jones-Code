@@ -1,10 +1,5 @@
-// A base-resilient adapter over apps/web/test/fakeEnvironment.ts.
-//
-// PR visuals render the same scene against a pull request's base and its head, and a base can be
-// older than this file. The fake environment is therefore reached through a namespace import and
-// every helper or option that a revision might lack is detected at runtime: used when present,
-// otherwise recorded in `ignoredSeedFields` so the frame says what it could not seed. Nothing
-// here may fail to compile or link because a newer helper is missing from an older revision.
+// The camera runs against older revisions, so optional fake-environment helpers are detected
+// at runtime. Record unsupported fixture fields in the frame.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ProjectId, ThreadId, WS_METHODS, type ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -245,6 +240,7 @@ function diffPreview(diff: SeedDiff, input: DiffPreviewInput) {
       {
         id: `branch-range:${diff.baseRef}...${diff.branch}`,
         kind: "branch-range" as const,
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fixed synthetic diff response.
         title: `Changes against ${diff.baseRef}`,
         baseRef: diff.baseRef,
         headRef: diff.branch,
@@ -316,20 +312,18 @@ export async function installSeed(seed: VisualSeed): Promise<InstalledEnvironmen
     const capabilities = seed.serverCapabilities;
     if (capabilities !== undefined && Object.keys(capabilities).length > 0) {
       if (hasFakeExport("updateFakeServerConfig")) {
-        await FakeEnv.updateFakeServerConfig(
-          (config: ServerConfigValue): ServerConfigValue => ({
-            ...config,
-            environment: {
-              ...config.environment,
-              // Capability keys are open-ended on the wire; a revision that does not know one
-              // simply carries it unread.
-              capabilities: {
-                ...config.environment.capabilities,
-                ...capabilities,
-              } as unknown as ServerConfigValue["environment"]["capabilities"],
-            },
-          }),
-        );
+        await FakeEnv.updateFakeServerConfig((config: ServerConfigValue): ServerConfigValue => ({
+          ...config,
+          environment: {
+            ...config.environment,
+            // Capability keys are open-ended on the wire; a revision that does not know one
+            // simply carries it unread.
+            capabilities: {
+              ...config.environment.capabilities,
+              ...capabilities,
+            } as unknown as ServerConfigValue["environment"]["capabilities"],
+          },
+        }));
       } else {
         for (const key of Object.keys(capabilities)) ignored.add(`serverCapabilities.${key}`);
       }

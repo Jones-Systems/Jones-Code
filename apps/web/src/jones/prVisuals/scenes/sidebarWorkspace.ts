@@ -1,7 +1,9 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
+
 // The whole workspace with its sidebar: two projects and threads in the states a person sees all
 // day (working, idle, settled, and one that woke from a snooze). It is the baseline frame for any
 // change to the sidebar, its rows, or the chrome around the chat.
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import type { SeedThread, SeedThreadState } from "../kit/envAdapter";
 import type { VisualScene } from "../kit/sdk";
@@ -29,7 +31,7 @@ function thread(
 
 export const sidebarWorkspace: VisualScene = {
   id: "sidebarWorkspace",
-  title: "Workspace — sidebar with projects and threads",
+  title: "Workspace with projects and threads",
   async run(ctx) {
     await ctx.prepare({ width: 1440, height: 900, theme: ctx.theme });
 
@@ -49,6 +51,11 @@ export const sidebarWorkspace: VisualScene = {
     });
 
     await ctx.waitForVisible('[data-slot="sidebar-inner"]', { label: "the sidebar" });
+    for (const shelf of ["working", "settled"]) {
+      const toggle = page.getByTestId(`sidebar-${shelf}-shelf-toggle`);
+      const element = await ctx.waitForVisible(toggle, { label: `the ${shelf} shelf` });
+      if (element.getAttribute("aria-expanded") === "false") await userEvent.click(toggle);
+    }
     for (const title of [
       "Fix the flaky sidebar test",
       "Archive the old drafts",
@@ -64,7 +71,7 @@ export const sidebarWorkspace: VisualScene = {
     await ctx.settle(500);
 
     await ctx.capture("workspace", {
-      title: "Workspace — sidebar with two projects and threads in each state",
+      title: "Workspace with two projects and threads in each state",
     });
   },
 };

@@ -68,7 +68,8 @@ function rgba(hex) {
 
 function invertInBlock(x, y, seed, block) {
   const pixel = gradientPixel(x, y, seed);
-  const inside = x >= block.x && x < block.x + block.width && y >= block.y && y < block.y + block.height;
+  const inside =
+    x >= block.x && x < block.x + block.width && y >= block.y && y < block.y + block.height;
   return inside ? [255 - pixel[0], 255 - pixel[1], 255 - pixel[2], 255] : pixel;
 }
 
@@ -158,7 +159,8 @@ NodeTest.test("channelTolerance ignores small per-channel differences only", asy
     makePng(24, 24, {
       paint: (x, y) => {
         const pixel = gradientPixel(x, y, 1);
-        const inside = x >= block.x && x < block.x + block.width && y >= block.y && y < block.y + block.height;
+        const inside =
+          x >= block.x && x < block.x + block.width && y >= block.y && y < block.y + block.height;
         if (!inside) return pixel;
         const shift = (value) => (value < 128 ? value + 2 : value - 2);
         return [shift(pixel[0]), shift(pixel[1]), shift(pixel[2]), 255];
@@ -166,8 +168,14 @@ NodeTest.test("channelTolerance ignores small per-channel differences only", asy
     }),
   );
   NodeAssert.equal((await comparePngFiles(before, after)).changedPixels, 16);
-  NodeAssert.equal((await comparePngFiles(before, after, undefined, { channelTolerance: 1 })).changedPixels, 16);
-  NodeAssert.equal((await comparePngFiles(before, after, undefined, { channelTolerance: 2 })).changedPixels, 0);
+  NodeAssert.equal(
+    (await comparePngFiles(before, after, undefined, { channelTolerance: 1 })).changedPixels,
+    16,
+  );
+  NodeAssert.equal(
+    (await comparePngFiles(before, after, undefined, { channelTolerance: 2 })).changedPixels,
+    0,
+  );
 });
 
 NodeTest.test("a larger after image counts its extra area as changed", async () => {
@@ -217,7 +225,11 @@ NodeTest.test("a flat capture is rejected unless flat images are explicitly allo
 });
 
 NodeTest.test("isFlatColor tells flat pixels from varied ones", () => {
-  const flat = { width: 2, height: 2, data: Buffer.from([1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4]) };
+  const flat = {
+    width: 2,
+    height: 2,
+    data: Buffer.from([1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4]),
+  };
   NodeAssert.equal(isFlatColor(flat), true);
   const lastDiffers = {
     width: 2,
@@ -237,34 +249,37 @@ NodeTest.test("readPngInfo returns the decoded size, pixels and file size", asyn
   NodeAssert.deepEqual([...info.data.subarray(0, 4)], gradientPixel(0, 0, 4));
 });
 
-NodeTest.test("a missing, non-PNG or truncated file is a PngReadError with a clear reason", async () => {
-  const missing = NodePath.join(scratchRoot, "broken/missing.png");
-  await NodeAssert.rejects(readPngInfo(missing), (error) => {
-    NodeAssert.ok(error instanceof PngReadError);
-    NodeAssert.match(error.message, /Could not read/);
-    NodeAssert.equal(error.cause?.code, "ENOENT");
-    return true;
-  });
+NodeTest.test(
+  "a missing, non-PNG or truncated file is a PngReadError with a clear reason",
+  async () => {
+    const missing = NodePath.join(scratchRoot, "broken/missing.png");
+    await NodeAssert.rejects(readPngInfo(missing), (error) => {
+      NodeAssert.ok(error instanceof PngReadError);
+      NodeAssert.match(error.message, /Could not read/);
+      NodeAssert.equal(error.cause?.code, "ENOENT");
+      return true;
+    });
 
-  const text = NodePath.join(scratchRoot, "broken/not-a-png.png");
-  NodeFS.mkdirSync(NodePath.dirname(text), { recursive: true });
-  NodeFS.writeFileSync(text, "this is definitely not a png file");
-  await NodeAssert.rejects(readPngInfo(text), /not a PNG file: the signature is wrong/);
+    const text = NodePath.join(scratchRoot, "broken/not-a-png.png");
+    NodeFS.mkdirSync(NodePath.dirname(text), { recursive: true });
+    NodeFS.writeFileSync(text, "this is definitely not a png file");
+    await NodeAssert.rejects(readPngInfo(text), /not a PNG file: the signature is wrong/);
 
-  const tiny = NodePath.join(scratchRoot, "broken/tiny.png");
-  NodeFS.writeFileSync(tiny, Buffer.from([0x89, 0x50]));
-  await NodeAssert.rejects(readPngInfo(tiny), /signature is wrong/);
+    const tiny = NodePath.join(scratchRoot, "broken/tiny.png");
+    NodeFS.writeFileSync(tiny, Buffer.from([0x89, 0x50]));
+    await NodeAssert.rejects(readPngInfo(tiny), /signature is wrong/);
 
-  const whole = PNG.sync.write(makePng(64, 48));
-  const truncated = NodePath.join(scratchRoot, "broken/truncated.png");
-  NodeFS.writeFileSync(truncated, whole.subarray(0, Math.floor(whole.length / 2)));
-  await NodeAssert.rejects(readPngInfo(truncated), (error) => {
-    NodeAssert.ok(error instanceof PngReadError);
-    NodeAssert.match(error.message, /not a decodable PNG/);
-    NodeAssert.ok(error.cause instanceof Error);
-    return true;
-  });
-});
+    const whole = PNG.sync.write(makePng(64, 48));
+    const truncated = NodePath.join(scratchRoot, "broken/truncated.png");
+    NodeFS.writeFileSync(truncated, whole.subarray(0, Math.floor(whole.length / 2)));
+    await NodeAssert.rejects(readPngInfo(truncated), (error) => {
+      NodeAssert.ok(error instanceof PngReadError);
+      NodeAssert.match(error.message, /not a decodable PNG/);
+      NodeAssert.ok(error.cause instanceof Error);
+      return true;
+    });
+  },
+);
 
 NodeTest.test("computeSheetLayout lays out a paired sheet at full size", () => {
   const layout = computeSheetLayout({
@@ -327,19 +342,22 @@ NodeTest.test("computeSheetLayout scales both columns by the same factor", () =>
   NodeAssert.deepEqual(mixed.canvas, { width: 1968, height: 654 });
 });
 
-NodeTest.test("computeSheetLayout never scales an image up and keeps each column's own height", () => {
-  const layout = computeSheetLayout({
-    before: { width: 320, height: 200 },
-    after: { width: 320, height: 300 },
-  });
-  NodeAssert.equal(layout.scale, 1);
-  NodeAssert.equal(layout.contentHeight, 300);
-  NodeAssert.deepEqual(
-    layout.columns.map((column) => column.height),
-    [200, 300],
-  );
-  NodeAssert.equal(layout.canvas.height, 126 + 300 + 16);
-});
+NodeTest.test(
+  "computeSheetLayout never scales an image up and keeps each column's own height",
+  () => {
+    const layout = computeSheetLayout({
+      before: { width: 320, height: 200 },
+      after: { width: 320, height: 300 },
+    });
+    NodeAssert.equal(layout.scale, 1);
+    NodeAssert.equal(layout.contentHeight, 300);
+    NodeAssert.deepEqual(
+      layout.columns.map((column) => column.height),
+      [200, 300],
+    );
+    NodeAssert.equal(layout.canvas.height, 126 + 300 + 16);
+  },
+);
 
 NodeTest.test("the sheet font stack names a portable fallback", () => {
   NodeAssert.match(SHEET_FONT_FAMILY, /sans-serif$/);
@@ -358,128 +376,137 @@ const SHEET_COLORS = {
   headOnly: rgba("#22c55e"),
 };
 
-NodeTest.test("a paired sheet stitches both captures at 1:1 with the planned geometry", async () => {
-  const before = writeGradient("sheet-paired/before.png", 320, 200, { seed: 2 });
-  const after = writeGradient("sheet-paired/after.png", 320, 200, { seed: 5 });
-  const outPath = NodePath.join(scratchRoot, "sheet-paired/nested/sheet.png");
-  const result = await composeComparisonSheet({
-    beforePath: before,
-    afterPath: after,
-    outPath,
-    title: "Chat Thread",
-    frameId: "chatThreadLinks--dark",
-    theme: "dark",
-    viewport: { width: 1440, height: 900 },
-    dpr: 2,
-    tier: "tier1-web-vitest",
-    beforeSha: "a".repeat(40),
-    afterSha: "b".repeat(40),
-    outcome: "paired",
-    diffRatio: 0.0012,
-    changedPixels: 6240,
-    renderer: "pngjs",
-  });
-  NodeAssert.equal(result.renderer, "pngjs");
-  NodeAssert.equal(result.path, outPath);
-  NodeAssert.equal(result.width, 720);
-  NodeAssert.equal(result.height, 342);
-  NodeAssert.equal(result.bytes, NodeFS.statSync(outPath).size);
-  NodeAssert.equal(result.sha256, await computeFileSha256(outPath));
+NodeTest.test(
+  "a paired sheet stitches both captures at 1:1 with the planned geometry",
+  async () => {
+    const before = writeGradient("sheet-paired/before.png", 320, 200, { seed: 2 });
+    const after = writeGradient("sheet-paired/after.png", 320, 200, { seed: 5 });
+    const outPath = NodePath.join(scratchRoot, "sheet-paired/nested/sheet.png");
+    const result = await composeComparisonSheet({
+      beforePath: before,
+      afterPath: after,
+      outPath,
+      title: "Chat Thread",
+      frameId: "chatThreadLinks--dark",
+      theme: "dark",
+      viewport: { width: 1440, height: 900 },
+      dpr: 2,
+      tier: "tier1-web-vitest",
+      beforeSha: "a".repeat(40),
+      afterSha: "b".repeat(40),
+      outcome: "paired",
+      diffRatio: 0.0012,
+      changedPixels: 6240,
+      renderer: "pngjs",
+    });
+    NodeAssert.equal(result.renderer, "pngjs");
+    NodeAssert.equal(result.path, outPath);
+    NodeAssert.equal(result.width, 720);
+    NodeAssert.equal(result.height, 342);
+    NodeAssert.equal(result.bytes, NodeFS.statSync(outPath).size);
+    NodeAssert.equal(result.sha256, await computeFileSha256(outPath));
 
-  const sheet = decode(outPath);
-  NodeAssert.deepEqual(pixelAt(sheet, 0, 0), SHEET_COLORS.canvas);
-  NodeAssert.deepEqual(pixelAt(sheet, 100, 30), SHEET_COLORS.banner);
-  NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.paired);
-  NodeAssert.deepEqual(pixelAt(sheet, 21, 100), SHEET_COLORS.beforeHeader);
-  NodeAssert.deepEqual(pixelAt(sheet, 357, 100), SHEET_COLORS.afterHeader);
-  NodeAssert.deepEqual(pixelAt(sheet, 343, 150), SHEET_COLORS.canvas);
-  NodeAssert.deepEqual(pixelAt(sheet, 15, 150), SHEET_COLORS.border);
+    const sheet = decode(outPath);
+    NodeAssert.deepEqual(pixelAt(sheet, 0, 0), SHEET_COLORS.canvas);
+    NodeAssert.deepEqual(pixelAt(sheet, 100, 30), SHEET_COLORS.banner);
+    NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.paired);
+    NodeAssert.deepEqual(pixelAt(sheet, 21, 100), SHEET_COLORS.beforeHeader);
+    NodeAssert.deepEqual(pixelAt(sheet, 357, 100), SHEET_COLORS.afterHeader);
+    NodeAssert.deepEqual(pixelAt(sheet, 343, 150), SHEET_COLORS.canvas);
+    NodeAssert.deepEqual(pixelAt(sheet, 15, 150), SHEET_COLORS.border);
 
-  const beforeSource = decode(before);
-  const afterSource = decode(after);
-  for (const [x, y] of [
-    [0, 0],
-    [5, 7],
-    [319, 199],
-    [160, 100],
-  ]) {
-    NodeAssert.deepEqual(pixelAt(sheet, 16 + x, 126 + y), pixelAt(beforeSource, x, y));
-    NodeAssert.deepEqual(pixelAt(sheet, 352 + x, 126 + y), pixelAt(afterSource, x, y));
-  }
-});
+    const beforeSource = decode(before);
+    const afterSource = decode(after);
+    for (const [x, y] of [
+      [0, 0],
+      [5, 7],
+      [319, 199],
+      [160, 100],
+    ]) {
+      NodeAssert.deepEqual(pixelAt(sheet, 16 + x, 126 + y), pixelAt(beforeSource, x, y));
+      NodeAssert.deepEqual(pixelAt(sheet, 352 + x, 126 + y), pixelAt(afterSource, x, y));
+    }
+  },
+);
 
-NodeTest.test("an anchored sheet reserves room for the anchor note and tints the before header", async () => {
-  const before = writeGradient("sheet-anchored/before.png", 320, 200, { seed: 2 });
-  const after = writeGradient("sheet-anchored/after.png", 320, 200, { seed: 5 });
-  const base = {
-    beforePath: before,
-    afterPath: after,
-    title: "Thread Details",
-    frameId: "threadDetails--dark",
-    theme: "dark",
-    viewport: { width: 1440, height: 900 },
-    dpr: 2,
-    tier: "tier1-web-vitest",
-    beforeSha: "a".repeat(40),
-    afterSha: "b".repeat(40),
-    outcome: "anchored",
-    diffRatio: 0.003,
-    changedPixels: 15000,
-    renderer: "pngjs",
-  };
-  const withNote = await composeComparisonSheet({
-    ...base,
-    outPath: NodePath.join(scratchRoot, "sheet-anchored/with-note.png"),
-    anchorLabel: "Start Side Chat is not present on base",
-  });
-  NodeAssert.equal(withNote.height, 362);
-  const sheet = decode(withNote.path);
-  NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.anchored);
-  NodeAssert.deepEqual(pixelAt(sheet, 21, 120), SHEET_COLORS.anchoredHeader);
-  NodeAssert.deepEqual(pixelAt(sheet, 357, 120), SHEET_COLORS.afterHeader);
+NodeTest.test(
+  "an anchored sheet reserves room for the anchor note and tints the before header",
+  async () => {
+    const before = writeGradient("sheet-anchored/before.png", 320, 200, { seed: 2 });
+    const after = writeGradient("sheet-anchored/after.png", 320, 200, { seed: 5 });
+    const base = {
+      beforePath: before,
+      afterPath: after,
+      title: "Thread Details",
+      frameId: "threadDetails--dark",
+      theme: "dark",
+      viewport: { width: 1440, height: 900 },
+      dpr: 2,
+      tier: "tier1-web-vitest",
+      beforeSha: "a".repeat(40),
+      afterSha: "b".repeat(40),
+      outcome: "anchored",
+      diffRatio: 0.003,
+      changedPixels: 15000,
+      renderer: "pngjs",
+    };
+    const withNote = await composeComparisonSheet({
+      ...base,
+      outPath: NodePath.join(scratchRoot, "sheet-anchored/with-note.png"),
+      anchorLabel: "Start Side Chat is not present on base",
+    });
+    NodeAssert.equal(withNote.height, 362);
+    const sheet = decode(withNote.path);
+    NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.anchored);
+    NodeAssert.deepEqual(pixelAt(sheet, 21, 120), SHEET_COLORS.anchoredHeader);
+    NodeAssert.deepEqual(pixelAt(sheet, 357, 120), SHEET_COLORS.afterHeader);
 
-  const withoutNote = await composeComparisonSheet({
-    ...base,
-    outPath: NodePath.join(scratchRoot, "sheet-anchored/without-note.png"),
-  });
-  NodeAssert.equal(withoutNote.height, 342);
-});
+    const withoutNote = await composeComparisonSheet({
+      ...base,
+      outPath: NodePath.join(scratchRoot, "sheet-anchored/without-note.png"),
+    });
+    NodeAssert.equal(withoutNote.height, 342);
+  },
+);
 
-NodeTest.test("a head-only sheet shows only the after capture and needs no before image", async () => {
-  const after = writeGradient("sheet-head-only/after.png", 320, 200, { seed: 6 });
-  const result = await composeComparisonSheet({
-    beforePath: NodePath.join(scratchRoot, "sheet-head-only/does-not-exist.png"),
-    afterPath: after,
-    outPath: NodePath.join(scratchRoot, "sheet-head-only/sheet.png"),
-    title: "Side Chat Open",
-    frameId: "sideChat--dark",
-    theme: "dark",
-    viewport: { width: 1440, height: 900 },
-    dpr: 2,
-    tier: "tier1-web-vitest",
-    beforeSha: "a".repeat(40),
-    afterSha: "b".repeat(40),
-    outcome: "head-only",
-    anchorLabel: "Side chat does not exist on base",
-    renderer: "pngjs",
-  });
-  NodeAssert.equal(result.width, 720);
-  NodeAssert.equal(result.height, 362);
-  const sheet = decode(result.path);
-  const source = decode(after);
-  NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.headOnly);
-  NodeAssert.deepEqual(pixelAt(sheet, 21, 120), SHEET_COLORS.afterHeader);
-  NodeAssert.deepEqual(pixelAt(sheet, 16 + 9, 146 + 11), pixelAt(source, 9, 11));
-  NodeAssert.deepEqual(pixelAt(sheet, 400, 200), SHEET_COLORS.canvas);
+NodeTest.test(
+  "a head-only sheet shows only the after capture and needs no before image",
+  async () => {
+    const after = writeGradient("sheet-head-only/after.png", 320, 200, { seed: 6 });
+    const result = await composeComparisonSheet({
+      beforePath: NodePath.join(scratchRoot, "sheet-head-only/does-not-exist.png"),
+      afterPath: after,
+      outPath: NodePath.join(scratchRoot, "sheet-head-only/sheet.png"),
+      title: "Side Chat Open",
+      frameId: "sideChat--dark",
+      theme: "dark",
+      viewport: { width: 1440, height: 900 },
+      dpr: 2,
+      tier: "tier1-web-vitest",
+      beforeSha: "a".repeat(40),
+      afterSha: "b".repeat(40),
+      outcome: "head-only",
+      anchorLabel: "Side chat does not exist on base",
+      renderer: "pngjs",
+    });
+    NodeAssert.equal(result.width, 720);
+    NodeAssert.equal(result.height, 362);
+    const sheet = decode(result.path);
+    const source = decode(after);
+    NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.headOnly);
+    NodeAssert.deepEqual(pixelAt(sheet, 21, 120), SHEET_COLORS.afterHeader);
+    NodeAssert.deepEqual(pixelAt(sheet, 16 + 9, 146 + 11), pixelAt(source, 9, 11));
+    NodeAssert.deepEqual(pixelAt(sheet, 400, 200), SHEET_COLORS.canvas);
 
-  const noBefore = await composeComparisonSheet({
-    afterPath: after,
-    outPath: NodePath.join(scratchRoot, "sheet-head-only/no-before.png"),
-    outcome: "head-only",
-    renderer: "pngjs",
-  });
-  NodeAssert.equal(noBefore.height, 342);
-});
+    const noBefore = await composeComparisonSheet({
+      afterPath: after,
+      outPath: NodePath.join(scratchRoot, "sheet-head-only/no-before.png"),
+      outcome: "head-only",
+      renderer: "pngjs",
+    });
+    NodeAssert.equal(noBefore.height, 342);
+  },
+);
 
 NodeTest.test("columns of different heights share the taller content area", async () => {
   const before = writeGradient("sheet-heights/before.png", 320, 200, { seed: 2 });
@@ -544,26 +571,32 @@ NodeTest.test("the automatic renderer produces a sheet with the planned canvas s
   NodeAssert.equal(result.sha256, await computeFileSha256(result.path));
 });
 
-NodeTest.test("the sharp renderer is used when asked for and reports when it cannot load", async () => {
-  const before = writeGradient("sheet-sharp/before.png", 320, 200, { seed: 2 });
-  const after = writeGradient("sheet-sharp/after.png", 320, 200, { seed: 5 });
-  const request = {
-    beforePath: before,
-    afterPath: after,
-    outPath: NodePath.join(scratchRoot, "sheet-sharp/sheet.png"),
-    title: "Sharp — <escaped> & \"quoted\"",
-    outcome: "paired",
-    renderer: "sharp",
-  };
-  if (sharpAvailable) {
-    const result = await composeComparisonSheet(request);
-    NodeAssert.equal(result.renderer, "sharp");
-    NodeAssert.equal(result.width, 720);
-    NodeAssert.equal(result.height, 342);
-  } else {
-    await NodeAssert.rejects(composeComparisonSheet(request), /sharp image library could not be loaded/);
-  }
-});
+NodeTest.test(
+  "the sharp renderer is used when asked for and reports when it cannot load",
+  async () => {
+    const before = writeGradient("sheet-sharp/before.png", 320, 200, { seed: 2 });
+    const after = writeGradient("sheet-sharp/after.png", 320, 200, { seed: 5 });
+    const request = {
+      beforePath: before,
+      afterPath: after,
+      outPath: NodePath.join(scratchRoot, "sheet-sharp/sheet.png"),
+      title: 'Sharp — <escaped> & "quoted"',
+      outcome: "paired",
+      renderer: "sharp",
+    };
+    if (sharpAvailable) {
+      const result = await composeComparisonSheet(request);
+      NodeAssert.equal(result.renderer, "sharp");
+      NodeAssert.equal(result.width, 720);
+      NodeAssert.equal(result.height, 342);
+    } else {
+      await NodeAssert.rejects(
+        composeComparisonSheet(request),
+        /sharp image library could not be loaded/,
+      );
+    }
+  },
+);
 
 NodeTest.test("composeComparisonSheet rejects missing inputs before reading any file", async () => {
   const after = writeGradient("sheet-errors/after.png", 64, 48);

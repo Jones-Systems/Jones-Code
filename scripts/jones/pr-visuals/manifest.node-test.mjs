@@ -242,21 +242,66 @@ NodeTest.test("a source-diff manifest rejects identical before and after revisio
 NodeTest.test("validateManifest names each missing or malformed field", () => {
   NodeAssert.deepEqual(validateManifest(null).ok, false);
   NodeAssert.deepEqual(validateManifest([]).ok, false);
-  NodeAssert.match(invalidReason((draft) => (draft.schema = "other/v9")), /schema must be jones-pr-visual-evidence\/v1/);
-  NodeAssert.match(invalidReason((draft) => (draft.bundleId = "")), /bundleId/);
-  NodeAssert.match(invalidReason((draft) => (draft.bundleId = "has space")), /bundleId/);
-  NodeAssert.match(invalidReason((draft) => (draft.mode = "diff")), /mode must be one of source-diff, single-revision/);
-  NodeAssert.match(invalidReason((draft) => (draft.tier = "tier9")), /tier must be one of tier1-web-vitest/);
-  NodeAssert.match(invalidReason((draft) => (draft.revisions.before.sha = "abc123")), /revisions\.before\.sha must be a 40-character/);
-  NodeAssert.match(invalidReason((draft) => (draft.revisions.after.sha = "B".repeat(40))), /revisions\.after\.sha must be a 40-character/);
-  NodeAssert.match(invalidReason((draft) => delete draft.environment.dpr), /environment\.dpr/);
-  NodeAssert.match(invalidReason((draft) => (draft.environment.os = "")), /environment\.os/);
-  NodeAssert.match(invalidReason((draft) => delete draft.environment.arch), /environment\.arch/);
-  NodeAssert.match(invalidReason((draft) => delete draft.environment.chromiumVersion), /environment\.chromiumVersion/);
-  NodeAssert.match(invalidReason((draft) => (draft.coverageLimits = [])), /coverageLimits must be a non-empty list/);
-  NodeAssert.match(invalidReason((draft) => (draft.frames = [])), /frames must be a non-empty list/);
-  NodeAssert.match(invalidReason((draft) => (draft.generatedAt = "yesterday")), /generatedAt/);
-  NodeAssert.match(invalidReason((draft) => (draft.revisions.camera.sha = "nope")), /revisions\.camera\.sha/);
+  NodeAssert.match(
+    invalidReason((draft) => (draft.schema = "other/v9")),
+    /schema must be jones-pr-visual-evidence\/v1/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.bundleId = "")),
+    /bundleId/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.bundleId = "has space")),
+    /bundleId/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.mode = "diff")),
+    /mode must be one of source-diff, single-revision/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.tier = "tier9")),
+    /tier must be one of tier1-web-vitest/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.revisions.before.sha = "abc123")),
+    /revisions\.before\.sha must be a 40-character/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.revisions.after.sha = "B".repeat(40))),
+    /revisions\.after\.sha must be a 40-character/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => delete draft.environment.dpr),
+    /environment\.dpr/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.environment.os = "")),
+    /environment\.os/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => delete draft.environment.arch),
+    /environment\.arch/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => delete draft.environment.chromiumVersion),
+    /environment\.chromiumVersion/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.coverageLimits = [])),
+    /coverageLimits must be a non-empty list/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.frames = [])),
+    /frames must be a non-empty list/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.generatedAt = "yesterday")),
+    /generatedAt/,
+  );
+  NodeAssert.match(
+    invalidReason((draft) => (draft.revisions.camera.sha = "nope")),
+    /revisions\.camera\.sha/,
+  );
 });
 
 NodeTest.test("validateManifest checks every frame outcome and asset descriptor", () => {
@@ -318,12 +363,15 @@ NodeTest.test("validateManifest checks every frame outcome and asset descriptor"
   );
 });
 
-NodeTest.test("a head-only frame needs no before asset and an unchanged frame needs no sheet", () => {
-  const manifest = makeManifest();
-  NodeAssert.equal(manifest.frames[2].before, undefined);
-  NodeAssert.equal(manifest.frames[3].sheet, undefined);
-  NodeAssert.equal(validateManifest(manifest).ok, true);
-});
+NodeTest.test(
+  "a head-only frame needs no before asset and an unchanged frame needs no sheet",
+  () => {
+    const manifest = makeManifest();
+    NodeAssert.equal(manifest.frames[2].before, undefined);
+    NodeAssert.equal(manifest.frames[3].sheet, undefined);
+    NodeAssert.equal(validateManifest(manifest).ok, true);
+  },
+);
 
 NodeTest.test("buildManifest refuses an invalid manifest with every reason", () => {
   NodeAssert.throws(
@@ -370,7 +418,10 @@ NodeTest.test("canonicalJson sorts keys, drops undefined and rejects non-finite 
     '{"a":{"c":[3,{"y":2,"z":1}],"d":2},"b":1}',
   );
   NodeAssert.equal(canonicalJson(null), "null");
-  NodeAssert.equal(canonicalJson({ at: new Date("2026-03-17T19:12:28.000Z") }), '{"at":"2026-03-17T19:12:28.000Z"}');
+  NodeAssert.equal(
+    canonicalJson({ at: new Date("2026-03-17T19:12:28.000Z") }),
+    '{"at":"2026-03-17T19:12:28.000Z"}',
+  );
   NodeAssert.throws(() => canonicalJson({ ratio: Number.NaN }), TypeError);
   NodeAssert.throws(() => canonicalJson({ ratio: Number.POSITIVE_INFINITY }), TypeError);
 });
@@ -389,14 +440,17 @@ NodeTest.test("computeManifestDigest is stable across key order and sensitive to
   NodeAssert.notEqual(computeManifestDigest(edited), digest);
 });
 
-NodeTest.test("serializeManifest writes canonical pretty JSON that round-trips to the same digest", () => {
-  const manifest = makeManifest();
-  const text = serializeManifest(manifest);
-  NodeAssert.ok(text.endsWith("\n"));
-  NodeAssert.equal(computeManifestDigest(JSON.parse(text)), computeManifestDigest(manifest));
-  NodeAssert.ok(text.indexOf('"bundleId"') < text.indexOf('"coverageLimits"'));
-  NodeAssert.ok(text.indexOf('"coverageLimits"') < text.indexOf('"frames"'));
-});
+NodeTest.test(
+  "serializeManifest writes canonical pretty JSON that round-trips to the same digest",
+  () => {
+    const manifest = makeManifest();
+    const text = serializeManifest(manifest);
+    NodeAssert.ok(text.endsWith("\n"));
+    NodeAssert.equal(computeManifestDigest(JSON.parse(text)), computeManifestDigest(manifest));
+    NodeAssert.ok(text.indexOf('"bundleId"') < text.indexOf('"coverageLimits"'));
+    NodeAssert.ok(text.indexOf('"coverageLimits"') < text.indexOf('"frames"'));
+  },
+);
 
 NodeTest.test("file and buffer hashes agree with a known SHA-256", async () => {
   const filePath = NodePath.join(scratchRoot, "hello.txt");
@@ -404,7 +458,9 @@ NodeTest.test("file and buffer hashes agree with a known SHA-256", async () => {
   const known = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
   NodeAssert.equal(await computeFileSha256(filePath), known);
   NodeAssert.equal(computeBufferSha256(Buffer.from("hello")), known);
-  await NodeAssert.rejects(computeFileSha256(NodePath.join(scratchRoot, "missing.txt")), { code: "ENOENT" });
+  await NodeAssert.rejects(computeFileSha256(NodePath.join(scratchRoot, "missing.txt")), {
+    code: "ENOENT",
+  });
 });
 
 NodeTest.test("formatAttachAltKey truncates the bundle id to eight characters", () => {
@@ -415,12 +471,18 @@ NodeTest.test("formatAttachAltKey truncates the bundle id to eight characters", 
   NodeAssert.equal(formatAttachAltKey("abc", "frame", "diff"), "pv:abc:frame:diff");
 });
 
-NodeTest.test("formatDeltaPercent shows two decimals and never rounds a real change to zero", () => {
-  NodeAssert.equal(formatDeltaPercent({ changedPixels: 6240, diffRatio: 6240 / 5184000 }), "Δ 0.12%");
-  NodeAssert.equal(formatDeltaPercent({ changedPixels: 0, diffRatio: 0 }), "Δ 0.00%");
-  NodeAssert.equal(formatDeltaPercent({ changedPixels: 1, diffRatio: 1 / 5184000 }), "Δ <0.01%");
-  NodeAssert.equal(formatDeltaPercent(null), null);
-});
+NodeTest.test(
+  "formatDeltaPercent shows two decimals and never rounds a real change to zero",
+  () => {
+    NodeAssert.equal(
+      formatDeltaPercent({ changedPixels: 6240, diffRatio: 6240 / 5184000 }),
+      "Δ 0.12%",
+    );
+    NodeAssert.equal(formatDeltaPercent({ changedPixels: 0, diffRatio: 0 }), "Δ 0.00%");
+    NodeAssert.equal(formatDeltaPercent({ changedPixels: 1, diffRatio: 1 / 5184000 }), "Δ <0.01%");
+    NodeAssert.equal(formatDeltaPercent(null), null);
+  },
+);
 
 NodeTest.test("the PR block is bounded by markers that carry head, bundle and digest", () => {
   const manifest = makeManifest();
@@ -457,14 +519,17 @@ NodeTest.test("each changed frame leads with its sheet and collapses the raw cap
     commentUrl: COMMENT_URL,
   });
   NodeAssert.ok(
-    block.includes(
-      "### Chat Thread \\& Link Chips · dark · 1440×900 · `paired` · Δ 0.12%",
-    ),
+    block.includes("### Chat Thread \\& Link Chips · dark · 1440×900 · `paired` · Δ 0.12%"),
   );
   const sheetImage = `![${formatAttachAltKey(manifest.bundleId, "chatThreadLinks--dark", "sheet")}](${urls["frames/chatThreadLinks--dark/sheet.png"]})`;
   NodeAssert.ok(block.includes(sheetImage));
-  NodeAssert.ok(block.indexOf(sheetImage) < block.indexOf("<details><summary>Raw Before / After / Diff captures</summary>"));
-  NodeAssert.ok(block.includes("| Before (aaaaaaa) | After (bbbbbbb) | Diff |\n| --- | --- | --- |\n"));
+  NodeAssert.ok(
+    block.indexOf(sheetImage) <
+      block.indexOf("<details><summary>Raw Before / After / Diff captures</summary>"),
+  );
+  NodeAssert.ok(
+    block.includes("| Before (aaaaaaa) | After (bbbbbbb) | Diff |\n| --- | --- | --- |\n"),
+  );
   for (const kind of ["before", "after", "diff"]) {
     const image = `![${formatAttachAltKey(manifest.bundleId, "chatThreadLinks--dark", kind)}](${urls[`frames/chatThreadLinks--dark/${kind}.png`]})`;
     NodeAssert.ok(block.includes(image), `missing ${kind} image`);
@@ -486,7 +551,9 @@ NodeTest.test("anchored and head-only frames say why there is no plain before an
   );
   NodeAssert.ok(block.includes("### Side Chat Open · dark · 1440×900 · `head-only`\n"));
   NodeAssert.ok(
-    block.includes("_New on head; there is no base capture to compare: Side chat does not exist on base._"),
+    block.includes(
+      "_New on head; there is no base capture to compare: Side chat does not exist on base._",
+    ),
   );
   NodeAssert.ok(block.includes("| After (bbbbbbb) |\n| --- |\n"));
 });
@@ -500,12 +567,16 @@ NodeTest.test("unchanged frames are collapsed as a measured no-change section", 
     commentUrl: COMMENT_URL,
   });
   NodeAssert.ok(block.includes("<details><summary>Unchanged frames (0 changed pixels)</summary>"));
-  NodeAssert.ok(block.includes("Measured no visible change between base and head for these frames."));
+  NodeAssert.ok(
+    block.includes("Measured no visible change between base and head for these frames."),
+  );
   NodeAssert.ok(block.includes("- Sidebar \\& Workspace Hierarchy · dark · 1440×900"));
   NodeAssert.ok(!block.includes("### Sidebar"));
   const alt = formatAttachAltKey(manifest.bundleId, "sidebarWorkspace--dark", "after");
   NodeAssert.ok(
-    block.includes(`<img width="320" alt="${alt}" src="${urls["frames/sidebarWorkspace--dark/after.png"]}">`),
+    block.includes(
+      `<img width="320" alt="${alt}" src="${urls["frames/sidebarWorkspace--dark/after.png"]}">`,
+    ),
   );
 });
 
@@ -530,7 +601,11 @@ NodeTest.test("a historical replay is labelled as such", () => {
     historical: true,
   });
   NodeAssert.ok(historical.includes("**Captured (historical replay)** ·"));
-  const live = renderPrVisualsMarkdown({ manifest, hostedUrlsByRelativePath: urls, commentUrl: COMMENT_URL });
+  const live = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: urls,
+    commentUrl: COMMENT_URL,
+  });
   NodeAssert.ok(!live.includes("historical replay"));
 });
 
@@ -540,7 +615,12 @@ NodeTest.test("the PR block refuses a missing or unsafe hosted URL", () => {
   const withoutSheet = { ...urls };
   delete withoutSheet["frames/chatThreadLinks--dark/sheet.png"];
   NodeAssert.throws(
-    () => renderPrVisualsMarkdown({ manifest, hostedUrlsByRelativePath: withoutSheet, commentUrl: COMMENT_URL }),
+    () =>
+      renderPrVisualsMarkdown({
+        manifest,
+        hostedUrlsByRelativePath: withoutSheet,
+        commentUrl: COMMENT_URL,
+      }),
     /Hosted URL for the chatThreadLinks--dark sheet/,
   );
   NodeAssert.throws(
@@ -577,7 +657,9 @@ NodeTest.test("titles cannot break out of the Markdown or the marker comments", 
     commentUrl: COMMENT_URL,
   });
   NodeAssert.ok(!/(?<!\\)<img src=x/.test(block));
-  NodeAssert.ok(block.includes("Evil --\\> \\<img src=x onerror=alert(1)\\> \\| \\`tick\\` \\[link\\](x)"));
+  NodeAssert.ok(
+    block.includes("Evil --\\> \\<img src=x onerror=alert(1)\\> \\| \\`tick\\` \\[link\\](x)"),
+  );
   const marker = parseVisualsMarker(block);
   NodeAssert.equal(marker.closed, true);
 });
@@ -621,12 +703,18 @@ NodeTest.test("the evidence comment opens with its record marker and full proven
   ]) {
     NodeAssert.ok(comment.includes(row), `missing row ${row}`);
   }
-  NodeAssert.ok(comment.includes("- Tier 1 renders the real AppRoot in headless Chromium against a fake environment."));
+  NodeAssert.ok(
+    comment.includes(
+      "- Tier 1 renders the real AppRoot in headless Chromium against a fake environment.",
+    ),
+  );
   NodeAssert.ok(comment.includes("- Only the listed scenarios and themes were captured."));
   NodeAssert.ok(
     comment.includes("#### Chat Thread \\& Link Chips · dark · 1440×900 · `paired` · Δ 0.12%"),
   );
-  NodeAssert.ok(comment.includes("- Metrics: changed pixels `6240` of `5184000`, bounds `10,20 to 300,90`"));
+  NodeAssert.ok(
+    comment.includes("- Metrics: changed pixels `6240` of `5184000`, bounds `10,20 to 300,90`"),
+  );
   NodeAssert.ok(comment.includes(`[sheet](${urls["frames/chatThreadLinks--dark/sheet.png"]})`));
   NodeAssert.ok(!comment.includes("Superseded"));
 });
@@ -669,7 +757,8 @@ NodeTest.test("rendering refuses a manifest it cannot mark safely", () => {
   const manifest = structuredClone(makeManifest());
   manifest.revisions.after.sha = "not-a-sha";
   NodeAssert.throws(
-    () => renderPrVisualsMarkdown({ manifest, hostedUrlsByRelativePath: {}, commentUrl: COMMENT_URL }),
+    () =>
+      renderPrVisualsMarkdown({ manifest, hostedUrlsByRelativePath: {}, commentUrl: COMMENT_URL }),
     /40-character revisions\.after\.sha/,
   );
   NodeAssert.throws(
@@ -873,67 +962,101 @@ function gitFixture() {
   return fixture;
 }
 
-NodeTest.test("exportRevisionTree extracts the committed tree and leaves the checkout alone", async () => {
-  const { repo, featureSha } = gitFixture();
-  writeFile(repo, "README.md", "uncommitted edit\n");
-  const destDir = NodePath.join(scratchRoot, "export-feature");
-  const result = await exportRevisionTree({ repoDir: repo, sha: featureSha, destDir });
-  NodeAssert.equal(result.method, "git-archive");
-  NodeAssert.equal(readFile(destDir, "README.md"), "feature\n");
-  NodeAssert.equal(readFile(destDir, "apps/web/src/Feature.tsx"), "export const Feature = 1;\n");
-  NodeAssert.equal(NodeFS.existsSync(NodePath.join(destDir, ".git")), false);
-  NodeAssert.equal(readFile(repo, "README.md"), "uncommitted edit\n");
-  const worktrees = git(repo, "worktree", "list", "--porcelain")
-    .split("\n")
-    .filter((line) => line.startsWith("worktree "));
-  NodeAssert.equal(worktrees.length, 1);
-  git(repo, "checkout", "-q", "--", "README.md");
-});
+NodeTest.test(
+  "exportRevisionTree extracts the committed tree and leaves the checkout alone",
+  async () => {
+    const { repo, featureSha } = gitFixture();
+    writeFile(repo, "README.md", "uncommitted edit\n");
+    const destDir = NodePath.join(scratchRoot, "export-feature");
+    const result = await exportRevisionTree({ repoDir: repo, sha: featureSha, destDir });
+    NodeAssert.equal(result.method, "git-archive");
+    NodeAssert.equal(readFile(destDir, "README.md"), "feature\n");
+    NodeAssert.equal(readFile(destDir, "apps/web/src/Feature.tsx"), "export const Feature = 1;\n");
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(destDir, ".git")), false);
+    NodeAssert.equal(readFile(repo, "README.md"), "uncommitted edit\n");
+    const worktrees = git(repo, "worktree", "list", "--porcelain")
+      .split("\n")
+      .filter((line) => line.startsWith("worktree "));
+    NodeAssert.equal(worktrees.length, 1);
+    git(repo, "checkout", "-q", "--", "README.md");
+  },
+);
 
-NodeTest.test("exportRevisionTree refuses a non-empty destination and a non-SHA revision", async () => {
-  const { repo, featureSha } = gitFixture();
-  const destDir = NodePath.join(scratchRoot, "export-occupied");
-  writeFile(destDir, "keep.txt", "occupied\n");
-  await NodeAssert.rejects(exportRevisionTree({ repoDir: repo, sha: featureSha, destDir }), /is not empty/);
-  await NodeAssert.rejects(
-    exportRevisionTree({ repoDir: repo, sha: "HEAD", destDir: NodePath.join(scratchRoot, "export-ref") }),
-    /40-character/,
-  );
-});
+NodeTest.test(
+  "exportRevisionTree refuses a non-empty destination and a non-SHA revision",
+  async () => {
+    const { repo, featureSha } = gitFixture();
+    const destDir = NodePath.join(scratchRoot, "export-occupied");
+    writeFile(destDir, "keep.txt", "occupied\n");
+    await NodeAssert.rejects(
+      exportRevisionTree({ repoDir: repo, sha: featureSha, destDir }),
+      /is not empty/,
+    );
+    await NodeAssert.rejects(
+      exportRevisionTree({
+        repoDir: repo,
+        sha: "HEAD",
+        destDir: NodePath.join(scratchRoot, "export-ref"),
+      }),
+      /40-character/,
+    );
+  },
+);
 
-NodeTest.test("exportRevisionTree reports a missing commit, or copies the working tree when allowed", async () => {
-  const { repo } = gitFixture();
-  const missing = "0".repeat(40);
-  await NodeAssert.rejects(
-    exportRevisionTree({ repoDir: repo, sha: missing, destDir: NodePath.join(scratchRoot, "export-missing") }),
-    /is not available/,
-  );
-  writeFile(repo, "apps/web/src/Untracked.tsx", "export const Untracked = 1;\n");
-  const destDir = NodePath.join(scratchRoot, "export-working-tree");
-  const result = await exportRevisionTree({
-    repoDir: repo,
-    sha: missing,
-    destDir,
-    workingTreeFallback: true,
-  });
-  NodeFS.rmSync(NodePath.join(repo, "apps/web/src/Untracked.tsx"));
-  NodeAssert.equal(result.method, "working-tree");
-  NodeAssert.equal(readFile(destDir, "apps/web/src/Untracked.tsx"), "export const Untracked = 1;\n");
-  NodeAssert.equal(readFile(destDir, "README.md"), "feature\n");
-  NodeAssert.equal(NodeFS.existsSync(NodePath.join(destDir, ".git")), false);
-});
+NodeTest.test(
+  "exportRevisionTree reports a missing commit, or copies the working tree when allowed",
+  async () => {
+    const { repo } = gitFixture();
+    const missing = "0".repeat(40);
+    await NodeAssert.rejects(
+      exportRevisionTree({
+        repoDir: repo,
+        sha: missing,
+        destDir: NodePath.join(scratchRoot, "export-missing"),
+      }),
+      /is not available/,
+    );
+    writeFile(repo, "apps/web/src/Untracked.tsx", "export const Untracked = 1;\n");
+    const destDir = NodePath.join(scratchRoot, "export-working-tree");
+    const result = await exportRevisionTree({
+      repoDir: repo,
+      sha: missing,
+      destDir,
+      workingTreeFallback: true,
+    });
+    NodeFS.rmSync(NodePath.join(repo, "apps/web/src/Untracked.tsx"));
+    NodeAssert.equal(result.method, "working-tree");
+    NodeAssert.equal(
+      readFile(destDir, "apps/web/src/Untracked.tsx"),
+      "export const Untracked = 1;\n",
+    );
+    NodeAssert.equal(readFile(destDir, "README.md"), "feature\n");
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(destDir, ".git")), false);
+  },
+);
 
-NodeTest.test("resolveMergeBaseAndHead returns exact SHAs for refs, defaults and explicit commits", async () => {
-  const { repo, baseSha, featureSha } = gitFixture();
-  const byRef = await resolveMergeBaseAndHead({ cwd: repo, baseRef: "main", afterSha: "feature" });
-  NodeAssert.deepEqual(byRef, { beforeSha: baseSha, afterSha: featureSha, baseRef: "main" });
+NodeTest.test(
+  "resolveMergeBaseAndHead returns exact SHAs for refs, defaults and explicit commits",
+  async () => {
+    const { repo, baseSha, featureSha } = gitFixture();
+    const byRef = await resolveMergeBaseAndHead({
+      cwd: repo,
+      baseRef: "main",
+      afterSha: "feature",
+    });
+    NodeAssert.deepEqual(byRef, { beforeSha: baseSha, afterSha: featureSha, baseRef: "main" });
 
-  const byDefault = await resolveMergeBaseAndHead({ cwd: repo });
-  NodeAssert.deepEqual(byDefault, { beforeSha: baseSha, afterSha: featureSha, baseRef: "main" });
+    const byDefault = await resolveMergeBaseAndHead({ cwd: repo });
+    NodeAssert.deepEqual(byDefault, { beforeSha: baseSha, afterSha: featureSha, baseRef: "main" });
 
-  const explicit = await resolveMergeBaseAndHead({ cwd: repo, beforeSha: baseSha, afterSha: featureSha });
-  NodeAssert.deepEqual(explicit, { beforeSha: baseSha, afterSha: featureSha, baseRef: null });
-});
+    const explicit = await resolveMergeBaseAndHead({
+      cwd: repo,
+      beforeSha: baseSha,
+      afterSha: featureSha,
+    });
+    NodeAssert.deepEqual(explicit, { beforeSha: baseSha, afterSha: featureSha, baseRef: null });
+  },
+);
 
 NodeTest.test("resolveMergeBaseAndHead rejects option-like and unknown revisions", async () => {
   const { repo } = gitFixture();
@@ -949,11 +1072,14 @@ NodeTest.test("resolveMergeBaseAndHead rejects option-like and unknown revisions
 
 NodeTest.test("listChangedFiles lists the paths that differ between two commits", async () => {
   const { repo, baseSha, featureSha } = gitFixture();
-  NodeAssert.deepEqual(await listChangedFiles({ cwd: repo, beforeSha: baseSha, afterSha: featureSha }), [
-    "README.md",
-    "apps/web/src/Feature.tsx",
-  ]);
-  NodeAssert.deepEqual(await listChangedFiles({ cwd: repo, beforeSha: featureSha, afterSha: featureSha }), []);
+  NodeAssert.deepEqual(
+    await listChangedFiles({ cwd: repo, beforeSha: baseSha, afterSha: featureSha }),
+    ["README.md", "apps/web/src/Feature.tsx"],
+  );
+  NodeAssert.deepEqual(
+    await listChangedFiles({ cwd: repo, beforeSha: featureSha, afterSha: featureSha }),
+    [],
+  );
 });
 
 function makeCameraSource(name) {
@@ -967,49 +1093,70 @@ function makeCameraSource(name) {
   return camera;
 }
 
-NodeTest.test("the camera overlay is exactly the vite visuals config and the prVisuals directory", () => {
-  NodeAssert.deepEqual([...CAMERA_OVERLAY_PATHS], [
-    "apps/web/vite.visuals.config.ts",
-    "apps/web/src/jones/prVisuals",
-  ]);
-});
+NodeTest.test(
+  "the camera overlay is exactly the vite visuals config and the prVisuals directory",
+  () => {
+    NodeAssert.deepEqual(
+      [...CAMERA_OVERLAY_PATHS],
+      ["apps/web/vite.visuals.config.ts", "apps/web/src/jones/prVisuals"],
+    );
+  },
+);
 
-NodeTest.test("overlayCameraFiles replaces only the camera paths and hashes what it copied", async () => {
-  const { repo, baseSha } = gitFixture();
-  const camera = makeCameraSource("camera-source");
-  const first = NodePath.join(scratchRoot, "overlay-first");
-  const second = NodePath.join(scratchRoot, "overlay-second");
-  await exportRevisionTree({ repoDir: repo, sha: baseSha, destDir: first });
-  await exportRevisionTree({ repoDir: repo, sha: baseSha, destDir: second });
+NodeTest.test(
+  "overlayCameraFiles replaces only the camera paths and hashes what it copied",
+  async () => {
+    const { repo, baseSha } = gitFixture();
+    const camera = makeCameraSource("camera-source");
+    const first = NodePath.join(scratchRoot, "overlay-first");
+    const second = NodePath.join(scratchRoot, "overlay-second");
+    await exportRevisionTree({ repoDir: repo, sha: baseSha, destDir: first });
+    await exportRevisionTree({ repoDir: repo, sha: baseSha, destDir: second });
 
-  const overlay = await overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: first });
-  NodeAssert.equal(readFile(first, "apps/web/vite.visuals.config.ts"), "export default { camera: true };\n");
-  NodeAssert.equal(NodeFS.existsSync(NodePath.join(first, "apps/web/src/jones/prVisuals/old.ts")), false);
-  NodeAssert.equal(readFile(first, "apps/web/src/jones/prVisuals/runner.visual.tsx"), "export const runner = 1;\n");
-  NodeAssert.equal(NodeFS.existsSync(NodePath.join(first, "apps/web/src/jones/prVisuals/node_modules")), false);
-  NodeAssert.equal(NodeFS.existsSync(NodePath.join(first, "apps/web/src/jones/prVisuals/.DS_Store")), false);
-  NodeAssert.equal(readFile(first, "README.md"), "base\n");
-  NodeAssert.deepEqual(
-    overlay.files.map((file) => file.path).toSorted(),
-    [
-      "apps/web/src/jones/prVisuals/kit/mountApp.tsx",
-      "apps/web/src/jones/prVisuals/runner.visual.tsx",
-      "apps/web/src/jones/prVisuals/scenes/index.ts",
-      "apps/web/vite.visuals.config.ts",
-    ].toSorted(),
-  );
-  for (const file of overlay.files) {
-    NodeAssert.equal(file.sha256, await computeFileSha256(NodePath.join(first, file.path)));
-  }
-  NodeAssert.match(overlay.overlayFilesSha256, /^[0-9a-f]{64}$/);
+    const overlay = await overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: first });
+    NodeAssert.equal(
+      readFile(first, "apps/web/vite.visuals.config.ts"),
+      "export default { camera: true };\n",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(first, "apps/web/src/jones/prVisuals/old.ts")),
+      false,
+    );
+    NodeAssert.equal(
+      readFile(first, "apps/web/src/jones/prVisuals/runner.visual.tsx"),
+      "export const runner = 1;\n",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(first, "apps/web/src/jones/prVisuals/node_modules")),
+      false,
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(first, "apps/web/src/jones/prVisuals/.DS_Store")),
+      false,
+    );
+    NodeAssert.equal(readFile(first, "README.md"), "base\n");
+    NodeAssert.deepEqual(
+      overlay.files.map((file) => file.path).toSorted(),
+      [
+        "apps/web/src/jones/prVisuals/kit/mountApp.tsx",
+        "apps/web/src/jones/prVisuals/runner.visual.tsx",
+        "apps/web/src/jones/prVisuals/scenes/index.ts",
+        "apps/web/vite.visuals.config.ts",
+      ].toSorted(),
+    );
+    for (const file of overlay.files) {
+      NodeAssert.equal(file.sha256, await computeFileSha256(NodePath.join(first, file.path)));
+    }
+    NodeAssert.match(overlay.overlayFilesSha256, /^[0-9a-f]{64}$/);
 
-  const again = await overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: second });
-  NodeAssert.equal(again.overlayFilesSha256, overlay.overlayFilesSha256);
+    const again = await overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: second });
+    NodeAssert.equal(again.overlayFilesSha256, overlay.overlayFilesSha256);
 
-  writeFile(camera, "apps/web/vite.visuals.config.ts", "export default { camera: 'changed' };\n");
-  const changed = await overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: second });
-  NodeAssert.notEqual(changed.overlayFilesSha256, overlay.overlayFilesSha256);
-});
+    writeFile(camera, "apps/web/vite.visuals.config.ts", "export default { camera: 'changed' };\n");
+    const changed = await overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: second });
+    NodeAssert.notEqual(changed.overlayFilesSha256, overlay.overlayFilesSha256);
+  },
+);
 
 NodeTest.test("overlayCameraFiles fails when a camera file is missing", async () => {
   const camera = NodePath.join(scratchRoot, "camera-incomplete");
@@ -1022,23 +1169,29 @@ NodeTest.test("overlayCameraFiles fails when a camera file is missing", async ()
   );
 });
 
-NodeTest.test("overlayCameraFiles refuses to write through a symlink in the target tree", async () => {
-  const camera = makeCameraSource("camera-symlink-target");
-  const target = NodePath.join(scratchRoot, "overlay-target-symlink");
-  const outside = NodePath.join(scratchRoot, "overlay-outside");
-  NodeFS.mkdirSync(NodePath.join(target, "apps/web/src"), { recursive: true });
-  NodeFS.mkdirSync(outside);
-  NodeFS.symlinkSync(outside, NodePath.join(target, "apps/web/src/jones"));
-  await NodeAssert.rejects(
-    overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: target }),
-    /is a symlink/,
-  );
-  NodeAssert.deepEqual(NodeFS.readdirSync(outside), []);
-});
+NodeTest.test(
+  "overlayCameraFiles refuses to write through a symlink in the target tree",
+  async () => {
+    const camera = makeCameraSource("camera-symlink-target");
+    const target = NodePath.join(scratchRoot, "overlay-target-symlink");
+    const outside = NodePath.join(scratchRoot, "overlay-outside");
+    NodeFS.mkdirSync(NodePath.join(target, "apps/web/src"), { recursive: true });
+    NodeFS.mkdirSync(outside);
+    NodeFS.symlinkSync(outside, NodePath.join(target, "apps/web/src/jones"));
+    await NodeAssert.rejects(
+      overlayCameraFiles({ cameraSourceDir: camera, targetTreeDir: target }),
+      /is a symlink/,
+    );
+    NodeAssert.deepEqual(NodeFS.readdirSync(outside), []);
+  },
+);
 
 NodeTest.test("overlayCameraFiles refuses a symlink inside the camera source", async () => {
   const camera = makeCameraSource("camera-symlink-source");
-  NodeFS.symlinkSync("runner.visual.tsx", NodePath.join(camera, "apps/web/src/jones/prVisuals/leak.ts"));
+  NodeFS.symlinkSync(
+    "runner.visual.tsx",
+    NodePath.join(camera, "apps/web/src/jones/prVisuals/leak.ts"),
+  );
   const target = NodePath.join(scratchRoot, "overlay-target-source-symlink");
   NodeFS.mkdirSync(target);
   await NodeAssert.rejects(

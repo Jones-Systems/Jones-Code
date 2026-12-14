@@ -14,7 +14,7 @@ const BOUNDS_THICKNESS = 3;
 const OUTSIDE_COLOR = Object.freeze({ r: 24, g: 24, b: 27 });
 
 export class PngReadError extends Error {
-  constructor(message, options = undefined) {
+  constructor(message, options) {
     super(message, options);
     this.name = "PngReadError";
   }
@@ -62,7 +62,8 @@ export async function readPngInfo(filePath, { allowFlat = false } = {}) {
 
 function pixelsDiffer(left, leftOffset, right, rightOffset, tolerance) {
   for (let channel = 0; channel < 4; channel += 1) {
-    if (Math.abs(left[leftOffset + channel] - right[rightOffset + channel]) > tolerance) return true;
+    if (Math.abs(left[leftOffset + channel] - right[rightOffset + channel]) > tolerance)
+      return true;
   }
   return false;
 }
@@ -106,7 +107,9 @@ function renderDiffOverlay({ after, width, height, changedMask, bounds }) {
       } else if (x < after.width && y < after.height) {
         const source = (y * after.width + x) * 4;
         const gray = Math.round(
-          0.299 * after.data[source] + 0.587 * after.data[source + 1] + 0.114 * after.data[source + 2],
+          0.299 * after.data[source] +
+            0.587 * after.data[source + 1] +
+            0.114 * after.data[source + 2],
         );
         const dimmed = Math.round(gray * 0.4);
         red = dimmed;

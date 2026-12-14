@@ -39,7 +39,7 @@ const GIT_TIMEOUT_MS = 120_000;
 const PARITY_FIELDS = ["os", "arch", "chromiumVersion", "dpr", "locale", "timezone"];
 
 export class CaptureError extends Error {
-  constructor(message, options = undefined) {
+  constructor(message, options) {
     super(message, options);
     this.name = "CaptureError";
   }
@@ -75,7 +75,11 @@ function runProcess(command, args, options = {}) {
       if (mirror) process.stderr.write(chunk);
     });
     child.on("error", (error) => {
-      reject(new CaptureError(`Could not start ${command}. Is it installed and on PATH?`, { cause: error }));
+      reject(
+        new CaptureError(`Could not start ${command}. Is it installed and on PATH?`, {
+          cause: error,
+        }),
+      );
     });
     child.on("close", (code, signal) => {
       resolve({ code, signal, stdout: Buffer.concat(stdoutChunks).toString("utf8"), tail });
@@ -155,7 +159,18 @@ export async function listChangedFiles({ cwd, beforeSha, afterSha }) {
   assertCommitSha(afterSha, "afterSha");
   const result = await runChecked(
     "git",
-    ["-C", cwd, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", beforeSha, afterSha, "--"],
+    [
+      "-C",
+      cwd,
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "--no-ext-diff",
+      "-z",
+      beforeSha,
+      afterSha,
+      "--",
+    ],
     { env: gitEnvironment(), timeoutMs: GIT_TIMEOUT_MS, label: "git diff --name-only" },
   );
   return result.stdout.split("\0").filter(Boolean).toSorted();
@@ -187,7 +202,9 @@ async function assertNoSymlinkAncestors(root, relativePath) {
     const info = await lstatOrNull(current);
     if (info === null) return;
     if (info.isSymbolicLink()) {
-      throw new CaptureError(`${current} is a symlink, so the camera overlay would write outside the tree.`);
+      throw new CaptureError(
+        `${current} is a symlink, so the camera overlay would write outside the tree.`,
+      );
     }
   }
 }
@@ -306,10 +323,14 @@ async function copyOverlayEntry({ source, target, relativePath, copied }) {
     return;
   }
   if (!info.isDirectory()) {
-    throw new CaptureError(`The camera overlay only copies files and directories: ${relativePath}.`);
+    throw new CaptureError(
+      `The camera overlay only copies files and directories: ${relativePath}.`,
+    );
   }
   await NodeFSP.mkdir(target, { recursive: true });
-  const names = (await NodeFSP.readdir(source)).filter((name) => !COPY_SKIPPED_NAMES.has(name)).toSorted();
+  const names = (await NodeFSP.readdir(source))
+    .filter((name) => !COPY_SKIPPED_NAMES.has(name))
+    .toSorted();
   for (const name of names) {
     await copyOverlayEntry({
       source: NodePath.join(source, name),
@@ -379,10 +400,14 @@ async function readSideResult(sideDir, { side, expectedRevisionSha }) {
   try {
     parsed = JSON.parse(await NodeFSP.readFile(resultPath, "utf8"));
   } catch (error) {
-    throw new CaptureError(`The ${side} capture wrote no readable side-result.json.`, { cause: error });
+    throw new CaptureError(`The ${side} capture wrote no readable side-result.json.`, {
+      cause: error,
+    });
   }
   if (parsed?.schema !== SIDE_RESULT_SCHEMA) {
-    throw new CaptureError(`The ${side} side result has schema ${parsed?.schema}, not ${SIDE_RESULT_SCHEMA}.`);
+    throw new CaptureError(
+      `The ${side} side result has schema ${parsed?.schema}, not ${SIDE_RESULT_SCHEMA}.`,
+    );
   }
   if (parsed.side !== side) {
     throw new CaptureError(`The ${side} side result says it is the ${parsed.side} side.`);
@@ -394,7 +419,9 @@ async function readSideResult(sideDir, { side, expectedRevisionSha }) {
   }
   const environment = parsed.environment;
   if (typeof environment?.chromiumVersion !== "string" || typeof environment?.dpr !== "number") {
-    throw new CaptureError(`The ${side} side result has no Chromium version or device pixel ratio.`);
+    throw new CaptureError(
+      `The ${side} side result has no Chromium version or device pixel ratio.`,
+    );
   }
   if (!Array.isArray(parsed.frames)) {
     throw new CaptureError(`The ${side} side result has no frames list.`);
@@ -402,19 +429,29 @@ async function readSideResult(sideDir, { side, expectedRevisionSha }) {
   const seen = new Set();
   for (const frame of parsed.frames) {
     if (typeof frame?.frameId !== "string" || !FRAME_ID_PATTERN.test(frame.frameId)) {
-      throw new CaptureError(`The ${side} side result has an invalid frameId ${JSON.stringify(frame?.frameId)}.`);
+      throw new CaptureError(
+        `The ${side} side result has an invalid frameId ${JSON.stringify(frame?.frameId)}.`,
+      );
     }
     if (seen.has(frame.frameId)) {
       throw new CaptureError(`The ${side} side result repeats frame ${frame.frameId}.`);
     }
     seen.add(frame.frameId);
     if (frame.status === "captured" || frame.status === "anchored") {
-      const pngPath = resolveInside(sideDir, String(frame.relativePngPath), `${side} frame ${frame.frameId}`);
+      const pngPath = resolveInside(
+        sideDir,
+        String(frame.relativePngPath),
+        `${side} frame ${frame.frameId}`,
+      );
       const sha256 = await computeFileSha256(pngPath).catch((error) => {
-        throw new CaptureError(`The ${side} frame ${frame.frameId} PNG is unreadable.`, { cause: error });
+        throw new CaptureError(`The ${side} frame ${frame.frameId} PNG is unreadable.`, {
+          cause: error,
+        });
       });
       if (sha256 !== frame.sha256) {
-        throw new CaptureError(`The ${side} frame ${frame.frameId} PNG does not match its recorded SHA-256.`);
+        throw new CaptureError(
+          `The ${side} frame ${frame.frameId} PNG does not match its recorded SHA-256.`,
+        );
       }
     }
   }
@@ -442,7 +479,9 @@ export function pairSideResults({ before, after, scenarios = [], themes = [] }) 
   for (const scenarioId of scenarios) {
     for (const theme of themes) {
       if (!after.frames.some((frame) => frame.scenarioId === scenarioId && frame.theme === theme)) {
-        throw new CaptureError(`The head capture produced no ${theme} frame for scenario ${scenarioId}.`);
+        throw new CaptureError(
+          `The head capture produced no ${theme} frame for scenario ${scenarioId}.`,
+        );
       }
     }
   }
@@ -450,7 +489,9 @@ export function pairSideResults({ before, after, scenarios = [], themes = [] }) 
   const afterIds = new Set(after.frames.map((frame) => frame.frameId));
   for (const frameId of baseFrames.keys()) {
     if (!afterIds.has(frameId)) {
-      throw new CaptureError(`The head side result is missing frame ${frameId} that the base captured.`);
+      throw new CaptureError(
+        `The head side result is missing frame ${frameId} that the base captured.`,
+      );
     }
   }
 
@@ -462,7 +503,9 @@ export function pairSideResults({ before, after, scenarios = [], themes = [] }) 
       );
     }
     if (afterFrame.renderedTheme !== undefined && afterFrame.renderedTheme !== afterFrame.theme) {
-      throw new CaptureError(`The head frame ${frameId} rendered ${afterFrame.renderedTheme}, not ${afterFrame.theme}.`);
+      throw new CaptureError(
+        `The head frame ${frameId} rendered ${afterFrame.renderedTheme}, not ${afterFrame.theme}.`,
+      );
     }
     const common = {
       frameId,
@@ -486,10 +529,17 @@ export function pairSideResults({ before, after, scenarios = [], themes = [] }) 
       throw new CaptureError(`The base side result is missing frame ${frameId}.`);
     }
     if (beforeFrame.status === "not_in_base") {
-      return { ...common, kind: "head-only", anchorLabel: beforeFrame.anchorLabel ?? null, beforeFrame: null };
+      return {
+        ...common,
+        kind: "head-only",
+        anchorLabel: beforeFrame.anchorLabel ?? null,
+        beforeFrame: null,
+      };
     }
     if (beforeFrame.status !== "captured" && beforeFrame.status !== "anchored") {
-      throw new CaptureError(`The base frame ${frameId} has unexpected status ${beforeFrame.status}.`);
+      throw new CaptureError(
+        `The base frame ${frameId} has unexpected status ${beforeFrame.status}.`,
+      );
     }
     if (
       beforeFrame.viewport?.width !== afterFrame.viewport?.width ||
@@ -541,10 +591,14 @@ async function buildFrameRecord({ pair, sideDirs, bundleDir, context, tools }) {
   let metrics = null;
   if (pair.beforeFrame !== null) {
     beforePath = NodePath.join(absoluteDirectory, "before.png");
-    await NodeFSP.copyFile(NodePath.join(sideDirs.before, pair.beforeFrame.relativePngPath), beforePath);
+    await NodeFSP.copyFile(
+      NodePath.join(sideDirs.before, pair.beforeFrame.relativePngPath),
+      beforePath,
+    );
     const diffPath = NodePath.join(absoluteDirectory, "diff.png");
     metrics = await tools.comparePngFiles(beforePath, afterPath, diffPath);
-    outcome = pair.kind === "anchored" ? "anchored" : metrics.changedPixels === 0 ? "unchanged" : "paired";
+    outcome =
+      pair.kind === "anchored" ? "anchored" : metrics.changedPixels === 0 ? "unchanged" : "paired";
   }
   record.outcome = outcome;
   if (metrics !== null) {
@@ -629,7 +683,16 @@ async function assertDependenciesPresent(treeDir) {
   }
 }
 
-async function captureSide({ side, treeDir, revisionSha, scenarios, themes, scratchRoot, installDeps, log }) {
+async function captureSide({
+  side,
+  treeDir,
+  revisionSha,
+  scenarios,
+  themes,
+  scratchRoot,
+  installDeps,
+  log,
+}) {
   const sideOut = NodePath.join(scratchRoot, "out", side);
   await NodeFSP.mkdir(sideOut, { recursive: true });
   if (installDeps) {
@@ -665,7 +728,9 @@ async function captureSide({ side, treeDir, revisionSha, scenarios, themes, scra
 }
 
 async function removeOwnedScratch(scratchRoot, ownerToken) {
-  const marker = await NodeFSP.readFile(NodePath.join(scratchRoot, SCRATCH_MARKER), "utf8").catch(() => null);
+  const marker = await NodeFSP.readFile(NodePath.join(scratchRoot, SCRATCH_MARKER), "utf8").catch(
+    () => null,
+  );
   if (marker !== ownerToken || !NodePath.basename(scratchRoot).startsWith(SCRATCH_PREFIX)) return;
   await NodeFSP.rm(scratchRoot, { recursive: true, force: true });
 }
@@ -674,7 +739,9 @@ async function assertUsableOutDirectory(outDir) {
   const info = await lstatOrNull(outDir);
   if (info === null) return;
   if (!info.isDirectory() || (await NodeFSP.readdir(outDir)).length > 0) {
-    throw new CaptureError(`The output directory ${outDir} already exists and is not empty. Choose another --out.`);
+    throw new CaptureError(
+      `The output directory ${outDir} already exists and is not empty. Choose another --out.`,
+    );
   }
 }
 
@@ -687,7 +754,11 @@ function validateCaptureInputs({ scenarios, themes }) {
       throw new CaptureError(`${JSON.stringify(scenarioId)} is not a scenario id.`);
     }
   }
-  if (!Array.isArray(themes) || themes.length === 0 || themes.some((theme) => !VALID_THEMES.includes(theme))) {
+  if (
+    !Array.isArray(themes) ||
+    themes.length === 0 ||
+    themes.some((theme) => !VALID_THEMES.includes(theme))
+  ) {
     throw new CaptureError(`themes must be a non-empty list from ${VALID_THEMES.join(", ")}.`);
   }
 }
@@ -797,7 +868,9 @@ export async function runTier1Capture({
         chromiumVersion: results.after.environment.chromiumVersion,
         dpr: results.after.environment.dpr,
         ...(results.after.environment.locale ? { locale: results.after.environment.locale } : {}),
-        ...(results.after.environment.timezone ? { timezone: results.after.environment.timezone } : {}),
+        ...(results.after.environment.timezone
+          ? { timezone: results.after.environment.timezone }
+          : {}),
       },
       coverageLimits: [
         ...TIER1_COVERAGE_LIMITS,

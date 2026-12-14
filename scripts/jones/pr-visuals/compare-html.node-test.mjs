@@ -49,7 +49,10 @@ function makePngBuffer(width, height, seed) {
   return PNG.sync.write(png);
 }
 
-function buildBundle(name, { rawBytes, sheetBytes, pairedTitle, coverageLimits, anchorLabel } = {}) {
+function buildBundle(
+  name,
+  { rawBytes, sheetBytes, pairedTitle, coverageLimits, anchorLabel } = {},
+) {
   const root = NodePath.join(scratchRoot, name);
   const bundleDir = NodePath.join(root, "bundle");
   const files = new Map();
@@ -111,7 +114,13 @@ function buildBundle(name, { rawBytes, sheetBytes, pairedTitle, coverageLimits, 
       viewport,
       outcome: "unchanged",
       anchorLabel: null,
-      metrics: { changedPixels: 0, totalPixels: 2560, diffRatio: 0, dimensionsChanged: false, bounds: null },
+      metrics: {
+        changedPixels: 0,
+        totalPixels: 2560,
+        diffRatio: 0,
+        dimensionsChanged: false,
+        bounds: null,
+      },
       before: asset(`frames/${unchangedId}/before.png`, 64, 40, 7, rawBytes),
       after: asset(`frames/${unchangedId}/after.png`, 64, 40, 7, rawBytes),
     },
@@ -126,7 +135,9 @@ function buildBundle(name, { rawBytes, sheetBytes, pairedTitle, coverageLimits, 
       camera: { sha: CAMERA_SHA, source: "sha", overlayFilesSha256: "d".repeat(64), dirty: false },
     },
     environment: { os: "linux", arch: "x64", chromiumVersion: "141.0.7390.37", dpr: 2 },
-    coverageLimits: coverageLimits ?? ["Tier 1 renders the real AppRoot against a fake environment."],
+    coverageLimits: coverageLimits ?? [
+      "Tier 1 renders the real AppRoot against a fake environment.",
+    ],
     frames,
     generatedAt: GENERATED_AT,
   });
@@ -152,49 +163,52 @@ NodeTest.test("the size budget is twenty MiB, under the html_render cap", () => 
   NodeAssert.equal(MAX_COMPARE_HTML_BYTES, 20 * 1024 * 1024);
 });
 
-NodeTest.test("a compare page inlines every raw capture and starts as a standalone document", async () => {
-  const { bundleDir, manifest, files, outPath } = buildBundle("frames-mode");
-  const result = await buildCompareHtml({ manifest, bundleDir, outPath });
-  const html = NodeFS.readFileSync(outPath, "utf8");
+NodeTest.test(
+  "a compare page inlines every raw capture and starts as a standalone document",
+  async () => {
+    const { bundleDir, manifest, files, outPath } = buildBundle("frames-mode");
+    const result = await buildCompareHtml({ manifest, bundleDir, outPath });
+    const html = NodeFS.readFileSync(outPath, "utf8");
 
-  NodeAssert.equal(result.path, outPath);
-  NodeAssert.equal(result.mode, "frames");
-  NodeAssert.deepEqual(result.notes, []);
-  NodeAssert.equal(result.bytes, Buffer.byteLength(html, "utf8"));
-  NodeAssert.ok(result.bytes < MAX_COMPARE_HTML_BYTES);
+    NodeAssert.equal(result.path, outPath);
+    NodeAssert.equal(result.mode, "frames");
+    NodeAssert.deepEqual(result.notes, []);
+    NodeAssert.equal(result.bytes, Buffer.byteLength(html, "utf8"));
+    NodeAssert.ok(result.bytes < MAX_COMPARE_HTML_BYTES);
 
-  NodeAssert.ok(html.startsWith("<!doctype html>\n"));
-  NodeAssert.ok(html.includes("<title>PR visual comparison aaaaaaa to bbbbbbb</title>"));
-  NodeAssert.ok(html.includes("color-scheme:light dark"));
-  NodeAssert.equal(countOccurrences(html, "<script"), 2);
-  NodeAssert.equal(countOccurrences(html, "</script>"), 2);
-  assertNoViewportHeightUnits(html);
+    NodeAssert.ok(html.startsWith("<!doctype html>\n"));
+    NodeAssert.ok(html.includes("<title>PR visual comparison aaaaaaa to bbbbbbb</title>"));
+    NodeAssert.ok(html.includes("color-scheme:light dark"));
+    NodeAssert.equal(countOccurrences(html, "<script"), 2);
+    NodeAssert.equal(countOccurrences(html, "</script>"), 2);
+    assertNoViewportHeightUnits(html);
 
-  const data = readPageData(html);
-  NodeAssert.equal(data.mode, "frames");
-  NodeAssert.equal(data.bundleId, manifest.bundleId);
-  NodeAssert.deepEqual(data.notes, []);
+    const data = readPageData(html);
+    NodeAssert.equal(data.mode, "frames");
+    NodeAssert.equal(data.bundleId, manifest.bundleId);
+    NodeAssert.deepEqual(data.notes, []);
 
-  const [paired, headOnly, unchanged] = manifest.frames;
-  const keys = Object.keys(data.images);
-  NodeAssert.deepEqual(
-    keys.toSorted(),
-    [
-      paired.before.sha256,
-      paired.after.sha256,
-      paired.diff.sha256,
-      headOnly.after.sha256,
-      unchanged.before.sha256,
-    ].toSorted(),
-  );
-  NodeAssert.equal(unchanged.before.sha256, unchanged.after.sha256);
-  NodeAssert.equal(
-    data.images[paired.after.sha256],
-    `${DATA_URI_PREFIX}${files.get(paired.after.relativePath).toString("base64")}`,
-  );
-  NodeAssert.equal(data.images[paired.sheet.sha256], undefined);
-  NodeAssert.equal(data.images[headOnly.sheet.sha256], undefined);
-});
+    const [paired, headOnly, unchanged] = manifest.frames;
+    const keys = Object.keys(data.images);
+    NodeAssert.deepEqual(
+      keys.toSorted(),
+      [
+        paired.before.sha256,
+        paired.after.sha256,
+        paired.diff.sha256,
+        headOnly.after.sha256,
+        unchanged.before.sha256,
+      ].toSorted(),
+    );
+    NodeAssert.equal(unchanged.before.sha256, unchanged.after.sha256);
+    NodeAssert.equal(
+      data.images[paired.after.sha256],
+      `${DATA_URI_PREFIX}${files.get(paired.after.relativePath).toString("base64")}`,
+    );
+    NodeAssert.equal(data.images[paired.sheet.sha256], undefined);
+    NodeAssert.equal(data.images[headOnly.sheet.sha256], undefined);
+  },
+);
 
 NodeTest.test("each frame carries its own images, delta and css width", async () => {
   const { bundleDir, manifest, outPath } = buildBundle("frame-data");
@@ -272,14 +286,20 @@ NodeTest.test("oversized raw captures fall back to the composed sheets and say s
   const result = await buildCompareHtml({ manifest, bundleDir, outPath });
   NodeAssert.equal(result.mode, "sheets");
   NodeAssert.equal(result.notes.length, 1);
-  NodeAssert.match(result.notes[0], /raw captures were left out of this page to stay within the size budget/);
+  NodeAssert.match(
+    result.notes[0],
+    /raw captures were left out of this page to stay within the size budget/,
+  );
   NodeAssert.ok(result.bytes < MAX_COMPARE_HTML_BYTES);
 
   const data = readPageData(NodeFS.readFileSync(outPath, "utf8"));
   const [paired, headOnly, unchanged] = manifest.frames;
   NodeAssert.equal(data.mode, "sheets");
   NodeAssert.deepEqual(data.notes, result.notes);
-  NodeAssert.deepEqual(Object.keys(data.images).toSorted(), [paired.sheet.sha256, headOnly.sheet.sha256].toSorted());
+  NodeAssert.deepEqual(
+    Object.keys(data.images).toSorted(),
+    [paired.sheet.sha256, headOnly.sheet.sha256].toSorted(),
+  );
   NodeAssert.equal(
     data.images[headOnly.sheet.sha256],
     `${DATA_URI_PREFIX}${files.get(headOnly.sheet.relativePath).toString("base64")}`,
@@ -292,7 +312,12 @@ NodeTest.test("oversized raw captures fall back to the composed sheets and say s
   });
   NodeAssert.equal(data.frames[0].cssWidth, 120);
   NodeAssert.equal(data.frames[1].cssWidth, 100);
-  NodeAssert.deepEqual(data.frames[2].images, { before: null, after: null, diff: null, sheet: null });
+  NodeAssert.deepEqual(data.frames[2].images, {
+    before: null,
+    after: null,
+    diff: null,
+    sheet: null,
+  });
   NodeAssert.ok(unchanged.sheet === undefined);
 });
 
@@ -319,12 +344,17 @@ NodeTest.test("a capture that no longer matches its manifest hash is refused", a
   NodeAssert.equal(NodeFS.existsSync(outPath), false);
 });
 
-NodeTest.test("a missing capture file is reported instead of producing a partial page", async () => {
-  const { bundleDir, manifest, outPath } = buildBundle("missing-file");
-  NodeFS.rmSync(NodePath.join(bundleDir, manifest.frames[0].diff.relativePath));
-  await NodeAssert.rejects(buildCompareHtml({ manifest, bundleDir, outPath }), { code: "ENOENT" });
-  NodeAssert.equal(NodeFS.existsSync(outPath), false);
-});
+NodeTest.test(
+  "a missing capture file is reported instead of producing a partial page",
+  async () => {
+    const { bundleDir, manifest, outPath } = buildBundle("missing-file");
+    NodeFS.rmSync(NodePath.join(bundleDir, manifest.frames[0].diff.relativePath));
+    await NodeAssert.rejects(buildCompareHtml({ manifest, bundleDir, outPath }), {
+      code: "ENOENT",
+    });
+    NodeAssert.equal(NodeFS.existsSync(outPath), false);
+  },
+);
 
 NodeTest.test("an invalid manifest is refused with every validation error", async () => {
   const { bundleDir, manifest, outPath } = buildBundle("invalid-manifest");
@@ -339,31 +369,37 @@ NodeTest.test("an invalid manifest is refused with every validation error", asyn
   NodeAssert.equal(NodeFS.existsSync(outPath), false);
 });
 
-NodeTest.test("viewport height units in manifest text are neutralized instead of failing the build", async () => {
-  const { bundleDir, manifest, outPath } = buildBundle("neutralize", {
-    pairedTitle: "Layout 100vh and 50dvh panel",
-    coverageLimits: ["Uses calc(100svh - 4px) and 12.5lvh sizing.", "A normal limit."],
-    anchorLabel: "Anchored at 80vmax",
-  });
-  await buildCompareHtml({ manifest, bundleDir, outPath });
-  const html = NodeFS.readFileSync(outPath, "utf8");
-  assertNoViewportHeightUnits(html);
-  for (const unit of ["100vh", "50dvh", "100svh", "12.5lvh", "80vmax"]) {
-    NodeAssert.ok(!html.includes(unit), `${unit} must not appear verbatim`);
-  }
-  const data = readPageData(html);
-  NodeAssert.ok(data.frames[0].title.includes(ZERO_WIDTH_SPACE));
-  NodeAssert.equal(
-    data.frames[0].title.replaceAll(ZERO_WIDTH_SPACE, ""),
-    "Layout 100vh and 50dvh panel",
-  );
-  NodeAssert.equal(
-    data.coverageLimits[0].replaceAll(ZERO_WIDTH_SPACE, ""),
-    "Uses calc(100svh - 4px) and 12.5lvh sizing.",
-  );
-  NodeAssert.equal(data.coverageLimits[1], "A normal limit.");
-  NodeAssert.equal(data.frames[0].anchorLabel.replaceAll(ZERO_WIDTH_SPACE, ""), "Anchored at 80vmax");
-});
+NodeTest.test(
+  "viewport height units in manifest text are neutralized instead of failing the build",
+  async () => {
+    const { bundleDir, manifest, outPath } = buildBundle("neutralize", {
+      pairedTitle: "Layout 100vh and 50dvh panel",
+      coverageLimits: ["Uses calc(100svh - 4px) and 12.5lvh sizing.", "A normal limit."],
+      anchorLabel: "Anchored at 80vmax",
+    });
+    await buildCompareHtml({ manifest, bundleDir, outPath });
+    const html = NodeFS.readFileSync(outPath, "utf8");
+    assertNoViewportHeightUnits(html);
+    for (const unit of ["100vh", "50dvh", "100svh", "12.5lvh", "80vmax"]) {
+      NodeAssert.ok(!html.includes(unit), `${unit} must not appear verbatim`);
+    }
+    const data = readPageData(html);
+    NodeAssert.ok(data.frames[0].title.includes(ZERO_WIDTH_SPACE));
+    NodeAssert.equal(
+      data.frames[0].title.replaceAll(ZERO_WIDTH_SPACE, ""),
+      "Layout 100vh and 50dvh panel",
+    );
+    NodeAssert.equal(
+      data.coverageLimits[0].replaceAll(ZERO_WIDTH_SPACE, ""),
+      "Uses calc(100svh - 4px) and 12.5lvh sizing.",
+    );
+    NodeAssert.equal(data.coverageLimits[1], "A normal limit.");
+    NodeAssert.equal(
+      data.frames[0].anchorLabel.replaceAll(ZERO_WIDTH_SPACE, ""),
+      "Anchored at 80vmax",
+    );
+  },
+);
 
 NodeTest.test("manifest text cannot break out of the embedded data block", async () => {
   const hostile = '</script><script>alert("x")</script> <!-- &    ';
@@ -397,67 +433,85 @@ NodeTest.test("renderCompareHtml is a pure function of its inputs", () => {
   const second = renderCompareHtml({ manifest, images, mode: "frames", notes: ["note"] });
   NodeAssert.equal(first, second);
   NodeAssert.deepEqual(readPageData(first).notes, ["note"]);
-  NodeAssert.equal(readPageData(first).images[manifest.frames[0].after.sha256], `${DATA_URI_PREFIX}AAAA`);
+  NodeAssert.equal(
+    readPageData(first).images[manifest.frames[0].after.sha256],
+    `${DATA_URI_PREFIX}AAAA`,
+  );
   NodeAssert.ok(first.endsWith("</html>\n"));
 });
 
-NodeTest.test("buildCompareHtml creates missing output directories and overwrites an old page", async () => {
-  const { bundleDir, manifest, outPath } = buildBundle("overwrite");
-  NodeAssert.equal(NodeFS.existsSync(NodePath.dirname(outPath)), false);
-  const first = await buildCompareHtml({ manifest, bundleDir, outPath });
-  NodeFS.writeFileSync(outPath, "stale");
-  const second = await buildCompareHtml({ manifest, bundleDir, outPath });
-  NodeAssert.equal(second.bytes, first.bytes);
-  NodeAssert.equal(NodeFS.readFileSync(outPath, "utf8").length > 100, true);
-  NodeAssert.equal(NodeFS.statSync(outPath).size, second.bytes);
-});
+NodeTest.test(
+  "buildCompareHtml creates missing output directories and overwrites an old page",
+  async () => {
+    const { bundleDir, manifest, outPath } = buildBundle("overwrite");
+    NodeAssert.equal(NodeFS.existsSync(NodePath.dirname(outPath)), false);
+    const first = await buildCompareHtml({ manifest, bundleDir, outPath });
+    NodeFS.writeFileSync(outPath, "stale");
+    const second = await buildCompareHtml({ manifest, bundleDir, outPath });
+    NodeAssert.equal(second.bytes, first.bytes);
+    NodeAssert.equal(NodeFS.readFileSync(outPath, "utf8").length > 100, true);
+    NodeAssert.equal(NodeFS.statSync(outPath).size, second.bytes);
+  },
+);
 
-NodeTest.test("assertNoViewportHeightUnits rejects every viewport-height form html_render refuses", () => {
-  const rejected = [
-    '<div style="height:100vh"></div>',
-    "<style>.a{min-height:50dvh}</style>",
-    "<style>.a{height:80vmax}</style>",
-    "<style>.a{height:calc(100svh - 20px)}</style>",
-    "<style>.a{height:12.5lvh}</style>",
-    "<style>.a{height:10vb}</style>",
-    "<style>.a{height:calc(2 * svh)}</style>",
-    "<style>.a{height:100VH}</style>",
-  ];
-  for (const html of rejected) {
+NodeTest.test(
+  "assertNoViewportHeightUnits rejects every viewport-height form html_render refuses",
+  () => {
+    const rejected = [
+      '<div style="height:100vh"></div>',
+      "<style>.a{min-height:50dvh}</style>",
+      "<style>.a{height:80vmax}</style>",
+      "<style>.a{height:calc(100svh - 20px)}</style>",
+      "<style>.a{height:12.5lvh}</style>",
+      "<style>.a{height:10vb}</style>",
+      "<style>.a{height:calc(2 * svh)}</style>",
+      "<style>.a{height:100VH}</style>",
+    ];
+    for (const html of rejected) {
+      NodeAssert.throws(
+        () => assertNoViewportHeightUnits(html),
+        /uses a viewport height unit/,
+        `expected ${html} to be rejected`,
+      );
+    }
     NodeAssert.throws(
-      () => assertNoViewportHeightUnits(html),
-      /uses a viewport height unit/,
-      `expected ${html} to be rejected`,
+      () => assertNoViewportHeightUnits("<style>.a{height:100vh}</style>"),
+      /\(100vh\)/,
     );
-  }
-  NodeAssert.throws(
-    () => assertNoViewportHeightUnits("<style>.a{height:100vh}</style>"),
-    /\(100vh\)/,
-  );
-});
+  },
+);
 
-NodeTest.test("assertNoViewportHeightUnits allows width units, percentages and lookalike text", () => {
-  const allowed = [
-    "<style>.a{width:100vw;height:50%}</style>",
-    "<style>.a{width:clamp(320px, 50vw, 960px)}</style>",
-    "<style>.a{height:10vmin;width:10vmin}</style>",
-    "<style>:root{--vh-offset:4px;--svh:1px;height:var(--vh-offset)}</style>",
-    "<p>Both vehicles and shoulders are fine.</p>",
-    "<p>Version 5 had 100 vhs tapes.</p>",
-  ];
-  for (const html of allowed) {
-    assertNoViewportHeightUnits(html);
-  }
-});
+NodeTest.test(
+  "assertNoViewportHeightUnits allows width units, percentages and lookalike text",
+  () => {
+    const allowed = [
+      "<style>.a{width:100vw;height:50%}</style>",
+      "<style>.a{width:clamp(320px, 50vw, 960px)}</style>",
+      "<style>.a{height:10vmin;width:10vmin}</style>",
+      "<style>:root{--vh-offset:4px;--svh:1px;height:var(--vh-offset)}</style>",
+      "<p>Both vehicles and shoulders are fine.</p>",
+      "<p>Version 5 had 100 vhs tapes.</p>",
+    ];
+    for (const html of allowed) {
+      assertNoViewportHeightUnits(html);
+    }
+  },
+);
 
-NodeTest.test("assertNoViewportHeightUnits ignores base64 image data that happens to spell a unit", () => {
-  assertNoViewportHeightUnits(`<img src="${DATA_URI_PREFIX}AAAA+vh/BBBB100vh/CCCCsvh+DDDD==">`);
-  assertNoViewportHeightUnits(`<img src="data:image/jpeg;base64,xx100dvhyy+vmax/zz==">`);
-  NodeAssert.throws(
-    () => assertNoViewportHeightUnits(`<img src="${DATA_URI_PREFIX}AAAA"><style>.a{height:100vh}</style>`),
-    /uses a viewport height unit/,
-  );
-});
+NodeTest.test(
+  "assertNoViewportHeightUnits ignores base64 image data that happens to spell a unit",
+  () => {
+    assertNoViewportHeightUnits(`<img src="${DATA_URI_PREFIX}AAAA+vh/BBBB100vh/CCCCsvh+DDDD==">`);
+    assertNoViewportHeightUnits(`<img src="data:image/jpeg;base64,xx100dvhyy+vmax/zz==">`);
+    NodeAssert.throws(
+      () =>
+        assertNoViewportHeightUnits(
+          `<img src="${DATA_URI_PREFIX}AAAA"><style>.a{height:100vh}</style>`,
+        ),
+      /uses a viewport height unit/,
+    );
+  },
+);
 
 NodeTest.test("the exported viewport patterns agree with the guard", () => {
   NodeAssert.ok(NUMERIC_VIEWPORT_HEIGHT_UNIT_REGEX.test("height: 100vh"));

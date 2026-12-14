@@ -1,3 +1,5 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
+
 // The chat view of a realistic conversation: Markdown headings, a list, links, a code block and
 // an assistant turn, with the composer ready at the bottom. It is the baseline frame for any
 // change to how messages, links or code render in a thread.
@@ -30,7 +32,7 @@ const ASSISTANT_REPLY = [
 
 export const chatThreadLinks: VisualScene = {
   id: "chatThreadLinks",
-  title: "Chat — conversation with links and code",
+  title: "Chat conversation with links and code",
   async run(ctx) {
     await ctx.prepare({ width: 1440, height: 900, theme: ctx.theme });
 
@@ -43,7 +45,8 @@ export const chatThreadLinks: VisualScene = {
           exchanges: [
             {
               user: "What changed in the sidebar connection work?",
-              assistant: "Two pull requests landed: one for the keep-alive and one for the monitor.",
+              assistant:
+                "Two pull requests landed: one for the keep-alive and one for the monitor.",
             },
             {
               user: "Summarize them and point me at where the width is clamped.",
@@ -65,7 +68,7 @@ export const chatThreadLinks: VisualScene = {
     await ctx.settle(800);
 
     await ctx.capture("conversation", {
-      title: "Chat view — Markdown reply with links and code",
+      title: "Chat view with a Markdown reply, links and code",
     });
   },
 };

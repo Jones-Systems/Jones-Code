@@ -1,9 +1,5 @@
-// User-level scene SDK for Jones PR visuals.
-//
-// A scene drives the real application (`AppRoot`, real router, real stylesheet) against the
-// in-process fake environment, then asks this SDK for frames. Frames are never taken from a
-// component in isolation. The browser side of the contract lives here; the Node side
-// (viewport, stable screenshot, atomic writes) is registered by `vite.visuals.config.ts`.
+// Scenes exercise the mounted app with synthetic state. The Vitest config owns the
+// Playwright viewport and screenshot writes.
 import { commands, page, type Locator } from "vite-plus/test/browser";
 
 import type { VisualSeed } from "./envAdapter";

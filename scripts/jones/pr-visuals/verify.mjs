@@ -4,7 +4,8 @@ import {
   computeManifestDigest,
 } from "./manifest.mjs";
 
-const HOSTED_URL_PATTERN = /https:\/\/github\.com\/user-attachments\/(?:assets|files)\/[A-Za-z0-9._~%/-]+/g;
+const HOSTED_URL_PATTERN =
+  /https:\/\/github\.com\/user-attachments\/(?:assets|files)\/[A-Za-z0-9._~%/-]+/g;
 const LOCAL_PATH_PATTERN =
   /file:\/\/|(?<=^|[\s"'`(<=\]])\/(?:Users|home|tmp|var|private)\/|\b[A-Za-z]:\\(?:Users|Windows|Temp)\\/gm;
 const REDIRECTED_IMAGE_HOSTS = new Set([
@@ -90,7 +91,9 @@ export function extractImgTagsFromHtml(bodyHtml) {
     for (const attribute of tag[0].matchAll(
       /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g,
     )) {
-      attributes[attribute[1].toLowerCase()] = decodeHtmlEntities(attribute[2] ?? attribute[3] ?? "");
+      attributes[attribute[1].toLowerCase()] = decodeHtmlEntities(
+        attribute[2] ?? attribute[3] ?? "",
+      );
     }
     tags.push({
       src: attributes.src ?? null,
@@ -204,7 +207,10 @@ export async function verifyPublishedVisuals(options) {
     }
     if (manifest) {
       if (marker.bundle !== manifest.bundleId) {
-        fail("marker_bundle_mismatch", `The marker bundle is ${marker.bundle}, not ${manifest.bundleId}.`);
+        fail(
+          "marker_bundle_mismatch",
+          `The marker bundle is ${marker.bundle}, not ${manifest.bundleId}.`,
+        );
       }
       if (marker.digest !== computeManifestDigest(manifest)) {
         fail("marker_digest_mismatch", "The marker digest does not match the manifest.");
@@ -223,10 +229,14 @@ export async function verifyPublishedVisuals(options) {
       if (expected === undefined) continue;
       expectedSheetUrls.push(expected);
       if (!blockUrls.includes(expected)) {
-        fail("sheet_url_missing", `The visuals block does not link the sheet for ${frame.frameId}.`, {
-          frameId: frame.frameId,
-          url: expected,
-        });
+        fail(
+          "sheet_url_missing",
+          `The visuals block does not link the sheet for ${frame.frameId}.`,
+          {
+            frameId: frame.frameId,
+            url: expected,
+          },
+        );
       }
     }
     if (blockUrls.length < frames.length) {

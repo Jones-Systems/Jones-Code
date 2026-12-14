@@ -112,7 +112,10 @@ function bannerLines({
   changedPixels,
 }) {
   const delta = formatDeltaPercent({ changedPixels, diffRatio });
-  const revisions = beforeSha && afterSha ? `${String(beforeSha).slice(0, 7)} → ${String(afterSha).slice(0, 7)}` : null;
+  const revisions =
+    beforeSha && afterSha
+      ? `${String(beforeSha).slice(0, 7)} → ${String(afterSha).slice(0, 7)}`
+      : null;
   const size = viewport ? `${viewport.width}×${viewport.height}` : null;
   const parts = [
     revisions,
@@ -122,7 +125,11 @@ function bannerLines({
     outcome,
     delta ? `${delta} px` : null,
   ].filter(Boolean);
-  return { headline: String(title ?? frameId ?? "Visual comparison"), detail: parts.join(" · "), frameId };
+  return {
+    headline: String(title ?? frameId ?? "Visual comparison"),
+    detail: parts.join(" · "),
+    frameId,
+  };
 }
 
 function columnLabel({ role, outcome, beforeSha, afterSha }) {
@@ -249,7 +256,12 @@ async function composeWithPngjs({ layout, outcome, images, outPath }) {
   fillRect(canvas, { x: 0, y: 0, width: canvas.width, height: canvas.height }, COLORS.canvas);
   fillRect(
     canvas,
-    { x: OUTER_PADDING, y: OUTER_PADDING, width: canvas.width - OUTER_PADDING * 2, height: layout.bannerHeight },
+    {
+      x: OUTER_PADDING,
+      y: OUTER_PADDING,
+      width: canvas.width - OUTER_PADDING * 2,
+      height: layout.bannerHeight,
+    },
     COLORS.banner,
   );
   fillRect(
@@ -264,13 +276,26 @@ async function composeWithPngjs({ layout, outcome, images, outPath }) {
         : outcome === "anchored"
           ? COLORS.anchoredHeader
           : COLORS.beforeHeader;
-    fillRect(canvas, { x: column.x, y: layout.headerY, width: column.width, height: COLUMN_HEADER_HEIGHT }, headerColor);
     fillRect(
       canvas,
-      { x: column.x - 1, y: layout.imageY - 1, width: column.width + 2, height: layout.contentHeight + 2 },
+      { x: column.x, y: layout.headerY, width: column.width, height: COLUMN_HEADER_HEIGHT },
+      headerColor,
+    );
+    fillRect(
+      canvas,
+      {
+        x: column.x - 1,
+        y: layout.imageY - 1,
+        width: column.width + 2,
+        height: layout.contentHeight + 2,
+      },
       COLORS.border,
     );
-    fillRect(canvas, { x: column.x, y: layout.imageY, width: column.width, height: layout.contentHeight }, COLORS.well);
+    fillRect(
+      canvas,
+      { x: column.x, y: layout.imageY, width: column.width, height: layout.contentHeight },
+      COLORS.well,
+    );
     const scaled = boxScale(images[column.role], column.width, column.height);
     for (let row = 0; row < column.height; row += 1) {
       const sourceStart = row * column.width * 4;

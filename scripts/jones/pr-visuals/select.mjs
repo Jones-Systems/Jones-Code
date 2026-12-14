@@ -16,7 +16,7 @@ const DEFAULT_UI_EXCLUDE_GLOBS = Object.freeze([
 const SCENARIO_ID_PATTERN = /^[A-Za-z][A-Za-z0-9]*$/;
 
 export class PrVisualSelectionError extends Error {
-  constructor(message, details = {}, options = undefined) {
+  constructor(message, details = {}, options) {
     super(message, options);
     this.name = "PrVisualSelectionError";
     this.code = details.code ?? "invalid_selection";
@@ -104,9 +104,12 @@ export function validateRegistry(registry) {
     fail("maxAutoScenarios must be a positive integer.", { code: "registry_invalid" });
   }
   if (!seen.has(registry.smokeScenarioId)) {
-    fail(`smokeScenarioId ${JSON.stringify(registry.smokeScenarioId)} is not a registered scenario.`, {
-      code: "registry_invalid",
-    });
+    fail(
+      `smokeScenarioId ${JSON.stringify(registry.smokeScenarioId)} is not a registered scenario.`,
+      {
+        code: "registry_invalid",
+      },
+    );
   }
   if (registry.uiExcludeGlobs !== undefined && !Array.isArray(registry.uiExcludeGlobs)) {
     fail("uiExcludeGlobs must be a list when present.", { code: "registry_invalid" });
@@ -250,13 +253,21 @@ export function planVisuals({ changedFiles = [], registry, explicitScenarios, th
   const requestedThemes =
     themes === undefined || themes === null ? undefined : validateThemes(themes, "themes");
 
-  const normalizedFiles = [...new Set(changedFiles.map(normalizeRepoPath).filter(Boolean))].toSorted();
+  const normalizedFiles = [
+    ...new Set(changedFiles.map(normalizeRepoPath).filter(Boolean)),
+  ].toSorted();
   const excludeGlobs = registry.uiExcludeGlobs ?? DEFAULT_UI_EXCLUDE_GLOBS;
   const visualFiles = normalizedFiles.filter((file) => !matchesAny(file, excludeGlobs));
   const uiFiles = visualFiles.filter((file) => matchesAny(file, registry.uiPathGlobs));
 
-  if (explicitScenarios !== undefined && explicitScenarios !== null && explicitScenarios.length > 0) {
-    const requested = [...new Set(explicitScenarios.map((id) => String(id).trim()).filter(Boolean))];
+  if (
+    explicitScenarios !== undefined &&
+    explicitScenarios !== null &&
+    explicitScenarios.length > 0
+  ) {
+    const requested = [
+      ...new Set(explicitScenarios.map((id) => String(id).trim()).filter(Boolean)),
+    ];
     const unknown = requested.filter((id) => !scenarioById.has(id));
     if (unknown.length > 0) {
       fail(

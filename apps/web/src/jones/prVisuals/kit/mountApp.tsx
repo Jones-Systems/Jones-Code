@@ -79,7 +79,7 @@ export async function mountApp(options: {
   readonly theme: VisualTheme;
 }): Promise<MountedApp> {
   const { seed, theme } = options;
-  const cleanups: Array<() => void | Promise<void>> = [];
+  const cleanups: Array<() => void | PromiseLike<void>> = [];
   const dispose = async () => {
     const errors: unknown[] = [];
     for (const cleanup of cleanups.splice(0).reverse()) {

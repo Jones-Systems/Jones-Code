@@ -1,3 +1,5 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
+
 // A thread with changes and its right panel open on the diff: the chat and the changed files
 // side by side. It is the baseline frame for any change to the split layout, the right panel's
 // chrome, or how the diff renders.
@@ -29,7 +31,10 @@ const DIFF_FILES: ReadonlyArray<SeedDiffFile> = [
       [" ", ""],
       [" ", "export function SidebarResizeHandle(props: { onResize: (width: number) => void }) {"],
       ["-", "  const onMove = useCallback((x: number) => props.onResize(x), [props]);"],
-      ["+", "  const onMove = useCallback((x: number) => props.onResize(clampSidebarWidth(x)), [props]);"],
+      [
+        "+",
+        "  const onMove = useCallback((x: number) => props.onResize(clampSidebarWidth(x)), [props]);",
+      ],
       ["+", "  // Clamped here, so a drag past either edge stops at the limit."],
       ["+", "  return null;"],
       [" ", "}"],
@@ -50,7 +55,7 @@ function documentShows(needle: string): boolean {
 
 export const rightPanelAndDiff: VisualScene = {
   id: "rightPanelAndDiff",
-  title: "Right panel — chat beside the diff",
+  title: "Right panel: chat beside the diff",
   async run(ctx) {
     await ctx.prepare({ width: 1440, height: 900, theme: ctx.theme });
 
@@ -89,7 +94,7 @@ export const rightPanelAndDiff: VisualScene = {
     await ctx.settle(1_200);
 
     await ctx.capture("chat-and-diff", {
-      title: "Right panel — chat beside the diff of the branch's changes",
+      title: "Right panel: chat beside the branch diff",
     });
   },
 };

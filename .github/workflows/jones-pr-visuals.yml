@@ -226,7 +226,7 @@ jobs:
           overwrite: true
 
       - name: Summarize screenshots and local publication
-        if: '!cancelled()'
+        if: "!cancelled()"
         env:
           BEFORE_SHA: ${{ needs.plan.outputs.before_sha }}
           AFTER_SHA: ${{ needs.plan.outputs.after_sha }}

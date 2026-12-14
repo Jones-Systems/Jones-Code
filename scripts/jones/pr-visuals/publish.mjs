@@ -29,10 +29,11 @@ const HOSTED_ASSET_URL = /^https:\/\/github\.com\/user-attachments\/assets\/[A-Z
 const MARKDOWN_ALT_IMAGE =
   /!\[(pv:[^\]\s]+)\]\((https:\/\/github\.com\/user-attachments\/assets\/[^)\s]+)\)/g;
 const SUPERSEDED_LINE = /^> \*\*Superseded\*\* by .*(?:\r?\n){1,2}/m;
-const DRY_RUN_ASSET_URL = "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000000";
+const DRY_RUN_ASSET_URL =
+  "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000000";
 
 export class PublishError extends Error {
-  constructor(code, message, details = {}, options = undefined) {
+  constructor(code, message, details = {}, options) {
     super(message, options);
     this.name = "PublishError";
     this.code = code;
@@ -159,7 +160,10 @@ export function spliceVisualsSection(rawBody, renderedBlock) {
   if (typeof renderedBlock !== "string" || renderedBlock.trim() === "") {
     throw new PublishError("invalid_block", "The rendered visuals block is empty.");
   }
-  if (findMarkerStartIndexes(renderedBlock).length !== 1 || !renderedBlock.includes(VISUALS_MARKER_END)) {
+  if (
+    findMarkerStartIndexes(renderedBlock).length !== 1 ||
+    !renderedBlock.includes(VISUALS_MARKER_END)
+  ) {
     throw new PublishError(
       "invalid_block",
       "The rendered visuals block must hold exactly one begin marker and an end marker.",
@@ -224,7 +228,7 @@ export function parseHostedAttachmentsFromBody(body) {
   return found;
 }
 
-function execGh(execFileImpl, args, input = undefined) {
+function execGh(execFileImpl, args, input) {
   return new Promise((resolve, reject) => {
     const child = execFileImpl(
       "gh",
@@ -235,7 +239,9 @@ function execGh(execFileImpl, args, input = undefined) {
           reject(
             new PublishError(
               "gh_failed",
-              `gh ${args.slice(0, 3).join(" ")} failed: ${String(stderr || error.message).trim().slice(0, 500)}`,
+              `gh ${args.slice(0, 3).join(" ")} failed: ${String(stderr || error.message)
+                .trim()
+                .slice(0, 500)}`,
               { exitCode: error.code ?? null },
               { cause: error },
             ),
@@ -266,7 +272,9 @@ export function createDefaultGhClient({ execFile = NodeChildProcess.execFile } =
         return { ok: false, kind: "missing" };
       }
       if (token === "") return { ok: false, kind: "missing" };
-      return isInstallationToken(token) ? { ok: false, kind: "installation" } : { ok: true, kind: "user" };
+      return isInstallationToken(token)
+        ? { ok: false, kind: "installation" }
+        : { ok: true, kind: "user" };
     },
     async getPullRequest(repo, prNumber) {
       const pr = await api([`repos/${repo}/pulls/${prNumber}`]);
@@ -284,10 +292,19 @@ export function createDefaultGhClient({ execFile = NodeChildProcess.execFile } =
         "Accept: application/vnd.github.html+json",
         `repos/${repo}/pulls/${prNumber}`,
       ]);
-      return { number: pr.number, headSha: pr.head.sha, body: pr.body ?? "", bodyHtml: pr.body_html ?? "" };
+      return {
+        number: pr.number,
+        headSha: pr.head.sha,
+        body: pr.body ?? "",
+        bodyHtml: pr.body_html ?? "",
+      };
     },
     async listIssueComments(repo, prNumber) {
-      const pages = await api(["--paginate", "--slurp", `repos/${repo}/issues/${prNumber}/comments?per_page=100`]);
+      const pages = await api([
+        "--paginate",
+        "--slurp",
+        `repos/${repo}/issues/${prNumber}/comments?per_page=100`,
+      ]);
       return pages.flat().map((comment) => ({
         id: comment.id,
         url: comment.html_url,
@@ -298,7 +315,10 @@ export function createDefaultGhClient({ execFile = NodeChildProcess.execFile } =
       const args = ["pr", "comment", String(prNumber), "--repo", repo, "--body-file", "-"];
       for (const attachment of attachments) {
         if (attachment.absolutePath.includes("#")) {
-          throw new PublishError("unattachable_path", "gh --attach splits on '#'; rename the bundle path.");
+          throw new PublishError(
+            "unattachable_path",
+            "gh --attach splits on '#'; rename the bundle path.",
+          );
         }
         args.push("--attach", `${attachment.absolutePath}#${attachment.altKey}`);
       }
@@ -342,32 +362,54 @@ function collectAssets(manifest) {
 
 const isInsideRoot = (root, candidate) => {
   const relative = NodePath.relative(root, candidate);
-  return relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative);
+  return (
+    relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative)
+  );
 };
 
 async function verifyBundleAssets(bundleDir, assets, maxAssetBytes) {
   const root = await NodeFS.promises.realpath(bundleDir);
   for (const asset of assets) {
     const { relativePath } = asset;
-    if (typeof relativePath !== "string" || relativePath === "" || NodePath.isAbsolute(relativePath)) {
-      throw new PublishError("path_traversal", `Asset path ${String(relativePath)} must be relative.`);
+    if (
+      typeof relativePath !== "string" ||
+      relativePath === "" ||
+      NodePath.isAbsolute(relativePath)
+    ) {
+      throw new PublishError(
+        "path_traversal",
+        `Asset path ${String(relativePath)} must be relative.`,
+      );
     }
     const resolved = NodePath.resolve(root, relativePath);
     if (!isInsideRoot(root, resolved)) {
-      throw new PublishError("path_traversal", `Asset ${relativePath} escapes the bundle directory.`);
+      throw new PublishError(
+        "path_traversal",
+        `Asset ${relativePath} escapes the bundle directory.`,
+      );
     }
     let real;
     try {
       real = await NodeFS.promises.realpath(resolved);
     } catch (error) {
-      throw new PublishError("asset_missing", `Asset ${relativePath} is missing from the bundle.`, { relativePath }, { cause: error });
+      throw new PublishError(
+        "asset_missing",
+        `Asset ${relativePath} is missing from the bundle.`,
+        { relativePath },
+        { cause: error },
+      );
     }
     if (!isInsideRoot(root, real)) {
-      throw new PublishError("path_traversal", `Asset ${relativePath} resolves outside the bundle directory.`);
+      throw new PublishError(
+        "path_traversal",
+        `Asset ${relativePath} resolves outside the bundle directory.`,
+      );
     }
     const stat = await NodeFS.promises.stat(real);
     if (!stat.isFile() || stat.size === 0) {
-      throw new PublishError("asset_missing", `Asset ${relativePath} is not a non-empty file.`, { relativePath });
+      throw new PublishError("asset_missing", `Asset ${relativePath} is not a non-empty file.`, {
+        relativePath,
+      });
     }
     if (stat.size > maxAssetBytes) {
       throw new PublishError(
@@ -401,12 +443,22 @@ async function readJournal(journalPath) {
     raw = await NodeFS.promises.readFile(journalPath, "utf8");
   } catch (error) {
     if (error?.code === "ENOENT") return null;
-    throw new PublishError("journal_unreadable", `Cannot read ${journalPath}.`, {}, { cause: error });
+    throw new PublishError(
+      "journal_unreadable",
+      `Cannot read ${journalPath}.`,
+      {},
+      { cause: error },
+    );
   }
   try {
     return JSON.parse(raw);
   } catch (error) {
-    throw new PublishError("journal_unreadable", `${journalPath} is not valid JSON.`, {}, { cause: error });
+    throw new PublishError(
+      "journal_unreadable",
+      `${journalPath} is not valid JSON.`,
+      {},
+      { cause: error },
+    );
   }
 }
 
@@ -460,11 +512,13 @@ function reconcileUploads({ comments, journal, assets, manifestDigest }) {
     const isCarrier = marker.run === journal.runId;
     if (isCarrier) carriers.push(comment);
     if (isCarrier || marker.digest === manifestDigest) {
-      for (const [altKey, url] of parseHostedAttachmentsFromBody(comment.body)) live.set(altKey, url);
+      for (const [altKey, url] of parseHostedAttachmentsFromBody(comment.body))
+        live.set(altKey, url);
     }
   }
   for (const [altKey, url] of Object.entries(journal.uploaded)) {
-    if (!live.has(altKey) && evidence.some((comment) => comment.body.includes(url))) live.set(altKey, url);
+    if (!live.has(altKey) && evidence.some((comment) => comment.body.includes(url)))
+      live.set(altKey, url);
   }
   const expectedKeys = new Set(assets.map((asset) => asset.altKey));
   const uploaded = new Map(
@@ -513,7 +567,11 @@ function describeError(error) {
 function assertNoLocalPaths(label, text) {
   const leaks = findLocalPathLeaks(text);
   if (leaks.length > 0) {
-    throw new PublishError("local_path_leak", `The ${label} exposes local paths: ${leaks.join(", ")}`, { leaks });
+    throw new PublishError(
+      "local_path_leak",
+      `The ${label} exposes local paths: ${leaks.join(", ")}`,
+      { leaks },
+    );
   }
 }
 
@@ -523,7 +581,12 @@ async function loadManifest(bundleDir) {
   try {
     manifest = JSON.parse(await NodeFS.promises.readFile(manifestPath, "utf8"));
   } catch (error) {
-    throw new PublishError("manifest_unreadable", `Cannot read ${manifestPath}.`, {}, { cause: error });
+    throw new PublishError(
+      "manifest_unreadable",
+      `Cannot read ${manifestPath}.`,
+      {},
+      { cause: error },
+    );
   }
   const validation = validateManifest(manifest);
   if (!validation.ok) {
@@ -645,7 +708,12 @@ export async function publishVisualBundle(options) {
       markerDigest: manifestDigest,
       plannedUploads: assets
         .filter((asset) => !initial.uploaded.has(asset.altKey))
-        .map(({ altKey, relativePath, bytes, sha256 }) => ({ altKey, relativePath, bytes, sha256 })),
+        .map(({ altKey, relativePath, bytes, sha256 }) => ({
+          altKey,
+          relativePath,
+          bytes,
+          sha256,
+        })),
       reusableAssets: Array.from(initial.uploaded.keys()),
       priorEvidenceCommentIds: initial.evidence.map((comment) => comment.id),
       nextBody: spliceVisualsSection(pr.body ?? "", block),
@@ -669,7 +737,11 @@ export async function publishVisualBundle(options) {
           repo,
           prNumber,
           renderCarrierBody({ manifest, manifestDigest, runId: journal.runId, part }),
-          group.map(({ altKey, absolutePath, relativePath }) => ({ altKey, absolutePath, relativePath })),
+          group.map(({ altKey, absolutePath, relativePath }) => ({
+            altKey,
+            absolutePath,
+            relativePath,
+          })),
         );
       } catch (error) {
         if (error instanceof PublishError && error.code !== "gh_failed") throw error;
@@ -700,10 +772,15 @@ export async function publishVisualBundle(options) {
     state.carriers[0] ??
     state.evidence.find((comment) => parseEvidenceMarker(comment.body)?.digest === manifestDigest);
   if (primary === undefined) {
-    throw new PublishError("evidence_comment_missing", "No evidence comment carries the uploaded assets.");
+    throw new PublishError(
+      "evidence_comment_missing",
+      "No evidence comment carries the uploaded assets.",
+    );
   }
 
-  const hostedUrls = new Map(assets.map((asset) => [asset.relativePath, state.uploaded.get(asset.altKey)]));
+  const hostedUrls = new Map(
+    assets.map((asset) => [asset.relativePath, state.uploaded.get(asset.altKey)]),
+  );
   const hostedUrlsByRelativePath = toHostedUrlRecord(hostedUrls);
   const finalBody = ensureEvidenceMarker(
     renderEvidenceCommentMarkdown({ manifest, hostedUrlsByRelativePath, supersededByUrl: null }),
@@ -712,7 +789,11 @@ export async function publishVisualBundle(options) {
   assertNoLocalPaths("evidence comment", finalBody);
   const finalComment = await gh.updateIssueComment(repo, primary.id, finalBody);
   const commentUrl = finalComment?.url ?? primary.url;
-  await saveJournal({ primaryCommentId: primary.id, primaryCommentUrl: commentUrl, status: "comment_final" });
+  await saveJournal({
+    primaryCommentId: primary.id,
+    primaryCommentUrl: commentUrl,
+    status: "comment_final",
+  });
 
   const supersededCommentIds = [];
   for (const prior of state.evidence) {
@@ -726,9 +807,17 @@ export async function publishVisualBundle(options) {
 
   const preimage1 = await gh.getPullRequest(repo, prNumber);
   if (preimage1.headSha !== pr.headSha) {
-    throw new PublishError("head_moved", `The PR head moved from ${pr.headSha} to ${preimage1.headSha}; rerun against the new head.`);
+    throw new PublishError(
+      "head_moved",
+      `The PR head moved from ${pr.headSha} to ${preimage1.headSha}; rerun against the new head.`,
+    );
   }
-  const block = renderPrVisualsMarkdown({ manifest, hostedUrlsByRelativePath, commentUrl, historical });
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath,
+    commentUrl,
+    historical,
+  });
   const nextBody = spliceVisualsSection(preimage1.body ?? "", block);
   const preimage2 = await gh.getPullRequest(repo, prNumber);
   if (preimage2.body !== preimage1.body || preimage2.headSha !== preimage1.headSha) {
