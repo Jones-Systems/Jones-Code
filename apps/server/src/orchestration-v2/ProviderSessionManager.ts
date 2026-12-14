@@ -4100,6 +4100,12 @@ export const layerWithOptions = (
             }
           }
           if (outcome === "retry") return "retry";
+          // Jones: Work mode retention rechecks on its own cadence. Wait outside the lock so the
+          // next attach is not blocked.
+          if (typeof outcome === "object" && input.archiveOnly !== true) {
+            yield* Effect.sleep(Duration.millis(outcome.retryAfterMs));
+            return yield* unloadIdleThread(input);
+          }
         },
       );
 

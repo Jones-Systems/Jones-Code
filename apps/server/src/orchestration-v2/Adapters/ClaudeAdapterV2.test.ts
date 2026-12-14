@@ -66,6 +66,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -6220,40 +6221,52 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
     "fails a turn whose API retries outlast the retry budget: %s",
     (response) =>
       Effect.gen(function* () {
-        const interruptSent = yield* Deferred.make<void>();
-        const closeRequested = yield* Deferred.make<void>();
-        const h = yield* makeClaudeHarness({
-          query: {
-            closeEndsStream: response !== "late-retry",
-            onInterrupt: () =>
-              Deferred.succeed(interruptSent, undefined).pipe(
-                Effect.andThen(response === "interrupt-hangs" ? Effect.never : Effect.void),
-              ),
-            onClose: () => Deferred.succeed(closeRequested, undefined).pipe(Effect.asVoid),
-          },
-        });
-        yield* h.startTurn("Summarize the repo.");
-        yield* h.claude.emit(F.apiRetry({ attempt: 1, errorStatus: 503, error: "server_error" }));
-        yield* h.harness.awaitEventOf(
-          "turn_item.updated",
-          (e) => e.turnItem.type === "error" && e.turnItem.status === "running",
-        );
-        yield* TestClock.adjust("9 minutes");
-        assert.isEmpty(h.harness.terminals());
-        yield* TestClock.adjust("1 minute");
-        yield* Deferred.await(interruptSent);
-        if (response === "late-retry") {
-          yield* h.claude.emitAndWait(
-            F.apiRetry({ attempt: 2, errorStatus: 503, error: "server_error" }),
+        const exit = yield* Effect.gen(function* () {
+          const interruptSent = yield* Deferred.make<void>();
+          const closeRequested = yield* Deferred.make<void>();
+          const h = yield* makeClaudeHarness({
+            query: {
+              closeEndsStream: response !== "late-retry",
+              onInterrupt: () =>
+                Deferred.succeed(interruptSent, undefined).pipe(
+                  Effect.andThen(response === "interrupt-hangs" ? Effect.never : Effect.void),
+                ),
+              onClose: () => Deferred.succeed(closeRequested, undefined).pipe(Effect.asVoid),
+            },
+          });
+          yield* h.startTurn("Summarize the repo.");
+          yield* h.claude.emit(F.apiRetry({ attempt: 1, errorStatus: 503, error: "server_error" }));
+          yield* h.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.type === "error" && e.turnItem.status === "running",
           );
+          yield* TestClock.adjust("9 minutes");
+          assert.isEmpty(h.harness.terminals());
+          yield* TestClock.adjust("1 minute");
+          yield* Deferred.await(interruptSent);
+          if (response === "late-retry") {
+            yield* h.claude.emitAndWait(
+              F.apiRetry({ attempt: 2, errorStatus: 503, error: "server_error" }),
+            );
+          }
+          if (response !== "closed") yield* TestClock.adjust("20 seconds");
+          const terminal = yield* h.awaitTerminal(1);
+          assert.equal(terminal.status, "failed");
+          if (terminal.status !== "failed") return;
+          assert.equal(terminal.failure.code, "api_error_503");
+          assert.equal(terminal.retry?.attempt, response === "late-retry" ? 2 : 1);
+          assert.isTrue(yield* Deferred.isDone(closeRequested));
+        }).pipe(Effect.scoped, Effect.exit);
+        // Jones: a late retry leaves the closed CLI's stream open past the stop budget, so its
+        // retirement stays unconfirmed and session teardown reports it instead of succeeding.
+        if (response !== "late-retry") {
+          assert.isTrue(Exit.isSuccess(exit));
+          return;
         }
-        if (response !== "closed") yield* TestClock.adjust("20 seconds");
-        const terminal = yield* h.awaitTerminal(1);
-        assert.equal(terminal.status, "failed");
-        if (terminal.status !== "failed") return;
-        assert.equal(terminal.failure.code, "api_error_503");
-        assert.equal(terminal.retry?.attempt, response === "late-retry" ? 2 : 1);
-        assert.isTrue(yield* Deferred.isDone(closeRequested));
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          assert.include(String(Cause.squash(exit.cause)), "retirement is unconfirmed");
+        }
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -7972,12 +7985,16 @@ describe("ClaudeAdapterV2 background tasks, wakes, ScheduleWakeup, Monitor, Stop
       const [terminal] = h.harness.terminals();
       if (!focus) {
         assert.isUndefined(terminal);
+        // Jones: retirement waits for the native exit, so the CLI exits before teardown.
+        yield* h.claude.endProcess(0);
         return;
       }
       assert.equal(terminal?.status, "failed");
       if (terminal?.status !== "failed") return;
       assert.include(terminal.failure.message, "blast-radius");
       yield* Deferred.await(closed);
+      // Jones: the requested close is confirmed only when the CLI exits.
+      yield* h.claude.endProcess(0);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -8526,10 +8543,21 @@ describe("ClaudeAdapterV2 subagents, workflows & native goals", () => {
         .pipe(Effect.forkScoped);
       yield* Deferred.await(closeRequested[0]!);
 
-      yield* h.startTurn("Resume after limit reset.", {
-        providerThread: { ...h.providerThread, status: "active" },
-        providerTurnOrdinal: 2,
-      });
+      // Jones: one native process per session. The replacement turn opens only after
+      // the stopped process exits, so it waits behind that exit.
+      const replacement = yield* h
+        .startTurn("Resume after limit reset.", {
+          providerThread: { ...h.providerThread, status: "active" },
+          providerTurnOrdinal: 2,
+        })
+        .pipe(Effect.forkScoped);
+      yield* TestClock.adjust("0 millis");
+      assert.equal(h.claude.processCount(), 1);
+      assert.strictEqual(subagentStatus("raced-agent"), "running");
+
+      yield* h.claude.endProcess(0);
+      yield* Fiber.join(stop);
+      yield* Fiber.join(replacement);
       assert.equal(h.claude.processCount(), 2);
       yield* h.claude.emitTo(
         1,
@@ -8537,13 +8565,13 @@ describe("ClaudeAdapterV2 subagents, workflows & native goals", () => {
       );
       yield* h.harness.awaitMatchingEvent(() => subagentStatus("own-agent") === "running");
 
-      yield* h.claude.endProcess(0);
-      yield* Fiber.join(stop);
       yield* h.claude.emitTo(1, F.result({ result: "Resumed." }));
       yield* h.awaitTerminal(2);
 
       assert.strictEqual(subagentStatus("raced-agent"), "cancelled");
       assert.strictEqual(subagentStatus("own-agent"), "running");
+      // Jones: the replacement's close is confirmed only when its CLI exits.
+      yield* h.claude.endProcess(1);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

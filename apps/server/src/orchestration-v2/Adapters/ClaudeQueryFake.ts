@@ -685,6 +685,17 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
       );
     });
 
+  // Jones: a failed stream is the CLI process ending, so it confirms the process exit that
+  // Jones retirement awaits through `termination`.
+  const failSlot = (error: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError, processIndex?: number) =>
+    Effect.suspend(() => {
+      const slot = resolveProcess(processIndex);
+      return Deferred.succeed(slot.exited, undefined).pipe(
+        Effect.andThen(Queue.offer(slot.queue, { _tag: "Fail", error })),
+        Effect.asVoid,
+      );
+    });
+
   const controller: FakeClaudeQueryController = {
     sessionId,
     processCount: () => processes.length,
@@ -763,8 +774,8 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
           }),
         ),
       ).pipe(Effect.asVoid),
-    failProcess: (processIndex, error) => offerEntry({ _tag: "Fail", error }, processIndex),
-    failStream: (error) => offerEntry({ _tag: "Fail", error }),
+    failProcess: (processIndex, error) => failSlot(error, processIndex),
+    failStream: (error) => failSlot(error),
     endProcess: (processIndex) => endSlot(processIndex),
     endStream: endSlot(),
     requestToolPermission: (input) =>
@@ -841,7 +852,23 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
       processes.push({ queue, exited });
       openedInputs.push(input);
 
-      if (options.onOpen !== undefined) yield* options.onOpen(input, controller, processIndex);
+      if (options.onOpen !== undefined)
+        yield* options.onOpen(input, controller, processIndex).pipe(
+          // Jones: a rejected fake open never hands the adapter a process. Report that the way
+          // the real runner reports a known spawn refusal, so it does not fence the session.
+          Effect.mapError((error) =>
+            error.nativeOutcome === undefined
+              ? new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                  method: error.method,
+                  cause: error.cause,
+                  nativeOutcome: "not_spawned",
+                  ...(error.unappliedSourceNativeId === undefined
+                    ? {}
+                    : { unappliedSourceNativeId: error.unappliedSourceNativeId }),
+                })
+              : error,
+          ),
+        );
       else if (options.manual !== true) yield* controller.emitInit({}, processIndex);
 
       const messages: Stream.Stream<SDKMessage, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError> =

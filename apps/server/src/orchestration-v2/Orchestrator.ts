@@ -4938,7 +4938,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       turnItemStatuses: ["pending", "completed"],
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
-    const unread = turnItems.filter(isUnreadSteer);
+    // Jones: a completed steer is still a candidate. Below, it is restored only with retained
+    // recovery evidence (an unclaimed retired offer, a batch restoration or a discard).
+    const unread = turnItems.filter(
+      (item) =>
+        item.type === "user_message" &&
+        (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
+    );
     if (unread.length === 0) return;
     const messageIds = unread.flatMap((item) =>
       item.type === "user_message" ? [item.messageId] : [],
