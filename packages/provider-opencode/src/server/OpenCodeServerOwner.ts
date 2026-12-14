@@ -57,7 +57,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly binaryPath: string;
   readonly directory: string;
   readonly serverPassword?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment?: NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv>;
   readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntime.OpenCodeRuntimeError>;
   /**
    * Owners that replace one another, such as one provider instance rebuilt by the registry, or
@@ -281,18 +281,39 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     return { _tag: "Lent", server: yield* startServer(creationHooks) };
   });
 
-  const acquireServer = Effect.fn("OpenCodeServerOwner.acquireServer")(function* (
-    creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks,
-  ) {
-    let databaseLockRetries = 0;
-    for (;;) {
-      const lease: Lease = yield* mutex.withPermit(lendOrStart(creationHooks)).pipe(
-        Effect.catchIf(
-          (error) =>
-            error.reason === "databaseLocked" &&
-            databaseLockRetries < OPENCODE_DATABASE_LOCK_RETRIES,
-          () => Effect.succeed({ _tag: "DatabaseLocked" } as const),
-        ),
+      const environment = Effect.isEffect(input.environment)
+        ? yield* input.environment
+        : input.environment;
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const serverScope = yield* Scope.make();
+          const started = yield* Effect.exit(
+            restore(
+              runtime
+                .startOpenCodeServerProcess({
+                  binaryPath: input.binaryPath,
+                  directory: input.directory,
+                  ...(input.serverPassword !== undefined
+                    ? { serverPassword: input.serverPassword }
+                    : {}),
+                  ...(environment ? { environment } : {}),
+                  ...(input.verify ? { verify: input.verify } : {}),
+                })
+                .pipe(Effect.provideService(Scope.Scope, serverScope)),
+            ),
+          );
+          if (Exit.isFailure(started)) {
+            yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore);
+            return yield* Effect.failCause(started.cause);
+          }
+
+          const server = started.value;
+          state.server = server;
+          state.serverScope = serverScope;
+          state.borrowers = 1;
+          yield* watchServerExit(server).pipe(Effect.forkIn(ownerScope));
+          return server;
+        }),
       );
       if (lease._tag === "Lent") return lease.server;
       if (lease._tag === "DatabaseLocked") {

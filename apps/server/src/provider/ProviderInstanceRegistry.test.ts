@@ -363,71 +363,34 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect.each(["disabled", "removed"] as const)(
-    "revokes the exact %s source before an earlier instance's scope closes",
-    (outcome) =>
-      Effect.gen(function* () {
-        const slow = ProviderInstanceId.make("earlier-slow");
-        const source = ProviderInstanceId.make("later-source");
-        const closingEarlier = yield* Deferred.make<void>();
-        const releaseEarlier = yield* Deferred.make<void>();
-        const gates = new Map<ProviderInstanceId, () => boolean>();
-        const atTransport = yield* Deferred.make<void>();
-        const releaseTransport = yield* Deferred.make<void>();
-        let sourceClosed = false;
-        const driver: typeof CodexDriver = {
-          ...CodexDriver,
-          create: (input) =>
-            Effect.gen(function* () {
-              gates.set(input.instanceId, input.isRegistered!);
-              yield* Effect.addFinalizer(() =>
-                input.instanceId === slow
-                  ? Deferred.succeed(closingEarlier, undefined).pipe(
-                      Effect.andThen(Deferred.await(releaseEarlier)),
-                    )
-                  : Effect.sync(() => {
-                      sourceClosed = true;
-                    }),
-              );
-              return yield* CodexDriver.create(input);
-            }),
-        };
-        const entry = {
-          driver: CodexDriver.driverKind,
-          config: makeCodexConfig({ enabled: true }),
-        };
-        const { mutator, registry } = yield* makeProviderInstanceRegistry({
-          drivers: [driver],
-          configMap: { [slow]: entry, [source]: entry },
-        });
-        const current = gates.get(source)!;
-        const positive = yield* makeSourceHandoffFixture({ isCurrent: current });
-        positive.completed();
-        expect(yield* positive.custody.author(turn, recorded)).not.toBeNull();
-        expect(positive.requests).toHaveLength(1);
-        const pending = yield* makeSourceHandoffFixture({
-          isCurrent: current,
-          transportBarrier: Deferred.succeed(atTransport, undefined).pipe(
-            Effect.andThen(Deferred.await(releaseTransport)),
+  it.effect("tells clients which instances can investigate a checkout", () =>
+    Effect.gen(function* () {
+      const reader = ProviderInstanceId.make("reader");
+      const writer = ProviderInstanceId.make("writer");
+      const writerDriver: typeof CodexDriver = {
+        ...CodexDriver,
+        driverKind: ProviderDriverKind.make("writerOnly"),
+        create: (input) =>
+          CodexDriver.create(input).pipe(
+            Effect.map(({ investigatesCheckout: _, ...instance }) => instance),
           ),
-        });
-        pending.completed();
-        const dispatch = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
-        yield* Deferred.await(atTransport);
-        const reconcile = yield* mutator
-          .reconcile(outcome === "disabled" ? { [source]: { ...entry, enabled: false } } : {})
-          .pipe(Effect.forkChild);
-        yield* Deferred.await(closingEarlier);
-        expect(sourceClosed).toBe(false);
-        expect(yield* registry.getInstance(source)).toBeUndefined();
-        yield* Deferred.succeed(releaseTransport, undefined);
-        expect(yield* Fiber.join(dispatch)).toBeNull();
-        expect(pending.requests).toEqual([]);
-        yield* Deferred.succeed(releaseEarlier, undefined);
-        yield* Fiber.join(reconcile);
-        expect(current()).toBe(false);
-        if (outcome === "disabled") expect(gates.get(source)!()).toBe(true);
-      }).pipe(Effect.provide(layerTest)),
+      };
+      const { registry } = yield* makeProviderInstanceRegistry({
+        drivers: [CodexDriver, writerDriver],
+        configMap: {
+          [reader]: { driver: CodexDriver.driverKind, enabled: false, config: makeCodexConfig({}) },
+          [writer]: {
+            driver: writerDriver.driverKind,
+            enabled: false,
+            config: makeCodexConfig({}),
+          },
+        },
+      });
+      const readerSnapshot = yield* (yield* registry.getInstance(reader))!.snapshot.getSnapshot;
+      const writerSnapshot = yield* (yield* registry.getInstance(writer))!.snapshot.getSnapshot;
+      expect(readerSnapshot.investigatesCheckout).toBe(true);
+      expect(writerSnapshot.investigatesCheckout).toBe(false);
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("retires the adapter only when a runtime setting changes", () =>

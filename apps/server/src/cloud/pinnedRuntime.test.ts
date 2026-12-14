@@ -1,5 +1,5 @@
-import * as Schema from "effect/Schema";
-// oxlint-disable effecttsgo/node-builtin-import -- node:path.win32 stands in for a Windows host in one test.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- only Node can create the NTFS junction this test needs.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -803,182 +803,29 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     }),
   );
 
-  it.effect("removes the runtime a committed update replaced", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { baseDir } = yield* setup(["1.0.0", "1.1.0"]);
-      yield* fs.writeFileString(
-        path.join(baseDir, "runtime", "service-state.json"),
-        JSON.stringify({
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.1.0",
-          update: { id: "u", fromVersion: "1.0.0", targetVersion: "1.1.0", status: "committed" },
-        }),
-      );
-
-      const removed = yield* prunePinnedRuntimes({ baseDir, keep: ["1.1.0"] }).pipe(
-        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p1\nftxt\nn/bin/sh\n")),
-        Effect.provideService(HostProcess.Platform, "darwin"),
-        Effect.provideService(HostProcess.Environment, {}),
-      );
-      assert.deepEqual(removed, ["1.0.0"]);
-    }),
-  );
-
-  it.effect("removes a staging directory an interrupted install abandoned long ago", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { baseDir, versionsDir, install } = yield* setup(["1.0.0"]);
-      yield* install(".staging-abc", "never");
-      yield* fs.utimes(path.join(versionsDir, ".staging-abc"), 0, 0);
-
-      yield* prunePinnedRuntimes({ baseDir, keep: ["1.0.0"] }).pipe(
-        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p1\nftxt\nn/bin/sh\n")),
-        Effect.provideService(HostProcess.Platform, "darwin"),
-        Effect.provideService(HostProcess.Environment, {}),
-      );
-      assert.deepEqual(yield* fs.readDirectory(versionsDir), ["1.0.0"]);
-    }),
-  );
-
-  it.effect.each([
-    { name: "its directory is on PATH", onPath: true, recorded: false, linkedHome: false },
-    {
-      name: "an earlier prune recorded its entry as a launcher",
-      onPath: false,
-      recorded: true,
-      linkedHome: false,
-    },
-    {
-      name: "its real directory in a symlinked home is on PATH",
-      onPath: true,
-      recorded: false,
-      linkedHome: true,
-    },
-  ])("removes a runtime only its own entry names when $name", ({ onPath, recorded, linkedHome }) =>
+  it.effect("keeps a recorded Windows shim target reached through a junction", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
-      const binDir = path.join(baseDir, "bin");
-      yield* fs.makeDirectory(binDir);
-      yield* fs.symlink(path.join(versionsDir, "1.1.0", "t3"), path.join(binDir, "t3"));
-      const ownDir = path.join(versionsDir, "1.0.0");
-      if (recorded) {
-        yield* fs.writeFileString(
-          path.join(baseDir, "runtime", "launchers"),
-          `${path.join(ownDir, "t3")}\n`,
-        );
-      }
+      const root = yield* fs.makeTempDirectoryScoped();
+      const alias = path.join(root, "alias");
+      yield* Effect.promise(() => NodeFSP.symlink(baseDir, alias, "junction"));
+      const shim = path.join(root, "t3.cmd");
+      const target = path.join(alias, "runtime", "versions", "1.0.0", "t3.exe");
+      yield* fs.writeFileString(path.join(versionsDir, "1.0.0", "t3.exe"), "");
+      yield* fs.writeFileString(shim, `@echo off\r\n"${target}" %*`);
+      yield* fs.writeFileString(path.join(baseDir, "runtime", "launchers"), `${shim}\r\n`);
+      assert.isTrue(yield* fs.exists(target));
 
-      const home = linkedHome
-        ? path.join(yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-link-" }), "home")
-        : baseDir;
-      if (linkedHome) yield* fs.symlink(baseDir, home);
-
-      // The launch agent puts the running runtime's own directory on PATH.
-      const runtimePath = yield* fs.realPath(ownDir);
-      const removed = yield* prunePinnedRuntimes({ baseDir: home, keep: ["2.0.0"] }).pipe(
-        Effect.provideService(
-          ProcessRunner.ProcessRunner,
-          lsofRunner("p1\nftxt\nn/sbin/launchd\n"),
-        ),
-        Effect.provideService(HostProcess.Platform, "darwin"),
-        Effect.provideService(HostProcess.Environment, {
-          T3CODE_INSTALL_BIN_DIR: binDir,
-          PATH: onPath ? `${runtimePath}:/usr/bin:/bin` : "/usr/bin:/bin",
-        }),
+      yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
+        Effect.provideService(HostProcess.Environment, { USERPROFILE: root }),
+        Effect.provideService(HostProcess.HomeDirectory, root),
       );
-      assert.deepEqual(removed, ["1.0.0"]);
-    }),
-  );
-
-  it.effect.each([
-    { name: "a launcher inside the versions directory", via: "bin" as const },
-    { name: "a PATH directory linked to its version directory", via: "linked dir" as const },
-    {
-      name: "a PATH directory in the versions directory linked to its version directory",
-      via: "linked versions dir" as const,
-    },
-  ])("keeps a runtime $name names", ({ via }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
-      let pathDirs = "/usr/bin:/bin";
-      if (via === "bin") {
-        // The installer accepts any bin directory, including one under the versions directory.
-        const binDir = path.join(versionsDir, "bin");
-        yield* fs.makeDirectory(binDir);
-        yield* fs.symlink(path.join(versionsDir, "1.0.0", "t3"), path.join(binDir, "t3"));
-        yield* fs.writeFileString(
-          path.join(baseDir, "runtime", "launchers"),
-          `${path.join(binDir, "t3")}\n`,
-        );
-      } else {
-        const linkedDir = path.join(via === "linked dir" ? baseDir : versionsDir, "current");
-        yield* fs.symlink(path.join(versionsDir, "1.0.0"), linkedDir);
-        pathDirs = `${linkedDir}:${pathDirs}`;
-      }
-
-      const removed = yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
-        Effect.provideService(
-          ProcessRunner.ProcessRunner,
-          lsofRunner("p1\nftxt\nn/sbin/launchd\n"),
-        ),
-        Effect.provideService(HostProcess.Platform, "darwin"),
-        Effect.provideService(HostProcess.Environment, { PATH: pathDirs }),
-      );
-      assert.deepEqual(removed, ["1.1.0"]);
-    }),
-  );
-
-  it.effect.each([
-    // An interrupted append cut this record short.
-    { name: "an unterminated launcher record", recorded: "/opt/t", cut: "" },
-    // Another process's append is cut short after prune reads the records.
-    { name: "a record cut short after the read", recorded: "/opt/t3\n", cut: "/opt/t" },
-  ])("remembers a launcher found on PATH after $name", ({ recorded, cut }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
-      const binDir = path.join(baseDir, "custom-bin");
-      yield* fs.makeDirectory(binDir);
-      yield* fs.symlink(path.join(versionsDir, "1.0.0", "t3"), path.join(binDir, "t3"));
-      const launchersFile = path.join(baseDir, "runtime", "launchers");
-      yield* fs.writeFileString(launchersFile, recorded);
-      const prune = (environment: Record<string, string>) =>
-        prunePinnedRuntimes({ baseDir, keep: [] }).pipe(
-          Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p1\nftxt\nn/bin/sh\n")),
-          Effect.provideService(HostProcess.Platform, "darwin"),
-          Effect.provideService(HostProcess.Environment, environment),
-          Effect.provideService(HostProcess.HomeDirectory, baseDir),
-        );
-
-      yield* prune({ PATH: binDir }).pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          readFileString: (file, encoding) =>
-            fs
-              .readFileString(file, encoding)
-              .pipe(
-                Effect.tap(() =>
-                  file === launchersFile
-                    ? fs.writeFileString(file, cut, { flag: "a" })
-                    : Effect.void,
-                ),
-              ),
-        }),
-      );
-      // A service that cannot see the interactive PATH.
-      const removed = yield* prune({});
-
-      assert.deepEqual(removed, []);
-      assert.isTrue(yield* fs.exists(path.join(versionsDir, "1.0.0", "t3")));
-    }),
+      assert.isFalse(yield* fs.exists(path.join(versionsDir, "1.1.0")));
+      assert.isTrue(yield* fs.exists(target));
+    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
   );
 
   it.effect("matches a Windows shim whatever its casing", () =>

@@ -223,6 +223,7 @@ interface StartThreadBootstrap {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
+    readonly plainProjectBaseBranch?: string;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
     readonly repositories?: ReadonlyArray<{ readonly path: string }>;
@@ -338,6 +339,11 @@ export interface ReorderQueuedRunInput extends ThreadCommandInput {
 
 export interface CancelQueuedRunInput extends ThreadCommandInput {
   readonly runId: RunId;
+}
+
+export interface ReorderQueuedRunInput extends ThreadCommandInput {
+  readonly runId: RunId;
+  readonly beforeRunId: RunId | null;
 }
 
 export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
@@ -988,8 +994,20 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     const workspaceStrategy =
       conversation !== undefined
         ? {
-            type: "auto" as const,
-            ...conversation,
+            type: "worktree" as const,
+            ...(prepareWorktree.baseBranch === undefined
+              ? {}
+              : { baseRef: prepareWorktree.baseBranch }),
+            ...(prepareWorktree.plainProjectBaseBranch === undefined
+              ? {}
+              : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
+            ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
+            ...(prepareWorktree.startFromOrigin === undefined
+              ? {}
+              : { startFromOrigin: prepareWorktree.startFromOrigin }),
+            ...(prepareWorktree.repositories === undefined
+              ? {}
+              : { repositories: prepareWorktree.repositories }),
           }
         : prepareWorktree !== undefined
           ? {
@@ -1516,6 +1534,18 @@ export const cancelQueuedRun = Effect.fn("EnvironmentCommands.cancelQueuedRun")(
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     runId: input.runId,
+  });
+});
+
+export const reorderQueuedRun = Effect.fn("EnvironmentCommands.reorderQueuedRun")(function* (
+  input: ReorderQueuedRunInput,
+) {
+  return yield* dispatch({
+    type: "queued-run.reorder",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
+    beforeRunId: input.beforeRunId,
   });
 });
 

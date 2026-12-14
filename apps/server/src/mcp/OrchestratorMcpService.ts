@@ -169,6 +169,7 @@ import {
 } from "../jones/accountRouting/accountBinding.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
 import {
@@ -218,6 +219,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -251,10 +253,13 @@ import {
 } from "../jones/mcp/accountRouting.ts";
 import {
   assertSendableThread,
+  DEFAULT_WAIT_TIMEOUT_MS,
+  MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
   isLiveCallerShell,
   readableDelegatedTaskId,
   threadNotFound,
+  validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
@@ -262,9 +267,6 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
-// Return recoverable handles before common MCP client timeouts expire.
-const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
-const MAX_WAIT_TIMEOUT_MS = 45_000;
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
 const isTaskWakeDomainEvent = Schema.is(OrchestrationV2DomainEvent);
@@ -281,7 +283,7 @@ const MAX_LISTED_TASKS = 10;
 const DEFAULT_THREAD_LIST_LIMIT = 10;
 const THREAD_LIST_ROSTER_LIMIT = 20;
 const DEFAULT_THREAD_READ_LIMIT = 10;
-const DEFAULT_THREAD_RUN_LIMIT = 10;
+const DEFAULT_THREAD_RUN_LIMIT = 1;
 const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
 const THREAD_READ_TRUNCATED_NOTE =
   "Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.";
@@ -489,22 +491,31 @@ function scheduledTaskSummary(
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
 const LISTED_MODEL_LIMIT = 8;
 
+type ModelPreferences =
+  | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
+  | undefined;
+
+/** The models the user has not hidden, in their chosen order. */
+function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
+  const order = preferences?.modelOrder ?? [];
+  const rank = new Map(order.map((slug, index) => [slug, index]));
+  const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
+  return provider.models
+    .filter((model) => model.isCustom || !preferences?.hiddenModels?.includes(model.slug))
+    .toSorted((a, b) => rankOf(a) - rankOf(b));
+}
+
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
  */
 function listCapabilityModels(input: {
   readonly provider: ServerProvider;
-  readonly preferences:
-    | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
-    | undefined;
+  readonly preferences: ModelPreferences;
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
 }) {
-  const rank = new Map(input.preferences?.modelOrder?.map((slug, index) => [slug, index]));
-  const visible = input.provider.models
-    .filter((model) => model.isCustom || !input.preferences?.hiddenModels?.includes(model.slug))
-    .toSorted((a, b) => (rank.get(a.slug) ?? rank.size) - (rank.get(b.slug) ?? rank.size));
+  const visible = visibleModels(input.provider, input.preferences);
   const { instanceId, driver, displayName } = input.provider;
   const providerText = `${instanceId} ${driver} ${displayName ?? ""}`
     .normalize("NFD")
@@ -1293,6 +1304,18 @@ function detailActiveRunId(
   );
 }
 
+function threadDetailPullRequests(
+  links: OrchestrationV2ThreadShell["pullRequests"],
+  firstPage: boolean,
+): Pick<OrchestratorMcpThreadDetail, "pullRequests" | "pullRequestCount" | "openPullRequestCount"> {
+  const summary = threadPullRequests(links, firstPage);
+  if ((summary.pullRequestCount ?? 0) === 0) return {};
+  if (!firstPage || (summary.openPullRequestCount ?? 0) === 0) {
+    return { pullRequestCount: summary.pullRequestCount };
+  }
+  return summary;
+}
+
 function threadDetail(
   scope: McpInvocationScope,
   projection: Pick<
@@ -1306,6 +1329,8 @@ function threadDetail(
   firstPage: boolean,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
+  const backgroundWork = threadBackgroundWork(shell);
+  const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
   return {
     threadId: projection.thread.id,
     ...(shell.goal === undefined
@@ -1325,7 +1350,7 @@ function threadDetail(
     interactionMode: projection.thread.interactionMode,
     threadMessagesBlocked: projection.thread.threadMessagesBlocked ?? false,
     linkedPullRequest: projection.thread.linkedPullRequest ?? null,
-    ...threadPullRequests(projection.thread.pullRequests, firstPage),
+    ...threadDetailPullRequests(projection.thread.pullRequests, firstPage),
     titleRegeneration:
       projection.thread.titleRegeneration === undefined ||
       projection.thread.titleRegeneration === null
@@ -1334,13 +1359,14 @@ function threadDetail(
             requestId: projection.thread.titleRegeneration.requestId,
             startedAt: DateTime.formatIso(projection.thread.titleRegeneration.startedAt),
           },
-    lastTitleRegeneration:
-      projection.thread.lastTitleRegeneration == null
-        ? null
-        : {
+    ...(projection.thread.lastTitleRegeneration == null
+      ? {}
+      : {
+          lastTitleRegeneration: {
             ...projection.thread.lastTitleRegeneration,
             completedAt: DateTime.formatIso(projection.thread.lastTitleRegeneration.completedAt),
           },
+        }),
     branch: projection.thread.branch,
     worktreePath: projection.thread.worktreePath,
     parentThreadId: projection.thread.lineage.parentThreadId,
@@ -1358,9 +1384,10 @@ function threadDetail(
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
-    pinned: shell.pinnedAt != null,
+    ...(shell.pinnedAt != null ? { pinned: true } : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
-    ...threadBackgroundWork(shell),
+    ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+    ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
   };
@@ -1379,13 +1406,14 @@ function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
 ): OrchestratorMcpThreadRun {
+  const executedModel = runExecutedModel(projection, run);
   return {
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
-    executedModel: runExecutedModel(projection, run),
+    ...(executedModel === null ? {} : { executedModel }),
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
     completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
@@ -1394,7 +1422,7 @@ function threadRun(
 
 function jsonText(value: unknown): string {
   try {
-    return JSON.stringify(value, null, 2);
+    return JSON.stringify(value);
   } catch {
     return String(value);
   }
@@ -1583,7 +1611,7 @@ function timelineItem(input: {
     title: input.row.item.title,
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
-    nextTextOffset: textTruncated ? end : null,
+    ...(textTruncated ? { nextTextOffset: end } : {}),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }
@@ -1965,11 +1993,14 @@ const make = Effect.gen(function* () {
       }),
       threadManagement.getRunCount(shell.id),
     ]).pipe(Effect.mapError(threadManagementFailure));
-    const { providerTurns } = yield* threadManagement
-      .getProjectThreadRecords(input, ["providerTurns"], {
-        providerTurnAttemptIds: records.runs.flatMap((run) => run.activeAttemptId ?? []),
-      })
-      .pipe(Effect.mapError(threadManagementFailure));
+    const { providerTurns } =
+      records.runs.length === 0
+        ? { providerTurns: [] }
+        : yield* threadManagement
+            .getProjectThreadRecords(input, ["providerTurns"], {
+              providerTurnAttemptIds: records.runs.flatMap((run) => run.activeAttemptId ?? []),
+            })
+            .pipe(Effect.mapError(threadManagementFailure));
     const target = { ...records, providerTurns, contextTransfers: [] };
     return { parent, target, shell, runCount } as const;
   });
@@ -1988,12 +2019,12 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
-  const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
+  const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string, fresh = false) =>
     projects
       .workspaceScanDirectory(cwd)
       .pipe(
         Effect.flatMap((scanCwd) =>
-          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
+          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd, fresh }),
         ),
       );
 
@@ -2044,6 +2075,29 @@ const make = Effect.gen(function* () {
       ),
     );
   };
+
+  /**
+   * The user's top starred model on this instance, else their top visible model. With every model
+   * hidden it falls back to the provider's first model, as before, rather than refusing the call.
+   */
+  const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
+    provider: ServerProvider,
+  ) {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    );
+    const starred = new Set(
+      (settings.favorites ?? [])
+        .filter((favorite) => favorite.provider === provider.instanceId)
+        .map((favorite) => resolveModelFavoriteSlug([provider], favorite)),
+    );
+    const models = visibleModels(
+      provider,
+      settings.providerModelPreferences?.[provider.instanceId],
+    );
+    return (models.find((model) => starred.has(model.slug)) ?? models[0] ?? provider.models[0])
+      ?.slug;
+  });
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
@@ -2133,7 +2187,10 @@ const make = Effect.gen(function* () {
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
         ? inheritedSelection.model
-        : provider.models[0]?.slug);
+        : input.skipProjectEnablementFilter === true
+          ? // A retry only replays its accepted command, so it resolves as before preferences.
+            provider.models[0]?.slug
+          : yield* instanceDefaultModel(provider));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
@@ -2149,21 +2206,27 @@ const make = Effect.gen(function* () {
     }
     const advertised = advertisedModel(provider, model);
     const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
-    const requestedOptions = yield* validateModelOptions(
+    const validatedOptions = validateModelOptions(
       provider,
       model,
       input.target?.options,
       optionCatalogModel,
     );
-    yield* refuseAgentModePick({
-      callerRuntimeMode: input.parent.thread.runtimeMode,
-      picked: requestedOptions,
-      descriptors: descriptors ?? [],
-      held:
-        instanceId === input.parent.thread.modelSelection.instanceId
-          ? input.parent.thread.modelSelection.options
-          : undefined,
-    });
+    // A retry only replays its accepted command; options it can no longer validate must not refuse it.
+    const requestedOptions = yield* input.skipAgentModeRefusal === true
+      ? validatedOptions.pipe(Effect.orElseSucceed(() => undefined))
+      : validatedOptions;
+    if (input.skipAgentModeRefusal !== true) {
+      yield* refuseAgentModePick({
+        callerRuntimeMode: input.parent.thread.runtimeMode,
+        picked: requestedOptions,
+        descriptors: descriptors ?? [],
+        held:
+          instanceId === input.parent.thread.modelSelection.instanceId
+            ? input.parent.thread.modelSelection.options
+            : undefined,
+      });
+    }
 
     const inheritsOptions =
       input.inheritOptions !== false &&
@@ -2859,24 +2922,14 @@ const make = Effect.gen(function* () {
       model: task.model,
       options: task.modelSelection?.options ?? [],
       executedModel: task.executedModel ?? null,
-      // While admission there is pending, its progress says why.
-      summary: task.result ?? (task.status === "waiting" ? (task.progress ?? null) : null),
+      options: task.modelSelection?.options ?? [],
+      summary: task.result,
       resultContextTransferId: null,
-      latestTerminalRunId: observation?.childProgress?.latestTerminalRunId ?? null,
-      // Observed child progress is authoritative, including no terminal run yet.
-      latestTerminalStatus:
-        observation?.childProgress !== undefined
-          ? observation.childProgress.latestTerminalStatus
-          : terminal
-            ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
-            : null,
-      latestTerminalSummary:
-        latestSummary ??
-        (terminal &&
-        (observation?.childProgress === undefined ||
-          observation.childProgress.latestTerminalRunId === task.remoteChild?.runId)
-          ? task.result
-          : null),
+      latestTerminalRunId: null,
+      latestTerminalStatus: terminal
+        ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
+        : null,
+      latestTerminalSummary: null,
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.
@@ -3536,38 +3589,93 @@ const make = Effect.gen(function* () {
           parent.thread.projectId,
           provider.instanceId,
         );
+      const providerInstances = yield* Effect.serviceOption(
+        ProviderInstanceRegistry.ProviderInstanceRegistry,
+      );
+      if (input.refresh === true) {
+        yield* providerRegistry.invalidateModelCaches({ cwd, fresh: true });
+        yield* providerRegistry.refresh();
+        if (Option.isSome(providerInstances)) {
+          const refreshedProviders = yield* loadProviders;
+          const instances = yield* providerInstances.value.listInstances;
+          yield* Effect.forEach(
+            instances.filter(
+              (instance) =>
+                instance.refreshModels !== undefined &&
+                refreshedProviders.some(
+                  (provider) =>
+                    provider.instanceId === instance.instanceId &&
+                    provider.enabled &&
+                    provider.installed,
+                ),
+            ),
+            (instance) =>
+              (instance.refreshModels?.() ?? Effect.void).pipe(
+                Effect.ignore({ log: true }),
+                Effect.andThen(providerRegistry.refreshInstance(instance.instanceId)),
+              ),
+            { concurrency: "unbounded", discard: true },
+          );
+        }
+      }
       const cachedProviders = yield* loadProviders;
       // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
-      const unhealthy = cachedProviders.filter(
-        (provider) =>
-          provider.enabled &&
-          provider.installed &&
-          (provider.status === "error" || provider.auth.status === "unauthenticated") &&
-          enabledForCaller(provider) &&
-          orchestrationCapableInstanceIds.has(provider.instanceId),
-      );
+      const unhealthy =
+        input.refresh === true
+          ? []
+          : cachedProviders.filter(
+              (provider) =>
+                provider.enabled &&
+                provider.installed &&
+                (provider.status === "error" || provider.auth.status === "unauthenticated") &&
+                enabledForCaller(provider) &&
+                orchestrationCapableInstanceIds.has(provider.instanceId),
+            );
       yield* Effect.forEach(
         unhealthy,
         (provider) => providerRegistry.refreshInstance(provider.instanceId),
         { concurrency: "unbounded", discard: true },
       );
       const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
-      const unscanned =
+      const toScan =
         cwd === undefined
           ? []
           : machineProviders.filter(
               (provider) =>
                 provider.enabled &&
-                !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
+                (input.refresh === true ||
+                  !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd)),
             );
-      if (cwd !== undefined && unscanned.length > 0) {
-        yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
-          concurrency: "unbounded",
-          discard: true,
-        });
+      if (cwd !== undefined && toScan.length > 0) {
+        if (input.refresh === true) {
+          // `fresh: true` drops sibling snapshots for `cwd`; run it once first so concurrent scans don't drop each other.
+          const [first, ...rest] = toScan;
+          if (first !== undefined) {
+            yield* scanWorkspace(first.instanceId, cwd, true);
+          }
+          if (rest.length > 0) {
+            yield* Effect.forEach(
+              rest,
+              (provider) => scanWorkspace(provider.instanceId, cwd, false),
+              {
+                concurrency: "unbounded",
+                discard: true,
+              },
+            );
+          }
+        } else {
+          yield* Effect.forEach(
+            toScan,
+            (provider) => scanWorkspace(provider.instanceId, cwd, false),
+            {
+              concurrency: "unbounded",
+              discard: true,
+            },
+          );
+        }
       }
       const providers = withWorkspaceModels(
-        unscanned.length > 0 ? yield* loadProviders : machineProviders,
+        toScan.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
@@ -3602,7 +3710,8 @@ const make = Effect.gen(function* () {
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
-                favorite.provider === provider.instanceId && favorite.model === model.slug,
+                favorite.provider === provider.instanceId &&
+                resolveModelFavoriteSlug([provider], favorite) === model.slug,
             );
           const preferences = settings.providerModelPreferences;
           const { listed, omitted } = listCapabilityModels({
@@ -4803,11 +4912,15 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadListResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
-      const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
+      const requestedRunLimit =
+        input.runLimit ??
+        (input.itemId !== undefined || input.afterPosition !== undefined
+          ? 0
+          : DEFAULT_THREAD_RUN_LIMIT);
       const { parent, target, shell, runCount } = yield* loadReadableThread(
         scope,
         input.threadId,
-        runLimit,
+        requestedRunLimit,
       );
       const view = input.view ?? "messages";
       const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
@@ -4841,18 +4954,10 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
-      const cancellations =
-        requestCancellations === undefined
-          ? undefined
-          : yield* requestCancellations
-              .read(
-                timeline.items.flatMap(({ item }) =>
-                  item.type === "user_input_request" && item.status === "cancelled"
-                    ? [item.requestId]
-                    : [],
-                ),
-              )
-              .pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
+      const firstPage =
+        input.afterPosition === undefined &&
+        input.itemId === undefined &&
+        (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
       const thread = threadDetail(
         scope,
         target,
@@ -4860,41 +4965,27 @@ const make = Effect.gen(function* () {
         timeline.totalItems,
         shell,
         yield* Clock.currentTimeMillis,
-        input.afterPosition === undefined &&
-          input.itemId === undefined &&
-          (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
+        firstPage,
       );
-      const recentRuns = target.runs
-        .toSorted((left, right) => right.ordinal - left.ordinal)
-        .slice(0, runLimit)
-        .map((run) => threadRun(target, run));
-      let items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
-      let start: number;
-      // Listing activity stays lightweight. An exact read pages the selected snapshot
-      // through the same redaction, character and response byte limits as tool text.
-      const savedHtml =
-        view === "activity" &&
-        input.itemId !== undefined &&
-        input.contentEvidence === undefined &&
-        timeline.items.length === 1
-          ? yield* readSideChatRender(parent?.thread.id, shell, input.itemId, timeline.items[0])
-          : undefined;
-      const rows = timeline.items.map((row) => ({
-        row,
-        messagesByThreadId,
-        cancellations,
-        savedHtml,
-      }));
-      if (input.contentEvidence !== undefined) {
-        const rendered = rows.map((row) =>
-          timelineItem({ ...row, maxChars: Number.MAX_SAFE_INTEGER }),
-        );
-        const offset = input.itemId === undefined ? 0 : (input.textOffset ?? 0);
-        const admission = admitThreadEvidencePage({
-          items: rendered.map((item) => ({
-            ...item,
-            text: item.text === null ? null : item.text.slice(offset),
-          })),
+      const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
+      const recentRuns =
+        effectiveRunLimit === 0
+          ? []
+          : target.runs
+              .toSorted((left, right) => right.ordinal - left.ordinal)
+              .slice(0, effectiveRunLimit)
+              .map((run) => threadRun(target, run));
+      const { items, start } = timelineItemsWithinBudget(
+        {
+          thread,
+          recentRuns,
+          nextPosition: null,
+          hasMore: false,
+          ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
+          note: THREAD_READ_TRUNCATED_NOTE,
+        },
+        timeline.items.map((row) => ({
+          row,
           maxChars,
           newestFirst,
           budgetBytes: Math.max(
@@ -5041,17 +5132,8 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const latestRun = recentRuns[0];
-      const threadHostAdmission =
-        latestRun !== undefined &&
-        (latestRun.status === "preparing" ||
-          latestRun.status === "starting" ||
-          latestRun.status === "queued")
-          ? yield* hostAdmission.getHoldStatus({
-              threadId: target.thread.id,
-              runId: latestRun.runId,
-            })
-          : undefined;
+      const earlierPosition =
+        timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
       return {
         thread: { ...thread, ...dependencyRoster },
         ...(yield* routingAdvisory(target.thread)),
@@ -5062,7 +5144,7 @@ const make = Effect.gen(function* () {
         ...(threadHostAdmission === undefined ? {} : { hostAdmission: threadHostAdmission }),
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
-        earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
+        ...(earlierPosition === null ? {} : { earlierPosition }),
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
     }),
@@ -5295,33 +5377,11 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
-      const namedRun = input.runId === input.childProgressForRunId ? input.runId : undefined;
-      let delegatedResultForSend:
-        | {
-            messageId: MessageId;
-            origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>;
-          }
-        | undefined;
-      if (input.remoteTaskSend !== undefined) {
-        const origin = delegatedPeerOrigin(scope);
-        if (
-          origin === undefined ||
-          namedRun === undefined ||
-          input.untilDelegatedWorkSettled !== true ||
-          Option.isNone(dependencySql)
-        )
-          return yield* failure("capability_denied", "A linked task and named run are required.");
-        const receipt = yield* readTaskSendReceipt(
-          dependencySql.value,
-          scope,
-          target.thread,
-          namedRun,
-          input.remoteTaskSend,
-        ).pipe(Effect.mapError(unavailable));
-        if (receipt === undefined)
-          return yield* failure("request_conflict", "No accepted SEND matches this linked task.");
-        delegatedResultForSend = { messageId: receipt.messageId, origin };
-      }
+      // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
+      const timeoutMs =
+        scope.client?.linked === true
+          ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
+          : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
@@ -5331,10 +5391,7 @@ const make = Effect.gen(function* () {
             ? {}
             : { questionResumeToken: input.questionResumeToken }),
           ...(input.runId === undefined ? {} : { runId: input.runId }),
-          timeoutMs: Math.min(
-            MAX_WAIT_TIMEOUT_MS,
-            Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-          ),
+          timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(namedRun === undefined ? {} : { delegatedResultForRunId: namedRun }),
           ...(delegatedResultForSend === undefined ? {} : { delegatedResultForSend }),

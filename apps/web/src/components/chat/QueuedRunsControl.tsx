@@ -13,12 +13,13 @@ import { useQueuedSteerBatch } from "../../jones/queue/useQueuedSteerBatch";
 import { importedHistoryCommands } from "../../jones/importedHistory/commands";
 import type { PreparedImportedHistoryChoice } from "../../jones/importedHistory/ContinuationChoiceBanner";
 import {
-  importedHistoryContinuationEligible,
-  resolveImportedHistoryReview,
-} from "@t3tools/client-runtime/jones/imported-history/continuation";
-import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { deriveThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thread-workflows";
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  deriveThreadQueueWorkflowState,
+  queuedRunMoves,
+} from "@t3tools/client-runtime/state/thread-workflows";
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
@@ -44,20 +45,16 @@ import {
   ArrowUpIcon,
   CalendarClockIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
+  Clock3Icon,
   MessagesSquareIcon,
   PencilIcon,
   XIcon,
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
-import {
-  useLayoutEffect,
-  useId,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type ReactNode,
-  type Ref,
-} from "react";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
@@ -115,6 +112,7 @@ export function QueuedRunsControl({
   ...props
 }: {
   readonly ref?: Ref<QueuedRunsControlHandle>;
+  readonly canOperateThread: boolean;
   readonly steerShortcut?: KeybindingShortcut | null;
   readonly editShortcutLabel?: string | null;
   readonly environmentId: EnvironmentId;
@@ -165,6 +163,8 @@ export function QueuedRunsControl({
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun);
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
+  const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
+  const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun);
   const [showAll, setShowAll] = useState(false);
   const queueListId = useId();
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
@@ -454,6 +454,23 @@ export function QueuedRunsControl({
   const collapsible = items.length > QUEUE_VISIBLE_ROWS;
   const visibleItems = collapsible && !showAll ? items.slice(0, QUEUE_VISIBLE_ROWS - 1) : items;
 
+  const move = async (runId: RunId, beforeRunId: RunId | null, expand: boolean) => {
+    if (expand) setShowAll(true);
+    setBusyRunId(runId);
+    const result = await reorder({
+      environmentId: props.environmentId,
+      input: { threadId: props.threadId, runId, beforeRunId },
+    });
+    setBusyRunId(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title:
+          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+      });
+    }
+  };
+
   return (
     <section
       aria-label={gt`${plural(
@@ -507,10 +524,7 @@ export function QueuedRunsControl({
                   replaceComposerContextReferences(item.text, (reference) => reference.label),
                 ),
               );
-          const rowRunId = item.runId;
-          const rowServerIndex = item.serverIndex;
-          const rowDraggable =
-            rowRunId !== null && rowServerIndex !== null && canReorder && !queueBusy;
+          const lastCollapsedRow = collapsible && !showAll && position === visibleItems.length - 1;
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
@@ -574,21 +588,59 @@ export function QueuedRunsControl({
                 onOpenThread={props.onOpenThread}
                 onImageExpand={props.onImageExpand}
               >
-                {canReorder && rowRunId !== null && rowServerIndex !== null ? (
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label="Reorder queued message (drag, or press the arrow keys)"
-                    className="cursor-grab active:cursor-grabbing disabled:cursor-default"
-                    disabled={queueBusy}
-                    onPointerDown={() => {
-                      dragArmedRunIdRef.current = rowRunId;
-                    }}
-                    onKeyDown={(event) => {
-                      if (queueBusy || steerInFlightRef.current || removals.isBusy()) return;
-                      if (event.key === "ArrowUp" && rowServerIndex > 0) {
-                        event.preventDefault();
-                        void move(rowRunId, queued[rowServerIndex - 1]?.run.id ?? null);
+                {props.canOperateThread &&
+                item.serverIndex !== null &&
+                queued.length > 1 &&
+                !isEditing ? (
+                  <span className="flex opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
+                    {queuedRunMoves(queued, item.serverIndex, messages).map(
+                      ({ id, title, beforeRunId }) => (
+                        <SharedTooltipTrigger
+                          key={id}
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={title}
+                              disabled={busyRunId !== null || beforeRunId === undefined}
+                              onClick={() => {
+                                if (item.runId === null || beforeRunId === undefined) return;
+                                void move(
+                                  item.runId,
+                                  beforeRunId,
+                                  id === "moveDown" && lastCollapsedRow,
+                                );
+                              }}
+                            />
+                          }
+                          label={title}
+                        >
+                          {id === "moveUp" ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                        </SharedTooltipTrigger>
+                      ),
+                    )}
+                  </span>
+                ) : null}
+                {canSendRun(item.startsOwnTurn, item.stopBlocksPromotion) && !isEditing ? (
+                  <>
+                    <SharedTooltipTrigger
+                      render={<span className="flex shrink-0" />}
+                      label={
+                        item.serverIndex === 0 && steerShortcutLabel
+                          ? workflow?.canSendNow
+                            ? gt`Start a turn with this message (${{ shortcut: steerShortcutLabel }})`
+                            : workflow?.promoteSkipsCompaction
+                              ? gt`Skip compaction and send this message (${{ shortcut: steerShortcutLabel }})`
+                              : movesCommandFirst
+                                ? gt`Move this command to the front of the queue (${{ shortcut: steerShortcutLabel }})`
+                                : gt`Send into the current turn (${{ shortcut: steerShortcutLabel }})`
+                          : workflow?.canSendNow
+                            ? gt`Start a turn with this message`
+                            : workflow?.promoteSkipsCompaction
+                              ? gt`Skip compaction and send this message`
+                              : movesCommandFirst
+                                ? gt`Move this command to the front of the queue`
+                                : gt`Send into the current turn`
                       }
                       if (event.key === "ArrowDown" && rowServerIndex < queued.length - 1) {
                         event.preventDefault();

@@ -15,6 +15,7 @@ import { usePreparedConnection } from "~/state/session";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { m, type MessageResolver } from "../../i18n/messages";
+import { textDirection } from "~/textDirection";
 
 const T3_CONNECT_NAME = "T3 Connect";
 
@@ -114,22 +115,17 @@ export function EnvironmentRow({
         kind={kind}
         className={cn("size-4 text-muted-foreground", dimmed && "opacity-60")}
       />
-      {header ? (
-        <div className={cn("min-w-0", dimmed && "opacity-60")}>{name}</div>
-      ) : (
-        <div className={cn("min-w-0", dimmed && "opacity-60")}>
-          {name}
-          {line}
-        </div>
-      )}
-      {/* Reserve at least the name's line height, and let taller controls push the subtitle below. */}
-      <div className={cn("flex shrink-0 items-center gap-1", header && "min-h-5")}>{children}</div>
-      {header ? (
-        <div className={cn("col-span-2 col-start-2 min-w-0", dimmed && "opacity-60")}>
-          {line}
-          {below}
-        </div>
-      ) : null}
+      <div className={cn("min-w-0", dimmed && "opacity-60")}>
+        <p
+          className="truncate text-left text-sm font-medium text-foreground"
+          dir={textDirection(label)}
+        >
+          {label}
+        </p>
+        <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
+        {below}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">{children}</div>
       {detail ? <div className="col-span-2 col-start-2 min-w-0">{detail}</div> : null}
     </div>
   );

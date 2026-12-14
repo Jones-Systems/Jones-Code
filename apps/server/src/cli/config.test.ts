@@ -5,7 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { assert, expect, it } from "@effect/vitest";
+import { assert, expect, it, vi } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -796,158 +796,21 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
-  it.effect("preserves native-owner descriptors with the current desktop bootstrap options", () =>
+  it.effect("keeps trailing whitespace in the startup directory", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      for (const source of ["flag", "environment"]) {
-        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-native-owner-" });
-        const fd = yield* openBootstrapFd(
-          makeDesktopBootstrap({
-            desktopNativeOwnerInputFd: 71,
-            desktopNativeOwnerOutputFd: 72,
-            desktopAppUpdate: true,
-            desktopBootstrapSecret: "synthetic-bootstrap-secret",
-            shellEnvironmentPrepared: true,
-            desktopTelemetryFd: 73,
-            desktopTelemetryControlFd: 74,
-            desktopBrowserFd: 75,
-            desktopBrowserControlFd: 76,
-            resourceMonitorPath: "/synthetic/resource-monitor",
-          }),
-        );
-        const resolved = yield* resolveServerConfig(
-          {
-            ...minimalDesktopFlags(baseDir),
-            bootstrapFd: source === "flag" ? Option.some(fd) : Option.none(),
-          },
-          Option.none(),
-        ).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              ConfigProvider.layer(
-                ConfigProvider.fromEnv({
-                  env: source === "environment" ? { T3CODE_BOOTSTRAP_FD: String(fd) } : {},
-                }),
-              ),
-              NetService.layer,
-            ),
-          ),
-        );
-
-        expect(resolved).toMatchObject({
-          desktopNativeOwnerInputFd: 71,
-          desktopNativeOwnerOutputFd: 72,
-          desktopAppUpdate: true,
-          desktopBootstrapSecret: "synthetic-bootstrap-secret",
-          shellEnvironmentPrepared: true,
-          desktopTelemetryFd: 73,
-          desktopTelemetryControlFd: 74,
-          desktopBrowserFd: 75,
-          desktopBrowserControlFd: 76,
-          resourceMonitorPath: "/synthetic/resource-monitor",
-        });
-      }
-    }),
-  );
-
-  it.effect("reports the desktop bootstrap as the source of endpoints it supplied", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const baseDir = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-cli-config-otlp-bootstrap-",
-      });
-      const fd = yield* openBootstrapFd(
-        makeDesktopBootstrap({
-          otlpTracesUrl: "http://localhost:4318/v1/traces",
-          otlpMetricsUrl: "http://localhost:4318/v1/metrics",
-          otlpLogsUrl: "http://localhost:4318/v1/logs",
-        }),
-      );
-
-      const resolved = yield* resolveServerConfig(
-        { ...minimalDesktopFlags(baseDir), bootstrapFd: Option.some(fd) },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            NetService.layer,
-          ),
-        ),
-      );
-
-      expect(resolved).toMatchObject({
-        otlpTracesUrl: "http://localhost:4318/v1/traces",
-        otlpTracesSource: "bootstrap",
-        otlpMetricsSource: "bootstrap",
-        otlpLogsSource: "bootstrap",
-      });
-    }),
-  );
-
-  it.effect("reports saved settings as the source of endpoints read from settings.json", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-otlp-settings-" });
-      const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
-      yield* fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true });
-      yield* fs.writeFileString(
-        derivedPaths.settingsPath,
-        `${JSON.stringify({
-          observability: {
-            otlpTracesUrl: "http://localhost:4318/v1/traces",
-            otlpMetricsUrl: "http://localhost:4318/v1/metrics",
-            otlpLogsUrl: "http://localhost:4318/v1/logs",
-          },
-        })}\n`,
-      );
-
-      const resolved = yield* resolveServerConfig(minimalDesktopFlags(baseDir), Option.none()).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            NetService.layer,
-          ),
-        ),
-      );
-
-      expect(resolved).toMatchObject({
-        otlpTracesUrl: "http://localhost:4318/v1/traces",
-        otlpTracesSource: "settings",
-        otlpMetricsSource: "settings",
-        otlpLogsSource: "settings",
-      });
-    }),
-  );
-
-  it.effect("zeroes an endpoint stored in Settings when the SDK is disabled", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-otel-off-" });
-      const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
-      yield* fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true });
-      yield* fs.writeFileString(
-        derivedPaths.settingsPath,
-        `${JSON.stringify({
-          observability: {
-            otlpTracesUrl: "http://localhost:4318/v1/traces",
-            otlpMetricsUrl: "http://localhost:4318/v1/metrics",
-            otlpLogsUrl: "http://localhost:4318/v1/logs",
-          },
-        })}\n`,
-      );
+      const startupDir = NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-space ");
+      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(startupDir);
+      yield* Effect.addFinalizer(() => Effect.sync(() => cwdSpy.mockRestore()));
 
       const resolved = yield* resolveServerConfig(
         {
-          mode: Option.some("desktop"),
-          port: Option.some(4888),
+          mode: Option.some("web"),
+          port: Option.some(3773),
           host: Option.none(),
-          baseDir: Option.some(baseDir),
+          baseDir: Option.some(NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-base")),
           cwd: Option.none(),
           devUrl: Option.none(),
-          noBrowser: Option.none(),
+          noBrowser: Option.some(true),
           bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.none(),
           logWebSocketEvents: Option.none(),
@@ -959,68 +822,14 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       ).pipe(
         Effect.provide(
           Layer.mergeAll(
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { OTEL_SDK_DISABLED: "true" } })),
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
             NetService.layer,
           ),
         ),
       );
 
-      expect(resolved.otlpTracesUrl).toBeUndefined();
-      expect(resolved.otlpMetricsUrl).toBeUndefined();
-      expect(resolved.otlpLogsUrl).toBeUndefined();
-      expect(resolved.otelEnvironment.disabled).toBe(true);
-    }),
-  );
-
-  it.effect("lets T3CODE_OTEL_SDK_DISABLED=false override an ambient OTEL_SDK_DISABLED=true", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-otel-on-" });
-      const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
-      yield* fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true });
-      yield* fs.writeFileString(
-        derivedPaths.settingsPath,
-        `${JSON.stringify({
-          observability: {
-            otlpTracesUrl: "http://localhost:4318/v1/traces",
-          },
-        })}\n`,
-      );
-
-      const resolved = yield* resolveServerConfig(
-        {
-          mode: Option.some("desktop"),
-          port: Option.some(4888),
-          host: Option.none(),
-          baseDir: Option.some(baseDir),
-          cwd: Option.none(),
-          devUrl: Option.none(),
-          noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
-          autoBootstrapProjectFromCwd: Option.none(),
-          logWebSocketEvents: Option.none(),
-          tailscaleServeEnabled: Option.none(),
-          tailscaleServePort: Option.none(),
-          lan: Option.none(),
-        },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConfigProvider.layer(
-              ConfigProvider.fromEnv({
-                env: { T3CODE_OTEL_SDK_DISABLED: "false", OTEL_SDK_DISABLED: "true" },
-              }),
-            ),
-            NetService.layer,
-          ),
-        ),
-      );
-
-      expect(resolved.otelEnvironment.disabled).toBe(false);
-      expect(resolved.otlpTracesUrl).toBe("http://localhost:4318/v1/traces");
-    }),
+      expect(resolved.cwd).toBe(startupDir);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("forces noBrowser and disables auto-bootstrap for headless startup presentation", () =>

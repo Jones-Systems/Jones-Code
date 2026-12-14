@@ -52,6 +52,9 @@ export const EventStoreV2Error = Schema.Union([
 export type EventStoreV2Error = typeof EventStoreV2Error.Type;
 
 export interface EventStoreV2Shape {
+  readonly prepareProgressInsert?: NonNullable<
+    OrchestrationEventStore.OrchestrationEventStore["Service"]["prepareProgressInsert"]
+  >;
   readonly append: (input: {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2RecordedEvent>;
@@ -139,12 +142,47 @@ const layerBase: Layer.Layer<
           .pipe(
             Effect.mapError((cause) => new EventStoreAppendEventsError({ eventCount: 1, cause })),
           );
-      }),
-      read,
-      readLifecycleByCommandId: ({ commandId }) =>
-        Stream.fromEffect(storage.readLifecycleByCommandId(commandId)).pipe(
-          Stream.flatMap(Stream.fromIterable),
-          Stream.mapError((cause) => new EventStoreReadEventsError({ cause })),
+
+      return EventStoreV2.of({
+        ...(applicationEvents.prepareProgressInsert && {
+          prepareProgressInsert: applicationEvents.prepareProgressInsert,
+        }),
+        append: Effect.fn("EventStoreV2.append")(function (input) {
+          return applicationEvents.appendAgentEvents(input).pipe(
+            Effect.mapError(
+              (cause) =>
+                new EventStoreAppendEventsError({
+                  eventCount: input.events.length,
+                  cause,
+                }),
+            ),
+          );
+        }),
+        appendProjectEvent: Effect.fn("EventStoreV2.appendProjectEvent")(function (event) {
+          return applicationEvents
+            .appendProjectEvent(event)
+            .pipe(
+              Effect.mapError((cause) => new EventStoreAppendEventsError({ eventCount: 1, cause })),
+            );
+        }),
+        read,
+        readByCommandId: ({ commandId }) =>
+          applicationEvents
+            .readAgentEvents({ commandId })
+            .pipe(Stream.mapError((cause) => new EventStoreReadEventsError({ cause }))),
+        latestSequence: Effect.fn("EventStoreV2.latestSequence")(function (input) {
+          return applicationEvents.latestAgentSequence(input?.threadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new EventStoreReadEventsError({
+                  ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
+                  cause,
+                }),
+            ),
+          );
+        }),
+        latestApplicationSequence: applicationEvents.latestApplicationSequence.pipe(
+          Effect.mapError((cause) => new EventStoreReadEventsError({ cause })),
         ),
       readByCommandId: ({ commandId }) =>
         applicationEvents

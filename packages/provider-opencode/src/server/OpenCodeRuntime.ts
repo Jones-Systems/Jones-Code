@@ -39,7 +39,7 @@ import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshot
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NetService from "@t3tools/shared/Net";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -287,6 +287,9 @@ export interface ParsedOpenCodeModelSlug {
 export interface OpenCodeCatalogModel {
   readonly variants: ReadonlySet<string>;
   readonly contextWindow: number | undefined;
+  readonly limit:
+    | { readonly context: number; readonly input?: number; readonly output: number }
+    | undefined;
 }
 
 export type OpenCodeVariantCache = Map<string, OpenCodeCatalogModel | undefined>;
@@ -316,6 +319,7 @@ export const readOpenCodeCatalogModel = Effect.fnUntraced(function* (
   const entry: OpenCodeCatalogModel | undefined = catalogModel && {
     variants: new Set(Object.keys(catalogModel.variants ?? {})),
     contextWindow: catalogModel.limit?.input ?? catalogModel.limit?.context,
+    limit: catalogModel.limit,
   };
   // Keep only what this model needs; provider.list can return several megabytes.
   cache?.set(key, entry);
@@ -722,6 +726,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     // Registered before recording, so an interrupt while the ledger writes
     // still stops the group.
     yield* Scope.addFinalizer(runtimeScope, terminateChild);
+    yield* trackAgentProcess(agentScope, runtimeScope, Number(child.pid), "opencode");
     if (launch.unit !== undefined) yield* agentScope.hold(launch.unit, Number(child.pid));
     const forgetServer = yield* serverLedger.track({ pid: Number(child.pid), port, args });
     yield* Scope.addFinalizer(ledgerScope, forgetServer);

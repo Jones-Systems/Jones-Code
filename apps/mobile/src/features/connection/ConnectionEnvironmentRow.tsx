@@ -215,14 +215,14 @@ export function ConnectionEnvironmentRow(props: {
               name="pin"
               size={15}
               tintColorClassName={
-                props.environment.isPinned ? "accent-foreground" : "accent-icon-subtle"
+                props.environment.isPinned ? "accent-foreground" : "accent-icon-muted"
               }
               type="monochrome"
-              style={{ opacity: props.environment.isPinned ? 1 : 0.45 }}
             />
           </Pressable>
         ) : null}
 
+        {props.opensDetails ? <View className="h-6 w-px bg-icon-muted opacity-60" /> : null}
         <ThemedSwitch
           accessibilityLabel={gt`Enable ${{ environment: props.environment.environmentLabel }}`}
           style={{ alignSelf: "center" }}
@@ -230,7 +230,7 @@ export function ConnectionEnvironmentRow(props: {
           onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
           value={enabled}
         />
-        {props.trailing ?? (
+        {!props.opensDetails ? (
           <Pressable
             accessible={false}
             accessibilityElementsHidden
@@ -244,14 +244,14 @@ export function ConnectionEnvironmentRow(props: {
             }}
           >
             <SymbolView
-              name={props.opensDetails ? "chevron.right" : "chevron.down"}
+              name="chevron.down"
               size={12}
               tintColorClassName="accent-icon-subtle"
               type="monochrome"
               style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
             />
           </Pressable>
-        )}
+        ) : null}
       </View>
 
       {/* Opens in place without a resize or fade: those animations held the details back for

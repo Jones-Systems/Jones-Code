@@ -19,7 +19,7 @@ import {
 } from "../../lib/windowControlsOverlay";
 
 import { AttachmentImage } from "../media/AttachmentImage";
-import { useGT } from "gt-react";
+import { cancelDetachedImage } from "../media/cancelDetachedImage";
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 8;
@@ -89,6 +89,7 @@ export function ZoomableImage({
 }) {
   const gt = useGT();
   const viewportRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize);
   const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
@@ -213,7 +214,7 @@ export function ZoomableImage({
 
   const attachViewport = (viewport: HTMLDivElement | null) => {
     viewportRef.current = viewport;
-    if (!viewport) return;
+    setMounted(true);
     // Trackpad pinch arrives as a ctrlKey wheel; plain wheels pan through native overflow scrolling.
     // React's onWheel is passive and cannot stop the browser's own page zoom.
     const wheel = (event: WheelEvent) => {
@@ -303,18 +304,23 @@ export function ZoomableImage({
         ref={attachSizing}
         className={layout === "panel" ? "relative min-h-0 min-w-0 flex-1" : undefined}
       >
-        <div
-          ref={attachViewport}
-          role="region"
-          aria-label={`${name}, zoomable image`}
-          aria-description="Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to cycle zoom, plus or minus to zoom, and 0 to fit."
-          tabIndex={0}
-          className={`${layout === "panel" ? "absolute inset-0 min-h-0 min-w-0" : "max-w-[var(--media-width)]"} overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring`}
-          style={{
-            width: layout === "panel" ? undefined : width || undefined,
-            height: layout === "panel" ? undefined : height || undefined,
-            maxHeight: layout === "panel" ? undefined : maxHeight,
-            cursor: dragging ? "grabbing" : zoom >= 1.5 ? "zoom-out" : "zoom-in",
+        <AttachmentImage
+          ref={cancelDetachedImage}
+          name={name}
+          mimeType={mimeType}
+          // A discarded render never attaches the ref that cancels the download.
+          src={mounted ? src : undefined}
+          alt={name}
+          draggable={false}
+          className="block max-w-none select-none"
+          style={
+            naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }
+          }
+          onLoad={(event) => {
+            setNaturalSize({
+              width: event.currentTarget.naturalWidth,
+              height: event.currentTarget.naturalHeight,
+            });
           }}
           onClick={(event) => {
             // Pointer capture also produces a click after dragging; leave the image zoomed.

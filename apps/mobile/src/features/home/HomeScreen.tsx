@@ -1,3 +1,4 @@
+import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { useGT, useMessages } from "gt-react-native";
 
 import { useContentTopInset } from "../../components/ui/useBarInset";
@@ -57,8 +58,10 @@ import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
-import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
+import {
+  NativePrimaryColumnContext,
+  NativeWorkspaceTabActivityContext,
+} from "../../native/v5-workspace-context";
 import {
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
@@ -83,10 +86,11 @@ import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissio
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
-import { useThreadRowLayout } from "../threads/thread-row-layout";
+import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
 import {
   ThreadListV2WorkstreamHeader,
   renderThreadListV2ProjectFolderRow,
+  ThreadListV2GroupHeader,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -242,13 +246,7 @@ function HomeScrollView(props: ComponentProps<typeof ScrollView>) {
 
   // Register the scroll view explicitly; layout and header siblings hide it from UIKit.
   return (
-    <ScrollViewMarker
-      style={{ flex: 1 }}
-      scrollEdgeEffects={{
-        ...nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version),
-        top: Number.parseInt(String(Platform.Version), 10) >= 27 ? "automatic" : "soft",
-      }}
-    >
+    <ScrollViewMarker style={{ flex: 1 }}>
       <ScrollView
         {...props}
         // UIKit's scroll-edge material needs the scroll view's own surface color.
@@ -266,6 +264,7 @@ function renderHomeScrollView(props: ScrollViewProps) {
 export function HomeScreen(props: HomeScreenProps) {
   const gt = useGT();
   const rowLayout = useThreadRowLayout();
+  const threadSwipes = useThreadSwipes();
   const m = useMessages();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const workspace = useWorkspaceTabControls();
@@ -280,6 +279,7 @@ export function HomeScreen(props: HomeScreenProps) {
     Platform.OS === "android" ? "bg-header" : contentBackground,
   );
   const columnMetrics = useNativeColumnLayoutMetrics();
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const activeNewTask = useActiveNewTask();
   const sidebarRowThreadKey = useSidebarRowThreadKey(primaryColumn?.selectedThreadKey ?? null);
   const selectedThreadKey = activeNewTask ? null : sidebarRowThreadKey;
@@ -497,11 +497,15 @@ export function HomeScreen(props: HomeScreenProps) {
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
+    toggledGroupKeys,
+    toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
   } = useThreadListV2ShelfPreferences();
+  const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
+  const listedThreadGroups = readListedThreadGroups(props.threads);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -541,6 +545,7 @@ export function HomeScreen(props: HomeScreenProps) {
     items: nativeThreadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
+    olderSettledFailed,
   } = useThreadListV2({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
@@ -567,6 +572,7 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    toggledGroupKeys,
   });
   const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
     enabled: workstreams.enabled,
@@ -751,6 +757,19 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
+    if (item.type === "v2-group") {
+      return (
+        <ThreadListV2GroupHeader
+          heading={item.heading}
+          sharedWakeLabelText={item.sharedWakeLabelText}
+          canEdit={item.heading.environmentIds.every(
+            (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread === true,
+          )}
+          onToggle={toggleThreadGroup}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+        />
+      );
+    }
     if (item.type === "v2-project-folder" || item.type === "v2-project-folder-more") {
       return renderThreadListV2ProjectFolderRow({
         item,
@@ -805,6 +824,7 @@ export function HomeScreen(props: HomeScreenProps) {
       rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
     return (
       <ThreadListV2Row
+        threadSwipes={threadSwipes}
         rowLayout={rowLayout}
         pane={sidebarSurface ? "sidebar" : "screen"}
         selected={threadKey === selectedThreadKey}
@@ -821,6 +841,10 @@ export function HomeScreen(props: HomeScreenProps) {
         secondaryWorkstreamLabel={item.secondaryWorkstreamLabel}
         variant={item.item.variant}
         outline={item.item.outline}
+        groupEnd={item.item.groupEnd}
+        groupActive={item.item.groupActive}
+        canGroupThreads={rowPermissions.canGroupThreads}
+        threadGroups={listedThreadGroups}
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
@@ -897,6 +921,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
   // extraData changes invalidate every visible row; put reorder support and the minute clock on items to limit updates.
   const v2ExtraData = {
+    listedThreadGroups,
     snoozeMenuLocale,
     activeNewTask,
     workstreamBindingRevision: workstreams.bindingRevision,
@@ -921,14 +946,20 @@ export function HomeScreen(props: HomeScreenProps) {
     folderScopeByKey,
     threadSearchMatchByKey,
     rowLayout,
+    threadSwipes,
   };
 
   // A hidden list gets no layout, so it never reports its rows as laid out.
   const hasRowsToLayOut = props.visible && hasAnyThreads && threadListV2Items.length > 0;
+  // Until the sidebar column measures itself, Home lays out with the screen's insets (the unfolded
+  // Duo's bar edge), then jumps. The column reports presented only after that, so check the tab.
+  const awaitsColumnInsets =
+    sidebarSurface && tabActive && usesNativeWorkspaceColumns && columnMetrics === null;
+  const holdsLaunchSplash = hasRowsToLayOut || awaitsColumnInsets;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit
   useLayoutEffect(() => {
-    return hasRowsToLayOut ? holdLaunchSplashForHomeRows() : undefined;
-  }, [hasRowsToLayOut]);
+    return holdsLaunchSplash ? holdLaunchSplashForHomeRows() : undefined;
+  }, [holdsLaunchSplash]);
   const selectedEnvironmentLabel =
     props.selectedEnvironmentId === null
       ? null
@@ -1130,10 +1161,12 @@ export function HomeScreen(props: HomeScreenProps) {
                       hiddenCount={threadListV2Layout.hiddenSettledCount}
                       {...(olderSettledShelf.loading
                         ? { state: "loading" as const }
-                        : olderSettledShelf.failed
+                        : olderSettledFailed
                           ? { state: "failed" as const }
                           : {})}
-                      onPress={() => showMoreOlderSettled(olderSettledShelf, showMoreSettled)}
+                      onPress={() =>
+                        showMoreOlderSettled(olderSettledShelf, olderSettledFailed, showMoreSettled)
+                      }
                     />
                   ) : null
                 }

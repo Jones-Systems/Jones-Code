@@ -99,12 +99,14 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { GitManagerServiceError } from "@t3tools/contracts";
+import { type GitManagerFailureReason, GitManagerServiceError } from "@t3tools/contracts";
+import { graphemePrefix } from "../utils/graphemePrefix.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import type { WithLocalChanges } from "../workspace/workspaceLease.ts";
 import type { ChangeRequest } from "@t3tools/contracts";
 
 export interface GitActionProgressReporter {
@@ -112,6 +114,7 @@ export interface GitActionProgressReporter {
 }
 
 export interface GitRunStackedActionOptions {
+  readonly withLocalChanges?: WithLocalChanges;
   readonly actionId?: string;
   readonly progressReporter?: GitActionProgressReporter;
   /** Runs right before a feature branch is checked out, after its name is prepared. */
@@ -644,23 +647,6 @@ function shortenSha(sha: string | undefined): string | null {
   return sha.slice(0, SHORT_SHA_LENGTH);
 }
 
-const textGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-// Cut at a grapheme boundary: never a mark off its letter, half a flag or a joined emoji.
-function cutText(value: string, end: number): string {
-  const boundaries = [0];
-  for (const { index, segment } of textGraphemes.segment(value)) {
-    if (index + segment.length > end) break;
-    boundaries.push(index + segment.length);
-  }
-  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-  let cut = boundaries.pop() ?? 0;
-  while (cut > 0 && /^\p{M}/u.test(value.slice(cut, cut + 2))) {
-    cut = boundaries.pop() ?? 0;
-  }
-  return value.slice(0, cut);
-}
-
 function truncateText(
   value: string | undefined,
   maxLength = TOAST_DESCRIPTION_MAX,
@@ -668,7 +654,7 @@ function truncateText(
   if (!value) return undefined;
   if (value.length <= maxLength) return value;
   if (maxLength <= 3) return "...".slice(0, maxLength);
-  return `${cutText(value, Math.max(0, maxLength - 3)).trimEnd()}...`;
+  return `${graphemePrefix(value, maxLength - 3).trimEnd()}...`;
 }
 
 function withDescription(title: string, description: string | undefined) {
@@ -756,7 +742,7 @@ function sanitizeProgressText(value: string): string | null {
   if (trimmed.length <= MAX_PROGRESS_TEXT_LENGTH) {
     return trimmed;
   }
-  return cutText(trimmed, MAX_PROGRESS_TEXT_LENGTH).trimEnd();
+  return graphemePrefix(trimmed, MAX_PROGRESS_TEXT_LENGTH).trimEnd();
 }
 
 interface CommitAndBranchSuggestion {
@@ -1077,6 +1063,7 @@ export const make = Effect.gen(function* () {
           new GitManagerError({
             operation: "createPullRequest",
             cwd,
+            reason: "push-hooks-unreadable",
             detail: "Could not read the repository's push hooks. Nothing was pushed.",
             cause,
           }),
@@ -2131,7 +2118,32 @@ export const make = Effect.gen(function* () {
         configValues: new Map(),
         remoteUrls: new Map(),
       };
-      return resolveHostingProvider(cwd, branch).pipe(
+      // One config read answers both the branch's remote and that remote's URL.
+      const preload = Effect.gen(function* () {
+        if (branch === null) return;
+        const readAtMs = yield* Clock.currentTimeMillis;
+        const result = yield* gitCore
+          .execute({
+            operation: "GitManager.readHostingConfig",
+            cwd,
+            args: ["config", "-z", "--get-regexp", "^(branch\\..*\\.remote|remote\\..*\\.url)$"],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        // Exit 1 means no key matched; anything else falls back to the individual reads.
+        if (result === null || result.exitCode > 1 || result.stdoutTruncated) return;
+        const entries = result.stdout.split("\0").map((entry) => entry.split(/\n([^]*)/, 2));
+        const branchKey = `branch.${branch}.remote`;
+        const remote = trimAsciiWhitespace(
+          entries.findLast(([key]) => key === branchKey)?.[1] ?? "",
+        );
+        reads.configValues.set(branchKey, { readAtMs, value: remote || null });
+        for (const name of new Set([remote || "origin", "origin"])) {
+          const url = entries.find(([key]) => key === `remote.${name}.url`)?.[1]?.split("\n", 1)[0];
+          reads.remoteUrls.set(name, { readAtMs, value: url?.trim() || null });
+        }
+      });
+      return Effect.andThen(preload, resolveHostingProvider(cwd, branch)).pipe(
         Effect.provideService(prLookupGitReads, reads),
         Effect.ensuring(
           Effect.sync(() => {
@@ -3042,7 +3054,60 @@ export const make = Effect.gen(function* () {
     return yield* new GitManagerError({
       operation: "runStackedAction",
       cwd,
+      reason: "head-is-base",
       detail: `${baseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
+    });
+  });
+
+  const verifyPublishedPrHead = Effect.fn("GitManager.verifyPublishedPrHead")(function* (
+    cwd: string,
+    branch: string,
+    target: { readonly remoteName: string; readonly branchName: string } | null,
+  ) {
+    if (target) {
+      const remoteRef = `refs/heads/${target.branchName}`;
+      const { commitSha } = yield* gitCore.resolveCommit({ cwd, revision: `refs/heads/${branch}` });
+      const result = yield* gitCore.execute({
+        operation: "GitManager.verifyPublishedPrHead",
+        cwd,
+        args: ["ls-remote", "--refs", "--exit-code", "--", target.remoteName, remoteRef],
+        allowNonZeroExit: true,
+        timeoutMs: 20_000,
+      });
+      if (result.stdoutTruncated || (result.exitCode !== 0 && result.exitCode !== 2)) {
+        return yield* new GitManagerError({
+          operation: "runPrStep",
+          cwd,
+          detail: "Could not verify the remote branch for the pull request.",
+        });
+      }
+      // Git can also return refs with the same suffix. Only the exact branch is the PR head.
+      const published = result.stdout
+        .split("\n")
+        .map((line) => line.split("\t"))
+        .find(([, ref]) => ref === remoteRef)?.[0];
+      if (published === commitSha) {
+        return {
+          remoteName: target.remoteName,
+          upstreamRef: `${target.remoteName}/${target.branchName}`,
+        };
+      }
+      if (published !== undefined) {
+        return yield* new GitManagerError({
+          operation: "runPrStep",
+          cwd,
+          reason: "unpushed-commits",
+          detail:
+            "The remote branch points to a different commit. Push before opening the pull request.",
+        });
+      }
+    }
+
+    return yield* new GitManagerError({
+      operation: "runPrStep",
+      cwd,
+      reason: "not-pushed",
+      detail: "Current branch has not been pushed. Push before creating a PR.",
     });
   });
 
@@ -3070,22 +3135,31 @@ export const make = Effect.gen(function* () {
       return yield* new GitManagerError({
         operation: "runPrStep",
         cwd,
+        reason: "detached-head",
         detail: "Cannot create a pull request from detached HEAD.",
       });
     }
-    if (!details.hasUpstream) {
-      return yield* new GitManagerError({
-        operation: "runPrStep",
-        cwd,
-        detail: "Current branch has not been pushed. Push before creating a PR.",
-      });
-    }
+    // A restricted fetch refspec can leave a published branch without a local upstream.
+    // In that case Git's ahead count is relative to the base, so verify the actual PR head.
+    const headRef = details.hasUpstream
+      ? pushRemoteRef
+      : yield* verifyPublishedPrHead(
+          cwd,
+          branch,
+          pushRemoteRef
+            ? {
+                remoteName: pushRemoteRef.remoteName,
+                branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+                  remoteName: pushRemoteRef.remoteName,
+                }),
+              }
+            : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
+        );
 
-    // A configured push remote receives the commits while the branch keeps
-    // tracking its upstream, so the PR head is the push remote's branch.
+    // A separate push remote receives the commits while the branch keeps tracking its upstream.
     const headContext = yield* resolveBranchHeadContext(
       cwd,
-      pushRemoteRef ? { branch, ...pushRemoteRef } : { branch, upstreamRef: details.upstreamRef },
+      headRef ? { branch, ...headRef } : { branch, upstreamRef: details.upstreamRef },
     );
 
     // A head can have open PRs into several bases; only one into the requested base is this PR.
@@ -3103,10 +3177,11 @@ export const make = Effect.gen(function* () {
 
     // A PR opened from the remote branch would leave out commits not pushed yet. The ahead
     // count is against the upstream, which a push to a separate push remote leaves behind.
-    if (!pushRemoteRef && details.aheadCount > 0) {
+    if (details.hasUpstream && !pushRemoteRef && details.aheadCount > 0) {
       return yield* new GitManagerError({
         operation: "runPrStep",
         cwd,
+        reason: "unpushed-commits",
         detail: `The branch has ${details.aheadCount} unpushed commit${details.aheadCount === 1 ? "" : "s"}. Push before opening the PR.`,
       });
     }
@@ -3128,6 +3203,7 @@ export const make = Effect.gen(function* () {
           new GitManagerError({
             operation: "runPrStep",
             cwd,
+            reason: "body-not-written",
             detail: "Failed to write pull request body temp file.",
             cause,
           }),
@@ -3249,6 +3325,7 @@ export const make = Effect.gen(function* () {
     return yield* new GitManagerError({
       operation: "createPullRequest",
       cwd: input.cwd,
+      reason: "head-moved",
       detail: `${input.headBranch} is no longer checked out at ${input.cwd}. No pull request was opened. Try again.`,
     });
   });
@@ -3260,22 +3337,26 @@ export const make = Effect.gen(function* () {
     const provider = yield* sourceControlProvider(cwd);
     const definition = sourceControlDefinitions.get(provider.kind);
     const terms = definition.changeRequest;
-    const fail = (detail: string, cause?: unknown) =>
+    const fail = (reason: GitManagerFailureReason, detail: string, cause?: unknown) =>
       new GitManagerError({
         operation: "createPullRequest",
         cwd,
+        reason,
         detail,
         ...(cause === undefined ? {} : { cause }),
       });
     if (provider.privateChangeRequestRemote === undefined) {
       return yield* fail(
+        "private-unsupported",
         `${definition.label} has no private ${terms.plural}. Nothing was pushed. Leave out private to open a public one.`,
       );
     }
     const status = yield* gitCore.statusDetails(cwd);
     const branch = status.branch;
     yield* requireHeadBranch(input, branch);
-    if (!branch) return yield* fail("Cannot create a pull request from detached HEAD.");
+    if (!branch) {
+      return yield* fail("detached-head", "Cannot create a pull request from detached HEAD.");
+    }
     const resolved = yield* resolvePrBase(cwd, branch, status.upstreamRef, {
       isCrossRepository: false,
       remoteName: publishedRemoteName(
@@ -3285,6 +3366,7 @@ export const make = Effect.gen(function* () {
     const baseBranch = input.baseBranch ?? resolved.baseBranch;
     if (baseBranch === branch) {
       return yield* fail(
+        "head-is-base",
         `${branch} is the base branch. Check out a feature branch to create ${terms.shortLabelWithArticle}.`,
       );
     }
@@ -3327,7 +3409,11 @@ export const make = Effect.gen(function* () {
         Effect.mapError(
           (cause) =>
             pushHooksUnapproved(branch, cause) ??
-            fail(`Could not push ${branch} to ${companion.repository}: ${cause.detail}`, cause),
+            fail(
+              "push-failed",
+              `Could not push ${branch} to ${companion.repository}: ${cause.detail}`,
+              cause,
+            ),
         ),
         Effect.tapError((error) =>
           error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
@@ -3373,7 +3459,9 @@ export const make = Effect.gen(function* () {
       `t3code-pr-body-${process.pid}-${yield* randomUUIDv4(cwd)}.md`,
     );
     yield* fileSystem.writeFileString(bodyFile, input.body).pipe(
-      Effect.mapError((cause) => fail("Failed to write pull request body temp file.", cause)),
+      Effect.mapError((cause) =>
+        fail("body-not-written", "Failed to write pull request body temp file.", cause),
+      ),
       afterPush,
     );
     yield* provider
@@ -3431,6 +3519,7 @@ export const make = Effect.gen(function* () {
               new GitManagerError({
                 operation: "createPullRequest",
                 cwd: input.cwd,
+                reason: "push-failed",
                 detail: `Could not push ${status.branch}: ${cause.detail}${cause.reason === undefined ? "" : ` (${cause.reason})`}`,
                 cause,
               }),
@@ -3443,6 +3532,7 @@ export const make = Effect.gen(function* () {
         return yield* new GitManagerError({
           operation: "createPullRequest",
           cwd: input.cwd,
+          reason: "upstream-not-recorded",
           detail: `Pushed ${status.branch} to ${push.upstreamBranch}, but could not record it as the branch's upstream. Set the upstream, then try again.`,
         });
       }
@@ -3484,8 +3574,8 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string,
   ) {
-    const fail = (detail: string) =>
-      new GitManagerError({ operation: "createPullRequest", cwd, detail });
+    const fail = (reason: GitManagerFailureReason, detail: string) =>
+      new GitManagerError({ operation: "createPullRequest", cwd, reason, detail });
     const refName = `refs/heads/${branch}`;
     const listed = yield* gitCore.execute({
       operation: "GitManager.worktreeOfBranch",
@@ -3496,11 +3586,15 @@ export const make = Effect.gen(function* () {
     const fields = listed.stdout.split("\0").map((field) => field.replace(/^\n/, ""));
     const index = fields.findIndex((field, at) => at % 2 === 0 && field === refName);
     if (index === -1) {
-      return yield* fail(`This repository has no local branch ${branch}. Nothing was pushed.`);
+      return yield* fail(
+        "branch-missing",
+        `This repository has no local branch ${branch}. Nothing was pushed.`,
+      );
     }
     const worktree = fields[index + 1] ?? "";
     if (worktree === "") {
       return yield* fail(
+        "branch-not-checked-out",
         `${branch} is not checked out in any worktree of this repository. Nothing was pushed. Check it out in a worktree, then try again.`,
       );
     }
@@ -3523,11 +3617,15 @@ export const make = Effect.gen(function* () {
     const own = yield* commonDir(cwd);
     if (own === null || own !== (yield* commonDir(worktree))) {
       return yield* fail(
+        "worktree-stale",
         `${worktree}, where Git lists ${branch}, is not a worktree of this repository now. Nothing was pushed. Run git worktree repair or prune, then try again.`,
       );
     }
     return worktree;
   });
+
+  // A user is waiting on these, so a host's background rate-limit pause must not refuse them.
+  const asUserAction = Effect.provideService(SourceControlRateLimit.Interactive, true);
 
   const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
     "GitManager.createPullRequest",
@@ -3574,7 +3672,7 @@ export const make = Effect.gen(function* () {
           ),
         ));
     return { ...result, labelsAdded };
-  });
+  }, asUserAction);
 
   /**
    * Makes the pull request a draft, and answers why when it is not one. A host with no draft
@@ -4116,9 +4214,6 @@ export const make = Effect.gen(function* () {
       yield* forgetPrLookupGitState(cwd);
     },
   );
-
-  // A user is waiting on these, so a host's background rate-limit pause must not refuse them.
-  const asUserAction = Effect.provideService(SourceControlRateLimit.Interactive, true);
 
   const resolvePullRequest: GitManager["Service"]["resolvePullRequest"] = Effect.fn(
     "resolvePullRequest",
@@ -4705,11 +4800,11 @@ export const make = Effect.gen(function* () {
       const progress = yield* createProgressEmitter(input, options);
       const currentPhase = yield* Ref.make<Option.Option<GitActionProgressPhase>>(Option.none());
       const createdBranch = yield* Ref.make<string | undefined>(undefined);
+      const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
+      // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
+      const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
 
-      const runAction = Effect.fn("runStackedAction.runAction")(function* (): Effect.fn.Return<
-        GitRunStackedActionResult,
-        GitManagerServiceError
-      > {
+      const prepare = Effect.fn("runStackedAction.prepare")(function* () {
         const initialStatus = yield* gitCore.statusDetails(input.cwd);
         const wantsCommit = isCommitAction(input.action);
         const wantsPush =
@@ -4718,7 +4813,6 @@ export const make = Effect.gen(function* () {
           input.action === "commit_push_pr" ||
           (input.action === "create_pr" &&
             (!initialStatus.hasUpstream || (yield* createPrNeedsPush(input.cwd, initialStatus))));
-        const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
 
         if (input.featureBranch && !wantsCommit) {
           return yield* new GitManagerError({
@@ -4760,8 +4854,6 @@ export const make = Effect.gen(function* () {
             detail: `${input.expectedBranch} is no longer checked out at ${input.cwd}. Nothing was changed.`,
           });
         }
-        // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
-        const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
 
         let branchStep: { status: "created" | "skipped_not_requested"; name?: string };
         let commitMessageForStep = input.commitMessage;
@@ -4852,6 +4944,28 @@ export const make = Effect.gen(function* () {
               ),
             )
           : { status: "skipped_not_requested" as const };
+        return {
+          branchStep,
+          commitStep,
+          currentBranch,
+          wantsPush,
+          changeRequestTerms,
+          textGenerationSettings,
+        };
+      });
+
+      const runAction = Effect.fn("runStackedAction.runAction")(function* (): Effect.fn.Return<
+        GitRunStackedActionResult,
+        GitManagerServiceError
+      > {
+        const {
+          branchStep,
+          commitStep,
+          currentBranch,
+          wantsPush,
+          changeRequestTerms,
+          textGenerationSettings,
+        } = yield* options?.withLocalChanges ? options.withLocalChanges(prepare()) : prepare();
         const { indexSyncFailed, ...commit } = { indexSyncFailed: false, ...commitStep };
 
         const push = wantsPush

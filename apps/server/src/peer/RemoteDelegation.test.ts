@@ -1536,6 +1536,8 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect(status.structuredContent).toMatchObject({
         status: "completed",
         summary: "All 412 tests pass on the box.",
+        latestTerminalStatus: "completed",
+        latestTerminalSummary: null,
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder and every observed query. The shell
@@ -2603,7 +2605,8 @@ it.effect.each(["Working before the provider failed."])(
         expect(status.structuredContent).toMatchObject({
           status: "failed",
           summary: error,
-          latestTerminalSummary: error,
+          latestTerminalStatus: "failed",
+          latestTerminalSummary: null,
         });
         const offered = yield* SubscriptionRef.changes(offers).pipe(
           Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),

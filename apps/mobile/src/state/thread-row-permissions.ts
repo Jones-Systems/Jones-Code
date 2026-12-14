@@ -17,8 +17,8 @@ export interface ThreadRowPermissions {
   readonly triageOnly: boolean;
   readonly canShareWithGuest: boolean;
   readonly canMoveThreads: boolean;
-  /** Jones: the host's capabilities, for the persistent Undo settle row action. */
-  readonly restoreCapabilities: ServerConfig["environment"]["capabilities"] | undefined;
+  /** The machine has Thread groups on and this connection may change its threads. */
+  readonly canGroupThreads: boolean;
 }
 
 export const DEFAULT_THREAD_ROW_PERMISSIONS: ThreadRowPermissions = {
@@ -26,7 +26,7 @@ export const DEFAULT_THREAD_ROW_PERMISSIONS: ThreadRowPermissions = {
   triageOnly: true,
   canShareWithGuest: false,
   canMoveThreads: false,
-  restoreCapabilities: undefined,
+  canGroupThreads: false,
 };
 
 function samePermissions(left: ThreadRowPermissions, right: ThreadRowPermissions): boolean {
@@ -35,8 +35,7 @@ function samePermissions(left: ThreadRowPermissions, right: ThreadRowPermissions
     left.triageOnly === right.triageOnly &&
     left.canShareWithGuest === right.canShareWithGuest &&
     left.canMoveThreads === right.canMoveThreads &&
-    // A re-decoded config carries equal capabilities in a new object, which must not look changed.
-    Equal.equals(left.restoreCapabilities, right.restoreCapabilities)
+    left.canGroupThreads === right.canGroupThreads
   );
 }
 
@@ -79,7 +78,7 @@ export function createThreadRowPermissionsAtom(input: {
         ),
         canMoveThreads:
           get(input.moveThreadPermissionAtom(environmentId)) && offersLinkedEnvironments(config),
-        restoreCapabilities: config?.environment.capabilities,
+        canGroupThreads: canOperateThread && config?.settings.threadGroupsEnabled === true,
       };
       const prior = previous.get(environmentId);
       if (prior !== undefined && samePermissions(prior, computed)) {

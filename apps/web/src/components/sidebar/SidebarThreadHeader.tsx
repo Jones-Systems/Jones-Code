@@ -20,6 +20,7 @@ import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useGT } from "gt-react";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuItemLabel, MenuSeparator } from "../ui/menu";
+import { textDirection } from "~/textDirection";
 import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 
 export interface SidebarThreadHeaderProps {
@@ -92,6 +93,7 @@ export function SidebarThreadHeader({
           ref={searchInputRef}
           nativeInput
           type="search"
+          dir={textDirection(searchQuery) ?? "auto"}
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onKeyDown={onSearchKeyDown}
@@ -125,7 +127,7 @@ export function SidebarThreadHeader({
             <MenuPopup align="end" finalFocus={searchInputRef}>
               {history.queries.map((query) => (
                 <MenuItem key={query} onClick={() => onSearchQueryChange(query)}>
-                  <MenuItemLabel>{query}</MenuItemLabel>
+                  <MenuItemLabel dir={textDirection(query)}>{query}</MenuItemLabel>
                 </MenuItem>
               ))}
               <MenuSeparator />

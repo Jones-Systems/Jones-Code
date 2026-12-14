@@ -21,6 +21,9 @@ import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Duration from "effect/Duration";
+import * as TestClock from "effect/testing/TestClock";
+
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -35,6 +38,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -313,53 +317,99 @@ it.effect.each([
           requiresQualifiedTrialGate: false,
           prepareTrial: () => Effect.undefined,
         }),
-        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-        Layer.mock(GitWorkflowService.GitWorkflowService)({}),
-        Layer.mock(AnalyticsService.AnalyticsService)({
-          record: (event, properties) =>
-            event === "server.boot.heartbeat"
-              ? Deferred.succeed(heartbeat, {
-                  threadCount: Number(properties?.threadCount),
-                  projectCount: Number(properties?.projectCount),
-                }).pipe(Effect.as(true))
-              : Effect.succeed(false),
-          recordOwners: () => Effect.void,
-        }),
-        // No provider logins or Connect link, so startup records no owners.
-        FileSystem.layerNoop({}),
-        Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
-        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
-        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-        Layer.mock(HttpServer.HttpServer)({
-          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
-        }),
-      );
-      yield* Effect.gen(function* () {
-        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-        yield* startup.markHttpListening(
-          NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
-        );
-        const ready = yield* Effect.exit(startup.awaitCommandReady);
-        assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
-        const welcome = events.find((event) => event.type === "welcome");
-        if (scenario === "project-failure") {
-          assert.isUndefined(welcome);
-        } else {
-          assert.isDefined(welcome);
-          if (welcome?.type === "welcome") {
-            assert.equal(
-              welcome.payload.bootstrapProjectId,
-              scenario === "project-refused" ? undefined : projectId,
-            );
-            if (scenario === "existing-root")
-              assert.equal(welcome.payload.bootstrapThreadId, existingId);
-            else assert.isUndefined(welcome.payload.bootstrapThreadId);
-            // The web first-run gate needs this to open the Welcome page on a new install.
-            assert.equal(
-              welcome.payload.bootstrapProjectCreated,
-              scenario === "project-refused" ? undefined : true,
-            );
-          }
+      }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({}),
+      Layer.mock(ProjectService.ProjectService)({
+        bootstrap: () =>
+          scenario === "project-failure"
+            ? Effect.die("project bootstrap failed")
+            : scenario === "project-refused"
+              ? Effect.fail(
+                  new ProjectService.ProjectInvalidError({ projectId, detail: "refused folder" }),
+                )
+              : Effect.succeed({
+                  created: true,
+                  project: {
+                    id: projectId,
+                    title: "Project",
+                    workspaceRoot: "/bootstrap-project",
+                    repositoryIdentity: null,
+                    faviconPath: null,
+                    scripts: [],
+                    createdAt: "2026-01-01T00:00:00Z",
+                    updatedAt: "2026-01-01T00:00:00Z",
+                    deletedAt: null,
+                    defaultModelSelection:
+                      scenario === "disabled-default"
+                        ? { instanceId, model: "custom-model" }
+                        : null,
+                  },
+                }),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        countThreads: () => Effect.succeed(0),
+      }),
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        findWelcomeThreadId: () => Effect.succeed(null),
+      }),
+      Layer.mock(ThreadLaunch.ThreadLaunchService)({
+        launch: (input) => {
+          assert.equal(input.modelSelection.instanceId, instanceId);
+          return scenario === "launch-failure"
+            ? Effect.fail(
+                new ThreadLaunch.ThreadLaunchError({
+                  operation: "create-thread",
+                  commandId: CommandId.make("bootstrap-command"),
+                  projectId,
+                  cause: "test launch failure",
+                }),
+              )
+            : Effect.fail(
+                new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
+                  projectId,
+                  instanceId,
+                }),
+              );
+        },
+      }),
+      Layer.mock(ServiceLauncherClient.ServiceLauncherClient)({
+        managed: false,
+        protocol: undefined,
+        prepareTrial: () => Effect.undefined,
+      }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+      Layer.mock(AnalyticsService.AnalyticsService)({}),
+      // No provider logins or Connect link, so startup records no owners.
+      FileSystem.layerNoop({}),
+      Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(HttpServer.HttpServer)({
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      yield* startup.markHttpListening;
+      const ready = yield* Effect.exit(startup.awaitCommandReady);
+      assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
+      const welcome = events.find((event) => event.type === "welcome");
+      if (scenario === "project-failure") {
+        assert.isUndefined(welcome);
+      } else {
+        assert.isDefined(welcome);
+        if (welcome?.type === "welcome") {
+          assert.equal(
+            welcome.payload.bootstrapProjectId,
+            scenario === "project-refused" ? undefined : projectId,
+          );
+          assert.isUndefined(welcome.payload.bootstrapThreadId);
+          // The web first-run gate needs this to open the Welcome page on a new install.
+          assert.equal(
+            welcome.payload.bootstrapProjectCreated,
+            scenario === "project-refused" ? undefined : true,
+          );
         }
         if (scenario !== "project-failure" && scenario !== "project-refused") {
           assert.deepEqual(queries, [{ projectId, location: "active" }]);
@@ -390,6 +440,88 @@ it.effect("queues commands until startup signals readiness", () =>
     assert.equal(yield* Ref.get(count), 0);
     yield* gate.signalCommandReady;
     assert.equal(yield* Fiber.join(queued), 1);
+  }),
+);
+
+it.effect("automatic pull backs off failing checkouts and paces slow ones", () =>
+  Effect.gen(function* () {
+    const attempts: string[] = [];
+    let slowFails = true;
+    let bigScan = Duration.seconds(20);
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
+      statusDetailsRemote: (cwd: string) =>
+        Effect.suspend(() => {
+          attempts.push(cwd);
+          if (cwd === "/big") {
+            return TestClock.adjust(bigScan).pipe(
+              Effect.as({ isRepo: true, isDefaultBranch: false, branch: "feature" } as never),
+            );
+          }
+          return cwd === "/slow" && slowFails
+            ? Effect.fail(new Error("Git command timed out.") as never)
+            : Effect.succeed({
+                isRepo: true,
+                branch: "main",
+                isDefaultBranch: true,
+                hasUpstream: true,
+                aheadCount: 0,
+                behindCount: 0,
+              } as never);
+        }),
+    });
+    const workflow = Layer.mock(GitWorkflowService.GitWorkflowService)({});
+    const projects = ["/slow", "/fast"].map(
+      (workspaceRoot) => ({ id: ProjectId.make(workspaceRoot), workspaceRoot }) as never,
+    );
+    const pacing: ServerRuntimeStartup.AutoPullPacing = {
+      interval: Duration.seconds(30),
+      roots: new Map(),
+    };
+    const pass = ServerRuntimeStartup.autoPullProjects(
+      projects,
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+    const passAfter = (seconds: number) =>
+      Effect.gen(function* () {
+        attempts.length = 0;
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* pass;
+        return [...attempts].sort();
+      });
+
+    yield* pass;
+    // Failures wait 30 s, 60 s, 120 s, ... before the next try; healthy roots keep every pass.
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+    assert.deepStrictEqual(yield* passAfter(60), ["/fast"]);
+    slowFails = false;
+    assert.deepStrictEqual(yield* passAfter(60), ["/fast", "/slow"]);
+    assert.strictEqual(pacing.roots.get("/slow")?.consecutiveFailures, 0);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+
+    // A scan that succeeds but takes 20 s waits 4x its duration (80 s) before the next one.
+    const projectsBig = [{ id: ProjectId.make("/big"), workspaceRoot: "/big" }] as never;
+    const bigPass = ServerRuntimeStartup.autoPullProjects(
+      projectsBig,
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+    const bigPassAfter = (seconds: number) =>
+      Effect.gen(function* () {
+        attempts.length = 0;
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* bigPass;
+        return attempts.length;
+      });
+    yield* bigPass;
+    bigScan = Duration.zero;
+    assert.strictEqual(yield* bigPassAfter(30), 0);
+    assert.strictEqual(yield* bigPassAfter(30), 0);
+    assert.strictEqual(yield* bigPassAfter(30), 1);
+    // Once the scan is fast again, it runs on every pass.
+    assert.strictEqual(yield* bigPassAfter(30), 1);
   }),
 );
 

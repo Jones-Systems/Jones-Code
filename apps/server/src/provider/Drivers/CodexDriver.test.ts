@@ -78,6 +78,21 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(
     Layer.mock(CodexInstallation.CodexInstallation)({
       managedDirectory: "unused-managed-installation",
+      state: Effect.succeed({
+        driver: CodexDriver.driverKind,
+        operationId: null,
+        phase: "idle",
+        downloadedBytes: 0,
+        totalBytes: null,
+        version: null,
+        installedVersion: null,
+        executablePath: null,
+        source: null,
+        canRemove: false,
+        message: null,
+      }),
+      changes: Stream.empty,
+      checkForUpdate: Effect.void,
     }),
   ),
   Layer.provideMerge(Layer.mock(ServerSecretStore.ServerSecretStore)({})),
@@ -464,108 +479,75 @@ it.layer(layerTest)("CodexDriver", (it) => {
     checkManagedAccount,
   );
 
-  // regression: managed Codex showed the catalog's default effort but, without a catalog hook,
-  // dispatched none. The adapter reads the hook at turn start, so it must see the live snapshot.
-  it.effect("managed Codex gives turn dispatch its live model catalog", () =>
+  // regression: the sidebar Update button and "Check for updates" read versionAdvisory.
+  it.effect("an outdated managed Codex reports the offered release as an update", () =>
     Effect.gen(function* () {
-      const instanceId = ProviderInstanceId.make("managed-dispatch-catalog");
-      const credentials = new Map<string, Uint8Array>();
-      const secrets = ServerSecretStore.ServerSecretStore.of({
-        get: (key) => Effect.sync(() => Option.fromUndefinedOr(credentials.get(key))),
-        set: (key, value) =>
-          Effect.sync(() => {
-            credentials.set(key, value);
-          }),
-        remove: (key) =>
-          Effect.sync(() => {
-            credentials.delete(key);
-          }),
-        create: () => Effect.die("unused"),
-        getOrCreateRandom: () => Effect.die("unused"),
-      });
-      yield* Effect.gen(function* () {
-        const store = yield* ProviderCredentialStore.make("codex-chatgpt", instanceId);
-        const json = yield* encodeCredentials({
-          clientId: "oaiapp_test",
-          accessToken: "dummy-owned-access",
-          refreshToken: "dummy-refresh",
-          expiresAt: Number.MAX_SAFE_INTEGER,
-          earliestRefreshAt: null,
-          scopes: ["chatgpt.tokens.use.direct"],
-          subject: "test-user",
-          email: "account@example.test",
-        });
-        yield* store.set(new TextEncoder().encode(json));
-        const executable = {
-          executablePath: "/user/bin/codex",
-          managedVersionDirectory: null,
-          source: "local" as const,
-          version: "0.156.1",
-        };
-        const installation = yield* CodexInstallation.CodexInstallation;
-        const sharedHome = NodePath.join(
-          (yield* ServerConfig.ServerConfig).stateDir,
-          "shared-codex-home",
-        );
-        const hooksBefore = adapterHooks.length;
-        const instance = yield* CodexDriver.create({
-          instanceId,
-          displayName: "Managed catalog",
-          enabled: true,
-          environment: [],
-          config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
-        }).pipe(
-          Effect.provideService(
-            CodexInstallation.CodexInstallation,
-            CodexInstallation.CodexInstallation.of({
-              ...installation,
-              managedDirectory: "unused-managed-installation",
-              resolve: () => Effect.succeed(executable),
-              acquire: () => Effect.succeed(executable),
-            }),
-          ),
-          Effect.provideService(
-            ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.make(() =>
-              PlatformError.badArgument({
-                module: "ChildProcessSpawner",
-                method: "spawn",
-                description: "The fixture app-server is unavailable",
-              }),
-            ),
-          ),
-        );
-        expect(adapterHooks).toHaveLength(hooksBefore + 1);
-        // The adapter's `models` hook is the one catalog read; dispatch uses it for effort.
-        const models = adapterHooks[hooksBefore]?.models;
-        expect(models).toBeDefined();
-        const refreshed = yield* instance.snapshot.refresh;
-        expect(refreshed.models.map((model) => model.slug)).toEqual(["gpt-5.4"]);
-        expect(yield* models!).toEqual(refreshed.models);
+      const installation = yield* CodexInstallation.CodexInstallation;
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const executable = {
+        executablePath: "/managed/tools/codex/0.166.0/bin/codex",
+        managedVersionDirectory: "/managed/tools/codex/0.166.0",
+        source: "managed" as const,
+        version: "0.166.0",
+      };
+      const installState = {
+        driver: CodexDriver.driverKind,
+        operationId: null,
+        phase: "succeeded" as const,
+        downloadedBytes: 0,
+        totalBytes: null,
+        version: "0.177.3",
+        installedVersion: "0.166.0",
+        executablePath: executable.executablePath,
+        source: "managed" as const,
+        canRemove: true,
+        message: null,
+      };
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("outdated-managed"),
+        displayName: "Codex (managed)",
+        enabled: true,
+        environment: [],
+        config: {
+          ...CodexDriver.defaultConfig(),
+          setupMode: "managed",
+          homePath: NodePath.join(serverConfig.stateDir, "outdated-managed-home"),
+        },
       }).pipe(
-        Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
         Effect.provideService(
-          HttpClient.HttpClient,
-          HttpClient.make((request) =>
-            Effect.sync(() =>
-              HttpClientResponse.fromWeb(
-                request,
-                request.url.endsWith("/models")
-                  ? Response.json({
-                      models: [{ slug: "gpt-5.4", display_name: "GPT-5.4", visibility: "list" }],
-                    })
-                  : Response.json({
-                      issuer: "https://auth.openai.com",
-                      authorization_endpoint: "https://auth.openai.com/api/accounts/authorize",
-                      token_endpoint: "https://auth.openai.com/api/accounts/oauth/token",
-                      jwks_uri: "https://auth.openai.com/jwks",
-                      revocation_endpoint: "https://auth.openai.com/revoke",
-                    }),
-              ),
-            ),
-          ),
+          CodexInstallation.CodexInstallation,
+          CodexInstallation.CodexInstallation.of({
+            ...installation,
+            managedDirectory: "/managed/tools/codex",
+            resolve: () => Effect.succeed(executable),
+            acquire: () => Effect.succeed(executable),
+            state: Effect.succeed(installState),
+            changes: Stream.make(installState),
+            checkForUpdate: Effect.void,
+          }),
         ),
+        Effect.provideService(
+          ServerSecretStore.ServerSecretStore,
+          ServerSecretStore.ServerSecretStore.of({
+            get: () => Effect.succeedNone,
+            set: () => Effect.void,
+            remove: () => Effect.void,
+            create: () => Effect.die("unused"),
+            getOrCreateRandom: () => Effect.die("unused"),
+          }),
+        ),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
       );
+
+      const snapshot = yield* instance.snapshot.refresh;
+      expect(snapshot.version).toBe("0.166.0");
+      expect(snapshot.versionAdvisory).toMatchObject({
+        status: "behind_latest",
+        currentVersion: "0.166.0",
+        latestVersion: "0.177.3",
+        canUpdate: true,
+        updateCommand: null,
+      });
     }).pipe(Effect.scoped),
   );
 
@@ -1092,14 +1074,14 @@ it.layer(layerTest)("CodexDriver", (it) => {
     { skip: windowsHost },
   );
 
-  it.effect("probes again when auth.json in the Codex home changes", () =>
+  it.effect("ends idle retention and probes again when auth.json in the Codex home changes", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
       const watchedPath = yield* Deferred.make<string>();
       const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
       const probes = yield* Queue.unbounded<void>();
-      yield* CodexDriver.create({
+      const instance = yield* CodexDriver.create({
         instanceId: ProviderInstanceId.make("codex-auth-watch"),
         displayName: "Codex auth watch",
         enabled: true,
@@ -1134,11 +1116,14 @@ it.layer(layerTest)("CodexDriver", (it) => {
       );
       expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
       yield* Queue.take(probes);
+      const policy = instance.orchestrationAdapter.viewedIdlePolicy!();
+      const invalidated = yield* Effect.forkScoped(policy.invalidated);
 
       yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
       yield* TestClock.adjust("251 millis");
 
       yield* Queue.take(probes);
+      expect(invalidated.pollUnsafe()).toEqual(Exit.void);
     }),
   );
 

@@ -22,6 +22,7 @@ import {
 import {
   createOrchestrationV2TurnItemVisibility,
   isOrchestrationV2TurnItemVisible,
+  withPreviousProviderTurnUsage,
 } from "@t3tools/shared/orchestrationV2Timeline";
 
 export type ApplyOrchestrationV2ProjectionEventOptions = {
@@ -226,7 +227,20 @@ function upsertVisibleTurnItem(
   // Streamed updates land on the newest rows. Item ids are unique, so the
   // search can start there.
   let index = rows.length - 1;
-  while (index >= 0 && rows[index]!.sourceItemId !== item.id) index -= 1;
+  // The same scan checks whether a new item can append without the ordering
+  // pass: it is later than every local row and no position needs renumbering.
+  let canAppend = true;
+  while (index >= 0) {
+    const row = rows[index]!;
+    if (row.sourceItemId === item.id) break;
+    if (
+      row.position !== index ||
+      (row.visibility === "local" && row.item.ordinal >= item.ordinal)
+    ) {
+      canAppend = false;
+    }
+    index -= 1;
+  }
   const next = {
     position: 0,
     visibility: "local" as const,
@@ -249,30 +263,7 @@ function upsertVisibleTurnItem(
   ) {
     return rows;
   }
-  if (
-    previous !== undefined &&
-    item.type !== "run_interrupt_request" &&
-    previous.item.type !== "run_interrupt_request" &&
-    previous.visibility === "local" &&
-    previous.sourceThreadId === item.threadId &&
-    previous.item.id === item.id &&
-    previous.item.ordinal === item.ordinal &&
-    previous.position === index
-  ) {
-    let earlierIndex = index - 1;
-    while (earlierIndex >= 0 && rows[earlierIndex]!.visibility !== "local") {
-      earlierIndex -= 1;
-    }
-    const earlier = rows[earlierIndex];
-    const following = rows[index + 1];
-    if (
-      (earlier === undefined || earlier.item.ordinal < item.ordinal) &&
-      (following === undefined ||
-        (following.visibility === "local" && following.item.ordinal > item.ordinal))
-    ) {
-      return replaceProjectionArrayItem(rows, index, { ...next, position: index });
-    }
-  }
+  if (index === -1 && canAppend) return [...rows, { ...next, position: rows.length }];
   // The item goes before the first later local row, as if its old row were
   // removed first. Inserts, reorders, and inherited-to-local changes need
   // this ordering pass; replacements above preserve every other row.
@@ -506,18 +497,10 @@ export function applyOrchestrationV2ProjectionEvent(
     case "provider-turn.updated":
       return {
         ...base,
-        providerTurns: upsertEntity(base.providerTurns, {
-          ...event.payload,
-          ...((event.payload.tokenUsage ??
-            base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage) ===
-          undefined
-            ? {}
-            : {
-                tokenUsage:
-                  event.payload.tokenUsage ??
-                  base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage,
-              }),
-        }),
+        providerTurns: upsertEntity(
+          base.providerTurns,
+          withPreviousProviderTurnUsage(base.providerTurns, event.payload),
+        ),
       };
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };

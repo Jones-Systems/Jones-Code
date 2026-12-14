@@ -3,7 +3,7 @@ import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/pres
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
-import { trimMessageText } from "@t3tools/shared/model";
+import { normalizeSelectionOptions, trimMessageText } from "@t3tools/shared/model";
 import { subscribeAppActive } from "../../lib/appState";
 import { useNowMinuteMs } from "../../lib/clock";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -600,37 +600,14 @@ export function NewTaskFlowProvider(
     if (!option) {
       return;
     }
-    const selection = options === undefined ? option.selection : { ...option.selection, options };
-    if (isAccountAutoOption(option)) {
-      if (
-        expectedAutomaticModel &&
-        (expectedAutomaticModel.instanceId !== option.selection.instanceId ||
-          expectedAutomaticModel.model !== option.selection.model)
-      ) {
-        return;
-      }
-      updateComposerDraftSettings(selectedProjectDraftKey, {
-        modelSelection: undefined,
-        automaticAccountModel: withImplicitFastModeSelection(
-          options === undefined ? withRememberedModelOptions(selection) : selection,
-          selectedEnvironmentServerConfig?.providers ?? [],
-        ),
-      });
-      return;
-    }
-    // Options the picker just chose win over the ones remembered for this model.
-    const explicitSelection =
-      options === undefined ? withRememberedModelOptions(selection) : selection;
-    rememberModelOptions(
-      explicitSelection.instanceId,
-      explicitSelection.model,
-      explicitSelection.options ?? [],
+    const selection = normalizeSelectionOptions(
+      options ? { ...option.selection, options } : withRememberedModelOptions(option.selection),
+      option.providerDriver,
+      option.capabilities,
     );
-    updateComposerDraftSettings(selectedProjectDraftKey, {
-      modelSelection: explicitSelection,
-      automaticAccountModel: undefined,
-    });
-    setStickyComposerModelSelection(explicitSelection);
+    rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
+    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    setStickyComposerModelSelection(selection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
     if (!selectedModel || !selectedProjectDraftKey) {
