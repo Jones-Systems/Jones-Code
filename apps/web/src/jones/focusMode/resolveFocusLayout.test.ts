@@ -2,11 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
 import {
+  CENTERED_FOCUS_MIN_VIEWPORT_WIDTH,
   clampFocusWidthPercent,
+  FOCUS_MODE_SINGLE_GUTTER_WIDTH_PERCENT_DEFAULT,
   FOCUS_MODE_WIDTH_PERCENT_DEFAULT,
   MIN_FOCUS_CHAT_WIDTH,
   MIN_FOCUS_GUTTER_WIDTH,
   MIN_FOCUS_VIEWPORT_WIDTH,
+  resolveFocusArrangement,
   resolveFocusLayout,
   type FocusLayoutInput,
 } from "./resolveFocusLayout";
@@ -201,5 +204,144 @@ describe("resolveFocusLayout", () => {
     );
     expect(Number.isFinite(sheetBreakpoint)).toBe(true);
     expect(MIN_FOCUS_VIEWPORT_WIDTH).toBeGreaterThan(sheetBreakpoint);
+  });
+
+  describe("left-aligned single-gutter arrangement", () => {
+    it.each([
+      // viewport, core (55%), right gutter (45%), sidebar, chat column
+      { viewport: 1200, core: 660, right: 540, sidebar: 256, chat: 404 },
+      { viewport: 1440, core: 792, right: 648, sidebar: 256, chat: 536 },
+      { viewport: 1512, core: 832, right: 680, sidebar: 256, chat: 576 },
+      { viewport: 1728, core: 950, right: 778, sidebar: 256, chat: 694 },
+      { viewport: 1800, core: 990, right: 810, sidebar: 256, chat: 734 },
+    ])(
+      "left-aligns a 55% core with one right gutter at $viewport px",
+      ({ viewport, core, right, sidebar, chat }) => {
+        const layout = layoutFor(viewport, {
+          arrangement: "left-aligned",
+          widthPercent: FOCUS_MODE_SINGLE_GUTTER_WIDTH_PERCENT_DEFAULT,
+        });
+        expect(layout).toMatchObject({
+          active: true,
+          arrangement: "left-aligned",
+          viewportWidth: viewport,
+          leftGutterWidth: 0,
+          coreWidth: core,
+          rightGutterWidth: right,
+          effectiveSidebarWidth: sidebar,
+        });
+        expect(tracks(layout)).toBe(viewport);
+        expect(layout.coreWidth - layout.effectiveSidebarWidth).toBe(chat);
+      },
+    );
+
+    it("caps wide requests so the single right gutter stays usable", () => {
+      const layout = layoutFor(1200, {
+        arrangement: "left-aligned",
+        widthPercent: 70,
+      });
+      expect(layout).toMatchObject({
+        active: true,
+        leftGutterWidth: 0,
+        coreWidth: 840,
+        rightGutterWidth: 360,
+      });
+      expect(layout.rightGutterWidth).toBeGreaterThanOrEqual(MIN_FOCUS_GUTTER_WIDTH);
+    });
+
+    it("fits a wider minimum sidebar than centered mode because only one gutter is reserved", () => {
+      // At 1200px, centered mode fails with an open 208px sidebar (208+360+640 > 1200),
+      // while left-aligned mode comfortably fits (208+360+320 = 888 <= 1200).
+      expect(layoutFor(MIN_FOCUS_VIEWPORT_WIDTH).active).toBe(false);
+      expect(
+        layoutFor(MIN_FOCUS_VIEWPORT_WIDTH, {
+          arrangement: "left-aligned",
+          widthPercent: FOCUS_MODE_SINGLE_GUTTER_WIDTH_PERCENT_DEFAULT,
+        }),
+      ).toMatchObject({
+        active: true,
+        leftGutterWidth: 0,
+        coreWidth: 660,
+        rightGutterWidth: 540,
+      });
+    });
+
+    it("keeps every track exact and every floor across viewports, percentages, and sidebar states", () => {
+      for (let viewport = 1000; viewport <= 3440; viewport += 19) {
+        for (let percent = 35; percent <= 70; percent += 5) {
+          for (const sidebarOpen of [true, false]) {
+            for (const saved of [SAVED_SIDEBAR, 640]) {
+              const layout = layoutFor(viewport, {
+                arrangement: "left-aligned",
+                widthPercent: percent,
+                sidebarOpen,
+                savedSidebarWidth: saved,
+              });
+              expect(tracks(layout)).toBe(viewport);
+              expect(layout.leftGutterWidth).toBe(0);
+              if (!layout.active) continue;
+              expect(layout.rightGutterWidth).toBeGreaterThanOrEqual(MIN_FOCUS_GUTTER_WIDTH);
+              expect(layout.coreWidth - layout.effectiveSidebarWidth).toBeGreaterThanOrEqual(
+                MIN_FOCUS_CHAT_WIDTH,
+              );
+            }
+          }
+        }
+      }
+    });
+  });
+});
+
+describe("resolveFocusArrangement", () => {
+  it("picks left-aligned on built-in laptop displays even at high scaled resolutions", () => {
+    expect(
+      resolveFocusArrangement({ preference: "auto", viewportWidth: 2056, isLaptopDisplay: true }),
+    ).toBe("left-aligned");
+    expect(
+      resolveFocusArrangement({ preference: "auto", viewportWidth: 1512, isLaptopDisplay: true }),
+    ).toBe("left-aligned");
+  });
+
+  it("uses viewport width in auto mode when no laptop display is reported", () => {
+    expect(
+      resolveFocusArrangement({ preference: "auto", viewportWidth: 1512, isLaptopDisplay: false }),
+    ).toBe("left-aligned");
+    expect(
+      resolveFocusArrangement({ preference: "auto", viewportWidth: 1728, isLaptopDisplay: false }),
+    ).toBe("left-aligned");
+    expect(
+      resolveFocusArrangement({
+        preference: "auto",
+        viewportWidth: CENTERED_FOCUS_MIN_VIEWPORT_WIDTH - 1,
+        isLaptopDisplay: false,
+      }),
+    ).toBe("left-aligned");
+    expect(
+      resolveFocusArrangement({
+        preference: "auto",
+        viewportWidth: CENTERED_FOCUS_MIN_VIEWPORT_WIDTH,
+        isLaptopDisplay: false,
+      }),
+    ).toBe("centered");
+    expect(
+      resolveFocusArrangement({ preference: "auto", viewportWidth: 3440, isLaptopDisplay: false }),
+    ).toBe("centered");
+  });
+
+  it("honors explicit centered or left-aligned overrides regardless of display", () => {
+    expect(
+      resolveFocusArrangement({
+        preference: "centered",
+        viewportWidth: 1512,
+        isLaptopDisplay: true,
+      }),
+    ).toBe("centered");
+    expect(
+      resolveFocusArrangement({
+        preference: "left-aligned",
+        viewportWidth: 3440,
+        isLaptopDisplay: false,
+      }),
+    ).toBe("left-aligned");
   });
 });

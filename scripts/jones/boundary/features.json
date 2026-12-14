@@ -80,6 +80,7 @@
     {
       "id": "focus-mode-shell",
       "tests": [
+        "apps/desktop/src/jones/focusDisplay/detect.test.ts",
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
@@ -89,7 +90,7 @@
         "apps/web/src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
-      "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. A gutter's pop-out pane reaches the top of the window; only an empty gutter keeps a desktop drag strip. The shell, and the windowed pop-out dock outside Focus Mode, publish the main workspace's left and right insets as document CSS properties, one share per source so neither clears the other, and toasts and floating input requests stay inside them. Preferences are browser-local with no contract or keybinding change."
+      "scope": "Focus Mode lays out the workspace either centered between two black gutters on wide displays or left-aligned with a single right gutter on built-in laptop displays and narrower viewports (defaulting to a 55% workspace / 45% right gutter split, with Auto, Left-aligned and Centered overrides in settings). Activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Electron reports whether the main window sits on a built-in laptop display through a separate preload global and updates live when moving between displays. Pure geometry keeps tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. In left-aligned mode no left gutter is mounted and thread/palette gutter menus offer only the right gutter. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans the full width. A gutter's pop-out pane reaches the top of the window; only an empty gutter keeps a desktop drag strip. The shell, and the windowed pop-out dock outside Focus Mode, publish the main workspace's left and right insets as document CSS properties, one share per source so neither clears the other, and toasts and floating input requests stay inside them. Preferences are browser-local with no contract or keybinding change."
     },
     {
       "id": "settings-navigation-persistence",
