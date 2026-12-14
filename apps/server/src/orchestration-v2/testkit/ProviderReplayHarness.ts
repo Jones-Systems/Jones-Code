@@ -874,6 +874,7 @@ export function layerWithRegistryAndServices<Error>(
     ),
   );
   const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
+    Layer.provide(layerAdmissionProbe),
     Layer.provide(
       Layer.mergeAll(
         McpAppModelContext.layerEmpty,

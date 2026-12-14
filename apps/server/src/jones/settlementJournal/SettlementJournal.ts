@@ -1,11 +1,11 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type RecentlySettledTraySnapshot,
   SETTLEMENT_JOURNAL_RETENTION_MS,
   SettlementAttempt,
   type SettlementJournalEntry,
   SettlementJournalEntryId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementJournal";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

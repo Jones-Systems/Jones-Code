@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { PreviewTabId } from "@t3tools/contracts";
+import { PreviewTabId } from "@t3tools/contracts/preview";
 import { retireClosedTab, selectTabAffinity, type RuntimeTabPin } from "./tabAffinity.ts";
 
 const a = PreviewTabId.make("a");

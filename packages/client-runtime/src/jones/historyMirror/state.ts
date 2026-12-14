@@ -25,8 +25,8 @@ const sameSource = {
 /**
  * Reads and commands for the history-mirror RPCs. Every list asks again on mount and after any
  * command that changes it, since the server moves subscription state on its own between reads.
- * The RPCs are scope-guarded, so reads go through `requestGuarded` rather than the plain query
- * factory, and each command checks its scope before it is sent.
+ * The RPCs are scope-guarded, so reads go through `requestGuarded`, which the query factory checks
+ * against this session's grants, and each command checks its scope before it is sent.
  */
 export function createHistoryMirrorAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
