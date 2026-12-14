@@ -1,3 +1,4 @@
+import { recoverSilentCodexTurn } from "../../jones/provider/codex/CodexSilenceRecovery.ts";
 import { codexContinuityContext } from "../../jones/goals/continuity/codexTransport.ts";
 import { RequiredNativeSession } from "../../jones/taskContinuation/requiredNativeSession.ts";
 import { pipe } from "effect/Function";
@@ -8887,8 +8888,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
-        yield* client.handleServerNotification("item/completed", (payload) =>
-          Effect.gen(function* () {
+        const handleCompletedItem = Effect.fn("CodexAdapterV2.handleCompletedItem")(
+          function* (payload: CodexSchema.V2ItemCompletedNotification) {
             const producer = (yield* CodexProducerContext) ?? currentProducer;
             const binding = {
               runtimeGeneration: producer.generation,
@@ -9295,8 +9296,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 result: text,
               });
             }
-          }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
+          },
+          Effect.orDie,
+          turnTerminalizationPermit.withPermits(1),
         );
+        yield* client.handleServerNotification("item/completed", handleCompletedItem);
 
         yield* client.handleServerRequest("item/commandExecution/requestApproval", (payload) =>
           Effect.gen(function* () {
@@ -10359,6 +10363,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
 
         const finalizeCodexTurn = (input: {
+          readonly silenceOwner?: () => boolean;
           readonly context: ActiveCodexTurnContext;
           readonly nativeTurnId: string;
           readonly status: OrchestrationV2ProviderTurn["status"];
@@ -10380,7 +10385,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           (input.continueRun ? Function.identity : turnTerminalizationPermit.withPermits(1))(
             Effect.gen(function* () {
               const current = (yield* Ref.get(activeTurns)).get(input.nativeTurnId);
-              if (current !== input.context) {
+              if (current !== input.context || input.silenceOwner?.() === false) {
                 return false;
               }
               if (input.stalledRetry !== undefined) {
@@ -10800,46 +10805,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
           },
         );
-        // Jones: the turn was acknowledged and then Codex sent nothing for the whole silence budget.
-        const failSilentTurn = Effect.fn("CodexAdapterV2.failSilentTurn")(function* (
-          context: ActiveCodexTurnContext,
-          silentMs: number,
-        ) {
-          const finalized = yield* finalizeCodexTurn({
-            context,
-            nativeTurnId: context.nativeTurnId,
-            status: "failed",
-            completedAt: yield* DateTime.now,
-            evidenceKind: "local_failure",
-            failureMessage: codexTurnSilenceMessage(silentMs),
-            failureCode: CODEX_TURN_SILENT,
-          });
-          if (!finalized) return;
-          // The native turn may still be alive; ask Codex to stop it so it cannot run unseen.
-          const nativeThreadId = yield* getNativeThreadId(context.providerThread);
-          yield* client
-            .request("turn/interrupt", { threadId: nativeThreadId, turnId: context.nativeTurnId })
-            .pipe(
-              Effect.timeout("10 seconds"),
-              Effect.catch((cause) =>
-                Effect.logWarning("orchestration-v2.codex-silent-turn-interrupt-failed", {
-                  nativeThreadId,
-                  nativeTurnId: context.nativeTurnId,
-                  cause,
-                }),
-              ),
-            );
-        });
+        const silenceStops = new WeakMap<ActiveCodexTurnContext, Deferred.Deferred<void>>();
         // Jones: watches a root turn from Codex's acknowledgement of `turn/start`, including one
         // still waiting for `turn/started`. The guard counts the whole native thread's frames and
         // open work, so a turn queued behind a busy one is not silent. A provider retry and a stop
         // keep their own deadlines.
-        const armTurnSilenceWatch = (
+        const armTurnSilenceWatch = Effect.fn("CodexAdapterV2.armTurnSilenceWatch")((
           producer: CodexRuntimeProducer,
           context: ActiveCodexTurnContext,
         ) => {
           const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
           if (nativeThreadId == null || context.subagent !== null) return Effect.void;
+          const turnId = context.nativeTurnId;
+          const owns = () =>
+            ownsNativeBinding(producer, nativeThreadId, context.providerThread.id) &&
+            Ref.getUnsafe(activeTurns).get(turnId) === context &&
+            !Ref.getUnsafe(interruptingNativeTurns).has(turnId) &&
+            !Ref.getUnsafe(providerRetries).has(context.providerTurnId) &&
+            !nativeStopsEnqueued.has(context) &&
+            !hasGoalStop(nativeThreadId) &&
+            (context.queuedRootStop === undefined ||
+              !Deferred.isDoneUnsafe(context.queuedRootStop.authorized));
+          const params = { threadId: nativeThreadId, turnId };
           return turnSilence
             .watch({
               runtimeGeneration: producer.generation,
@@ -10854,10 +10841,64 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   (yield* Ref.get(interruptingNativeTurns)).has(context.nativeTurnId)
                 );
               }),
-              onSilent: (silentMs) => failSilentTurn(context, silentMs).pipe(Effect.orDie),
+              onSilent: (silentMs, observation) =>
+                recoverSilentCodexTurn({
+                  ...params,
+                  observation,
+                  owns,
+                  read: producer.client.request("thread/read", {
+                    threadId: nativeThreadId,
+                    includeTurns: true,
+                  }),
+                  interrupt: (canEnqueue, onEnqueued) =>
+                    requestAdmission("turn/interrupt", params, producer).pipe(
+                      Effect.andThen(
+                        withRequestAdmission(producer.client.request("turn/interrupt", params), {
+                          onEnqueued,
+                          canEnqueue: () => canEnqueue() && !observedNativeTerminals.has(context),
+                        }),
+                      ),
+                    ),
+                  completeItem: handleCompletedItem,
+                  complete: (payload) => handleNativeCompletion(payload),
+                  fence: (proof) => {
+                    if (proof) silenceStops.set(context, proof);
+                    else silenceStops.delete(context);
+                  },
+                  fail: (confirmed) =>
+                    DateTime.now.pipe(
+                      Effect.flatMap((now) =>
+                        finalizeCodexTurn({
+                          context,
+                          nativeTurnId: turnId,
+                          status: "failed",
+                          completedAt: now,
+                          evidenceKind: "local_failure",
+                          silenceOwner: () => {
+                            const proof = silenceStops.get(context);
+                            return (
+                              owns() &&
+                              (!observedNativeTerminals.has(context) ||
+                                (proof !== undefined && Deferred.isDoneUnsafe(proof)))
+                            );
+                          },
+                          failureMessage: codexTurnSilenceMessage(
+                            silentMs,
+                            observation.progressed,
+                            confirmed,
+                          ),
+                          failureCode: confirmed
+                            ? "codex_silence_stop_confirmed"
+                            : CODEX_TURN_SILENT,
+                        }),
+                      ),
+                      Effect.asVoid,
+                      Effect.orDie,
+                    ),
+                }).pipe(Effect.provideService(CodexProducerContext, producer)),
             })
             .pipe(Effect.forkIn(producer.scope, { startImmediately: true }), Effect.asVoid);
-        };
+        });
         // Jones hooks around upstream's capacity retry: only a turn whose start
         // owner is still the current binding may continue, and the continuation
         // is sent by that owner with its retained settings.
@@ -11146,6 +11187,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const producer = (yield* CodexProducerContext) ?? currentProducer;
             const nativeStatus = mapCodexTurnStatus(payload.turn.status);
+            const proof = silenceStops.get(context);
+            if (
+              proof !== undefined &&
+              nativeStatus === "interrupted" &&
+              ownsNativeBinding(producer, payload.threadId, context.providerThread.id) &&
+              !Ref.getUnsafe(interruptingNativeTurns).has(context.nativeTurnId)
+            ) {
+              yield* Deferred.succeed(proof, undefined);
+              return;
+            }
             if (completionProvesQueuedInput(payload.turn)) {
               yield* confirmQueuedInlineDelivery(context, producer, payload.threadId);
             }

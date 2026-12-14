@@ -13,6 +13,8 @@ import {
   classifyClaudeSilenceFrame,
   claudeSilenceFailureMessage,
   nextClaudeSilenceDeadline,
+  retireSilentClaudeQuery,
+  waitForClaudeSilence,
   offerWithinClaudeBudget,
 } from "../../jones/provider/claudeSilenceWatch.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -6184,6 +6186,7 @@ interface ActiveClaudeTurnContext {
   awaitingPromptStart?: boolean | undefined;
   // When the current stretch without real progress began; restarts keep it, so the whole stretch
   // stays under one ceiling. Cleared by the first substantive frame.
+  silenceWake?: { used: boolean } | undefined;
   preProgressStartedAtMs?: number | undefined;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   input: ProviderAdapter.ProviderAdapterV2TurnInput;
@@ -8339,6 +8342,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const watch = context.unansweredRequestWatch;
           context.unansweredRequestWatch = undefined;
           context.preProgressStartedAtMs = undefined;
+          context.silenceWake = undefined;
           return watch === undefined ? Effect.void : Fiber.interrupt(watch);
         };
 
@@ -8356,7 +8360,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context.preProgressStartedAtMs = deadline.phaseStartedAtMs;
             const previousWatch = context.unansweredRequestWatch;
             // Only the wait is interruptible: a fired failure runs on its own fiber.
-            context.unansweredRequestWatch = yield* Effect.sleep(deadline.delayMs).pipe(
+            context.unansweredRequestWatch = yield* waitForClaudeSilence(
+              deadline,
+              (context.silenceWake ??= { used: false }),
+              (start) => {
+                if (context.unansweredRequestSince === since)
+                  context.preProgressStartedAtMs = start;
+              },
+            ).pipe(
               Effect.andThen(
                 failUnansweredRequest(context, since, deadline.ceilingBound).pipe(
                   Effect.forkIn(sessionScope),
@@ -8372,6 +8383,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           },
         );
 
+        // The reader must drain before retirement can complete. During a silence stop
+        // the watchdog owns exit settlement, while a real SDK result can still win.
+        const silenceRetirements = new WeakSet<ClaudeLiveQueryContext>();
         const failStalledTurn = Effect.fn("ClaudeAdapterV2.failStalledTurn")(function* (
           context: ActiveClaudeTurnContext,
           failure: OrchestrationV2ProviderFailure,
@@ -8379,8 +8393,37 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ) {
           // A user Stop already in flight keeps its interrupted outcome.
           if ((yield* Ref.get(interruptedTurns)).has(context.providerTurnId)) return;
-          context.retryBudgetFailure = failure;
           const liveQuery = yield* Ref.get(queryContext);
+          if (failure.code === "claude_request_unanswered" && liveQuery?.lastTurn === context) {
+            if (liveQuery.stopping || silenceRetirements.has(liveQuery)) return;
+            context.retryBudgetFailure = failure;
+            silenceRetirements.add(liveQuery);
+            liveQuery.stopping = true;
+            const result = yield* retireSilentClaudeQuery(
+              closeCapturedQuery(liveQuery, Effect.void, true),
+              CLAUDE_STOP_CONFIRM_TIMEOUT_MS,
+              stillStalled,
+              Ref.get(interruptedTurns).pipe(
+                Effect.map((turns) => turns.has(context.providerTurnId)),
+              ),
+            );
+            if (!result) return;
+            if (result.stopped) delete context.retryBudgetFailure;
+            else if (result.confirmedSilence)
+              context.retryBudgetFailure = { ...failure, code: "claude_silence_stop_confirmed" };
+            yield* Ref.update(queryContext, (current) => (current === liveQuery ? null : current));
+            yield* finalizeActiveTurnAfterQueryExit(
+              liveQuery,
+              undefined,
+              result.stopped && result.retired,
+            ).pipe(
+              Effect.provideService(ClaudeProducerContext, undefined),
+              Effect.provideService(ClaudeEventProducerContext, sessionEventProducer),
+            );
+            yield* endSubagentCallsOfClosedQuery(liveQuery.nativeThreadId, "interrupted");
+            return;
+          }
+          context.retryBudgetFailure = failure;
           yield* interruptTurn({
             providerThread: context.input.providerThread,
             providerTurnId: context.providerTurnId,
@@ -14681,6 +14724,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               return;
             }
+            if (status === "interrupted" && silenceRetirements.has(liveQuery)) return;
             const preInitFailure =
               status === "failed" && message.num_turns === 0 && claudeQueryLeftNoSession(liveQuery);
             if (preInitFailure) {
@@ -16762,6 +16806,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 // Stream drain and SDK close are separate from the owned child's termination.
                 const termination = yield* Effect.exit(querySession.termination);
                 if (Exit.isFailure(termination)) queryBindingUnknown = true;
+                if (ownsLiveQuery && silenceRetirements.has(context)) return;
                 if (ownsLiveQuery && context.nativeSessionFailure === undefined) {
                   yield* finalizeActiveTurnAfterQueryExit(
                     context,

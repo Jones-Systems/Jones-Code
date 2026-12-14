@@ -1,3 +1,5 @@
+import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
+import { isConfirmedSilence, silenceEffect } from "../jones/provider/silenceContinuation/policy.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import {
@@ -818,6 +820,7 @@ export const layer: Layer.Layer<
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const publishTerminal = yield* makeTerminalPublisher;
+    const admitSilence = yield* makeSilenceAdmission;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -1031,7 +1034,15 @@ export const layer: Layer.Layer<
                     },
                   },
                 ]
-              : [],
+              : input.writeIfRunCurrent !== undefined &&
+                  input.terminal.status === "failed" &&
+                  input.terminal.evidenceKind === "local_failure" &&
+                  input.terminal.promptDropped !== true &&
+                  !childTurnsContinue(input.terminal) &&
+                  isConfirmedSilence(input.terminal.failure.code) &&
+                  (yield* admitSilence(finalizedRun, "enqueue"))
+                ? [silenceEffect(finalizedRun)]
+                : [],
           events: [
             ...cascadedSubagentEvents,
             ...(yield* interruptLostToolCalls({
@@ -1255,7 +1266,7 @@ export const layer: Layer.Layer<
                       },
                       ...finalization.events,
                     ],
-              effects: finalization.effects,
+              effects: input.terminal.status === "failed" ? [] : finalization.effects,
             } satisfies Parameters<typeof eventSink.writeIfRunCurrent>[0];
             const settled = yield* input.publicationTerminal === undefined
               ? eventSink.writeIfRunCurrent(lostEvidenceWrite)
