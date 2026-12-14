@@ -43,12 +43,26 @@ export function ComposerSuperwhisperButton({
   compact?: boolean;
   disabled?: boolean;
 }) {
-  const router = useRouter();
   const supported = useSuperwhisperSupported();
+  if (!supported) return null;
+  return (
+    <SupportedComposerSuperwhisperButton target={target} compact={compact} disabled={disabled} />
+  );
+}
+
+function SupportedComposerSuperwhisperButton({
+  target,
+  compact,
+  disabled,
+}: {
+  target: SuperwhisperTarget;
+  compact: boolean;
+  disabled: boolean;
+}) {
+  const router = useRouter();
   const { arm, pending } = useSuperwhisperCaptureForTarget(target);
   const resolve = useMessages();
   const reasonId = useId();
-  if (!supported) return null;
 
   const sending = arm?.state === "delivering";
   const cancelling = !sending && (pending === "cancel-requested" || pending === "cancelling");

@@ -247,5 +247,9 @@ export function useSuperwhisperCaptureForTarget(target: SuperwhisperTarget | nul
 }
 
 export function useSuperwhisperArmForDraft(draftId: DraftId) {
-  return useSuperwhisperCaptureForTarget({ kind: "draft", draftId }).arm;
+  const key = `draft:${draftId}`;
+  return useSuperwhisperStore((state) => {
+    const id = state.armIdByTargetKey[key];
+    return id === undefined ? null : (state.armsById[id] ?? null);
+  });
 }
