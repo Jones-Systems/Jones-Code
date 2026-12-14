@@ -407,15 +407,16 @@ filters, so the guard rejects ambiguous names. Only the owner should use
 `JONES_ALLOW_LAPTOP_TESTS=all` for a manual run. Keep overrides local to one command.
 
 For local `vp test run`, the [worker default](../../scripts/jones/ci/local-vitest-workers.ts)
-subtracts the one-minute system load and one core of headroom from available
-parallelism, then takes half the remainder, rounded down to at least one worker.
-It applies to named files at the root and to direct web, desktop, client-runtime
-and mobile-nitro runs. Nested runs inside a Vitest worker default to one worker.
-Root runs that load `apps/mobile` (including broad discovery) keep the original
-defaults because Vitest requires matching limits across parallel projects.
-CI and explicit overrides keep their usual behavior. Use `--maxWorkers=2`, for
-example, to choose a limit for one run. The estimate is taken once. Simultaneous
-starts can miss each other, and other tools and subprocesses have their own limits.
+is one worker on macOS and half the available cores on other platforms, rounded
+down to at least one. It applies to named files at the root and to direct web,
+desktop, client-runtime and mobile-nitro runs. When `VITEST_POOL_ID` is set, the
+helper configures one worker before checking any opt-outs, including CI and
+`VITEST_MAX_WORKERS`.
+Other runs share one decision across configs. Root runs that load `apps/mobile`
+(including broad discovery), GitHub-hosted Actions, and CI outside macOS keep
+their existing defaults. Self-hosted macOS CI uses the serial default.
+Host wrappers can export `VITEST_MAX_WORKERS` to set their own limit, and users
+can pass `--maxWorkers=2` to choose a limit for one run.
 
 `vp run check:changed` runs CI's fast checks for your branch's changes: format and lint of the
 changed files, `knip:check` when code or a manifest changes, the generated GraphQL checks, typecheck

@@ -748,7 +748,7 @@
     {
       "id": "local-vitest-workers",
       "tests": ["scripts/jones/ci/local-vitest-workers.node-test.mjs"],
-      "scope": "Local Vitest file runs share a worker default based on available parallelism and recent host load. Preserve CI, overrides, serial files and consistent worker counts across projects."
+      "scope": "Vitest runs share one decision across configs. VITEST_POOL_ID configures one worker before any opt-out. Other runs default to one worker on macOS, including self-hosted CI, and half the available cores rounded down to at least one elsewhere. VITEST_MAX_WORKERS lets host wrappers set their limit. Runs that include the mobile app, GitHub-hosted Actions and CI outside macOS keep their defaults. Preserve CLI priority, stricter project limits and serial files."
     },
     {
       "id": "server-result-cache",

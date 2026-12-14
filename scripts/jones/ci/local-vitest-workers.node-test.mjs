@@ -6,60 +6,128 @@ const run = (changes = {}) =>
   localVitestWorkers({
     argv: ["node", "/bin/vitest.mjs", "run"],
     env: {},
+    platform: "linux",
     invocation: {},
     parallelism: () => 16,
-    load: () => 0,
     ...changes,
   });
 
-NodeTest.test("a local run shares spare cores and keeps making progress under pressure", () => {
-  for (const [cores, demand, expected] of [
-    [1, 0, 1],
-    [12, 0, 5],
-    [14, 0, 6],
-    [16, 0, 7],
-    [16, 8.5, 3],
-    [16, 22, 1],
-    [32, 0, 15],
+const unexpectedParallelism = () => NodeAssert.fail("unexpected parallelism probe");
+
+NodeTest.test("local workers default to half the available cores on Linux and one on macOS", () => {
+  for (const [cores, expected] of [
+    [1, 1],
+    [12, 6],
+    [14, 7],
+    [16, 8],
+    [32, 16],
   ]) {
-    NodeAssert.equal(run({ parallelism: () => cores, load: () => demand }).maxWorkers, expected);
+    NodeAssert.deepEqual(run({ parallelism: () => cores }), { maxWorkers: expected });
   }
-  NodeAssert.equal(run({ env: { VITEST_POOL_ID: "2" } }).maxWorkers, 1);
+  for (const cores of [12, 16]) {
+    NodeAssert.deepEqual(run({ platform: "darwin", parallelism: () => cores }), { maxWorkers: 1 });
+  }
 });
 
-NodeTest.test("separately bundled projects share one sample, including a mobile opt-out", () => {
-  const invocation = {};
-  NodeAssert.equal(run({ invocation }).maxWorkers, 7);
-  NodeAssert.equal(run({ invocation, load: () => 20 }).maxWorkers, 7);
-  const mixed = {};
-  NodeAssert.deepEqual(run({ invocation: mixed, includesMobile: true }), {});
-  NodeAssert.deepEqual(run({ invocation: mixed }), {});
+NodeTest.test("nested Vitest runs stay serial ahead of every opt-out", () => {
+  for (const platform of ["linux", "darwin"]) {
+    for (const env of [
+      {},
+      { CI: "true" },
+      { GITHUB_ACTIONS: "true" },
+      { VITEST_MAX_WORKERS: "9" },
+      { CI: "true", GITHUB_ACTIONS: "true", VITEST_MAX_WORKERS: "9" },
+    ]) {
+      NodeAssert.deepEqual(
+        run({ platform, env: { ...env, VITEST_POOL_ID: "2" }, parallelism: unexpectedParallelism }),
+        { maxWorkers: 1 },
+      );
+    }
+  }
+  NodeAssert.deepEqual(run({ env: { VITEST_POOL_ID: "2" }, includesMobile: true }), {
+    maxWorkers: 1,
+  });
 });
 
-NodeTest.test("config environment changes cannot split the worker limit for one run", () => {
-  const load = () => NodeAssert.fail("unexpected second host probe");
+NodeTest.test(
+  "separately bundled projects share the first decision, including a mobile opt-out",
+  () => {
+    const invocation = {};
+    NodeAssert.equal(run({ invocation }).maxWorkers, 8);
+    NodeAssert.equal(
+      run({ invocation, includesMobile: true, parallelism: unexpectedParallelism }).maxWorkers,
+      8,
+    );
+    const mixed = {};
+    NodeAssert.deepEqual(
+      run({ invocation: mixed, includesMobile: true, parallelism: unexpectedParallelism }),
+      {},
+    );
+    NodeAssert.deepEqual(run({ invocation: mixed, parallelism: unexpectedParallelism }), {});
+  },
+);
+
+NodeTest.test("later config .env changes cannot split the worker limit for one run", () => {
   for (const env of [{ CI: "false" }, { GITHUB_ACTIONS: "true" }, { VITEST_MAX_WORKERS: "2" }]) {
     const local = {};
-    NodeAssert.equal(run({ invocation: local }).maxWorkers, 7);
-    NodeAssert.equal(run({ invocation: local, env, load }).maxWorkers, 7);
+    NodeAssert.equal(run({ invocation: local }).maxWorkers, 8);
+    NodeAssert.equal(
+      run({ invocation: local, env, parallelism: unexpectedParallelism }).maxWorkers,
+      8,
+    );
 
     const optedOut = {};
-    NodeAssert.deepEqual(run({ invocation: optedOut, env, load }), {});
-    NodeAssert.deepEqual(run({ invocation: optedOut, load }), {});
+    NodeAssert.deepEqual(
+      run({ invocation: optedOut, env, parallelism: unexpectedParallelism }),
+      {},
+    );
+    NodeAssert.deepEqual(run({ invocation: optedOut, parallelism: unexpectedParallelism }), {});
   }
 });
 
-NodeTest.test("CI, environment overrides and other commands keep their own defaults", () => {
-  const load = () => NodeAssert.fail("unexpected host probe");
-  for (const env of [{ CI: "" }, { GITHUB_ACTIONS: "true" }, { VITEST_MAX_WORKERS: "9" }]) {
-    NodeAssert.deepEqual(run({ env, load }), {});
+NodeTest.test("explicit overrides and hosted GitHub Actions keep their own defaults", () => {
+  for (const platform of ["linux", "darwin"]) {
+    for (const env of [
+      { VITEST_MAX_WORKERS: "9" },
+      { GITHUB_ACTIONS: "true" },
+      { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
+    ]) {
+      NodeAssert.deepEqual(run({ platform, env, parallelism: unexpectedParallelism }), {});
+    }
   }
+});
+
+NodeTest.test("only hosted GitHub Actions bypass the macOS default for CI", () => {
+  for (const env of [
+    { CI: "" },
+    { CI: "true" },
+    { GITHUB_ACTIONS: "false" },
+    { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" },
+    { CI: "true", GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" },
+  ]) {
+    for (const platform of ["linux", "win32"]) {
+      NodeAssert.deepEqual(run({ platform, env, parallelism: unexpectedParallelism }), {});
+    }
+    NodeAssert.deepEqual(run({ platform: "darwin", env, parallelism: unexpectedParallelism }), {
+      maxWorkers: 1,
+    });
+  }
+});
+
+NodeTest.test("other commands keep their own defaults", () => {
   for (const args of [
     ["vite", "build"],
     ["vp", "run", "dev"],
     ["vitest", "watch"],
   ]) {
-    NodeAssert.deepEqual(run({ argv: ["node", ...args], env: { VITEST: "true" }, load }), {});
+    NodeAssert.deepEqual(
+      run({
+        argv: ["node", ...args],
+        env: { VITEST: "true", VITEST_POOL_ID: "2" },
+        parallelism: unexpectedParallelism,
+      }),
+      {},
+    );
   }
 });
 
@@ -86,7 +154,7 @@ NodeTest.test("Vitest keeps CLI priority, stricter projects and serial server fi
     );
     return test.resolvedProjects.map(({ projectConfig }) => projectConfig.maxWorkers);
   };
-  NodeAssert.deepEqual(await workers(), [7, 2, 1]);
+  NodeAssert.deepEqual(await workers(), [8, 2, 1]);
   NodeAssert.deepEqual(await workers("--maxWorkers=9"), [9, 9, 1]);
   NodeAssert.deepEqual(await workers("--no-file-parallelism"), [1, 1, 1]);
 });

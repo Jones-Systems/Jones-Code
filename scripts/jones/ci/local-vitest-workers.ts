@@ -7,7 +7,8 @@ export function localVitestWorkers({
   argv = process.argv,
   env = process.env,
   parallelism = NodeOS.availableParallelism,
-  load = () => NodeOS.loadavg()[0] ?? 0,
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Vitest config resolves before any application runtime exists.
+  platform = process.platform,
   includesMobile = false,
   invocation = globalThis as { [defaults]?: WorkerDefaults },
 } = {}): WorkerDefaults {
@@ -15,26 +16,24 @@ export function localVitestWorkers({
     return {};
   }
 
-  // Vite bundles each config separately. Vitest requires equal worker counts
-  // in a group, so share one decision within the CLI process. Mobile owns
-  // its own config and doesn't participate, including in unfiltered root runs.
+  // Vitest requires equal worker counts in a group. Share the first decision
+  // across separately bundled configs, even if a later config loads .env.
   if (invocation[defaults]) return invocation[defaults];
-  // A later config can load .env into process.env after the first decision.
-  if (
-    env.CI !== undefined ||
-    env.GITHUB_ACTIONS !== undefined ||
+
+  // A worker that starts Vitest must not multiply the parent pool's concurrency.
+  if (env.VITEST_POOL_ID !== undefined) {
+    invocation[defaults] = { maxWorkers: 1 };
+  } else if (
     env.VITEST_MAX_WORKERS !== undefined ||
-    includesMobile
+    includesMobile ||
+    (env.GITHUB_ACTIONS === "true" && env.RUNNER_ENVIRONMENT !== "self-hosted") ||
+    (platform !== "darwin" && (env.CI !== undefined || env.GITHUB_ACTIONS !== undefined))
   ) {
     invocation[defaults] = {};
-    return invocation[defaults];
+  } else {
+    invocation[defaults] = {
+      maxWorkers: platform === "darwin" ? 1 : Math.max(1, Math.floor(parallelism() / 2)),
+    };
   }
-
-  // Leave a core for interactive work and split spare capacity with another
-  // run that may start before the one-minute load reflects this one.
-  const demand = load();
-  const spare = parallelism() - 1 - (Number.isFinite(demand) ? Math.max(0, demand) : 0);
-  const maxWorkers = env.VITEST_POOL_ID ? 1 : Math.max(1, Math.floor(spare / 2));
-  invocation[defaults] = { maxWorkers };
   return invocation[defaults];
 }
