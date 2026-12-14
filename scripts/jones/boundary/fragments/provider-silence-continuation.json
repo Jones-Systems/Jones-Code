@@ -4,6 +4,7 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/provider/silenceSleepGuard.ts",
     "apps/server/src/jones/provider/silenceSleepGuard.test.ts",
+    "apps/server/src/jones/provider/codex/CodexSilenceHistory.ts",
     "apps/server/src/jones/provider/codex/CodexSilenceRecovery.ts",
     "apps/server/src/jones/provider/codex/CodexSilenceRecovery.test.ts",
     "apps/server/src/jones/provider/silenceContinuation/admission.ts",
@@ -34,6 +35,10 @@
     {
       "from": "apps/server/src/orchestration-v2/RestartContinuation.ts",
       "to": "apps/server/src/jones/provider/silenceContinuation/policy.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "to": "apps/server/src/jones/provider/codex/CodexSilenceHistory.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",

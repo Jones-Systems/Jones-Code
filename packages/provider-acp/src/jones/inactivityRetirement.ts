@@ -1,3 +1,4 @@
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -19,3 +20,22 @@ export const retireInactiveRuntime = Effect.fn("Acp.retireInactiveRuntime")(func
     Effect.catchCause(() => Effect.succeed(false)),
   );
 });
+
+// Dispatch only means the client wrote session/prompt. Scope live root output
+// to that exact offer, so a prompt-steer cannot inherit an earlier reply.
+export function makePromptDeliveryEvidence() {
+  const delivered = new WeakSet<Deferred.Deferred<void>>();
+  return {
+    observeRootOutput(dispatched: Deferred.Deferred<void>, kind: string) {
+      if (
+        Deferred.isDoneUnsafe(dispatched) &&
+        (kind === "agent_message_chunk" ||
+          kind === "agent_message" ||
+          kind === "agent_thought_chunk" ||
+          kind === "agent_thought")
+      )
+        delivered.add(dispatched);
+    },
+    confirmed: (dispatched: Deferred.Deferred<void>) => delivered.has(dispatched),
+  };
+}

@@ -16294,7 +16294,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const [terminal] = harness.terminalEvents();
         assert.equal(terminal?.status, "failed");
         if (terminal?.status !== "failed") return;
-        assert.equal(terminal.failure.code, "claude_silence_stop_confirmed");
+        assert.equal(terminal.failure.code, "claude_request_unanswered");
         assert.equal(terminal.failure.retryable, false);
         assert.include(terminal.failure.message, "not responding");
       }).pipe(Effect.provide(providers)),
@@ -16320,6 +16320,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* TestClock.adjust("1 minute");
           yield* harness.awaitTerminal(1);
           assert.lengthOf(unansweredFailures(harness), 1);
+          const [terminal] = harness.terminalEvents();
+          assert.equal(
+            terminal?.status === "failed" && terminal.failure.code,
+            "claude_request_unanswered",
+          );
         }).pipe(Effect.provide(providers)),
     );
 
@@ -16591,6 +16596,43 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         return terminal.failure;
       });
 
+      it.effect("drains query exit cleanup when a real result wins silence retirement", () =>
+        Effect.gen(function* () {
+          const closing = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const cleaned = yield* Deferred.make<void>();
+          yield* Effect.gen(function* () {
+            const harness = yield* makeWakeHarnessWithOptions({
+              close: (messages) =>
+                Deferred.succeed(closing, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(Queue.shutdown(messages)),
+                ),
+            });
+            yield* startOfferedTurn(harness, "winning-result");
+            yield* startedFrame(harness);
+            yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS);
+            yield* Deferred.await(closing);
+            yield* harness.offerAndWait(turnOneResult);
+            yield* harness.awaitTerminal(1);
+            yield* Deferred.succeed(release, undefined);
+            yield* Deferred.await(cleaned);
+            assert.deepEqual(
+              harness.terminalEvents().map((event) => event.status),
+              ["completed"],
+            );
+          }).pipe(
+            Effect.provideService(QueryExitObserver.ClaudeQueryExitObserver, {
+              observe: ({ phase }) =>
+                phase === "after_root_settlement"
+                  ? Deferred.succeed(cleaned, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+            }),
+            Effect.ensuring(Deferred.succeed(release, undefined)),
+          );
+        }).pipe(Effect.provide(providers)),
+      );
+
       it.effect("fails a turn whose prompt offer never returns", () =>
         Effect.gen(function* () {
           const harness = yield* makeWakeHarnessWithOptions({ offer: () => Effect.never });
@@ -16604,7 +16646,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
           yield* TestClock.adjust(1);
           const failure = yield* failedAfter(harness);
-          assert.equal(failure.code, "claude_silence_stop_confirmed");
+          assert.equal(failure.code, "claude_request_unanswered");
+          assert.isTrue(harness.terminalEvents()[0]?.promptDropped);
           assert.equal(failure.retryable, false);
           assert.equal(failure.message, CLAUDE_OFFER_UNANSWERED_MESSAGE);
           // The start itself returns once the hung offer is abandoned.

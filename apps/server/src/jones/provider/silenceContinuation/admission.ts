@@ -112,7 +112,8 @@ export const makeSilenceAdmission = Effect.gen(function* () {
         )
       )
         return false;
-      return yield* probe.value.open(thread.id);
+      // A transient refusal cannot erase durable intent. Recheck at dispatch.
+      return stage === "enqueue" || (yield* probe.value.open(thread.id));
     },
     Effect.orElseSucceed(() => false),
   );

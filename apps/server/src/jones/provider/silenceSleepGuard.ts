@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 const TICK_MS = 30_000;
 const TOLERANCE_MS = 10_000;
 
-// One reset per watch (Claude keeps this across restarts within a phase). Repeated
+// One reset per stretch without substantive progress. Repeated
 // starvation of the event loop must eventually consume the silence budget.
 export interface WakeBudget {
   used: boolean;

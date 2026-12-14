@@ -54,13 +54,14 @@ interface ThreadActivity {
   revision: number;
   progressed: boolean;
   readonly items: Map<string, string>;
-  readonly completed: Set<string>;
+  wake?: { readonly turnId: string; used: boolean };
   readonly openWork: Map<string, string>;
 }
 
 export interface CodexTurnSilenceWatch {
   readonly runtimeGeneration: string;
   readonly nativeThreadId: string;
+  readonly nativeTurnId: string;
   /** False once the turn settled or its runtime retired, which ends the watch. */
   readonly isCurrent: Effect.Effect<boolean>;
   /** True while another owner holds the turn's deadline, such as a provider retry or a stop. */
@@ -116,7 +117,6 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
         revision: 0,
         progressed: false,
         items: new Map(),
-        completed: new Set(),
       };
       threads.set(key, activity);
     }
@@ -133,6 +133,9 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
       threads.delete(key);
       return;
     }
+    // Repeated bookkeeping does not make a silent turn productive.
+    if (frame.method === "thread/status/changed" || frame.method === "thread/tokenUsage/updated")
+      return;
     const activity = activityOf(key);
     activity.lastActivityMs = nowMs();
     activity.revision++;
@@ -141,20 +144,39 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
       activity.openWork.clear();
       activity.progressed = false;
       activity.items.clear();
-      activity.completed.clear();
       return;
     }
     if (frame.method.startsWith("item/") || frame.method.startsWith("turn/"))
       activity.progressed = true;
+    if (
+      activity.wake &&
+      params.turnId === activity.wake.turnId &&
+      (frame.method === "item/agentMessage/delta" ||
+        frame.method === "item/reasoning/textDelta" ||
+        frame.method === "item/reasoning/summaryTextDelta") &&
+      typeof params.delta === "string" &&
+      params.delta.length > 0
+    )
+      activity.wake.used = false;
     const item = params.item;
     if (!Predicate.isObject(item) || typeof item.id !== "string") return;
-    if (frame.method === "item/started" || frame.method === "item/completed")
-      activity.items.set(item.id, itemFingerprint(item));
+    if (frame.method === "item/started" || frame.method === "item/completed") {
+      const fingerprint = itemFingerprint(item);
+      if (
+        activity.wake &&
+        params.turnId === activity.wake.turnId &&
+        item.type === "agentMessage" &&
+        typeof item.text === "string" &&
+        item.text.length > 0 &&
+        activity.items.get(item.id) !== fingerprint
+      )
+        activity.wake.used = false;
+      activity.items.set(item.id, fingerprint);
+    }
     if (frame.method === "item/started") {
       if (typeof item.type === "string" && !MODEL_OUTPUT_ITEM_TYPES.has(item.type))
         activity.openWork.set(item.id, item.type);
     } else if (frame.method === "item/completed") {
-      activity.completed.add(item.id);
       activity.openWork.delete(item.id);
     }
   };
@@ -205,7 +227,8 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
     const key = keyOf(turn.runtimeGeneration, turn.nativeThreadId);
     // The window starts at the acknowledgement, even when earlier frames ran ahead of it.
     activityOf(key).lastActivityMs = nowMs();
-    const wake = { used: false };
+    const wake = { turnId: turn.nativeTurnId, used: false };
+    activityOf(key).wake = wake;
     while (yield* turn.isCurrent) {
       const suppressed = yield* turn.isSuppressed;
       const held = suppressed || isHeld(turn.runtimeGeneration, turn.nativeThreadId);
@@ -221,7 +244,9 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
       const outcome = yield* turn.onSilent(silentMs, {
         progressed: activity.progressed,
         items: activity.items,
-        completed: activity.completed,
+        progress: () => {
+          wake.used = false;
+        },
         unchanged: () =>
           threads.get(key) === activity &&
           revision === activity.revision &&
