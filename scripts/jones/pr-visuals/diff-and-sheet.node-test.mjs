@@ -8,7 +8,13 @@ import pngjs from "pngjs";
 
 import { PngReadError, comparePngFiles, isFlatColor, readPngInfo } from "./diff.mjs";
 import { computeFileSha256 } from "./manifest.mjs";
-import { SHEET_FONT_FAMILY, composeComparisonSheet, computeSheetLayout } from "./sheet.mjs";
+import {
+  SHEET_FONT_FAMILY,
+  composeComparisonSheet,
+  computeSheetLayout,
+  describeSheetCopy,
+  isSingleRevisionSheet,
+} from "./sheet.mjs";
 
 const { PNG } = pngjs;
 
@@ -630,4 +636,152 @@ NodeTest.test("a blank capture cannot be turned into a sheet", async () => {
     }),
     /blank capture/,
   );
+});
+
+const SHEET_COPY_BASE = {
+  title: "Side Chat Open",
+  frameId: "sideChat--dark",
+  theme: "dark",
+  viewport: { width: 1440, height: 900 },
+  dpr: 2,
+  tier: "tier1-web-vitest",
+  beforeSha: "a".repeat(40),
+  afterSha: "b".repeat(40),
+};
+
+NodeTest.test("a source-diff sheet keeps its before, anchored and head-only wording", () => {
+  const paired = describeSheetCopy({
+    ...SHEET_COPY_BASE,
+    outcome: "paired",
+    diffRatio: 0.0012,
+    changedPixels: 6240,
+  });
+  NodeAssert.equal(paired.singleRevision, false);
+  NodeAssert.equal(paired.chipText, "paired");
+  NodeAssert.equal(paired.labels.before, "Before (aaaaaaa)");
+  NodeAssert.equal(paired.labels.after, "After (bbbbbbb)");
+  NodeAssert.equal(paired.banner.headline, "Side Chat Open");
+  NodeAssert.equal(
+    paired.banner.detail,
+    "aaaaaaa → bbbbbbb · dark · 1440×900 @2x · tier1-web-vitest · paired · Δ 0.12% px",
+  );
+
+  const anchored = describeSheetCopy({ ...SHEET_COPY_BASE, outcome: "anchored" });
+  NodeAssert.equal(
+    anchored.labels.before,
+    "Before (aaaaaaa) — Not present on base (anchored view)",
+  );
+
+  const headOnly = describeSheetCopy({ ...SHEET_COPY_BASE, outcome: "head-only" });
+  NodeAssert.equal(headOnly.singleRevision, false);
+  NodeAssert.equal(headOnly.chipText, "head-only");
+  NodeAssert.equal(headOnly.labels.after, "After (bbbbbbb) — New on head (not present on base)");
+  NodeAssert.equal(
+    headOnly.banner.detail,
+    "aaaaaaa → bbbbbbb · dark · 1440×900 @2x · tier1-web-vitest · head-only",
+  );
+});
+
+NodeTest.test("a single-revision sheet uses neutral copy instead of head-only wording", () => {
+  const copy = describeSheetCopy({
+    ...SHEET_COPY_BASE,
+    beforeSha: undefined,
+    outcome: "head-only",
+    diffRatio: 0.5,
+    changedPixels: 10,
+    singleRevision: true,
+  });
+  NodeAssert.equal(copy.singleRevision, true);
+  NodeAssert.equal(copy.chipText, "captured");
+  NodeAssert.equal(copy.labels.after, "Captured (bbbbbbb)");
+  NodeAssert.equal(copy.banner.headline, "Side Chat Open");
+  NodeAssert.equal(
+    copy.banner.detail,
+    "Captured (bbbbbbb) · dark · 1440×900 @2x · tier1-web-vitest",
+  );
+  NodeAssert.ok(!/head-only|Not present on base|New on head|→|Δ/.test(JSON.stringify(copy)));
+
+  const bare = describeSheetCopy({ outcome: "head-only", singleRevision: true });
+  NodeAssert.equal(bare.labels.after, "Captured");
+  NodeAssert.equal(bare.banner.headline, "Visual comparison");
+  NodeAssert.equal(bare.banner.detail, "Captured");
+});
+
+NodeTest.test("a sheet is single-revision only with no before capture and no distinct base", () => {
+  const beforePath = "scratch/before.png";
+  const before = "a".repeat(40);
+  const after = "b".repeat(40);
+  NodeAssert.equal(isSingleRevisionSheet({ mode: "single-revision", afterSha: after }), true);
+  NodeAssert.equal(
+    isSingleRevisionSheet({ mode: "single-revision", beforeSha: before, afterSha: after }),
+    true,
+  );
+  NodeAssert.equal(isSingleRevisionSheet({ afterSha: after }), true);
+  NodeAssert.equal(isSingleRevisionSheet({ beforeSha: after, afterSha: after }), true);
+  NodeAssert.equal(isSingleRevisionSheet({ beforeSha: before, afterSha: after }), false);
+  NodeAssert.equal(
+    isSingleRevisionSheet({ mode: "source-diff", beforeSha: before, afterSha: after }),
+    false,
+  );
+  NodeAssert.equal(
+    isSingleRevisionSheet({ beforePath, mode: "single-revision", beforeSha: before }),
+    false,
+  );
+  NodeAssert.equal(isSingleRevisionSheet({ beforePath, afterSha: after }), false);
+});
+
+NodeTest.test("a single-revision sheet composes one capture with no base revision", async () => {
+  const after = writeGradient("sheet-single/after.png", 320, 200, { seed: 6 });
+  const result = await composeComparisonSheet({
+    afterPath: after,
+    outPath: NodePath.join(scratchRoot, "sheet-single/sheet.png"),
+    title: "Captured frame",
+    frameId: "captured--dark",
+    theme: "dark",
+    viewport: { width: 1440, height: 900 },
+    dpr: 2,
+    tier: "tier3-preview",
+    afterSha: "b".repeat(40),
+    outcome: "head-only",
+    mode: "single-revision",
+    renderer: "pngjs",
+  });
+  NodeAssert.equal(result.renderer, "pngjs");
+  NodeAssert.equal(result.width, 720);
+  NodeAssert.equal(result.height, 342);
+  const sheet = decode(result.path);
+  const source = decode(after);
+  NodeAssert.deepEqual(pixelAt(sheet, 20, 30), SHEET_COLORS.headOnly);
+  NodeAssert.deepEqual(pixelAt(sheet, 21, 100), SHEET_COLORS.afterHeader);
+  NodeAssert.deepEqual(pixelAt(sheet, 16 + 9, 126 + 11), pixelAt(source, 9, 11));
+  NodeAssert.deepEqual(pixelAt(sheet, 400, 200), SHEET_COLORS.canvas);
+});
+
+NodeTest.test("a legacy equal-SHA capture composes as one capture and keeps its note", async () => {
+  const after = writeGradient("sheet-single-legacy/after.png", 320, 200, { seed: 7 });
+  const sha = "b".repeat(40);
+  const base = {
+    afterPath: after,
+    title: "Legacy capture",
+    frameId: "legacy--dark",
+    tier: "tier1-web-vitest",
+    beforeSha: sha,
+    afterSha: sha,
+    outcome: "head-only",
+  };
+  const plain = await composeComparisonSheet({
+    ...base,
+    outPath: NodePath.join(scratchRoot, "sheet-single-legacy/plain.png"),
+  });
+  NodeAssert.equal(plain.renderer, sharpAvailable ? "sharp" : "pngjs");
+  NodeAssert.equal(plain.width, 720);
+  NodeAssert.equal(plain.height, 342);
+
+  const noted = await composeComparisonSheet({
+    ...base,
+    outPath: NodePath.join(scratchRoot, "sheet-single-legacy/noted.png"),
+    anchorLabel: "Single revision capture",
+    renderer: "pngjs",
+  });
+  NodeAssert.equal(noted.height, 362);
 });

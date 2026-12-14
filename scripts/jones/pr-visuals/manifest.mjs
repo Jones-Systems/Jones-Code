@@ -16,6 +16,14 @@ export const MANIFEST_TIERS = Object.freeze([
 ]);
 export const FRAME_OUTCOMES = Object.freeze(["paired", "anchored", "head-only", "unchanged"]);
 export const ASSET_KINDS = Object.freeze(["sheet", "before", "after", "diff"]);
+// An optional MP4 clip rides beside the PNG assets, so it is not an ASSET_KIND:
+// GitHub gives video uploads no alt text and hosts them through their own carrier comment.
+export const VIDEO_SIDES = Object.freeze(["before", "after"]);
+export const VIDEO_MEDIA_TYPE = "video/mp4";
+export const VIDEO_CODEC = "h264";
+export const PROOF_MODES = Object.freeze(["diff", "bug-proof"]);
+export const VIDEO_KEY_MARKER_PREFIX = "<!-- jones-visual-video";
+export const VIDEO_CARRIER_MARKER_PREFIX = "<!-- jones-visual-evidence-video-carrier";
 
 const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -95,6 +103,10 @@ export function formatAttachAltKey(bundleId, frameId, kind) {
   return `pv:${String(bundleId).slice(0, 8)}:${frameId}:${kind}`;
 }
 
+export function formatVideoAltKey(bundleId, frameId) {
+  return `pv:${String(bundleId).slice(0, 8)}:${frameId}:video`;
+}
+
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -130,6 +142,83 @@ function validateAsset(asset, label, errors) {
   }
 }
 
+function validateVideo(video, label, errors) {
+  if (!isRecord(video)) {
+    errors.push(`${label} must be a video descriptor object.`);
+    return;
+  }
+  if (!isSafeRelativePath(video.relativePath)) {
+    errors.push(`${label}.relativePath must be a safe relative POSIX path.`);
+  }
+  if (typeof video.sha256 !== "string" || !SHA256_PATTERN.test(video.sha256)) {
+    errors.push(`${label}.sha256 must be 64 lowercase hex characters.`);
+  }
+  for (const field of ["bytes", "width", "height"]) {
+    if (!isPositiveInteger(video[field]))
+      errors.push(`${label}.${field} must be a positive integer.`);
+  }
+  if (video.mediaType !== VIDEO_MEDIA_TYPE) {
+    errors.push(`${label}.mediaType must be ${VIDEO_MEDIA_TYPE}.`);
+  }
+  if (video.codec !== VIDEO_CODEC) errors.push(`${label}.codec must be ${VIDEO_CODEC}.`);
+  if (
+    typeof video.durationMs !== "number" ||
+    !Number.isFinite(video.durationMs) ||
+    !(video.durationMs > 0)
+  ) {
+    errors.push(`${label}.durationMs must be a positive finite number.`);
+  }
+  if (!VIDEO_SIDES.includes(video.side)) {
+    errors.push(`${label}.side must be one of ${VIDEO_SIDES.join(", ")}.`);
+  }
+}
+
+function validateProofVerdict(verdict, errors) {
+  if (!isRecord(verdict)) {
+    errors.push("proofVerdict must be an object when present.");
+    return;
+  }
+  if (!PROOF_MODES.includes(verdict.mode)) {
+    errors.push(`proofVerdict.mode must be one of ${PROOF_MODES.join(", ")}.`);
+  }
+  if (typeof verdict.passed !== "boolean") errors.push("proofVerdict.passed must be a boolean.");
+  if (!isNonEmptyString(verdict.scenario)) {
+    errors.push("proofVerdict.scenario must be a non-empty string.");
+  }
+  for (const field of ["failsOnBase", "passesOnHead"]) {
+    if (verdict[field] !== undefined && typeof verdict[field] !== "boolean") {
+      errors.push(`proofVerdict.${field} must be a boolean when present.`);
+    }
+  }
+  for (const field of ["expectedAssertion", "detail"]) {
+    if (verdict[field] !== undefined && typeof verdict[field] !== "string") {
+      errors.push(`proofVerdict.${field} must be a string when present.`);
+    }
+  }
+}
+
+function validateImportSource(source, errors) {
+  if (!isRecord(source)) {
+    errors.push("importSource must be an object when present.");
+    return;
+  }
+  if (!isNonEmptyString(source.producer)) {
+    errors.push("importSource.producer must be a non-empty string.");
+  }
+  for (const field of ["buildCorrespondence", "nativeFingerprint"]) {
+    const value = source[field];
+    if (value !== undefined && !isNonEmptyString(value) && !isRecord(value)) {
+      errors.push(`importSource.${field} must be a non-empty string or an object when present.`);
+    }
+  }
+  if (
+    source.receiptSha256 !== undefined &&
+    (typeof source.receiptSha256 !== "string" || !SHA256_PATTERN.test(source.receiptSha256))
+  ) {
+    errors.push("importSource.receiptSha256 must be 64 lowercase hex characters when present.");
+  }
+}
+
 function validateRevision(revision, label, errors) {
   if (
     !isRecord(revision) ||
@@ -162,7 +251,7 @@ function validateMetrics(metrics, label, outcome, errors) {
   }
 }
 
-function validateFrame(frame, index, seenFrameIds, errors) {
+function validateFrame(frame, index, seenFrameIds, errors, mode) {
   const label = `frames[${index}]`;
   if (!isRecord(frame)) {
     errors.push(`${label} must be an object.`);
@@ -184,11 +273,25 @@ function validateFrame(frame, index, seenFrameIds, errors) {
   ) {
     errors.push(`${label}.viewport must have positive integer width and height.`);
   }
+  if (frame.video !== undefined && frame.video !== null) {
+    validateVideo(frame.video, `${label}.video`, errors);
+  }
   if (!FRAME_OUTCOMES.includes(frame.outcome)) {
     errors.push(`${label}.outcome must be one of ${FRAME_OUTCOMES.join(", ")}.`);
     return;
   }
   const present = (kind) => frame[kind] !== undefined && frame[kind] !== null;
+  if (mode === "single-revision") {
+    // One revision has nothing to compare against, so each frame is a lone capture.
+    if (frame.outcome !== "head-only") {
+      errors.push(`${label}.outcome must be head-only in a single-revision manifest.`);
+    }
+    for (const kind of ["before", "diff"]) {
+      if (present(kind)) {
+        errors.push(`${label}.${kind} is not allowed in a single-revision manifest.`);
+      }
+    }
+  }
   if (!present("after")) errors.push(`${label}.after is required.`);
   if (frame.outcome !== "head-only" && !present("before")) {
     errors.push(`${label}.before is required for a ${frame.outcome} frame.`);
@@ -228,7 +331,11 @@ export function validateManifest(manifest) {
   if (!isRecord(revisions)) {
     errors.push("revisions must be an object with before and after.");
   } else {
-    validateRevision(revisions.before, "revisions.before", errors);
+    // A single-revision capture has no base, so revisions.before may be omitted or null.
+    const baseOptional =
+      manifest.mode === "single-revision" &&
+      (revisions.before === undefined || revisions.before === null);
+    if (!baseOptional) validateRevision(revisions.before, "revisions.before", errors);
     validateRevision(revisions.after, "revisions.after", errors);
     if (
       manifest.mode === "source-diff" &&
@@ -275,7 +382,16 @@ export function validateManifest(manifest) {
     errors.push("frames must be a non-empty list.");
   } else {
     const seenFrameIds = new Set();
-    manifest.frames.forEach((frame, index) => validateFrame(frame, index, seenFrameIds, errors));
+    manifest.frames.forEach((frame, index) =>
+      validateFrame(frame, index, seenFrameIds, errors, manifest.mode),
+    );
+  }
+
+  if (manifest.proofVerdict !== undefined && manifest.proofVerdict !== null) {
+    validateProofVerdict(manifest.proofVerdict, errors);
+  }
+  if (manifest.importSource !== undefined && manifest.importSource !== null) {
+    validateImportSource(manifest.importSource, errors);
   }
 
   return { ok: errors.length === 0, errors };
@@ -309,6 +425,8 @@ function bundleIdentity({ mode, tier, revisions, environment, frames }) {
             (kind) => [kind, frame[kind].sha256],
           ),
         ),
+        // Undefined when the frame has no clip, so a bundle id without video is unchanged.
+        videoSha256: frame.video?.sha256 ?? undefined,
       }))
       .toSorted((left, right) => String(left.frameId).localeCompare(String(right.frameId))),
   };
@@ -316,7 +434,8 @@ function bundleIdentity({ mode, tier, revisions, environment, frames }) {
 
 /**
  * The bundle id covers the revisions, camera, environment and every asset
- * hash, but not generatedAt, so the same evidence always gets the same id.
+ * hash (including each frame's optional video), but not generatedAt, so the
+ * same evidence always gets the same id.
  */
 export function buildManifest({
   mode,
@@ -325,6 +444,8 @@ export function buildManifest({
   environment,
   coverageLimits,
   frames,
+  proofVerdict,
+  importSource,
   generatedAt = new Date().toISOString(),
 }) {
   const frameList = structuredClone(frames ?? []);
@@ -342,6 +463,12 @@ export function buildManifest({
     frames: frameList,
     summary: summarizeFrames(frameList),
   };
+  if (proofVerdict !== undefined && proofVerdict !== null) {
+    manifest.proofVerdict = structuredClone(proofVerdict);
+  }
+  if (importSource !== undefined && importSource !== null) {
+    manifest.importSource = structuredClone(importSource);
+  }
   const result = validateManifest(manifest);
   if (!result.ok) throw new ManifestValidationError(result.errors);
   return manifest;
@@ -369,6 +496,10 @@ function escapeHtmlAttribute(text) {
     .replaceAll(">", "&gt;");
 }
 
+function codeSpan(text) {
+  return `\`${String(text).replace(/\s+/g, " ").replaceAll("`", "'")}\``;
+}
+
 function formatViewport(viewport) {
   return `${viewport.width}×${viewport.height}`;
 }
@@ -394,14 +525,26 @@ function assertHostedUrl(url, label) {
   return url;
 }
 
+/**
+ * A capture with no base revision (the explicit single-revision mode, or any
+ * manifest that records no before revision) is shown as "Captured at <sha>"
+ * with no base-to-head arrow and no pixel delta, since there is nothing to
+ * compare against.
+ */
+function isSingleRevisionManifest(manifest) {
+  return manifest?.mode === "single-revision" || manifest?.revisions?.before == null;
+}
+
 function assertRenderable(manifest) {
   const afterSha = manifest?.revisions?.after?.sha;
-  const beforeSha = manifest?.revisions?.before?.sha;
   if (typeof afterSha !== "string" || !GIT_SHA_PATTERN.test(afterSha)) {
     throw new TypeError("The manifest needs a 40-character revisions.after.sha to render.");
   }
-  if (typeof beforeSha !== "string" || !GIT_SHA_PATTERN.test(beforeSha)) {
-    throw new TypeError("The manifest needs a 40-character revisions.before.sha to render.");
+  if (!isSingleRevisionManifest(manifest)) {
+    const beforeSha = manifest?.revisions?.before?.sha;
+    if (typeof beforeSha !== "string" || !GIT_SHA_PATTERN.test(beforeSha)) {
+      throw new TypeError("The manifest needs a 40-character revisions.before.sha to render.");
+    }
   }
   if (typeof manifest.bundleId !== "string" || !BUNDLE_ID_PATTERN.test(manifest.bundleId)) {
     throw new TypeError("The manifest needs a safe bundleId to render.");
@@ -414,19 +557,24 @@ function markerAttributes(manifest) {
   return `head=${manifest.revisions.after.sha} bundle=${manifest.bundleId} digest=${computeManifestDigest(manifest)}`;
 }
 
-function frameHeading(frame) {
+function frameHeading(frame, singleRevision = false) {
   const parts = [
     escapeMarkdown(frame.title),
     escapeMarkdown(frame.theme),
     formatViewport(frame.viewport),
-    `\`${frame.outcome}\``,
   ];
-  const delta = formatDeltaPercent(frame.metrics);
-  if (delta !== null) parts.push(delta);
+  if (!singleRevision) {
+    parts.push(`\`${frame.outcome}\``);
+    const delta = formatDeltaPercent(frame.metrics);
+    if (delta !== null) parts.push(delta);
+  }
   return `### ${parts.join(" · ")}`;
 }
 
-function outcomeNote(frame, beforeSha) {
+function outcomeNote(frame, beforeSha, singleRevision = false) {
+  if (singleRevision) {
+    return frame.anchorLabel ? `_${escapeMarkdown(frame.anchorLabel)}_` : null;
+  }
   if (frame.outcome === "anchored") {
     const reason = frame.anchorLabel ? `: ${escapeMarkdown(frame.anchorLabel)}` : "";
     return `_Not present on base ${beforeSha}; the before capture is the anchored view${reason}._`;
@@ -438,12 +586,17 @@ function outcomeNote(frame, beforeSha) {
   return null;
 }
 
-function rawCaptureTable(manifest, frame, lookup, beforeSha, afterSha) {
+function rawCaptureTable(manifest, frame, lookup, beforeSha, afterSha, singleRevision = false) {
   const columns = [];
-  if (frame.before)
+  if (frame.before && !singleRevision)
     columns.push({ kind: "before", label: `Before (${beforeSha})`, asset: frame.before });
-  columns.push({ kind: "after", label: `After (${afterSha})`, asset: frame.after });
-  if (frame.diff) columns.push({ kind: "diff", label: "Diff", asset: frame.diff });
+  columns.push({
+    kind: "after",
+    label: singleRevision ? `Captured (${afterSha})` : `After (${afterSha})`,
+    asset: frame.after,
+  });
+  if (frame.diff && !singleRevision)
+    columns.push({ kind: "diff", label: "Diff", asset: frame.diff });
   const cells = columns.map((column) => {
     const url = assertHostedUrl(
       lookup(column.asset.relativePath),
@@ -458,6 +611,83 @@ function rawCaptureTable(manifest, frame, lookup, beforeSha, afterSha) {
   ].join("\n");
 }
 
+function formatVideoDuration(durationMs) {
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+function describeVideo(video) {
+  return `${video.side} · ${formatVideoDuration(video.durationMs)} · ${formatViewport(video)} · MP4`;
+}
+
+function hostedVideoUrl(frame, lookup) {
+  if (!isRecord(frame.video)) return null;
+  const url = lookup(frame.video.relativePath);
+  return typeof url === "string" && HOSTED_URL_PATTERN.test(url) ? url : null;
+}
+
+/**
+ * A bare hosted URL on its own line is what GitHub turns into an inline
+ * <video controls>; the labelled link is the fallback where it does not.
+ */
+function prVideoLines(frame, lookup, indent = "") {
+  const url = hostedVideoUrl(frame, lookup);
+  if (url === null) return null;
+  return [
+    `${indent}**Video** · ${describeVideo(frame.video)}`,
+    "",
+    `${indent}${url}`,
+    "",
+    `${indent}[Open the MP4 clip](${url})`,
+  ];
+}
+
+function proofSummary(verdict) {
+  const label = verdict.mode === "bug-proof" ? "Bug proof" : "Diff proof";
+  const facts = [];
+  if (verdict.failsOnBase !== undefined) {
+    facts.push(verdict.failsOnBase ? "failed on base" : "did not fail on base");
+  }
+  if (verdict.passesOnHead !== undefined) {
+    facts.push(verdict.passesOnHead ? "passed on head" : "did not pass on head");
+  }
+  const outcome = verdict.passed ? "verified" : "not verified";
+  return `${label} ${outcome}${facts.length > 0 ? `: ${facts.join(", ")}` : ""}`;
+}
+
+function proofVerdictLine(verdict) {
+  if (!isRecord(verdict)) return null;
+  return `**${proofSummary(verdict)}** · scenario ${codeSpan(verdict.scenario)}`;
+}
+
+function proofVerdictSection(verdict) {
+  if (!isRecord(verdict)) return [];
+  const lines = ["### Proof verdict", "", `- ${proofVerdictLine(verdict)}`];
+  if (typeof verdict.expectedAssertion === "string" && verdict.expectedAssertion !== "") {
+    lines.push(`- Expected assertion: ${escapeMarkdown(verdict.expectedAssertion)}`);
+  }
+  if (typeof verdict.detail === "string" && verdict.detail !== "") {
+    lines.push(`- Detail: ${escapeMarkdown(verdict.detail)}`);
+  }
+  return [...lines, ""];
+}
+
+function importSourceText(source) {
+  const compact = (value) =>
+    typeof value === "string" ? codeSpan(value.slice(0, 80)) : "recorded";
+  return [
+    `producer ${codeSpan(source.producer)}`,
+    typeof source.receiptSha256 === "string"
+      ? `receipt ${codeSpan(source.receiptSha256.slice(0, 16))}`
+      : null,
+    source.buildCorrespondence === undefined
+      ? null
+      : `build ${compact(source.buildCorrespondence)}`,
+    source.nativeFingerprint === undefined ? null : `native ${compact(source.nativeFingerprint)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function unchangedSection(manifest, unchangedFrames, lookup) {
   const lines = [
     "<details><summary>Unchanged frames (0 changed pixels)</summary>",
@@ -469,12 +699,17 @@ function unchangedSection(manifest, unchangedFrames, lookup) {
     const label = `${escapeMarkdown(frame.title)} · ${escapeMarkdown(frame.theme)} · ${formatViewport(frame.viewport)}`;
     const url = lookup(frame.after?.relativePath);
     lines.push(`- ${label}`);
+    const blocks = [];
     if (typeof url === "string" && HOSTED_URL_PATTERN.test(url)) {
       const alt = escapeHtmlAttribute(
         formatAttachAltKey(manifest.bundleId, frame.frameId, "after"),
       );
-      lines.push("", `  <img width="320" alt="${alt}" src="${url}">`, "");
+      blocks.push(`  <img width="320" alt="${alt}" src="${url}">`);
     }
+    const videoLines = prVideoLines(frame, lookup, "  ");
+    if (videoLines !== null) blocks.push(videoLines.join("\n"));
+    for (const block of blocks) lines.push("", block);
+    if (blocks.length > 0) lines.push("");
   }
   lines.push("", "</details>");
   return lines.join("\n");
@@ -492,8 +727,10 @@ function coverageNote(coverageLimits) {
 }
 
 /**
- * The bounded Visuals block spliced into a PR description. Every hosted URL it
- * contains is an image, so a renderer-side check can match each one to an <img>.
+ * The bounded Visuals block spliced into a PR description. Every PNG it hosts
+ * is an image, so a renderer-side check can match each one to an <img>; a
+ * frame's optional MP4 is the one exception, a bare hosted URL line that
+ * GitHub renders as a <video>.
  */
 export function renderPrVisualsMarkdown({
   manifest,
@@ -503,17 +740,24 @@ export function renderPrVisualsMarkdown({
 }) {
   assertRenderable(manifest);
   const lookup = makeUrlLookup(hostedUrlsByRelativePath);
-  const beforeSha = shortSha(manifest.revisions.before.sha);
+  const singleRevision = isSingleRevisionManifest(manifest);
+  const beforeSha = singleRevision ? null : shortSha(manifest.revisions.before.sha);
   const afterSha = shortSha(manifest.revisions.after.sha);
   const evidenceLabel =
     typeof commentUrl === "string" && commentUrl.length > 0
       ? `[Full evidence & manifest](${assertHostedUrl(commentUrl, "commentUrl")})`
       : "Full evidence & manifest";
+  const historicalTag = historical ? " (historical replay)" : "";
+  const captured = singleRevision
+    ? `**Captured at \`${afterSha}\`${historicalTag}**`
+    : `**Captured${historicalTag}** · \`${beforeSha} → ${afterSha}\``;
 
   const lines = [
     `${VISUALS_MARKER_START_PREFIX} ${markerAttributes(manifest)} -->`,
-    `**Captured${historical ? " (historical replay)" : ""}** · \`${beforeSha} → ${afterSha}\` · \`${manifest.tier}\` · ${evidenceLabel}`,
+    `${captured} · \`${manifest.tier}\` · ${evidenceLabel}`,
   ];
+  const proof = proofVerdictLine(manifest.proofVerdict);
+  if (proof !== null) lines.push("", proof);
   const note = coverageNote(manifest.coverageLimits);
   if (note !== null) lines.push("", note);
 
@@ -525,16 +769,20 @@ export function renderPrVisualsMarkdown({
       lookup(frame.sheet?.relativePath),
       `Hosted URL for the ${frame.frameId} sheet`,
     );
-    lines.push("", frameHeading(frame));
-    const frameNote = outcomeNote(frame, beforeSha);
+    lines.push("", frameHeading(frame, singleRevision));
+    const frameNote = outcomeNote(frame, beforeSha, singleRevision);
     if (frameNote !== null) lines.push("", frameNote);
     lines.push(
       "",
       `![${formatAttachAltKey(manifest.bundleId, frame.frameId, "sheet")}](${sheetUrl})`,
+    );
+    const videoLines = prVideoLines(frame, lookup);
+    if (videoLines !== null) lines.push("", ...videoLines);
+    lines.push(
       "",
-      "<details><summary>Raw Before / After / Diff captures</summary>",
+      `<details><summary>${singleRevision ? "Raw capture" : "Raw Before / After / Diff captures"}</summary>`,
       "",
-      rawCaptureTable(manifest, frame, lookup, beforeSha, afterSha),
+      rawCaptureTable(manifest, frame, lookup, beforeSha, afterSha, singleRevision),
       "",
       "</details>",
     );
@@ -560,14 +808,28 @@ function hostedLink(label, asset, lookup) {
     : `${label} (not hosted)`;
 }
 
+/**
+ * The keyed comment lets a later run recover which hosted URL belongs to which
+ * frame's video, since an uploaded video carries no alt text to key it by.
+ */
+function evidenceVideoLine(manifest, frame, lookup) {
+  if (!isRecord(frame.video)) return null;
+  const description = describeVideo(frame.video);
+  const url = hostedVideoUrl(frame, lookup);
+  if (url === null) return `- Video: ${description} (not hosted)`;
+  const key = formatVideoAltKey(manifest.bundleId, frame.frameId);
+  return `- Video: [${description}](${url}) ${VIDEO_KEY_MARKER_PREFIX} asset=${key} url=${url} -->`;
+}
+
 function backtickFence(text) {
   const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   return "`".repeat(Math.max(3, longestRun + 1));
 }
 
-function evidenceFrameSection(manifest, frame, lookup) {
-  const lines = [frameHeading(frame).replace(/^### /, "#### ")];
-  const frameNote = outcomeNote(frame, shortSha(manifest.revisions.before.sha));
+function evidenceFrameSection(manifest, frame, lookup, singleRevision = false) {
+  const lines = [frameHeading(frame, singleRevision).replace(/^### /, "#### ")];
+  const beforeSha = singleRevision ? null : shortSha(manifest.revisions.before.sha);
+  const frameNote = outcomeNote(frame, beforeSha, singleRevision);
   if (frameNote !== null) lines.push("", frameNote);
   const sheetUrl = frame.sheet ? lookup(frame.sheet.relativePath) : undefined;
   if (typeof sheetUrl === "string" && HOSTED_URL_PATTERN.test(sheetUrl)) {
@@ -595,9 +857,12 @@ function evidenceFrameSection(manifest, frame, lookup) {
   lines.push("", `- Frame id: \`${frame.frameId}\``);
   if (details.length > 0) lines.push(`- Metrics: ${details.join(", ")}`);
   if (links.length > 0) lines.push(`- Assets: ${links.join(" · ")}`);
+  const videoLine = evidenceVideoLine(manifest, frame, lookup);
+  if (videoLine !== null) lines.push(videoLine);
   const hashes = ASSET_KINDS.filter((kind) => frame[kind]).map(
     (kind) => `${kind} \`${frame[kind].sha256.slice(0, 16)}\``,
   );
+  if (isRecord(frame.video)) hashes.push(`video \`${frame.video.sha256.slice(0, 16)}\``);
   if (hashes.length > 0) lines.push(`- SHA-256 prefixes: ${hashes.join(", ")}`);
   return lines.join("\n");
 }
@@ -614,6 +879,7 @@ export function renderEvidenceCommentMarkdown({
   assertRenderable(manifest);
   const lookup = makeUrlLookup(hostedUrlsByRelativePath);
   const digest = computeManifestDigest(manifest);
+  const singleRevision = isSingleRevisionManifest(manifest);
   const camera = manifest.revisions.camera;
   const cameraText = camera
     ? [
@@ -626,6 +892,16 @@ export function renderEvidenceCommentMarkdown({
         .join(" · ")
     : "`not recorded`";
   const environment = manifest.environment ?? {};
+  const revisionRows = singleRevision
+    ? [`| Captured at | \`${manifest.revisions.after.sha}\` |`]
+    : [
+        `| Before (base) | \`${manifest.revisions.before.sha}\` |`,
+        `| After (head) | \`${manifest.revisions.after.sha}\` |`,
+      ];
+  const importRows =
+    isRecord(manifest.importSource) && typeof manifest.importSource.producer === "string"
+      ? [`| Import source | ${importSourceText(manifest.importSource)} |`]
+      : [];
 
   const lines = [`${EVIDENCE_COMMENT_MARKER_PREFIX} ${markerAttributes(manifest)} -->`];
   if (supersededByUrl !== null && supersededByUrl !== undefined) {
@@ -636,11 +912,11 @@ export function renderEvidenceCommentMarkdown({
     "",
     "| Field | Value |",
     "| --- | --- |",
-    `| Before (base) | \`${manifest.revisions.before.sha}\` |`,
-    `| After (head) | \`${manifest.revisions.after.sha}\` |`,
+    ...revisionRows,
     `| Camera | ${cameraText} |`,
     `| Mode and tier | \`${manifest.mode}\` · \`${manifest.tier}\` |`,
     `| Environment | \`${environment.os}\` \`${environment.arch}\` · Chromium \`${environment.chromiumVersion}\` · DPR \`${environment.dpr}\` |`,
+    ...importRows,
     `| Generated | \`${manifest.generatedAt ?? "unknown"}\` |`,
     `| Bundle | \`${manifest.bundleId}\` |`,
     `| Manifest digest | \`${digest}\` |`,
@@ -649,10 +925,11 @@ export function renderEvidenceCommentMarkdown({
     "",
     ...(manifest.coverageLimits ?? []).map((limit) => `- ${escapeMarkdown(limit)}`),
     "",
-    "### Frames",
   );
+  lines.push(...proofVerdictSection(manifest.proofVerdict));
+  lines.push("### Frames");
   for (const frame of manifest.frames)
-    lines.push("", evidenceFrameSection(manifest, frame, lookup));
+    lines.push("", evidenceFrameSection(manifest, frame, lookup, singleRevision));
 
   const withoutManifest = `${lines.join("\n")}\n`;
   const manifestJson = prettyCanonicalJson(manifest);

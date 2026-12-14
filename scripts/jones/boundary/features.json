@@ -5075,11 +5075,13 @@
       "tests": [
         "scripts/jones/pr-visuals/compare-html.node-test.mjs",
         "scripts/jones/pr-visuals/diff-and-sheet.node-test.mjs",
+        "scripts/jones/pr-visuals/import.node-test.mjs",
         "scripts/jones/pr-visuals/manifest.node-test.mjs",
         "scripts/jones/pr-visuals/publish-and-verify.node-test.mjs",
+        "scripts/jones/pr-visuals/runner-tier2.node-test.mjs",
         "scripts/jones/pr-visuals/select.node-test.mjs"
       ],
-      "scope": "Capture exact revisions with a shared camera and synthetic renderer fixtures, report bounded pixel comparisons, and publish verified hosted evidence using the current PR body and head."
+      "scope": "Capture exact revisions with synthetic renderer fixtures or full-app scenarios, normalize existing UI captures, report bounded pixel comparisons and optional recordings, and publish verified hosted evidence using the current PR body and head."
     },
     {
       "id": "antigravity-transient-invalid-argument",

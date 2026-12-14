@@ -12,10 +12,16 @@ import {
 const registry = loadRegistry();
 const SCENE_DIRECTORY = "apps/web/src/jones/prVisuals/scenes";
 
-NodeTest.test("the committed registry declares the four starter scenes", () => {
+NodeTest.test("the committed registry declares five scenes", () => {
   NodeAssert.deepEqual(
     registry.scenarios.map((scenario) => scenario.id),
-    ["threadDetailsSideChat", "chatThreadLinks", "sidebarWorkspace", "rightPanelAndDiff"],
+    [
+      "threadDetailsSideChat",
+      "chatThreadLinks",
+      "sidebarWorkspace",
+      "rightPanelAndDiff",
+      "commandPalette",
+    ],
   );
   NodeAssert.deepEqual(
     registry.scenarios.map((scenario) => scenario.title),
@@ -24,6 +30,7 @@ NodeTest.test("the committed registry declares the four starter scenes", () => {
       "Chat Thread & Link Chips",
       "Sidebar & Workspace Hierarchy",
       "Right Panel & Diff View",
+      "Command Palette",
     ],
   );
   for (const scenario of registry.scenarios) {
@@ -195,6 +202,16 @@ NodeTest.test("covers globs select every scene that claims a changed file", () =
   );
   NodeAssert.deepEqual(plan.unmappedUiFiles, []);
   NodeAssert.deepEqual(plan.notices, []);
+});
+
+NodeTest.test("a CommandPalette component change automatically selects commandPalette", () => {
+  const file = "apps/web/src/components/CommandPalette.tsx";
+  const plan = planVisuals({ changedFiles: [file], registry });
+  NodeAssert.equal(plan.shouldRun, true);
+  NodeAssert.equal(plan.selectionReason, "auto");
+  NodeAssert.deepEqual(plan.scenarios, ["commandPalette"]);
+  NodeAssert.deepEqual(plan.scenarioDetails[0].matchedFiles, [file]);
+  NodeAssert.deepEqual(plan.themes, ["dark", "light"]);
 });
 
 NodeTest.test("a covered non-UI file such as a hook still triggers its scenes", () => {

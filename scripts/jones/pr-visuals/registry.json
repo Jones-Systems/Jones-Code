@@ -51,6 +51,17 @@
         "apps/web/src/components/GitActions*",
         "apps/web/src/components/PullRequest*"
       ]
+    },
+    {
+      "id": "commandPalette",
+      "title": "Command Palette",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/CommandPalette*",
+        "apps/web/src/commandPaletteStore.ts",
+        "apps/web/src/commandPaletteBus.ts",
+        "apps/web/src/shortcuts/commandPaletteCommands.ts"
+      ]
     }
   ]
 }

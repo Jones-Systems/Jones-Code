@@ -521,3 +521,272 @@ NodeTest.test("the exported viewport patterns agree with the guard", () => {
   NodeAssert.ok(!FORBIDDEN_VIEWPORT_HEIGHT_UNIT_REGEX.test("--svh: 1px"));
   NodeAssert.ok(!FORBIDDEN_VIEWPORT_HEIGHT_UNIT_REGEX.test("vehicle"));
 });
+
+const VIDEO_DATA_URI_PREFIX = "data:video/mp4;base64,";
+
+function buildVideoBundle(
+  name,
+  {
+    videoBytes = 4096,
+    withVideo = true,
+    videoPath = "frames/capture--dark/clip.mp4",
+    legacyBefore = false,
+  } = {},
+) {
+  const root = NodePath.join(scratchRoot, name);
+  const bundleDir = NodePath.join(root, "bundle");
+
+  function write(relativePath, buffer) {
+    const target = NodePath.join(bundleDir, relativePath);
+    NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+    NodeFS.writeFileSync(target, buffer);
+    return { relativePath, sha256: computeBufferSha256(buffer), bytes: buffer.length };
+  }
+
+  const frameId = "capture--dark";
+  const frame = {
+    frameId,
+    title: "Captured Frame",
+    theme: "dark",
+    viewport: { width: 1440, height: 900 },
+    outcome: "head-only",
+    anchorLabel: null,
+    metrics: null,
+    after: {
+      ...write(`frames/${frameId}/after.png`, makePngBuffer(64, 40, 5)),
+      width: 64,
+      height: 40,
+    },
+    sheet: {
+      ...write(`frames/${frameId}/sheet.png`, makePngBuffer(100, 50, 6)),
+      width: 100,
+      height: 50,
+    },
+  };
+  if (withVideo) {
+    frame.video = {
+      ...write(videoPath, Buffer.alloc(videoBytes, 7)),
+      width: 1280,
+      height: 720,
+      mediaType: "video/mp4",
+      codec: "h264",
+      durationMs: 4200,
+      side: "after",
+    };
+  }
+  const manifest = buildManifest({
+    mode: "single-revision",
+    tier: "tier3-preview",
+    revisions: legacyBefore
+      ? { before: { sha: AFTER_SHA }, after: { sha: AFTER_SHA } }
+      : { after: { sha: AFTER_SHA } },
+    environment: { os: "darwin", arch: "arm64", chromiumVersion: "141.0.7390.37", dpr: 2 },
+    coverageLimits: ["Imported from a Tier 3 preview run."],
+    frames: [frame],
+    generatedAt: GENERATED_AT,
+  });
+  return { bundleDir, manifest, outPath: NodePath.join(root, "out", "compare.html") };
+}
+
+NodeTest.test("a single-revision page has no base revision and embeds a small clip", async () => {
+  const { bundleDir, manifest, outPath } = buildVideoBundle("single-video");
+  const [frame] = manifest.frames;
+  const result = await buildCompareHtml({ manifest, bundleDir, outPath });
+  const html = NodeFS.readFileSync(outPath, "utf8");
+
+  NodeAssert.equal(result.mode, "frames");
+  NodeAssert.deepEqual(result.notes, []);
+  NodeAssert.deepEqual(result.videos, [
+    { relativePath: frame.video.relativePath, sha256: frame.video.sha256, embedded: true },
+  ]);
+  NodeAssert.ok(result.bytes < MAX_COMPARE_HTML_BYTES);
+  NodeAssert.ok(html.includes("<title>PR visual capture bbbbbbb</title>"));
+  NodeAssert.ok(!html.includes("PR visual comparison"));
+  assertNoViewportHeightUnits(html);
+
+  const data = readPageData(html);
+  NodeAssert.deepEqual(data.provenance, {
+    before7: null,
+    after7: "bbbbbbb",
+    tier: "tier3-preview",
+    camera: "unrecorded",
+    digest: computeManifestDigest(manifest).slice(0, 12),
+    environment: manifest.environment,
+    singleRevision: true,
+  });
+  NodeAssert.deepEqual(Object.keys(data.images), [frame.after.sha256]);
+  NodeAssert.deepEqual(data.frames[0].images, {
+    before: null,
+    after: frame.after.sha256,
+    diff: null,
+    sheet: null,
+  });
+  NodeAssert.deepEqual(Object.keys(data.videos), [frame.video.sha256]);
+  NodeAssert.equal(
+    data.videos[frame.video.sha256],
+    `${VIDEO_DATA_URI_PREFIX}${Buffer.alloc(4096, 7).toString("base64")}`,
+  );
+  NodeAssert.deepEqual(data.frames[0].video, {
+    relativePath: frame.video.relativePath,
+    sha256: frame.video.sha256,
+    bytes: 4096,
+    width: 1280,
+    height: 720,
+    durationMs: 4200,
+    side: "after",
+    embedded: true,
+    note: null,
+  });
+});
+
+NodeTest.test("a clip too large for the page budget ships in the bundle with a note", async () => {
+  const { bundleDir, manifest, outPath } = buildVideoBundle("video-over-budget", {
+    videoBytes: 16_000_000,
+  });
+  const [frame] = manifest.frames;
+  const result = await buildCompareHtml({ manifest, bundleDir, outPath });
+  const html = NodeFS.readFileSync(outPath, "utf8");
+
+  NodeAssert.deepEqual(result.videos, [
+    { relativePath: frame.video.relativePath, sha256: frame.video.sha256, embedded: false },
+  ]);
+  NodeAssert.ok(result.bytes < MAX_COMPARE_HTML_BYTES);
+  NodeAssert.ok(!html.includes("data:video/mp4"));
+  assertNoViewportHeightUnits(html);
+
+  const data = readPageData(html);
+  NodeAssert.equal(data.videos, undefined);
+  NodeAssert.equal(data.frames[0].video.embedded, false);
+  const { note } = data.frames[0].video;
+  NodeAssert.match(note, /ships in the bundle directory/);
+  NodeAssert.ok(note.includes(frame.video.relativePath));
+  NodeAssert.ok(note.includes("15.3 MiB"));
+  NodeAssert.ok(note.includes("4.2s"));
+  NodeAssert.deepEqual(Object.keys(data.images), [frame.after.sha256]);
+});
+
+NodeTest.test("a clip that no longer matches its manifest hash is refused", async () => {
+  const small = buildVideoBundle("video-hash-small");
+  NodeFS.writeFileSync(
+    NodePath.join(small.bundleDir, small.manifest.frames[0].video.relativePath),
+    Buffer.alloc(4096, 9),
+  );
+  await NodeAssert.rejects(
+    buildCompareHtml({
+      manifest: small.manifest,
+      bundleDir: small.bundleDir,
+      outPath: small.outPath,
+    }),
+    /frames\/capture--dark\/clip\.mp4 does not match its manifest SHA-256/,
+  );
+  NodeAssert.equal(NodeFS.existsSync(small.outPath), false);
+
+  const large = buildVideoBundle("video-hash-large", { videoBytes: 16_000_000 });
+  NodeFS.writeFileSync(
+    NodePath.join(large.bundleDir, large.manifest.frames[0].video.relativePath),
+    Buffer.alloc(16_000_000, 9),
+  );
+  await NodeAssert.rejects(
+    buildCompareHtml({
+      manifest: large.manifest,
+      bundleDir: large.bundleDir,
+      outPath: large.outPath,
+    }),
+    /clip\.mp4 does not match its manifest SHA-256/,
+  );
+  NodeAssert.equal(NodeFS.existsSync(large.outPath), false);
+});
+
+NodeTest.test("a missing clip file or an unsafe clip path is refused", async () => {
+  const missing = buildVideoBundle("video-missing");
+  NodeFS.rmSync(NodePath.join(missing.bundleDir, missing.manifest.frames[0].video.relativePath));
+  await NodeAssert.rejects(
+    buildCompareHtml({
+      manifest: missing.manifest,
+      bundleDir: missing.bundleDir,
+      outPath: missing.outPath,
+    }),
+    { code: "ENOENT" },
+  );
+  NodeAssert.equal(NodeFS.existsSync(missing.outPath), false);
+
+  const unsafe = buildVideoBundle("video-unsafe");
+  const broken = structuredClone(unsafe.manifest);
+  broken.frames[0].video.relativePath = "../clip.mp4";
+  await NodeAssert.rejects(
+    buildCompareHtml({ manifest: broken, bundleDir: unsafe.bundleDir, outPath: unsafe.outPath }),
+    (error) => {
+      NodeAssert.ok(error instanceof ManifestValidationError);
+      NodeAssert.match(error.errors.join("\n"), /frames\[0\]\.video\.relativePath/);
+      return true;
+    },
+  );
+  NodeAssert.equal(NodeFS.existsSync(unsafe.outPath), false);
+});
+
+NodeTest.test("renderCompareHtml embeds only the clips it is given and stays pure", () => {
+  const { manifest } = buildVideoBundle("video-pure");
+  const { sha256 } = manifest.frames[0].video;
+  const videos = { [sha256]: `${VIDEO_DATA_URI_PREFIX}AAAA` };
+
+  const embedded = renderCompareHtml({ manifest, images: {}, mode: "frames", videos });
+  NodeAssert.equal(embedded, renderCompareHtml({ manifest, images: {}, mode: "frames", videos }));
+  const embeddedData = readPageData(embedded);
+  NodeAssert.equal(embeddedData.videos[sha256], `${VIDEO_DATA_URI_PREFIX}AAAA`);
+  NodeAssert.equal(embeddedData.frames[0].video.embedded, true);
+  NodeAssert.equal(embeddedData.frames[0].video.note, null);
+
+  const bare = readPageData(renderCompareHtml({ manifest, images: {}, mode: "frames" }));
+  NodeAssert.equal(bare.videos, undefined);
+  NodeAssert.equal(bare.frames[0].video.embedded, false);
+  NodeAssert.match(bare.frames[0].video.note, /ships in the bundle directory/);
+
+  const sheets = readPageData(renderCompareHtml({ manifest, images: {}, mode: "sheets", videos }));
+  NodeAssert.equal(sheets.frames[0].video.embedded, true);
+});
+
+NodeTest.test("a single-revision page without a clip adds no video data", async () => {
+  const { bundleDir, manifest, outPath } = buildVideoBundle("single-no-video", {
+    withVideo: false,
+  });
+  const result = await buildCompareHtml({ manifest, bundleDir, outPath });
+  NodeAssert.deepEqual(result.videos, []);
+  const data = readPageData(NodeFS.readFileSync(outPath, "utf8"));
+  NodeAssert.equal(data.provenance.singleRevision, true);
+  NodeAssert.equal(data.provenance.before7, null);
+  NodeAssert.equal(Object.hasOwn(data, "videos"), false);
+  NodeAssert.equal(Object.hasOwn(data.frames[0], "video"), false);
+});
+
+NodeTest.test("a legacy equal-SHA single-revision page is titled as one capture", () => {
+  const { manifest } = buildVideoBundle("single-legacy", { legacyBefore: true, withVideo: false });
+  const html = renderCompareHtml({ manifest, images: {}, mode: "frames" });
+  NodeAssert.ok(html.includes("<title>PR visual capture bbbbbbb</title>"));
+  const { provenance } = readPageData(html);
+  NodeAssert.equal(provenance.singleRevision, true);
+  NodeAssert.equal(provenance.before7, null);
+  NodeAssert.equal(provenance.after7, "bbbbbbb");
+});
+
+NodeTest.test("a source-diff page without clips keeps its exact page data", async () => {
+  const { bundleDir, manifest, outPath } = buildBundle("regression-no-video");
+  const result = await buildCompareHtml({ manifest, bundleDir, outPath });
+  NodeAssert.deepEqual(result.videos, []);
+  const html = NodeFS.readFileSync(outPath, "utf8");
+  NodeAssert.ok(html.includes("<title>PR visual comparison aaaaaaa to bbbbbbb</title>"));
+  const data = readPageData(html);
+  NodeAssert.equal(Object.hasOwn(data.provenance, "singleRevision"), false);
+  NodeAssert.equal(data.provenance.before7, "aaaaaaa");
+  NodeAssert.equal(Object.hasOwn(data, "videos"), false);
+  NodeAssert.ok(data.frames.every((frame) => !Object.hasOwn(frame, "video")));
+});
+
+NodeTest.test("clip text with a viewport height unit is neutralized in the page", () => {
+  const { manifest } = buildVideoBundle("video-vh", { videoPath: "clips/100vh.mp4" });
+  const html = renderCompareHtml({ manifest, images: {}, mode: "frames" });
+  assertNoViewportHeightUnits(html);
+  NodeAssert.ok(!html.includes("100vh"));
+  const { note } = readPageData(html).frames[0].video;
+  NodeAssert.ok(note.includes(ZERO_WIDTH_SPACE));
+  NodeAssert.ok(note.replaceAll(ZERO_WIDTH_SPACE, "").includes("clips/100vh.mp4"));
+});
