@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- The diagnostic retains raw nested exit reasons after interruption without acquiring another runtime.
 import { describe, assert, it } from "@effect/vitest";
 import {
   OrchestrationV2GetShellSnapshotError,
@@ -28,6 +27,7 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectEnrichmentService from "../../project/ProjectEnrichmentService.ts";
 import { subscribeOrchestrationV2Shell } from "../../ws.ts";
 import * as ShellMaterialization from "./shellMaterialization.ts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The diagnostic retains raw nested exit reasons after interruption without acquiring another runtime.
 import * as NodeConsole from "node:console";
 import * as Cause from "effect/Cause";
 import { bufferLatestLiveStream } from "../../orchestration-v2/LiveStreamBudget.ts";
