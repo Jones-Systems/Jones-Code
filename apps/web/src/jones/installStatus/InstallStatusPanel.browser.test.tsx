@@ -25,7 +25,12 @@ import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { bindInstallPlanServices, type InstallPlanServices } from "./services";
 import { STATUS_POLL_CADENCE } from "@t3tools/client-runtime/jones/install-plan";
 import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
-import { handOffJonesTargets, routeInstallStatusPill, selectionFor } from "./entrypoints";
+import {
+  handOffJonesTargets,
+  routeInstallStatusPill,
+  selectionFor,
+  targetForDesktop,
+} from "./entrypoints";
 import { createScriptedInstallPlan, FIXTURE_HOSTS } from "../updates/fixtures/install-preview-plan";
 
 const source = "a".repeat(40);
@@ -79,6 +84,7 @@ const fixtureRecoveryToken = "22222222-2222-4222-8222-222222222222";
 async function setup(
   options: {
     laptopOptions?: boolean;
+    migrationLimit?: boolean;
     refuseFirstDownload?: boolean;
     refuseFirstInstall?: boolean;
     loseCleanupReply?: boolean;
@@ -108,6 +114,7 @@ async function setup(
     record: (action, input) => calls.push({ action, input }),
     ...(options.recoveryHistory ? { recoveryHistory: true } : {}),
     ...(options.laptopOptions ? { laptopOptions: true } : {}),
+    ...(options.migrationLimit ? { migrationLimit: true } : {}),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const retainedFollower = options.retainedFollower;
@@ -2504,6 +2511,83 @@ describe("Install status scrollbars", () => {
 });
 
 describe("Install status inline confirmation and auto-install", () => {
+  it("validates whole seconds, saves only explicit choices and edits a staged manual install", async () => {
+    await using world = await setup({ laptopOptions: true, migrationLimit: true });
+    const { screen, fixture, calls } = world;
+    const limit = screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+    await expect.element(limit).toHaveValue(900);
+    const download = button(screen, "Download on Laptop");
+    for (const invalid of ["", "0", "5.5", "1801"]) {
+      await limit.fill(invalid);
+      await expect.element(limit).toHaveAttribute("aria-invalid", "true");
+      await expect.element(download).toBeDisabled();
+    }
+    await limit.fill("437");
+    await click(screen, "Edit");
+    await limit.fill("0");
+    await expect.element(button(screen, "Done")).toBeDisabled();
+    await click(screen, "Cancel");
+    await expect.element(limit).toHaveValue(437);
+    await download.click();
+    await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(437);
+    expect(
+      calls.find(
+        (c) => c.action === "fixture-installPlan" && (c.input as { type: string }).type === "start",
+      )?.input,
+    ).toMatchObject({
+      laptop: { action: "download", migrationSeconds: 437 },
+    });
+    await world.stageLaptop();
+    await expect.element(button(screen, "Install on Laptop")).toBeVisible();
+    await click(screen, "Edit");
+    await limit.fill("1");
+    await click(screen, "Done");
+    await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(1);
+    await limit.fill("1800");
+    await expect.element(button(screen, "Install on Laptop")).toBeDisabled();
+    await click(screen, "Save limit");
+    await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(1800);
+    await expect.element(button(screen, "Install on Laptop")).toBeEnabled();
+    expect(fixture.snapshot().current?.laptop.autoInstall).not.toBe(true);
+  });
+
+  it.each([false, true])(
+    "leaves an untouched migration limit to native admission (CLI %s)",
+    async (cli) => {
+      await using world = await setup({ laptopOptions: true, migrationLimit: true });
+      const { screen, fixture, calls } = world;
+      const limit = screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+      const setCli = async (migrationSeconds: number, laptopArtifactId: number) => {
+        await act(async () => {
+          await fixture.request({
+            type: "set-migration-limit",
+            target: { ...targetForDesktop(world.desktop())!, laptopArtifactId },
+            environmentId: fixture.snapshot().laptop.environmentId!,
+            expectedDocumentRevision: 0,
+            expectedGeneration: fixture.snapshot().laptop.activeGeneration!,
+            migrationSeconds,
+          });
+        });
+      };
+      if (cli) {
+        await setCli(444, 9002);
+        await expect.element(limit).toHaveValue(900);
+        await setCli(663, 9001);
+        await expect.element(limit).toHaveValue(663);
+        await limit.fill("321");
+        await setCli(765, 9001);
+        await expect.element(limit).toHaveValue(765);
+      }
+      await click(screen, "Download on Laptop");
+      await expect.poll(() => fixture.snapshot().current).not.toBeNull();
+      const request = calls.find(
+        (c) => c.action === "fixture-installPlan" && (c.input as { type: string }).type === "start",
+      )?.input as { laptop: unknown };
+      expect(request.laptop).toEqual({ action: "download" });
+      expect(fixture.snapshot().current?.laptop.migrationSeconds).toBe(cli ? 765 : undefined);
+    },
+  );
+
   it("opts in per machine, keeps migration independent and downloads the reviewed selection", async () => {
     await using world = await setup({ laptopOptions: true });
     const { screen, fixture, calls } = world;
@@ -2634,46 +2718,59 @@ describe("Install status inline confirmation and auto-install", () => {
     }
   });
 
-  it("drops consent for a replacement artifact and keeps a staged Laptop install manual", async () => {
-    await using world = await setup({ laptopOptions: true });
-    const { screen, fixture, calls } = world;
-    const laptop = screen.getByRole("checkbox", { name: "Auto-install Laptop" });
-    const migration = screen.getByRole("checkbox", {
-      name: "Allow 30 minutes for Laptop migration",
-    });
-    await laptop.click();
-    await migration.click();
-    await expect.element(laptop).toBeChecked();
-    await expect.element(migration).toBeChecked();
-    const desktop = world.desktop();
-    await world.publish({
-      ...desktop,
-      jones: { ...desktop.jones!, provenance: { ...desktop.jones!.provenance!, artifactId: 9002 } },
-    });
-    await expect.element(laptop).not.toBeChecked();
-    await expect.element(migration).not.toBeChecked();
-    await world.stageLaptop();
-    await expect.element(laptop).not.toBeInTheDocument();
-    expect(screen.container.textContent).toContain("Install it manually on Laptop");
-    await migration.click();
-    expect(fixture.snapshot().current).toBeNull();
-    await click(screen, "Install on Laptop");
-    await confirmInline(screen);
-    await expect
-      .poll(
-        () =>
-          calls.find(
-            (call) =>
-              call.action === "fixture-installPlan" &&
-              (call.input as { type: string }).type === "start",
-          )?.input,
-      )
-      .toMatchObject({
-        target: { laptopArtifactId: 9002 },
-        laptop: { action: "install", extendedMigration: true },
+  it.each([false, true])(
+    "drops consent for a replacement artifact and keeps a staged Laptop install manual (seconds %s)",
+    async (numeric) => {
+      await using world = await setup({ laptopOptions: true, migrationLimit: numeric });
+      const { screen, fixture, calls } = world;
+      const laptop = screen.getByRole("checkbox", { name: "Auto-install Laptop" });
+      const migration = screen.getByRole("checkbox", {
+        name: "Allow 30 minutes for Laptop migration",
       });
-    expect(calls.some((call) => call.action === "fixture-laptop-download")).toBe(false);
-  });
+      const seconds = screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+      const changeLimit = () => (numeric ? seconds.fill("1247") : migration.click());
+      await laptop.click();
+      await changeLimit();
+      await expect.element(laptop).toBeChecked();
+      if (numeric) await expect.element(seconds).toHaveValue(1247);
+      else await expect.element(migration).toBeChecked();
+      const desktop = world.desktop();
+      await world.publish({
+        ...desktop,
+        jones: {
+          ...desktop.jones!,
+          provenance: { ...desktop.jones!.provenance!, artifactId: 9002 },
+        },
+      });
+      await expect.element(laptop).not.toBeChecked();
+      if (numeric) await expect.element(seconds).toHaveValue(900);
+      else await expect.element(migration).not.toBeChecked();
+      await world.stageLaptop();
+      await expect.element(laptop).not.toBeInTheDocument();
+      expect(screen.container.textContent).toContain("Install it manually on Laptop");
+      await changeLimit();
+      expect(fixture.snapshot().current).toBeNull();
+      await click(screen, "Install on Laptop");
+      await confirmInline(screen);
+      await expect
+        .poll(
+          () =>
+            calls.find(
+              (call) =>
+                call.action === "fixture-installPlan" &&
+                (call.input as { type: string }).type === "start",
+            )?.input,
+        )
+        .toMatchObject({
+          target: { laptopArtifactId: 9002 },
+          laptop: {
+            action: "install",
+            ...(numeric ? { migrationSeconds: 1247 } : { extendedMigration: true }),
+          },
+        });
+      expect(calls.some((call) => call.action === "fixture-laptop-download")).toBe(false);
+    },
+  );
 
   it("edits a running Laptop download and explains a manual hold once staged", async () => {
     await using world = await setup({ laptopOptions: true });

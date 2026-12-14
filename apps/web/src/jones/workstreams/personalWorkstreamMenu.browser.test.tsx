@@ -545,19 +545,9 @@ describe("Workstream options and header ordering", () => {
     await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("starts a thread for the Workstream that was right-clicked", async () => {
+  it("opens Workstream actions by right-click, uses the thread snooze presets and starts a thread there", async () => {
     const startThread = vi.fn();
     using setup = fixture(undefined, 0, ({ id }) => ({ run: () => startThread(id) }));
-    await using _screen = await render(setup.ui);
-    await page
-      .getByRole("button", { name: "Collapse Beta", exact: true })
-      .click({ button: "right" });
-    await page.getByRole("menuitem", { name: "New thread", exact: true }).click();
-    expect(startThread).toHaveBeenCalledExactlyOnceWith("menu-Beta");
-  });
-
-  it("opens Workstream actions by right-click and uses the thread snooze presets", async () => {
-    using setup = fixture();
     await using screen = await render(setup.ui);
     const header = section(screen.container, "Alpha").querySelector("[data-workstream-header]")!;
     await act(() => {
@@ -572,6 +562,11 @@ describe("Workstream options and header ordering", () => {
     await expect
       .element(page.getByRole("button", { name: "Collapse Alpha" }))
       .toHaveAttribute("aria-expanded", "true");
+    await page
+      .getByRole("button", { name: "Collapse Beta", exact: true })
+      .click({ button: "right" });
+    await page.getByRole("menuitem", { name: "New thread", exact: true }).click();
+    expect(startThread).toHaveBeenCalledExactlyOnceWith("menu-Beta");
   });
 
   it("reveals Snooze in the count slot without shifting the title or toggling the group", async () => {

@@ -1,3 +1,8 @@
+import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
+import {
+  isSilenceFailure,
+  silenceCommandId,
+} from "../jones/provider/silenceContinuation/policy.ts";
 import { RotationCommit } from "../jones/dispatcher/slotStore.ts";
 import { readSideChatDigest } from "../jones/linkedThreads/sideChatDigest.ts";
 import {
@@ -2363,6 +2368,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
+  const admitSilence = yield* makeSilenceAdmission;
   const startRefusalProbe = yield* Effect.serviceOption(StartRefusalProbe.Probe);
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const proveUnsentWakeStart = Option.map(startRefusals, (refusals) =>
@@ -4634,6 +4640,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const run = projection.runs.find((candidate) => candidate.id === runId);
     if (run === undefined) return;
+    if (isSilenceFailure(run, projection.turnItems)) return;
     const delayMs = continuationStartRetryDelayMs(run, projection);
     if (delayMs !== undefined) return { run, delayMs };
   });
@@ -4671,6 +4678,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "provider-runtime.continue",
             sourceRunId: run.id,
             ...(processLossCount === undefined ? {} : { processLossCount }),
+            ...(previous?.type === "provider-runtime.continue" && previous.continueWithoutPreference
+              ? { continueWithoutPreference: true }
+              : {}),
             ...(previous?.type === "provider-runtime.continue" && previous.cause !== undefined
               ? { cause: previous.cause }
               : {}),
@@ -10088,9 +10098,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (command.restartContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
+      const silence = source !== undefined && isSilenceFailure(source, projection.turnItems);
+      if (silence) {
+        const intent = yield* getRestartContinuation(source).pipe(mapDispatchError(command));
+        if (
+          Option.isNone(intent) ||
+          intent.value.commandId !== silenceCommandId(source.id) ||
+          intent.value.status !== "running" ||
+          !(yield* admitSilence(source, "dispatch"))
+        )
+          return;
+      }
       if (
         !source ||
         !(
+          silence ||
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
@@ -18517,7 +18539,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (run.status === "cancelled" ||
           ((run.status === "completed" || run.status === "waiting") &&
             (run.restartCancelledBackgroundWork?.length ?? 0) > 0) ||
-          (run.status === "failed" && run.restartContinuationOfRunId !== undefined)) &&
+          (run.status === "failed" &&
+            (run.id === latest?.id || run.restartContinuationOfRunId !== undefined))) &&
         (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(input.command)))
       ) {
         yield* markStoppedRun({ ...input, thread, run });

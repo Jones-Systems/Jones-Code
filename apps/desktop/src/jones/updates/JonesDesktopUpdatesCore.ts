@@ -6,7 +6,10 @@ import {
   RecoveryPreflightRefused,
   type RecoveryReview,
 } from "./recoveryPreflight.ts";
-import type { JonesInstallPlanLaptopEvidence } from "@t3tools/contracts/jones/installPlan";
+import {
+  JonesMigrationSeconds,
+  type JonesInstallPlanLaptopEvidence,
+} from "@t3tools/contracts/jones/installPlan";
 import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
 import type {
   LaptopInstallBinding,
@@ -210,6 +213,7 @@ const decodeNativeRetirementResult = Schema.decodeUnknownSync(
 const decodeBuildMetadata = Schema.decodeUnknownSync(BuildMetadata);
 const decodeActiveInstall = Schema.decodeUnknownSync(JonesActiveInstall);
 const decodeStagedApp = Schema.decodeUnknownSync(JonesStagedMacApp);
+const isMigrationSeconds = Schema.is(JonesMigrationSeconds);
 const compiledDecodeUnknownSync1 = Schema.decodeUnknownSync(ActivationJournal);
 
 const decodeActivationJournal = (value: unknown) => {
@@ -502,6 +506,10 @@ export interface JonesDesktopUpdateOptions {
   readonly disabledByEnv: boolean;
   readonly fleet?: Pick<DesktopFleetStore, "bindInstall" | "recordOutcome">;
   readonly plan?: {
+    readonly takeDirectMigrationLimit?: (
+      handle: string,
+      generation: string,
+    ) => Promise<number | undefined>;
     readonly bindLaptopInstall: (binding: LaptopInstallBinding) => Promise<void>;
     readonly recordLaptopOutcome: (outcome: LaptopNativeOutcome) => Promise<void>;
     readonly preparationHeld?: (operationId?: string) => Promise<boolean>;
@@ -3157,6 +3165,7 @@ export class JonesDesktopUpdateController {
       readonly operationId: string;
       readonly recovery?: RecoveryReview;
       readonly extendedMigration?: boolean;
+      readonly migrationSeconds?: number;
     },
   ): Promise<{
     accepted: boolean;
@@ -3175,6 +3184,8 @@ export class JonesDesktopUpdateController {
       staged === undefined ||
       handle !== staged.handle ||
       expected === undefined ||
+      (plan?.migrationSeconds !== undefined &&
+        (!isMigrationSeconds(plan.migrationSeconds) || plan.extendedMigration !== undefined)) ||
       this.#options.disabledByEnv ||
       this.#activationBlocked
     ) {
@@ -3243,6 +3254,10 @@ export class JonesDesktopUpdateController {
       } catch (cause) {
         if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
       }
+      const migrationSeconds =
+        plan === undefined
+          ? await this.#options.plan?.takeDirectMigrationLimit?.(handle, expected.generation)
+          : plan.migrationSeconds;
       if (plan !== undefined) {
         if (this.#options.plan === undefined)
           throw new Error("Native plan persistence is unavailable.");
@@ -3427,7 +3442,11 @@ export class JonesDesktopUpdateController {
             this.manifestPath,
             "--activate",
             intentPath,
-            ...(plan?.extendedMigration === true ? ["--extended-migration"] : []),
+            ...(migrationSeconds !== undefined
+              ? ["--migration-seconds", String(migrationSeconds)]
+              : plan?.extendedMigration === true
+                ? ["--extended-migration"]
+                : []),
           ],
           { detached: true, stdio: "ignore" },
         );

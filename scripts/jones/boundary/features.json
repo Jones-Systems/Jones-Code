@@ -4,6 +4,41 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "agent-settings",
+      "tests": [
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/mcp/settings/handlers.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/mcp/registrationComposition.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/environmentTheme.test.ts",
+        "apps/server/src/serverSettings.test.ts",
+        "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/components/settings/scopedSettings.test.ts",
+        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "packages/shared/src/serverSettings.test.ts"
+      ],
+      "scope": "Agent settings classify every server key and expose local or linked MCP and CLI access. Shared hooks register tools and the command, preserve Claude read permissions, and apply validated writes under the existing persistence lock. Theme validation reuses the environment theme service and credentials remain bound to their stored destinations."
+    },
+    {
+      "id": "ui-variations",
+      "tests": [
+        "packages/contracts/src/jones/uiVariations.test.ts",
+        "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
+        "apps/server/src/jones/uiVariations/http.test.ts",
+        "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
+      ],
+      "scope": "Reads named frontend builds from <baseDir>/ui-variations (or JONES_UI_VARIATIONS_DIR) with optional variation.json metadata, serves selected variations over desktop custom-frontend switching and web HTTP cookie overrides with bundled recovery, exposes one-click switcher buttons in Settings -> Jones Code -> Appearance, a sidebar utility popover, Command Palette, and Desktop View -> UI Variations submenu, and includes scripts/jones/publish-ui-variation.ts for atomic variation publishing."
+    },
+    {
       "id": "laptop-test-guard",
       "tests": ["scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"],
       "scope": "Stop accidental local Vitest and Playwright runs on detected MacBooks before launching workers or browsers. Preserve CI, other hosts, ordinary Vite use and explicit owner exceptions."
@@ -69,6 +104,7 @@
     {
       "id": "focus-mode-shell",
       "tests": [
+        "apps/desktop/src/jones/focusDisplay/detect.test.ts",
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
@@ -78,7 +114,7 @@
         "apps/web/src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
-      "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. A gutter's pop-out pane reaches the top of the window; only an empty gutter keeps a desktop drag strip. The shell, and the windowed pop-out dock outside Focus Mode, publish the main workspace's left and right insets as document CSS properties, one share per source so neither clears the other, and toasts and floating input requests stay inside them. Preferences are browser-local with no contract or keybinding change."
+      "scope": "Focus Mode lays out the workspace either centered between two black gutters on wide displays or left-aligned with a single right gutter on built-in laptop displays and narrower viewports (defaulting to a 55% workspace / 45% right gutter split, with Auto, Left-aligned and Centered overrides in settings). Activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Electron reports whether the main window sits on a built-in laptop display through a separate preload global and updates live when moving between displays. Pure geometry keeps tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. In left-aligned mode no left gutter is mounted and thread/palette gutter menus offer only the right gutter. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans the full width. A gutter's pop-out pane reaches the top of the window; only an empty gutter keeps a desktop drag strip. The shell, and the windowed pop-out dock outside Focus Mode, publish the main workspace's left and right insets as document CSS properties, one share per source so neither clears the other, and toasts and floating input requests stay inside them. Preferences are browser-local with no contract or keybinding change."
     },
     {
       "id": "settings-navigation-persistence",
@@ -117,7 +153,6 @@
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
-        "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
         "packages/contracts/src/settings.test.ts",
         "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
@@ -210,6 +245,7 @@
         "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "packages/client-runtime/src/jones/historyMirror/model.test.ts",
+        "packages/client-runtime/src/jones/historyMirror/state.test.ts",
         "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
       ],
       "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it. Settings → Connections shows the controls only for a server that advertises the mirror: inbound grants (sync and offline read, retention, excluded projects), each linked environment's mirror state with sync and purge, and the offline mirror route a third peer uses."
@@ -744,6 +780,11 @@
       "id": "anonymous-checkout",
       "tests": ["scripts/jones/ci/anonymous-checkout.node-test.mjs"],
       "scope": "Twenty-three public-source checkout bootstraps are byte-bound to the canonical anonymous Git helper. Exact event merge commits and explicit Preview heads retain depth, full branch/tag history, sparse selection and classifier inputs. Empty-workspace, ref and repository guards precede Git. The ref guard explicitly exits on invalid input in Apple Bash 3.2 and Linux Bash. Global, system and injected config, prompts and helpers are disabled. Synthetic unmapped gitlinks remain in the tested index on success and injected fetch/checkout failures. Metadata-only assertions verify checkout credential state is absent, native failure status is preserved, and the source stays intact. Separate API credentials and workflow triggers retain their existing behavior."
+    },
+    {
+      "id": "local-vitest-workers",
+      "tests": ["scripts/jones/ci/local-vitest-workers.node-test.mjs"],
+      "scope": "Vitest runs share one decision across configs. VITEST_POOL_ID configures one worker before any opt-out. Other runs default to one worker on macOS, including self-hosted CI, and half the available cores rounded down to at least one elsewhere. VITEST_MAX_WORKERS lets host wrappers set their limit. Runs that include the mobile app, GitHub-hosted Actions and CI outside macOS keep their defaults. Preserve CLI priority, stricter project limits and serial files."
     },
     {
       "id": "server-result-cache",
@@ -1322,9 +1363,7 @@
         "apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx",
         "apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx",
         "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
-        "apps/web/src/jones/composer/composerModelEffortShortcuts.test.ts",
-        "apps/web/src/jones/composer/composerShortcutRails.test.ts",
-        "apps/web/src/jones/composer/providerShortcutLabelColor.test.ts",
+        "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
         "apps/web/src/jones/subagents/accountDisplayName.test.ts",
         "apps/web/src/jones/composer/useWorktreeSetupRoute.browser.test.tsx",
         "apps/web/src/jones/composer/useComposerCardViewport.browser.test.tsx",
@@ -1417,7 +1456,6 @@
         "packages/client-runtime/src/jones/workQueueMetadata.test.ts",
         "packages/contracts/src/jones/environmentHttpGroups.test.ts",
         "packages/contracts/src/jones/workQueueMetadata.test.ts",
-        "apps/web/src/jones/workQueue/SentPrompts.browser.test.tsx",
         "apps/web/src/jones/workQueue/UnifiedQueuePage.browser.test.tsx",
         "apps/web/src/jones/workQueue/WorkQueueMetadataPanel.browser.test.tsx",
         "apps/web/src/jones/workQueue/classifySentPrompts.test.ts",
@@ -1429,7 +1467,6 @@
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
         "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/reviewTime.test.ts",
-        "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts",
         "apps/web/src/bootstrap.workQueue.test.ts"
@@ -1760,10 +1797,7 @@
         "apps/web/src/components/preview/PreviewView.browser.test.tsx",
         "apps/web/src/components/settings/IntegrationsSettings.logic.test.ts",
         "apps/web/src/jones/previewCompanion/controller.test.ts",
-        "apps/web/src/jones/previewCompanion/guest.test.ts",
         "apps/web/src/jones/previewCompanion/inventory.test.ts",
-        "apps/web/src/jones/previewCompanion/snapshot.test.ts",
-        "apps/web/src/jones/previewCompanion/ticket.test.ts",
         "packages/client-runtime/src/jones/previewCompanion/http.test.ts",
         "packages/client-runtime/src/jones/previewCompanion/streamUnavailable.test.ts",
         "packages/client-runtime/src/preview/serverBrowserStream.test.ts",
@@ -1962,14 +1996,12 @@
         "apps/mobile/src/connection/storage.test.ts",
         "apps/desktop/src/app/DesktopConnectionCatalogStore.test.ts",
         "apps/desktop/src/app/DesktopConnectionCompatibilityHintStore.test.ts",
-        "apps/web/src/jones/fleetUpdates/JonesBlockedHostUpdates.browser.test.tsx",
         "packages/contracts/src/jones/ipcUpdateReports.test.ts",
         "apps/server/src/environment/ServerEnvironment.test.ts",
         "apps/web/src/jones/fleetUpdates/EnvironmentRow.browser.test.tsx",
         "apps/server/src/jones/updates/preparation/stage.test.ts",
         "apps/web/src/jones/fleetUpdates/publicationStatus.test.ts",
         "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
-        "apps/web/src/jones/fleetUpdates/followerStatus.test.ts",
         "apps/server/src/terminal/Manager.test.ts",
         "apps/server/src/jones/updates/UpdateAdmissionFence.test.ts",
         "apps/server/src/cloud/serviceLauncherClient.test.ts",
@@ -2036,7 +2068,6 @@
         "apps/server/src/jones/cloud/ownedScratch.test.ts",
         "apps/desktop/src/jones/updates/asarScratchRemoval.test.ts",
         "apps/web/src/jones/updates/JonesBuildStatus.browser.test.tsx",
-        "apps/web/src/jones/updates/installedSourceComparison.test.ts",
         "packages/contracts/src/jones/jonesSourceRelation.test.ts",
         "apps/server/src/jones/updates/sourceRelation.test.ts",
         "apps/web/src/jones/updates/installedSourceObservation.test.ts",
@@ -2317,8 +2348,7 @@
         "apps/web/src/jones/questionAnswer/QuickResponseSubmission.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/MonitorUI.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/answers.test.ts",
-        "apps/mobile/src/jones/questionAnswer/answers.test.ts",
-        "apps/web/src/jones/questionAnswer/displacedAnswer.test.ts"
+        "apps/mobile/src/jones/questionAnswer/answers.test.ts"
       ],
       "scope": "Mobile Input requests retain a selection per environment and thread, page through an accessible gesture zone, and scope answer and dismissal lifecycle to each request. With the regular composer anchored below the card, the live Input dispatch rule also controls the send label and concurrent approvals do not redirect ordinary chat. Dedicated question-card written answers and isolated answer attachments; the main web and mobile composers retain ordinary thread messages. Live questions force queue delivery to preserve waiting provider tools and needs-input state. Mobile question and approval actions surface scoped inline errors, preserve drafts for retry and clear failures on retry or authoritative resolution. Collapse, literal-answer, attachment and permission behavior remains. The legacy ChatComposer question branches stay inert through its slot hook to bound upstream divergence. The card reuses existing answer contracts and persisted request shapes without runtime activation. Workspace file-drag overlays clear on capture-phase drops without rerouting nested reply attachments. Structured owner requests use sequential progress-button navigation, Continue/Send and message-mode choice notes, Enter to advance or send (including literal prefilled answers), Shift+Enter for newline editing and all-question gating. Native provider text-replacement semantics remain; single choices advance or submit. Integrated UI and native evidence are separately root-owned. Web and mobile omit the selected-choice note label and redundant clear button; selecting the chosen option again retries it while retaining written notes. The web shared hook drops the unused footer toggle callback. Single-choice selection now submits or advances immediately through the existing guarded web/mobile hooks, preserving exact selected values, notes, attachment readiness and retries; multi-select and custom responses retain explicit controls. Direct shared-hook edits reuse their existing draft/submission engines, avoiding a duplicate state owner. The ordinary renderer is unchanged; the narrow shortcut guard ignores repeated/composing keys. Existing mobile permission-test harness integration remains an accepted shared test exception. The native desktop monitor uses the same immediate single-choice completion behavior in its existing input form, with draft-revision dispatch guards; its actual renderer test covers final-answer submission. Review follow-up: scratch-thread callback uses the new index-return contract. The monitor preserves offered free-text details alongside a single choice through its existing string answer format, with no IPC schema change; selecting the same radio retries without dropping the note. Its input-draft helpers are covered beside the existing monitor answer normalizer."
     },
@@ -2352,7 +2382,6 @@
         "apps/web/src/jones/settlementNotifications/localStorageStore.test.ts",
         "apps/web/src/jones/settlementNotifications/explicitDismiss.browser.test.tsx",
         "apps/web/src/jones/settlementNotifications/renderedToastLimit.test.ts",
-        "apps/web/src/jones/settlementNotifications/toastStackHeight.browser.test.tsx",
         "apps/mobile/src/jones/settlementNotifications/kvStore.test.ts",
         "apps/mobile/src/jones/settlementNotifications/navigation.test.ts",
         "apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts",
@@ -2580,11 +2609,8 @@
         "apps/web/src/jones/remoteAdmission/RequestsPage.browser.test.tsx",
         "apps/web/src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx",
         "apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx",
-        "apps/web/src/jones/remoteAdmission/attentionPersistence.test.ts",
         "apps/web/src/jones/remoteAdmission/presentation.test.ts",
-        "apps/web/src/jones/remoteAdmission/requestTime.test.ts",
         "apps/web/src/jones/remoteAdmission/reviewController.test.ts",
-        "apps/web/src/jones/remoteAdmission/runtime.test.ts",
         "apps/web/src/jones/remoteAdmission/store.test.ts",
         "apps/web/src/jones/remoteAdmission/useEvaluatorProviders.browser.test.tsx",
         "apps/web/src/reactCompilerCoverage.test.ts",
@@ -2763,7 +2789,7 @@
         "apps/web/src/jones/updates/versionSkew.test.ts",
         "apps/web/src/jones/environmentFilters/SidebarEnvironmentFilters.browser.test.tsx",
         "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",
-        "apps/web/src/jones/updates/installedSourceComparison.test.ts",
+        "apps/web/src/jones/updates/installedSourceObservation.test.ts",
         "apps/server/src/environment/ServerEnvironment.test.ts",
         "apps/server/src/jones/updates/JonesUpdater.test.ts",
         "apps/server/src/jones/updates/stagedSelection.test.ts",
@@ -3111,7 +3137,7 @@
         "scripts/jones/ci/local-selection.node-test.cjs",
         "scripts/jones/ci/linux-changes.diff.node-test.mjs"
       ],
-      "scope": "Consumes the unchanged upstream dependency classifier with conservative full runs for non-PR, stack, unreadable, empty or unknown changes. Jones-owned undeclared cross-workspace reads extend the dependency walk, and a differential test checks every tracked file against the static import graph so a suite that imports a changed file is never selected out. Required Check accepts a skipped job only after successful explicit selection. Linux package suites are disjoint, standalone checks remain unconditional, and native enrollment keeps its independent gate. Two web shards share the complete unit and browser test command so hosted runs finish within the 15-minute job limit without six-shard setup overhead."
+      "scope": "Consumes the unchanged upstream dependency classifier with conservative full runs for non-PR, stack, unreadable, empty or unknown changes. Jones-owned undeclared cross-workspace reads extend the dependency walk, and a differential test checks every tracked file against the static import graph so a suite that imports a changed file is never selected out. Required Check accepts a skipped job only after successful explicit selection. Linux package suites are disjoint, standalone checks remain unconditional, and native enrollment keeps its independent gate. Four web shards share the complete unit and browser test command so hosted runs finish within the 15-minute job limit without six-shard setup overhead."
     },
     {
       "id": "native-electron-workflows",
@@ -3557,6 +3583,15 @@
       "scope": "Durable Codex account failover follows attributed terminal usage or availability failures after native and capacity retry ownership ends. Compatible enabled accounts are traversed once per chain, preserving native conversation, captured model/options, delegated lineage and saved thread selection. Atomic switch and continuation receipts, sparse evidence and recovery tables, proved inherited queue markers, stale revision/Stop/request/runtime guards, startup catch-up and delegated-result holds prevent duplicate or stale work. Claude behavior remains unchanged. Account-specific provider-thread records preserve runtime generation ownership on explicit account return. Small adapter, event transaction, orchestration and startup hooks connect Jones-owned services. Mobile offline outbox and shared command preparation preserve explicit versus inherited selection intent, including later draft edits and legacy omission. Synthetic production-adapter acceptance and focused service/policy/client tests cover cascade, exhaustion and recovery; synthetic fixtures do not prove live provider retention or browser interaction."
     },
     {
+      "id": "ios-native-device-screenshots",
+      "tests": [
+        "apps/server/src/device/SimlockDeviceHost.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "evals/mcp-tool-use/run.test.ts"
+      ],
+      "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
+    },
+    {
       "id": "xcode-device-readiness",
       "tests": [
         "apps/server/src/jones/device/xcodeReadiness.test.ts",
@@ -3617,6 +3652,8 @@
         "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "apps/server/src/jones/updates/installDoctorFleet.test.ts",
         "apps/server/src/jones/updates/installRecoveryCli.test.ts",
+        "apps/server/src/jones/updates/migrationTiming.test.ts",
+        "apps/server/src/jones/updates/migrationTrialCli.test.ts",
         "apps/server/src/jones/updates/operations/cleanupReview.test.ts",
         "apps/server/src/jones/updates/operations/ledger.test.ts",
         "apps/server/src/jones/updates/operations/operations.test.ts",
@@ -3738,7 +3775,7 @@
         "packages/client-runtime/src/jones/descendantApproval/model.test.ts",
         "apps/web/src/jones/descendantApproval/DescendantApprovalBanner.browser.test.tsx",
         "apps/web/src/components/chat/ThreadActivityBanners.browser.test.tsx",
-        "apps/web/src/jones/threadMonitor/detail.test.ts",
+        "apps/web/src/jones/threadMonitor/snapshots.test.ts",
         "apps/mobile/src/jones/descendantApproval/DescendantApprovalCard.test.tsx",
         "apps/mobile/src/jones/descendantApproval/PendingApprovalStack.test.tsx",
         "apps/web/src/components/chat/useThreadLifecycle.browser.test.tsx"
@@ -4265,7 +4302,6 @@
         "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
         "apps/web/src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalThreadPlacement.test.ts",
-        "apps/web/src/jones/workstreams/personalRail.test.ts",
         "apps/web/src/jones/workstreams/personalInlineRename.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalThreadWindow.test.ts",
         "apps/web/src/jones/workstreams/personalThreadWindow.browser.test.tsx",
@@ -4486,7 +4522,7 @@
         "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/scripts/jones/currentFixtures.test.ts",
-        "apps/web/src/jones/workstreams/WorkstreamPickerProvenance.browser.test.tsx"
+        "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx"
       ],
       "scope": "Accepted HTTP starts offer bounded classification for never-assigned main conversations. A clear choice advances the assignment from revision 0 and commits provenance in the same transaction. An interactive move can supersede that initial automatic write. Ordinary replays skip observation, and verified bootstrap release identities are deduplicated durably. Only the policy-applied configured selection receives evidence. Managed Codex uses the guarded, tool-free Responses transport. The picker and snapshot expose committed, current provenance."
     },
@@ -4529,13 +4565,33 @@
       "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does. A reshaped item/completed is recovered the same way: the item id, type, text or command result and completion fields this build can read are kept, an unreadable status becomes failed, an unreadable completion time becomes the receive time, and an unknown item type or a missing required field is still dropped. The recovered notification must pass the strict schema before the adapter sees it."
     },
     {
+      "id": "provider-silence-continuation",
+      "tests": [
+        "apps/server/src/jones/provider/silenceSleepGuard.test.ts",
+        "apps/server/src/jones/provider/codex/CodexSilenceRecovery.test.ts",
+        "apps/server/src/jones/provider/silenceContinuation/continuation.integration.test.ts",
+        "packages/provider-acp/src/jones/inactivityRetirement.test.ts",
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "packages/provider-acp/src/server/adapter.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts"
+      ],
+      "scope": "Codex reconciles bounded turn and item pages through native bookkeeping and serialized item application, retains interrupted terminals for Stop and fences unresolved writers per binding. Real progress renews wake protection. Claude measures silence and its ceiling monotonically and drains query cleanup even if a result wins. Codex, Claude and ACP require prompt delivery and writer shutdown before automatic continuation. RunExecutionService and Orchestrator check durable eligibility at enqueue and probe start refusal at dispatch. Start retries retain the preference override. Story Runner can defer effects after a committed event to test Stop, delegation, intervening messages and restart. Adapter cases use private upstream harnesses for live delivery and exit observations."
+    },
+    {
       "id": "codex-turn-silence",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
         "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
       ],
-      "scope": "A Codex turn that app-server acknowledged and then went completely quiet no longer keeps its thread busy forever. When the native thread sends no frame for 10 minutes, including frames this build cannot decode, the turn fails with codex_turn_silent and the actionable message to send the message again or restart Codex, and a best-effort turn/interrupt asks Codex to stop it. Every frame on the thread restarts the window. The window is held, never spent, while a server request waits on an approval or user answer, while a tool, command or unknown item is open, while a provider retry owns the turn's deadline, and while Stop is in progress; it restarts when the hold ends. A turn queued behind another on the thread is watched from its acknowledgement, and a subagent turn is not watched. The guard lives in a Jones module; the upstream adapter only feeds it frames, wraps server-request handlers and arms it when a root turn registers. The upstream adapter test that asserted an hour of silence left a turn open now expects the failed turn."
+      "scope": "A Codex root turn silent for ten minutes probes the captured native thread. Frames restart its window and open work, pending answers, Stop or provider retries hold it. Missing terminals are reconciled before requesting an interrupt. Unconfirmed shutdown fails locally without continuation."
     },
     {
       "id": "claude-limit-notice",
@@ -4990,6 +5046,24 @@
         "apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx"
       ],
       "scope": "Prompts reads for each environment go through shared in-memory read lanes: pending drafts, recent prompts, the thread registry and workstream labels. Each lane joins reads in flight, applies results in start order, lets a refresh start past a hung read with at most two reads in flight, keeps a cadence anchored to read starts, backs off transient failures, holds refused reads (not configured, forbidden, not found) for a long interval, pauses while the document is hidden and keeps the last value for five minutes after the tab closes. Refusals withdraw the sample unless a newer read succeeded, even when a newer timeout arrived first. Confirmed terminal revisions replace stale Pending rows without text in the cache and in reads already underway. One slow or forbidden source does not delay or multiply reads of the others. A release triggers a bounded recent read and two follow-ups only while a view watches. Nothing is persisted and no write is retried."
+    },
+    {
+      "id": "pr-visuals",
+      "tests": [
+        "scripts/jones/pr-visuals/compare-html.node-test.mjs",
+        "scripts/jones/pr-visuals/diff-and-sheet.node-test.mjs",
+        "scripts/jones/pr-visuals/import.node-test.mjs",
+        "scripts/jones/pr-visuals/manifest.node-test.mjs",
+        "scripts/jones/pr-visuals/publish-and-verify.node-test.mjs",
+        "scripts/jones/pr-visuals/runner-tier2.node-test.mjs",
+        "scripts/jones/pr-visuals/select.node-test.mjs"
+      ],
+      "scope": "Capture exact revisions with synthetic renderer fixtures or full-app scenarios, normalize existing UI captures, report bounded pixel comparisons and optional recordings, and publish verified hosted evidence using the current PR body and head."
+    },
+    {
+      "id": "antigravity-transient-invalid-argument",
+      "tests": ["apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts"],
+      "scope": "Antigravity's Google backend intermittently aborts mid-turn streaming responses with a bare HTTP 400 INVALID_ARGUMENT (Request contains an invalid argument.) and no structured error details. Once the model has already answered in the current turn (including across a mid-turn steer), AntigravityTurnOutcome classifies that bare 400 as retryable with resumeWith='continue' via apps/server/src/jones/provider/antigravityTransientInvalidArgument.ts so AcpAdapterV2 auto-resumes once on the reusable session. Pre-model 400s, specific messages, and responses with structured error details stay non-retryable."
     }
   ]
 }

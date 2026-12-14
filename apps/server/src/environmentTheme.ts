@@ -7,6 +7,7 @@ import {
   type DefaultAppearancePreference,
   EnvironmentTheme,
   type ServerSettingsError,
+  type ServerSettingsPatch,
   EnvironmentThemeFile,
   EnvironmentThemeId,
   environmentThemeFileHasColors,
@@ -148,6 +149,15 @@ export class EnvironmentThemeNotSelectedError extends Schema.TaggedError<Environ
   }
 }
 
+type ThemeSelection = {
+  readonly themeId?: string | undefined;
+  readonly appearance?: DefaultAppearancePreference | undefined;
+};
+type ThemeSelectionPatch = Pick<
+  ServerSettingsPatch,
+  "defaultTheme" | "defaultThemeSetAt" | "defaultAppearance" | "defaultAppearanceSetAt"
+>;
+
 export class EnvironmentThemeService extends Context.Service<
   EnvironmentThemeService,
   {
@@ -179,6 +189,12 @@ export class EnvironmentThemeService extends Context.Service<
           }
         | { readonly appearance: Exclude<DefaultAppearancePreference, ""> },
     ) => Effect.Effect<void, EnvironmentThemeRefusedError | EnvironmentThemeNotSelectedError>;
+
+    /** Validates a selection for an atomic settings patch that also changes other keys. */
+    readonly withSelection: <A, E, R>(
+      input: ThemeSelection,
+      use: (patch: ThemeSelectionPatch) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | EnvironmentThemeRefusedError, R>;
 
     /** Subscribes before reading to retain changes during connection. */
     readonly streamChanges: Stream.Stream<ReadonlyArray<EnvironmentTheme>>;
@@ -488,44 +504,72 @@ const make = Effect.gen(function* () {
     return yield* new EnvironmentThemeRefusedError({ themeId, problem: NOT_PUBLISHED });
   });
 
+  const checkThemeId = (themeId: string | undefined) =>
+    themeId === undefined || themeId === "" || isEnvironmentThemeId(themeId)
+      ? Effect.void
+      : Effect.fail(new EnvironmentThemeRefusedError({ themeId, problem: INVALID_ID }));
+
+  // These helpers share the enclosing apply or withSelection span.
+  const checkKnownTheme = Effect.fnUntraced(function* (themeId: string | undefined) {
+    if (themeId === undefined || themeId === "") return;
+    const known = [...MOBILE_THEME_IDS, ...(yield* refresh).themes.map(({ id }) => id)];
+    if (!known.includes(themeId))
+      return yield* new EnvironmentThemeRefusedError({
+        themeId,
+        problem: "is not a built-in or published theme.",
+        known,
+      });
+  });
+
+  const stampSelection = Effect.fnUntraced(function* ({ themeId, appearance }: ThemeSelection) {
+    // Independent timestamps let clients apply repeated selections without replaying the other choice.
+    const setAt = DateTime.formatIso(yield* DateTime.now);
+    return {
+      ...(themeId === undefined
+        ? {}
+        : {
+            defaultTheme: themeId === MOBILE_DEFAULT_THEME_ID ? "" : themeId,
+            defaultThemeSetAt: setAt,
+          }),
+      ...(appearance === undefined
+        ? {}
+        : { defaultAppearance: appearance, defaultAppearanceSetAt: setAt }),
+    };
+  });
+
+  const withSelection: EnvironmentThemeService["Service"]["withSelection"] = Effect.fn(
+    "EnvironmentThemeService.withSelection",
+  )(function* <A, E, R>(
+    input: ThemeSelection,
+    use: (patch: ThemeSelectionPatch) => Effect.Effect<A, E, R>,
+  ) {
+    yield* checkThemeId(input.themeId);
+    return yield* publishSemaphore.withPermits(1)(
+      checkKnownTheme(input.themeId).pipe(
+        Effect.andThen(stampSelection(input)),
+        Effect.flatMap(use),
+      ),
+    );
+  });
+
   const apply: EnvironmentThemeService["Service"]["apply"] = Effect.fn(
     "EnvironmentThemeService.apply",
   )(function* (input) {
     const themeId = "themeId" in input ? input.themeId : undefined;
     const theme = "theme" in input ? input.theme : undefined;
-    const { appearance } = input;
-    if (themeId !== undefined && !isEnvironmentThemeId(themeId)) {
+    if (themeId === "")
       return yield* new EnvironmentThemeRefusedError({ themeId, problem: INVALID_ID });
-    }
-    // Timestamps make clients apply a set again when its value did not change. Theme and
-    // appearance have one each, so setting one does not undo a later local choice of the other.
-    // The stock theme is an empty default with a set time, which clients adopt as stock.
-    const defaultTheme = themeId === MOBILE_DEFAULT_THEME_ID ? "" : themeId;
-    const select = Effect.gen(function* () {
-      const setAt = DateTime.formatIso(yield* DateTime.now);
-      yield* settings
-        .updateSettings({
-          ...(defaultTheme === undefined ? {} : { defaultTheme, defaultThemeSetAt: setAt }),
-          ...(appearance === undefined
-            ? {}
-            : { defaultAppearance: appearance, defaultAppearanceSetAt: setAt }),
-        })
-        .pipe(Effect.mapError((cause) => new EnvironmentThemeNotSelectedError({ themeId, cause })));
-    });
-    // One at a time, so a selection never sees a file that a failed publish then takes back.
-    // If the theme cannot be selected, the file it replaced comes back.
+    yield* checkThemeId(themeId);
+    const select = stampSelection({ themeId, appearance: input.appearance }).pipe(
+      Effect.flatMap(settings.updateSettings),
+      Effect.mapError((cause) => new EnvironmentThemeNotSelectedError({ themeId, cause })),
+      Effect.asVoid,
+    );
+    // A selection cannot see a file that a failed publish then takes back.
     yield* publishSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        if (themeId === undefined) return yield* select;
-        if (theme === undefined) {
-          const known = [...MOBILE_THEME_IDS, ...(yield* refresh).themes.map(({ id }) => id)];
-          if (!known.includes(themeId)) {
-            return yield* new EnvironmentThemeRefusedError({
-              themeId,
-              problem: "is not a built-in or published theme.",
-              known,
-            });
-          }
+        if (themeId === undefined || theme === undefined) {
+          yield* checkKnownTheme(themeId);
           return yield* select;
         }
         const revert = yield* publish(themeId, theme);
@@ -556,6 +600,7 @@ const make = Effect.gen(function* () {
     current: Effect.map(refresh, (state) => state.themes),
     read,
     apply,
+    withSelection,
     get streamChanges() {
       return Stream.unwrap(
         Effect.gen(function* () {

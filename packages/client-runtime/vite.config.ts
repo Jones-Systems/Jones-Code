@@ -1,3 +1,4 @@
+import { localVitestWorkers } from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import packageJson from "./package.json" with { type: "json" };
@@ -26,6 +27,7 @@ const moduleMockTests = [
 export default defineConfig({
   run: { tasks: { "tsrs:typecheck": typecheckTask(packageJson.scripts["typecheck:native"]) } },
   test: {
+    ...localVitestWorkers(),
     environment: "node",
     setupFiles: [
       "../shared/src/testing/longTempDir.ts",

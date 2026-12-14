@@ -1,4 +1,8 @@
 import {
+  makePromptDeliveryEvidence,
+  retireInactiveRuntime,
+} from "../jones/inactivityRetirement.ts";
+import {
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -3889,6 +3893,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         // Each runtime owns its unanswered agent requests, so a dead process's leftovers
         // and late callbacks never reach its replacement.
         let openAgentRequests = new Set<string>();
+        const promptDelivery = makePromptDeliveryEvidence();
         const notePromptProgress =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (notification?: EffectAcpSchema.SessionNotification) {
@@ -8352,6 +8357,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // The activeSessionId yield may let idle/prompt settlement finalize this context.
           if (context.finalized) return;
           if (
+            !context.promptSettled &&
+            notification.sessionId === context.nativeThreadId &&
+            !flavor.isProviderWakeNotification?.(notification) &&
+            acpPostSettleWakeEvidence(notification, flavor)
+          )
+            promptDelivery.observeRootOutput(context.promptDispatched, update.sessionUpdate);
+          if (
             context.promptSettled &&
             !acpIsProviderContinuationMessage(context.input.message) &&
             flavor.isProviderWakeNotification?.(notification) === true
@@ -11242,6 +11254,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
 
         type FinalizeTurnOptions = {
+          readonly localSilence?: true;
           readonly childTurnsContinue?: boolean;
           readonly threadDisposition?: "reusable" | "broken";
         };
@@ -11320,6 +11333,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ),
                   status: settledStatus,
                   ...(childTurnsContinue ? { childTurnsContinue: true } : {}),
+                  ...(options?.localSilence ? { evidenceKind: "local_failure" as const } : {}),
                   failure: failure ?? makeProviderFailure({ class: "provider_error" }),
                   ...(context.providerRetry === undefined
                     ? {}
@@ -11763,30 +11777,44 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         Effect.logError("failed to check a silent ACP prompt's outcome", {
                           driver,
                           cause,
-                        }).pipe(Effect.as(undefined)),
+                        }).pipe(Effect.as("unknown" as const)),
                       ),
                     );
               // Retirement stops background work the last check still saw, so a finished reply
               // does not make the turn completed.
               const stopsBackgroundWork = context.lastBackgroundProgressTokens !== undefined;
+              const exited = yield* retireInactiveRuntime(
+                runtimeScope,
+                runtime.processExitConfirmed,
+              );
               if (recorded === "completed" && !stopsBackgroundWork) {
                 yield* finalizeTurn(context, "completed");
                 return "retired" as const;
               }
-              const failed = recorded === "completed" ? undefined : recorded;
+              const failed =
+                recorded === "completed" || recorded === "unknown" ? undefined : recorded;
               yield* finalizeTurn(
                 context,
                 "failed",
                 failed?.failure ??
                   makeProviderFailure({
                     class: "provider_error",
+                    code:
+                      recorded === undefined &&
+                      exited &&
+                      context.pendingPromptSteers.length === 0 &&
+                      promptDelivery.confirmed(dispatched)
+                        ? "acp_silence_stop_confirmed"
+                        : "acp_prompt_silent",
                     message: inactivePromptMessage({
                       harness: flavor.runtimeHarness ?? driver,
                       timeoutMillis,
                       silentActiveWorkMillis: silence.activeWorkMillis,
                     }),
                   }),
-                failed === undefined ? undefined : { threadDisposition: failed.threadDisposition },
+                failed === undefined
+                  ? { localSilence: true }
+                  : { threadDisposition: failed.threadDisposition },
               );
               return "retired" as const;
             }),
@@ -11803,9 +11831,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? {}
               : { silentActiveWorkMillis: silence.activeWorkMillis }),
           });
-          if (runtimeScope !== undefined) {
-            yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
-          }
           return "retired" as const;
         });
 

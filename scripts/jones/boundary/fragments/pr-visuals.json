@@ -1,0 +1,12 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "pr-visuals",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/prVisuals/",
+    "apps/web/vite.visuals.config.ts",
+    ".github/workflows/jones-pr-visuals.yml"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}
