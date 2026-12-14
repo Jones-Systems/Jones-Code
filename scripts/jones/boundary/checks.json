@@ -2,6 +2,53 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "agent-settings",
+      "tests": [
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/mcp/settings/handlers.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/mcp/registrationComposition.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/environmentTheme.test.ts",
+        "apps/server/src/serverSettings.test.ts",
+        "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/components/settings/scopedSettings.test.ts",
+        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "packages/shared/src/serverSettings.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/cli/settings.test.ts apps/server/src/jones/mcp/settings/handlers.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts apps/server/src/jones/settings/AgentSettingsService.test.ts apps/server/src/jones/mcp/registrationComposition.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/environmentTheme.test.ts apps/server/src/serverSettings.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts packages/contracts/src/settings.test.ts packages/shared/src/serverSettings.test.ts apps/server/src/cli/deferredImports.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/web/src/components/settings/scopedSettings.test.ts apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "node scripts/jones/incremental-typecheck/cli.ts --fresh apps/server packages/contracts packages/shared",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "ui-variations",
+      "tests": [
+        "packages/contracts/src/jones/uiVariations.test.ts",
+        "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
+        "apps/server/src/jones/uiVariations/http.test.ts",
+        "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run packages/contracts/src/jones/uiVariations.test.ts apps/server/src/jones/uiVariations/UiVariationsService.test.ts apps/server/src/jones/uiVariations/http.test.ts apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "vp run --filter @t3tools/web test src/jones/uiVariations/UiVariations.browser.test.tsx",
+        "vp run --filter @t3tools/contracts typecheck",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/desktop typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "laptop-test-guard",
       "tests": ["scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"],
       "commands": [
@@ -284,11 +331,12 @@
         "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "packages/client-runtime/src/jones/historyMirror/model.test.ts",
+        "packages/client-runtime/src/jones/historyMirror/state.test.ts",
         "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
       ],
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/historyMirror/ apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/peer/PeerForwarding.test.ts",
-        "vp test run packages/client-runtime/src/jones/historyMirror/model.test.ts apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx",
+        "vp test run packages/client-runtime/src/jones/historyMirror/model.test.ts packages/client-runtime/src/jones/historyMirror/state.test.ts apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx",
         "vp run --filter t3 --filter @t3tools/web --filter @t3tools/contracts --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -1057,6 +1105,14 @@
       "tests": ["scripts/jones/ci/anonymous-checkout.node-test.mjs"],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/anonymous-checkout.node-test.mjs"
+      ]
+    },
+    {
+      "id": "jones-local-vitest-workers",
+      "tests": ["scripts/jones/ci/local-vitest-workers.node-test.mjs"],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/local-vitest-workers.node-test.mjs",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -5320,6 +5376,21 @@
       ]
     },
     {
+      "id": "jones-ios-native-device-screenshots",
+      "tests": [
+        "apps/server/src/device/SimlockDeviceHost.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "evals/mcp-tool-use/run.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/device/SimlockDeviceHost.test.ts apps/server/src/mcp/McpDeviceToolkit.test.ts apps/server/src/mcp/toolkits/device/handlers.test.ts",
+        "cd evals && vp test run --config ../vite.config.ts --dir . mcp-tool-use/run.test.ts",
+        "vp exec effect-tsgo vp lint apps/server/src/device/SimlockDeviceHost.ts apps/server/src/device/SimlockDeviceHost.test.ts apps/server/src/mcp/McpDeviceToolkit.test.ts apps/server/src/mcp/toolkits/device/handlers.ts apps/server/src/mcp/toolkits/device/tools.ts evals/mcp-tool-use/run.ts evals/mcp-tool-use/run.test.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-xcode-device-readiness",
       "tests": [
         "apps/server/src/jones/device/xcodeReadiness.test.ts",
@@ -5492,6 +5563,8 @@
         "apps/server/src/jones/updates/preparation/sweep.test.ts",
         "apps/server/src/serviceLauncher.test.ts",
         "apps/server/src/jones/updates/installRecoveryCli.test.ts",
+        "apps/server/src/jones/updates/migrationTiming.test.ts",
+        "apps/server/src/jones/updates/migrationTrialCli.test.ts",
         "apps/server/src/jones/updates/installDoctorCli.test.ts",
         "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "apps/server/src/jones/updates/installDoctorFleet.test.ts",
@@ -5499,14 +5572,14 @@
         "apps/server/src/jones/updates/installCloseoutCli.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/updates/diagnostics.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts apps/server/src/jones/peerTransport/PeerMcpClient.test.ts apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/responsiveness.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/preparation/stage.test.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/serviceLauncher.test.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/updates/diagnostics.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts apps/server/src/jones/peerTransport/PeerMcpClient.test.ts apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/migrationTiming.test.ts apps/server/src/jones/updates/migrationTrialCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/responsiveness.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/preparation/stage.test.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/serviceLauncher.test.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "vp run knip --workspace apps/server",
-        "vp lint apps/server/src/jones/updates/diagnostics.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts apps/server/src/jones/peerTransport/PeerMcpClient.test.ts apps/server/src/jones/updates/diagnostics.ts apps/server/src/jones/updates/diagnosticsEvidence.ts apps/server/src/mcp/toolkits/environment/handlers.ts apps/server/src/mcp/toolkits/environment/tools.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts",
-        "vp fmt --check apps/server/src/jones/updates/diagnostics.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts apps/server/src/jones/peerTransport/PeerMcpClient.test.ts apps/server/src/jones/updates/diagnostics.ts apps/server/src/jones/updates/diagnosticsEvidence.ts apps/server/src/mcp/toolkits/environment/handlers.ts apps/server/src/mcp/toolkits/environment/tools.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts",
+        "vp lint apps/server/src/jones/updates/diagnostics.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts apps/server/src/jones/peerTransport/PeerMcpClient.test.ts apps/server/src/jones/updates/diagnostics.ts apps/server/src/jones/updates/diagnosticsEvidence.ts apps/server/src/mcp/toolkits/environment/handlers.ts apps/server/src/mcp/toolkits/environment/tools.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/migrationTiming.test.ts apps/server/src/jones/updates/migrationTrialCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts",
+        "vp fmt --check apps/server/src/jones/updates/diagnostics.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts apps/server/src/jones/peerTransport/PeerMcpClient.test.ts apps/server/src/jones/updates/diagnostics.ts apps/server/src/jones/updates/diagnosticsEvidence.ts apps/server/src/mcp/toolkits/environment/handlers.ts apps/server/src/mcp/toolkits/environment/tools.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/migrationTiming.test.ts apps/server/src/jones/updates/migrationTrialCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts",
         "vp test run apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/operations/cleanupReview.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/responsiveness.test.ts apps/server/src/jones/updates/preparation/stage.test.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/serviceLauncher.test.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp lint apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/cleanupReview.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts",
-        "vp fmt --check apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/cleanupReview.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts"
+        "vp lint apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/migrationTiming.test.ts apps/server/src/jones/updates/migrationTrialCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/cleanupReview.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts",
+        "vp fmt --check apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/serviceLauncherClient.ts apps/server/src/cloud/serviceProtocol.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/cloud/qualifiedBackup.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/fleetUpdates/http.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/service.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/store.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/JonesUpdater.ts apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/followerPolicy.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/http.ts apps/server/src/jones/updates/installRecoveryCli.test.ts apps/server/src/jones/updates/migrationTiming.test.ts apps/server/src/jones/updates/migrationTrialCli.test.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installRecoveryCli.ts apps/server/src/jones/updates/installDoctorCli.ts apps/server/src/jones/updates/installDoctorCli.test.ts apps/server/src/jones/updates/installDoctorFindings.ts apps/server/src/jones/updates/installDoctorFindings.test.ts apps/server/src/jones/updates/installDoctorFleet.ts apps/server/src/jones/updates/installDoctorFleet.test.ts apps/server/src/jones/updates/installRecoveryClient.ts apps/server/src/jones/updates/operations/cleanupReview.test.ts apps/server/src/jones/updates/operations/ledger.test.ts apps/server/src/jones/updates/operations/ledger.ts apps/server/src/jones/updates/operations/operations.test.ts apps/server/src/jones/updates/operations/operations.ts apps/server/src/jones/updates/operations/recoveryPreflight.test.ts apps/server/src/jones/updates/operations/recoveryPreflight.ts apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/protocol.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/supervisor.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/sweep.ts apps/server/src/jones/updates/service.ts apps/server/src/serviceLauncher.ts apps/server/src/jones/updates/preparation/lifecycle.ts apps/server/src/jones/updates/preparation/lifecycle.test.ts apps/server/src/jones/updates/installCloseoutCli.ts apps/server/src/jones/updates/installCloseoutCli.test.ts"
       ]
     },
     {
@@ -7034,6 +7107,31 @@
       ]
     },
     {
+      "id": "jones-provider-silence-continuation",
+      "tests": [
+        "apps/server/src/jones/provider/silenceSleepGuard.test.ts",
+        "apps/server/src/jones/provider/codex/CodexSilenceRecovery.test.ts",
+        "apps/server/src/jones/provider/silenceContinuation/continuation.integration.test.ts",
+        "packages/provider-acp/src/jones/inactivityRetirement.test.ts",
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "packages/provider-acp/src/server/adapter.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/silenceSleepGuard.test.ts apps/server/src/jones/provider/codex/CodexSilenceRecovery.test.ts apps/server/src/jones/provider/silenceContinuation/continuation.integration.test.ts packages/provider-acp/src/jones/inactivityRetirement.test.ts packages/provider-acp/src/jones/promptInactivity.test.ts packages/provider-acp/src/server/adapter.test.ts apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts apps/server/src/jones/provider/claudeSilenceWatch.test.ts apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/provider-acp typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-codex-turn-silence",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
@@ -7685,6 +7783,31 @@
         "vp lint packages/client-runtime/src/jones/promptSync/ apps/web/src/components/voiceReview/promptReads.ts apps/web/src/jones/workQueue/PromptReadTiming.browser.test.tsx",
         "vp run --filter @t3tools/client-runtime typecheck",
         "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-pr-visuals",
+      "tests": [
+        "scripts/jones/pr-visuals/compare-html.node-test.mjs",
+        "scripts/jones/pr-visuals/diff-and-sheet.node-test.mjs",
+        "scripts/jones/pr-visuals/manifest.node-test.mjs",
+        "scripts/jones/pr-visuals/publish-and-verify.node-test.mjs",
+        "scripts/jones/pr-visuals/select.node-test.mjs"
+      ],
+      "commands": [
+        "node --test --test-concurrency=4 scripts/jones/pr-visuals/*.node-test.mjs",
+        "node scripts/jones/check-boundary.ts --strict",
+        "node scripts/jones/ci/test-inventory.cjs"
+      ]
+    },
+    {
+      "id": "jones-antigravity-transient-invalid-argument",
+      "tests": ["apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts apps/server/src/provider/acp/AntigravityTurnOutcome.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/provider/antigravityTransientInvalidArgument.ts apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts apps/server/src/provider/acp/AntigravityTurnOutcome.ts",
+        "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     }

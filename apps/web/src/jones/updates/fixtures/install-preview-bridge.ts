@@ -204,6 +204,8 @@ export function installPreviewBridge(
     record,
     storageKey: `${key}:plan`,
     store: installStatusStore,
+    laptopOptions: true,
+    migrationLimit: true,
     recoveryHistory: selectedScenario === "recovery-history",
     confirmManualClosure: async (message) => (await requestConfirmDialog(message)) ?? false,
     nextLaptopOutcome: (action) => {

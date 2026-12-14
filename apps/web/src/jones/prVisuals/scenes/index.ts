@@ -1,0 +1,28 @@
+// The registry of PR visual scenes. Scene ids are the contract with the exporter's
+// JONES_PR_VISUALS_SCENARIOS and with the frames it pairs, so they are stable names: add a scene
+// here, never rename one.
+import type { VisualScene } from "../kit/sdk";
+import { chatThreadLinks } from "./chatThreadLinks";
+import { rightPanelAndDiff } from "./rightPanelAndDiff";
+import { sidebarWorkspace } from "./sidebarWorkspace";
+import { threadDetailsSideChat } from "./threadDetailsSideChat";
+
+export const SCENE_IDS = [
+  "threadDetailsSideChat",
+  "chatThreadLinks",
+  "sidebarWorkspace",
+  "rightPanelAndDiff",
+] as const;
+
+export type SceneId = (typeof SCENE_IDS)[number];
+
+export const SCENES = {
+  threadDetailsSideChat,
+  chatThreadLinks,
+  sidebarWorkspace,
+  rightPanelAndDiff,
+} satisfies Record<SceneId, VisualScene>;
+
+export function isSceneId(value: string): value is SceneId {
+  return (SCENE_IDS as ReadonlyArray<string>).includes(value);
+}

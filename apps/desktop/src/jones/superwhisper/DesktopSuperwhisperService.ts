@@ -66,6 +66,7 @@ interface ServiceOptions {
   readonly boundStallTimeoutMs?: number;
   readonly boundHardTimeoutMs?: number;
   readonly recentIncompleteWindowMs?: number;
+  readonly baselineLookbackMs?: number;
   readonly watcherFactory?: (dir: string, onChange: () => void) => { close(): void };
 }
 
@@ -79,11 +80,12 @@ interface RecordingFolder {
   readonly files: Awaited<ReturnType<typeof readRecordingFiles>>;
 }
 interface BaselineFolder {
+  readonly kind: "incomplete";
   readonly stats: NodeFS.Stats;
-  readonly wavSize: number;
+  readonly wavFingerprint: string;
   readonly metaSha256: string | null;
-  readonly incomplete: boolean;
 }
+type BaselineEntry = BaselineFolder | { readonly kind: "unresolved" } | null;
 interface Binding {
   readonly id: string;
   readonly stats: NodeFS.Stats;
@@ -98,11 +100,18 @@ interface Arm {
   readonly root: RecordingRoot;
   readonly modeHints: ReadonlyMap<string, boolean>;
   readonly armedAtMs: number;
-  readonly baseline: Map<string, BaselineFolder | null>;
+  readonly baseline: Map<string, BaselineEntry>;
   binding: Binding | null;
 }
 
 const ROOT_UNAVAILABLE = "The Superwhisper recordings folder became unavailable.";
+const FOLDER_CLOCK_SKEW_MS = 300_000;
+
+function folderTimestampMs(id: string): number | null {
+  if (/^\d{10}$/.test(id)) return Number(id) * 1_000;
+  if (/^\d{13}$/.test(id)) return Number(id);
+  return null;
+}
 
 function folderKey(stats: NodeFS.Stats): string {
   return `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
@@ -110,6 +119,44 @@ function folderKey(stats: NodeFS.Stats): string {
 
 function wavFingerprint(wavStats: RecordingFolder["files"]["wavStats"]): string {
   return `${wavStats?.size ?? -1}|${wavStats?.mtimeMs ?? -1}|${wavStats?.ino ?? -1}`;
+}
+
+function snapshotFolder({ stats, files }: RecordingFolder): BaselineFolder {
+  return {
+    kind: "incomplete",
+    stats,
+    wavFingerprint: wavFingerprint(files.wavStats),
+    metaSha256: files.metaSha256,
+  };
+}
+
+function classifyBaseline(
+  folder: RecordingFolder,
+  status: SuperwhisperArmStatus,
+  modeHints: Arm["modeHints"],
+): BaselineEntry | "post-arm" {
+  const result = assessRecording(folder.files, { modeProfile: status.modeProfile, modeHints });
+  if (result.kind === "transient") return { kind: "unresolved" };
+  if (result.kind === "invalid") return null;
+  if (result.kind !== "ready" || result.completion === null) return snapshotFolder(folder);
+  // A complete transcript may predate a failed baseline read. Only a verified
+  // write after the arm's wall-clock millisecond can make it eligible.
+  return result.metaMtimeMs !== null && Math.floor(result.metaMtimeMs) > Date.parse(status.armedAt)
+    ? "post-arm"
+    : null;
+}
+
+function oldestFirst(left: RecordingFolder, right: RecordingFolder) {
+  return left.stats.birthtimeMs - right.stats.birthtimeMs || left.id.localeCompare(right.id);
+}
+
+function progressedFrom(files: RecordingFolder["files"], baseline: BaselineFolder): boolean {
+  // Scribe can finish transcription after the only WAV write. A disappearance
+  // or a failed read of either file by itself is not evidence of progress.
+  return (
+    (files.wavStats !== null && wavFingerprint(files.wavStats) !== baseline.wavFingerprint) ||
+    (files.metaSha256 !== null && files.metaSha256 !== baseline.metaSha256)
+  );
 }
 
 async function readDirectory(root: RecordingRoot) {
@@ -126,25 +173,42 @@ async function listFolders(root: RecordingRoot): Promise<string[] | null> {
       .filter(
         (entry) =>
           entry.isDirectory() &&
+          !entry.name.startsWith(".") &&
           entry.name.trim() === entry.name &&
           entry.name.length > 0 &&
           entry.name.length <= 256,
       )
-      .map((entry) => entry.name)
-      .sort();
+      .map((entry) => entry.name);
   } catch {
     return null;
   }
 }
 
+async function isEmptyDirectory(directory: string): Promise<boolean> {
+  try {
+    const entries = await NodeFSP.opendir(directory, { bufferSize: 1 });
+    try {
+      return (await entries.read()) === null;
+    } finally {
+      await entries.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 type FolderObservation =
   | { readonly kind: "ready"; readonly folder: RecordingFolder }
-  | { readonly kind: "missing" | "invalid" | "transient" };
+  | { readonly kind: "missing" | "invalid" | "transient" | "old" | "post-arm" };
 
 async function observeFolder(
   root: RecordingRoot,
   id: string,
-  options?: { readonly boundTo?: NodeFS.Stats; readonly growingFrom?: BaselineFolder },
+  options?: {
+    readonly boundTo?: NodeFS.Stats;
+    readonly newFolder?: boolean;
+    readonly baselineWindow?: { readonly started: number; readonly cutoff: number };
+  },
 ): Promise<FolderObservation> {
   const rootState = await readDirectory(root);
   if (rootState !== "ready") return { kind: rootState };
@@ -158,20 +222,14 @@ async function observeFolder(
   ) {
     return { kind: "invalid" };
   }
-  if (options?.growingFrom) {
-    if (!sameFile(before.stats, options.growingFrom.stats)) return { kind: "invalid" };
-    const wav = await readPathStats(NodePath.join(directory, "output.wav"));
-    if (
-      wav.kind !== "ready" ||
-      !wav.stats.isFile() ||
-      wav.stats.size <= options.growingFrom.wavSize
-    ) {
-      return { kind: "transient" };
-    }
+  if (options?.baselineWindow) {
+    const { birthtimeMs, mtimeMs } = before.stats;
+    if (Math.floor(birthtimeMs) > options.baselineWindow.started) return { kind: "post-arm" };
+    if (Math.max(birthtimeMs, mtimeMs) < options.baselineWindow.cutoff) return { kind: "old" };
   }
   const files = await readRecordingFiles(directory);
-  if (options?.growingFrom && (files.wavStats?.size ?? 0) <= options.growingFrom.wavSize) {
-    return { kind: "transient" };
+  if (options?.newFolder && files.bothMissing && !(await isEmptyDirectory(directory))) {
+    return { kind: "invalid" };
   }
   const after = await readPathStats(directory);
   if (after.kind !== "ready") return { kind: after.kind === "invalid" ? "transient" : after.kind };
@@ -203,6 +261,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     boundStallTimeoutMs = 120_000,
     boundHardTimeoutMs = 600_000,
     recentIncompleteWindowMs = 20_000,
+    baselineLookbackMs = 3_600_000,
     watcherFactory = startWatcher,
   }: ServiceOptions) {
     const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -349,7 +408,6 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 .slice(0, 24);
               const key = `${armId}:${folderId}:${deliveryId}`;
               if (deliveredKeys.has(key)) return;
-              const durationMs = duration === null ? null : Math.round(duration * 1000);
               const delivery: SuperwhisperDeliveryPayload = {
                 armId,
                 deliveryId,
@@ -358,10 +416,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 ...result.completion,
                 modeName,
                 languageModelName,
-                durationMs:
-                  durationMs !== null && durationMs >= 0 && Number.isFinite(durationMs)
-                    ? durationMs
-                    : null,
+                durationMs: duration !== null && duration >= 0 ? Math.round(duration) : null,
               };
               deliveredKeys.add(key);
               pendingDeliveries.set(armId, delivery);
@@ -429,24 +484,42 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
             }
             const ids = foldersByRoot.get(key);
             if (!ids) continue;
-            const newFolders: RecordingFolder[] = [];
-            const growingFolders: RecordingFolder[] = [];
+            const newFoldersWithFiles: RecordingFolder[] = [];
+            const newEmptyFolders: RecordingFolder[] = [];
+            const progressedFolders: RecordingFolder[] = [];
             for (const id of ids) {
               const baseline = arm.baseline.get(id);
-              if (baseline === null || baseline?.incomplete === false) continue;
+              if (baseline === null) continue;
               const observed = yield* Effect.promise(() =>
                 observeFolder(
                   arm.root,
                   id,
-                  baseline === undefined ? undefined : { growingFrom: baseline },
+                  baseline?.kind === "incomplete"
+                    ? { boundTo: baseline.stats }
+                    : { newFolder: baseline === undefined },
                 ),
               );
-              if (observed.kind !== "ready" || !observed.folder.files.hasRecordingFiles) continue;
-              if (claimedFolders.has(folderKey(observed.folder.stats))) {
+              if (observed.kind !== "ready") {
+                if (baseline?.kind === "unresolved" && observed.kind !== "transient") {
+                  arm.baseline.set(id, null);
+                }
+                continue;
+              }
+              const { folder } = observed;
+              if (claimedFolders.has(folderKey(folder.stats))) {
                 arm.baseline.set(id, null);
                 continue;
               }
-              (baseline === undefined ? newFolders : growingFolders).push(observed.folder);
+              if (baseline?.kind === "unresolved") {
+                const entry = classifyBaseline(folder, arm.status, arm.modeHints);
+                if (entry === "post-arm") newFoldersWithFiles.push(folder);
+                else arm.baseline.set(id, entry);
+              } else if (baseline === undefined) {
+                if (folder.files.hasRecordingFiles) newFoldersWithFiles.push(folder);
+                else if (folder.files.bothMissing) newEmptyFolders.push(folder);
+              } else if (progressedFrom(folder.files, baseline)) {
+                progressedFolders.push(folder);
+              }
             }
             if (startExpired()) {
               yield* finish(
@@ -456,9 +529,16 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
               );
               continue;
             }
-            newFolders.sort((left, right) => left.stats.birthtimeMs - right.stats.birthtimeMs);
+            // If two recordings advanced together, require fresh evidence next scan.
+            if (progressedFolders.length > 1) {
+              for (const candidate of progressedFolders) {
+                arm.baseline.set(candidate.id, snapshotFolder(candidate));
+              }
+            }
             const folder =
-              newFolders[0] ?? (growingFolders.length === 1 ? growingFolders[0] : undefined);
+              newFoldersWithFiles.sort(oldestFirst)[0] ??
+              (progressedFolders.length === 1 ? progressedFolders[0] : undefined) ??
+              (progressedFolders.length === 0 ? newEmptyFolders.sort(oldestFirst)[0] : undefined);
             if (folder !== undefined) {
               bind(arm, folder, nowMonotonicMs());
               yield* dispatch({ type: "arm-updated", arm: arm.status });
@@ -509,39 +589,58 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const ids = yield* Effect.promise(() => listFolders(root));
       if (ids === null) return ROOT_UNAVAILABLE;
       const modeHints = yield* Effect.promise(() => readSuperwhisperModeHints(dir));
-      const baseline = new Map<string, BaselineFolder | null>();
+      const baseline = new Map<string, BaselineEntry>();
       const liveFolders: RecordingFolder[] = [];
       const started = Date.parse(status.armedAt);
-      const inspect = Effect.fnUntraced(function* (id: string) {
-        const observed = yield* Effect.promise(() => observeFolder(root, id));
+      const baselineWindow = { started, cutoff: started - baselineLookbackMs };
+      const candidates: Array<{ id: string; timestamp: number }> = [];
+      for (const id of ids) {
+        const timestamp = folderTimestampMs(id);
+        if (timestamp !== null && timestamp < baselineWindow.cutoff - FOLDER_CLOCK_SKEW_MS) {
+          baseline.set(id, null);
+        } else {
+          candidates.push({ id, timestamp: timestamp ?? 0 });
+        }
+      }
+      candidates.sort(
+        (left, right) => right.timestamp - left.timestamp || right.id.localeCompare(left.id),
+      );
+      let hasPostArmFolder = false;
+      const inspect = Effect.fnUntraced(function* ({ id }: { id: string }) {
+        const observed = yield* Effect.promise(() => observeFolder(root, id, { baselineWindow }));
+        if (observed.kind === "post-arm") {
+          hasPostArmFolder = true;
+          return;
+        }
+        if (observed.kind === "transient") {
+          baseline.set(id, { kind: "unresolved" });
+          return;
+        }
         if (observed.kind !== "ready" || claimedFolders.has(folderKey(observed.folder.stats))) {
           baseline.set(id, null);
           return;
         }
         const { folder } = observed;
-        const result = assessRecording(folder.files, {
-          modeProfile: status.modeProfile,
-          modeHints,
-        });
-        const incomplete = result.kind !== "ready" || result.completion === null;
-        baseline.set(id, {
-          stats: folder.stats,
-          wavSize: result.wavStats?.size ?? 0,
-          metaSha256: result.metaSha256,
-          incomplete,
-        });
-        const age = started - folder.stats.birthtimeMs;
-        if (incomplete && result.hasRecordingFiles && age >= 0 && age <= recentIncompleteWindowMs) {
+        const entry = classifyBaseline(folder, status, modeHints);
+        if (entry === "post-arm") {
+          hasPostArmFolder = true;
+          return;
+        }
+        baseline.set(id, entry);
+        if (entry?.kind !== "incomplete" || !folder.files.hasRecordingFiles) return;
+        const { birthtimeMs, mtimeMs } = folder.stats;
+        const age = started - Math.floor(birthtimeMs > 0 ? birthtimeMs : mtimeMs);
+        if (age >= 0 && age <= recentIncompleteWindowMs) {
           liveFolders.push(folder);
         }
       });
-      yield* Effect.forEach(ids, inspect, { concurrency: 8, discard: true });
+      yield* Effect.forEach(candidates, inspect, { concurrency: 8, discard: true });
       if ((yield* Effect.promise(() => readDirectory(root))) !== "ready") return ROOT_UNAVAILABLE;
       return {
         root,
         modeHints,
         baseline,
-        liveFolder: liveFolders.length === 1 ? liveFolders[0] : undefined,
+        liveFolder: !hasPostArmFolder && liveFolders.length === 1 ? liveFolders[0] : undefined,
       };
     });
 
@@ -603,10 +702,14 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
 
         const { root, modeHints, baseline, liveFolder } = prepared;
         const arm: Arm = { status, root, modeHints, armedAtMs, baseline, binding: null };
+        const earlierWaiting = [...activeArms.values()].some(
+          (other) => other.status.state === "armed" && sameFile(other.root.stats, root.stats),
+        );
         activeArms.set(status.armId, arm);
-        if (liveFolder) bind(arm, liveFolder, nowMonotonicMs());
+        if (liveFolder && !earlierWaiting) bind(arm, liveFolder, nowMonotonicMs());
         syncWatchers();
-        if (liveFolder) yield* dispatch({ type: "arm-updated", arm: arm.status });
+        if (arm.binding) yield* dispatch({ type: "arm-updated", arm: arm.status });
+        else requestScan();
         return arm.status;
       },
       (effect) => mutex.withPermit(effect),
