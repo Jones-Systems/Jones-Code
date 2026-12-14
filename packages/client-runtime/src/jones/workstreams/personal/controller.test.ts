@@ -219,12 +219,12 @@ describe("routed workstream arrivals", () => {
     expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(false);
 
     const legacyThread = { environmentId: env("legacy"), id: "t-legacy" as ThreadId };
-    expect(await h.controller.setAlwaysShow(legacyThread, true)).toMatchObject({
+    expect(await h.controller.setAlwaysShow!(legacyThread, true)).toMatchObject({
       ok: false,
       failure: { action: "alwaysShow", reason: "update_required" },
     });
 
-    const pendingEnable = h.controller.setAlwaysShow(thread, true);
+    const pendingEnable = h.controller.setAlwaysShow!(thread, true);
     expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(true);
     expect(h.read().pendingAlwaysShowThreadKeys?.has(personalThreadKey(thread))).toBe(true);
 
@@ -237,7 +237,7 @@ describe("routed workstream arrivals", () => {
     h.frames[0]!.emit({ ...snapshot("a", [workstream], 3), alwaysShow: [] });
     expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(false);
 
-    const pendingFail = h.controller.setAlwaysShow(thread, true);
+    const pendingFail = h.controller.setAlwaysShow!(thread, true);
     expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(true);
     failed.reject(new Error("disconnected"));
     expect(await pendingFail).toMatchObject({

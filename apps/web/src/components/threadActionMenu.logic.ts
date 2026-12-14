@@ -290,7 +290,10 @@ function environmentAccessItems(
 
 /** Jones Workstreams: keeps a thread visible in the sidebar even when its Workstream is collapsed. */
 function alwaysShowItems(
-  state: Pick<ThreadActionMenuState, "isAlwaysShow" | "supports">,
+  state: {
+    readonly isAlwaysShow?: boolean | undefined;
+    readonly supports: { readonly alwaysShow?: boolean | undefined };
+  },
   resolve: MessageResolver,
   icons?: { readonly on: string; readonly off: string },
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {

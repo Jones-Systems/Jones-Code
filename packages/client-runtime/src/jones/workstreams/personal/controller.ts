@@ -328,8 +328,6 @@ export function createPersonalWorkstreamsController(options: {
   readonly randomUUID?: () => string;
 }): PersonalWorkstreamsController & {
   acknowledgeRouted: NonNullable<PersonalWorkstreamsController["acknowledgeRouted"]>;
-  canAlwaysShow: NonNullable<PersonalWorkstreamsController["canAlwaysShow"]>;
-  setAlwaysShow: NonNullable<PersonalWorkstreamsController["setAlwaysShow"]>;
   setEnvironments(connections: readonly PersonalConnection[]): void;
   loadCache(snapshot: PersonalWorkstreamsSnapshot): void;
   dispose(): void;
