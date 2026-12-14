@@ -1,5 +1,6 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
 
 export interface ProviderMaintenanceCapabilities {
   readonly provider: ProviderDriverKind;
@@ -31,6 +32,7 @@ export interface ProviderMaintenanceCapabilities {
   readonly manualCommand?: string;
   /** Updates a runtime T3 Code installed itself, used when there is no `update` command. */
   readonly managedUpdate?: ProviderMaintenanceManagedAction;
+  readonly lookupLatestVersionWithHttp?: Effect.Effect<string | null, never, HttpClient.HttpClient>;
 }
 
 export interface ProviderMaintenanceManagedAction {

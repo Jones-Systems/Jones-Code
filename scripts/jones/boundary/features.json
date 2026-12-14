@@ -2190,6 +2190,14 @@
       "scope": "Per-instance update targeting is separate from driver summaries. Every supported connected instance is selected without command-string installation guesses. Shared web hooks retain the existing integration harness for dispatch and completion tests. Server success requires selected-instance version evidence; serial best-effort sibling health refresh uses each instance own capabilities without copying maintenance state. The runner plumbing remains a small shared edit to avoid duplicating registry and Effect lifecycle code. Local Codex detection caches successful probes while allowing unchanged installations to recover from transient probe failures. Its small accepted-shared cache fix and tests retain the existing installation harness instead of duplicating it. Shared maintenance actions retain the instance environment used for ownership resolution, including native override precedence, runner command selection and pnpm candidate-cache provenance. The small accepted-shared resolver changes retain existing synthetic resolver and runner harnesses. Background updates wait for activation and host admission, share installation identity, and hold Jones Code restart handoff until the installer finishes. The collapsible provider notice exposes the existing multi-environment Update All action at the right of its footer and one global Settings button at the left, retaining per-device outcomes, manual update instructions, permission gates and busy-state protection without repeated per-device Settings links."
     },
     {
+      "id": "homebrew-api-latest-version",
+      "tests": [
+        "packages/provider-core/src/server/jones/homebrewApiLatestVersion.test.ts",
+        "apps/server/src/jones/provider/homebrewUpgradeEnv.test.ts"
+      ],
+      "scope": "Official Homebrew taps use live JSON metadata through the shared provider version cache, with local metadata available on opt-out or failure. The maintenance resolver and runner retain narrow hooks for lookup and upgrade cache revalidation. The provider-core package manifest exposes the Jones helper used at the runner hook."
+    },
+    {
       "id": "startup-access-logging",
       "tests": [
         "apps/server/src/startupAccess.logging.test.ts",

@@ -7,6 +7,7 @@
   },
   "baseline": "597f909ce78fcea2bbd7081f89d66c003ceeb50a",
   "paths": {
+    "scripts/jones/boundary/fragments/homebrew-api-latest-version.json": "jones-owned",
     "scripts/jones/boundary/fragments/agent-settings.json": "jones-owned",
     "apps/server/src/environmentTheme.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/ContextHandoffService.ts": "accepted-shared",

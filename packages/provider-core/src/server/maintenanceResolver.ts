@@ -39,6 +39,10 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { collectUint8StreamText } from "./collectStreamText.ts";
+import {
+  makeHomebrewLiveVersionLookup,
+  parseHomebrewInfo,
+} from "./jones/homebrewApiLatestVersion.ts";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 
 const LATEST_VERSION_TIMEOUT_MS = 4_000;
@@ -390,33 +394,11 @@ export function homebrewOwnershipFromCommandPath(
   };
 }
 
-const HomebrewInfoResponse = Schema.Struct({
-  formulae: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        versions: Schema.optional(Schema.Struct({ stable: Schema.optional(Schema.String) })),
-      }),
-    ),
-  ),
-  casks: Schema.optional(Schema.Array(Schema.Struct({ version: Schema.optional(Schema.String) }))),
-});
-
-const decodeHomebrewInfo = Schema.decodeUnknownOption(Schema.fromJsonString(HomebrewInfoResponse));
-
 export function parseHomebrewLatestVersion(
   infoJson: string,
   ownership: HomebrewOwnership,
 ): string | null {
-  const decoded = decodeHomebrewInfo(infoJson);
-  if (Option.isNone(decoded)) {
-    return null;
-  }
-  const raw =
-    ownership.kind === "formula"
-      ? decoded.value.formulae?.[0]?.versions?.stable
-      : decoded.value.casks?.[0]?.version?.split(",", 1)[0];
-  const version = nonEmptyString(raw);
-  return version === "latest" ? null : version;
+  return parseHomebrewInfo(infoJson, ownership.kind).version;
 }
 
 const runProbe = Effect.fn("runProbe")(function* (
@@ -1204,25 +1186,31 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
     const args =
       homebrew.kind === "cask" ? ["upgrade", "--cask", homebrew.name] : ["upgrade", homebrew.name];
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
+    const readLocalInfo = runProbe(
+      brewPath,
+      ["info", "--json=v2", homebrew.name],
+      context.env,
+    ).pipe(Effect.provideContext(services));
+    const capabilities = makeProviderMaintenanceCapabilities({
+      provider: input.provider,
+      packageName: input.packageName,
+      updateExecutable: brewPath,
+      updateArgs: args,
+      updateLockKey: HOMEBREW_UPDATE_LOCK_KEY,
+      updateCommand: ["brew", ...args].join(" "),
+      env: context.env,
+      // Brew's release can lag npm; only its own channel can say what upgrade installs.
+      latestVersion: null,
+      lookupLatestVersion: readLocalInfo.pipe(
+        Effect.map((info) => (info ? parseHomebrewLatestVersion(info, homebrew) : null)),
+      ),
+    });
     return {
-      ...makeProviderMaintenanceCapabilities({
-        provider: input.provider,
-        packageName: input.packageName,
-        updateExecutable: brewPath,
-        updateArgs: args,
-        updateLockKey: HOMEBREW_UPDATE_LOCK_KEY,
-        updateCommand: ["brew", ...args].join(" "),
+      ...capabilities,
+      lookupLatestVersionWithHttp: makeHomebrewLiveVersionLookup({
+        ownership: homebrew,
         env: context.env,
-        // Brew's release can lag npm; only its own channel can say what upgrade installs.
-        latestVersion: null,
-        lookupLatestVersion: runProbe(
-          brewPath,
-          ["info", "--json=v2", homebrew.name],
-          context.env,
-        ).pipe(
-          Effect.map((info) => (info ? parseHomebrewLatestVersion(info, homebrew) : null)),
-          Effect.provideContext(services),
-        ),
+        readLocalInfo,
       }),
       // `brew info` reads local metadata that only `brew update` refreshes, as `brew upgrade`
       // does first. Every keg of this brew shares the one update lock, hence the one key.
@@ -1608,7 +1596,7 @@ const fetchNpmLatestVersion = Effect.fn("fetchNpmLatestVersion")(function* (pack
  * manual-only install has no command to key on, so its executable stands in.
  */
 function installerLatestVersionKey(capabilities: ProviderMaintenanceCapabilities) {
-  if (!capabilities.lookupLatestVersion) return null;
+  if (!capabilities.lookupLatestVersionWithHttp && !capabilities.lookupLatestVersion) return null;
   if (capabilities.latestVersionCacheKey) return capabilities.latestVersionCacheKey;
   const update = capabilities.update;
   if (update)
@@ -1639,13 +1627,16 @@ export const resolveLatestProviderVersion = Effect.fn("resolveLatestProviderVers
 ) {
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const installerKey = installerLatestVersionKey(maintenanceCapabilities);
+  const lookupLatestVersion =
+    maintenanceCapabilities.lookupLatestVersionWithHttp ??
+    maintenanceCapabilities.lookupLatestVersion;
   const canFallBackToNpm =
     maintenanceCapabilities.latestVersion === undefined &&
     maintenanceCapabilities.packageName !== null;
-  if (installerKey && maintenanceCapabilities.lookupLatestVersion) {
+  if (installerKey && lookupLatestVersion) {
     const installable = yield* latestVersions.cached(
       installerKey,
-      maintenanceCapabilities.lookupLatestVersion,
+      lookupLatestVersion,
       // When npm is a live fallback (such as bun without npm CLI on PATH), null means
       // "fall through to npm" rather than "reuse a stale installer answer".
       { fallbackToStale: options?.fallbackToStale === true && !canFallBackToNpm },
