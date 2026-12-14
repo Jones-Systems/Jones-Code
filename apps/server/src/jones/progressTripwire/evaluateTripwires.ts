@@ -1,10 +1,10 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   TripwireCalmWait,
   TripwireKind,
   tripwireLevelFor,
   type EvaluateTripwiresInput,
   type ProgressTripwire,
-  type ThreadId,
   type TripwireAdvance,
   type TripwireAgentMessage,
   type TripwireBasis,
@@ -14,7 +14,7 @@ import {
   type TripwireRunSpan,
   type TripwireThreadObservations,
   type TripwireWaitSpan,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
 import * as DateTime from "effect/DateTime";
 
 /**

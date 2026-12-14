@@ -1,4 +1,4 @@
-import { DegradedDecodeItem, literalsWithFallback } from "@t3tools/contracts";
+import { DegradedDecodeItem, literalsWithFallback } from "@t3tools/contracts/jones/fallback";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Effect from "effect/Effect";

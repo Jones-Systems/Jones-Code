@@ -154,6 +154,66 @@
     "./jones/devicePresentation": {
       "types": "./src/jones/devicePresentation.ts",
       "import": "./src/jones/devicePresentation.ts"
+    },
+    "./git": {
+      "types": "./src/git.ts",
+      "import": "./src/git.ts"
+    },
+    "./jones/destructiveGuardHold": {
+      "types": "./src/jones/destructiveGuardHold.ts",
+      "import": "./src/jones/destructiveGuardHold.ts"
+    },
+    "./jones/documentSections": {
+      "types": "./src/jones/documentSections.ts",
+      "import": "./src/jones/documentSections.ts"
+    },
+    "./jones/fallback": {
+      "types": "./src/jones/fallback.ts",
+      "import": "./src/jones/fallback.ts"
+    },
+    "./jones/hostStartAdmission": {
+      "types": "./src/jones/hostStartAdmission.ts",
+      "import": "./src/jones/hostStartAdmission.ts"
+    },
+    "./jones/progressTripwire": {
+      "types": "./src/jones/progressTripwire.ts",
+      "import": "./src/jones/progressTripwire.ts"
+    },
+    "./jones/remoteAdmission": {
+      "types": "./src/jones/remoteAdmission.ts",
+      "import": "./src/jones/remoteAdmission.ts"
+    },
+    "./jones/settlementJournal": {
+      "types": "./src/jones/settlementJournal.ts",
+      "import": "./src/jones/settlementJournal.ts"
+    },
+    "./jones/threadWait": {
+      "types": "./src/jones/threadWait.ts",
+      "import": "./src/jones/threadWait.ts"
+    },
+    "./jones/workQueueMetadata": {
+      "types": "./src/jones/workQueueMetadata.ts",
+      "import": "./src/jones/workQueueMetadata.ts"
+    },
+    "./nativeCreation": {
+      "types": "./src/nativeCreation.ts",
+      "import": "./src/nativeCreation.ts"
+    },
+    "./preview": {
+      "types": "./src/preview.ts",
+      "import": "./src/preview.ts"
+    },
+    "./previewAutomation": {
+      "types": "./src/previewAutomation.ts",
+      "import": "./src/previewAutomation.ts"
+    },
+    "./providerPolicy": {
+      "types": "./src/providerPolicy.ts",
+      "import": "./src/providerPolicy.ts"
+    },
+    "./workspaceFolders": {
+      "types": "./src/workspaceFolders.ts",
+      "import": "./src/workspaceFolders.ts"
     }
   },
   "scripts": {
