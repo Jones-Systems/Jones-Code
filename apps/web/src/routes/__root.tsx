@@ -9,6 +9,7 @@ import { ProviderUpdateNotice } from "../jones/updates/ProviderUpdateNotice";
 import { RepoFreshnessNotice } from "../jones/repoFreshness/RepoFreshnessNotice";
 import { PendingSendsCoordinator } from "../jones/pendingSends/PendingSendsCoordinator";
 import { FocusShell } from "../jones/focusMode/FocusShell";
+import { isStandaloneQueuePreview } from "../jones/workQueue/standaloneQueuePreview";
 import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -193,7 +194,8 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
 
-  if (isShellLessPage(pathname)) return <Outlet />;
+  // Jones: the hosted /work-queue sample renders on its own, like the shell-less pages.
+  if (isShellLessPage(pathname) || isStandaloneQueuePreview(pathname)) return <Outlet />;
 
   // Handle links before onboarding redirects lose them.
   if (hostedPromptLinkLanding !== null) {
