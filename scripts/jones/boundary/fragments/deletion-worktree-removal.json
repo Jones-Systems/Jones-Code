@@ -127,6 +127,10 @@
       "to": "apps/server/src/jones/cleanup/DeletionWriterFence.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/cleanup/DeletionWriterFence.ts"
+    },
+    {
       "from": "apps/server/src/storageCleanup.ts",
       "to": "apps/server/src/jones/cleanup/CompletedNativeCleanup.ts"
     },
