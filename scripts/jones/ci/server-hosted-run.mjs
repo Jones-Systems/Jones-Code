@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { shardedTestFiles } from "../../lib/sharded-tests.ts";
 import { hostedServer } from "./server-hosted-lanes.mjs";
 import { caseResults } from "./server-result-cache.mjs";
@@ -9,6 +10,9 @@ const env = process.env;
 if (!hostedServer(env)) throw new Error("Expected a GitHub-hosted Ubuntu 24.04 PR");
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const server = NodePath.join(root, "apps/server");
+const config = NodeURL.fileURLToPath(
+  new URL("./server-hosted-parallel.vitest.mjs", import.meta.url),
+);
 const [, , flag, shard] = process.argv;
 if (flag !== "--shard") throw new Error("Expected --shard index/count");
 
@@ -18,7 +22,7 @@ const files = (await shardedTestFiles(server, shard)).map((file) =>
 );
 const result = NodeChildProcess.spawnSync(
   NodePath.join(root, "node_modules/.bin/vp"),
-  ["test", "run", "--config=../../scripts/jones/ci/server-hosted-parallel.vitest.mjs"],
+  ["test", "run", `--config=${config}`],
   {
     cwd: server,
     env: { ...env, JONES_HOSTED_SERVER_PLAN: JSON.stringify({ shard, files }) },
