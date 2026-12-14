@@ -651,10 +651,9 @@ describe("persistent monitor toolbar recovery", () => {
     return { [Symbol.dispose]: () => setMonitorNativeState(previous) };
   }
 
-  it.each([
-    "Thread monitor renderer stopped. Toggle the monitor to recover.",
-    "Thread monitor assets could not load. Toggle the monitor to retry.",
-  ])("retries an enabled but failed peer through the real toolbar: %s", async (reason) => {
+  // The toolbar does not branch on the desktop host's failure text; one reason covers both.
+  it("retries an enabled but failed peer through the real toolbar", async () => {
+    const reason = "Thread monitor assets could not load. Toggle the monitor to retry.";
     using _state = preserveNativeState();
     let finishRetry!: (state: ThreadMonitorNativeState) => void;
     const retry = new Promise<ThreadMonitorNativeState>((resolve) => {

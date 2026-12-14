@@ -275,6 +275,8 @@ const providerConversationReselectionProvided = ProviderConversationReselection.
 );
 
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
+  Layer.provide(layerStartAdmission),
+  Layer.provide(ProjectionStore.layer),
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,

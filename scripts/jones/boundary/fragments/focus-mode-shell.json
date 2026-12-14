@@ -1,13 +1,25 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "focus-mode-shell",
-  "jonesOwnedPaths": ["apps/web/src/jones/focusMode/"],
+  "jonesOwnedPaths": ["apps/desktop/src/jones/focusDisplay/", "apps/web/src/jones/focusMode/"],
   "hookPaths": [
     "apps/web/src/components/chat/ChatRightPanel.tsx",
     "apps/web/src/components/ui/sidebar.tsx"
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/desktop/src/preload.ts",
+      "to": "apps/desktop/src/jones/focusDisplay/bridge.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.ts",
+      "to": "apps/desktop/src/jones/focusDisplay/attach.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.ts",
+      "to": "apps/desktop/src/jones/focusDisplay/host.ts"
+    },
     {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/focusMode/FocusShell.tsx"

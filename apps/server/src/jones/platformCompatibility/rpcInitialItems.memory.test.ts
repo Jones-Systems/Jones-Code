@@ -1,10 +1,21 @@
 // oxlint-disable effecttsgo/node-builtin-import -- memory assertions run in an isolated Node process with explicit GC.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
-import { expect, it } from "vite-plus/test";
+import { beforeAll, expect, it } from "vite-plus/test";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
+
+// Share compiled code for this suite only. Each WeakRef probe still gets a fresh process and heap.
+let cacheDirectory: string;
+beforeAll(async () => {
+  const cache = await NodeFSP.mkdtempDisposable(
+    new URL("../../../../../node_modules/.rpc-memory-", import.meta.url),
+  );
+  cacheDirectory = cache.path;
+  return () => cache.remove();
+});
 
 it.each(["prefix", "snapshot", "replay"])(
   "releases delivered %s history while RPC subscriptions remain open",
@@ -13,7 +24,9 @@ it.each(["prefix", "snapshot", "replay"])(
     const fixture = NodeURL.fileURLToPath(
       new URL("./testkit/RpcInitialMemory.fixture.mjs", import.meta.url),
     );
-    const { stdout } = await execFile(process.execPath, ["--expose-gc", fixture, root, mode]);
+    const { stdout } = await execFile(process.execPath, ["--expose-gc", fixture, root, mode], {
+      env: { ...process.env, NODE_COMPILE_CACHE: cacheDirectory },
+    });
     const result = JSON.parse(stdout) as {
       checkpoints: ReadonlyArray<{ subscriptions: number; retained: number }>;
     };

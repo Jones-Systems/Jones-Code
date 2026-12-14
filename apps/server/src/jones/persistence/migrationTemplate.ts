@@ -6,10 +6,17 @@ import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
+import {
+  makeDirectoryStore,
+  publishedStoreLocation,
+  sha256,
+  type MigrationTemplateStore,
+} from "./migrationTemplateStore.ts";
 
-// Each fresh database spends ~0.5 s of SQLite DDL on migrations. In a server test process, later
-// empty databases copy the first migrated one's schema and seed rows and replay its logs.
-// Only the server's Vitest setup enables this; production and spawned processes always migrate.
+// Each fresh database spends ~0.5 s of SQLite DDL on migrations. In server test processes, later
+// empty databases copy the first migrated one's schema and seed rows and replay its logs; one
+// Vitest run's processes share it through a store. Only the server's Vitest setup enables this;
+// production and spawned processes always migrate.
 const ENABLED = Symbol.for("jones.server.testMigrationTemplate");
 
 /** Set by src/testUtils/sqliteMigrationTemplate.setup.ts for the server's own Vitest runs. */
@@ -70,7 +77,7 @@ interface RecordedLog {
   readonly annotations: Readonly<Record<string, unknown>>;
 }
 
-interface Template {
+export interface Template {
   readonly objects: ReadonlyArray<SchemaObject>;
   readonly shadow: ReadonlySet<string>;
   readonly seeds: ReadonlyMap<string, SeedTable>;
@@ -310,18 +317,183 @@ const replayLogs = (logs: ReadonlyArray<RecordedLog>) =>
     { discard: true },
   );
 
+// Bumped whenever the stored template's shape or meaning changes.
+const STORED_TEMPLATE_FORMAT = 1;
+
+const LOG_LEVELS: ReadonlySet<string> = new Set([
+  "Fatal",
+  "Error",
+  "Warn",
+  "Info",
+  "Debug",
+  "Trace",
+]);
+
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- an internal signal that a template cannot be stored as JSON
+class Unstorable extends Data.TaggedError("Unstorable")<{}> {}
+
+const isPlainObject = (value: object) => {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+// Every object is wrapped, so a stored value cannot be mistaken for a blob. Values JSON cannot carry
+// exactly (non-finite numbers, -0, bigints, class instances) make the template unstorable.
+const encodeValue = (value: unknown): unknown => {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || Object.is(value, -0)) throw new Unstorable();
+    return value;
+  }
+  if (value instanceof Uint8Array) return { b: Buffer.from(value).toString("hex") };
+  if (Array.isArray(value)) return value.map(encodeValue);
+  if (typeof value === "object" && isPlainObject(value)) {
+    return { o: Object.fromEntries(Object.entries(value).map(([k, v]) => [k, encodeValue(v)])) };
+  }
+  throw new Unstorable();
+};
+
+const decodeValue = (value: unknown): unknown => {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return value;
+  if (Array.isArray(value)) return value.map(decodeValue);
+  if (typeof value === "object") {
+    const keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] === "b" && typeof (value as { b: unknown }).b === "string") {
+      const hex = (value as { b: string }).b;
+      if (!/^(?:[0-9a-f]{2})*$/.test(hex)) throw new Unstorable();
+      return new Uint8Array(Buffer.from(hex, "hex"));
+    }
+    if (keys.length === 1 && keys[0] === "o") {
+      const object = (value as { o: unknown }).o;
+      if (typeof object !== "object" || object === null || Array.isArray(object))
+        throw new Unstorable();
+      return Object.fromEntries(Object.entries(object).map(([k, v]) => [k, decodeValue(v)]));
+    }
+  }
+  throw new Unstorable();
+};
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every(isString);
+
+const encodeTemplate = (template: Template) => ({
+  format: STORED_TEMPLATE_FORMAT,
+  objects: template.objects.map(({ type, name, tbl_name, sql }) => ({ type, name, tbl_name, sql })),
+  shadow: [...template.shadow],
+  seeds: [...template.seeds.values()].map((seed) => ({
+    name: seed.name,
+    columns: [...seed.columns],
+    rows: encodeValue(seed.rows),
+  })),
+  fingerprint: template.fingerprint,
+  logs: template.logs.map((log) => ({
+    level: log.level,
+    message: encodeValue(log.message),
+    annotations: encodeValue(log.annotations),
+  })),
+});
+
+/** The template a store holds as JSON, or undefined when it is absent or malformed. */
+export const decodeStoredTemplate = (stored: unknown): Template | undefined => {
+  try {
+    if (typeof stored !== "object" || stored === null) return undefined;
+    const value = stored as Record<string, unknown>;
+    if (value.format !== STORED_TEMPLATE_FORMAT || !isString(value.fingerprint)) return undefined;
+    if (!Array.isArray(value.objects) || !isStringArray(value.shadow)) return undefined;
+    if (!Array.isArray(value.seeds) || !Array.isArray(value.logs)) return undefined;
+    const objects = value.objects.map((object: unknown) => {
+      const { type, name, tbl_name, sql } = (object ?? {}) as Record<string, unknown>;
+      if (!isString(type) || !isString(name) || !isString(tbl_name)) throw new Unstorable();
+      if (sql !== null && !isString(sql)) throw new Unstorable();
+      return { type, name, tbl_name, sql } satisfies SchemaObject;
+    });
+    const seeds = new Map<string, SeedTable>();
+    for (const seed of value.seeds as ReadonlyArray<Record<string, unknown>>) {
+      const rows = decodeValue(seed?.rows);
+      const columns = seed?.columns;
+      if (!isString(seed?.name) || !isStringArray(columns) || !Array.isArray(rows))
+        throw new Unstorable();
+      if (!rows.every((row) => Array.isArray(row) && row.length === columns.length))
+        throw new Unstorable();
+      seeds.set(seed.name, { name: seed.name, columns, rows });
+    }
+    const logs = (value.logs as ReadonlyArray<Record<string, unknown>>).map((log) => {
+      const message = decodeValue(log?.message);
+      const annotations = decodeValue(log?.annotations);
+      if (!isString(log?.level) || !LOG_LEVELS.has(log.level) || !Array.isArray(message))
+        throw new Unstorable();
+      if (typeof annotations !== "object" || annotations === null || Array.isArray(annotations))
+        throw new Unstorable();
+      return {
+        level: log.level as LogLevel.Severity,
+        message,
+        annotations: annotations as Record<string, unknown>,
+      } satisfies RecordedLog;
+    });
+    return { objects, shadow: new Set(value.shadow), seeds, fingerprint: value.fingerprint, logs };
+  } catch {
+    return undefined;
+  }
+};
+
+/** The template as stored JSON, or undefined when JSON cannot carry it exactly. */
+export const encodeStoredTemplate = (template: Template): unknown => {
+  try {
+    return encodeTemplate(template);
+  } catch (error) {
+    if (error instanceof Unstorable) return undefined;
+    throw error;
+  }
+};
+
+// Templates differ by migration sources and by the SQLite and Node.js that ran the migrations.
+const storeKey = Effect.fn("JonesMigrationTemplate.storeKey")(function* (sourceDigest: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ readonly version: string }>`SELECT sqlite_version() AS version`;
+  return sha256(
+    [STORED_TEMPLATE_FORMAT, sourceDigest, row?.version ?? "", process.versions.node].join("\0"),
+  );
+});
+
+/** A store shared by test processes, keyed by the digest of the sources that define migrations. */
+export interface SharedTemplateStore {
+  readonly store: MigrationTemplateStore;
+  readonly sourceDigest: string;
+}
+
 export type MigrationTemplateStatus = "capturing" | "verifying" | "verified" | "disabled";
 
-/** One migration template; the server keeps one per test process, and tests make their own. */
-export const makeMigrationTemplate = () => {
+/**
+ * One migration template; the server keeps one per test process, and tests make their own. With a
+ * shared store, the first empty database restores a template another process stored instead of
+ * migrating, and a process that migrates stores what it captured. Either way the first restore in
+ * each process is verified against the template's fingerprint.
+ */
+export const makeMigrationTemplate = (shared?: SharedTemplateStore) => {
   let template: Template | undefined;
   let status: MigrationTemplateStatus = "capturing";
+  // Looked up once per process, at its first empty database; a failed lookup only skips the store.
+  let lookedUp = false;
+  let key: string | undefined;
+  let source: "store" | "migration" | undefined;
   const wrap = Effect.fn("JonesMigrationTemplate.wrap")(function* <A, E, R>(
     migrate: Effect.Effect<A, E, R>,
   ) {
     if (status === "disabled" || !(yield* isEmptyDatabase)) {
       yield* migrate;
       return;
+    }
+    if (template === undefined && shared !== undefined && !lookedUp) {
+      lookedUp = true;
+      key = yield* storeKey(shared.sourceDigest).pipe(Effect.orElseSucceed(() => undefined));
+      const stored = key === undefined ? undefined : decodeStoredTemplate(shared.store.load(key));
+      if (stored !== undefined && template === undefined && status === "capturing") {
+        template = stored;
+        status = "verifying";
+        source = "store";
+      }
     }
     const current = template;
     if (current === undefined) {
@@ -330,6 +502,13 @@ export const makeMigrationTemplate = () => {
       const captured = logs === undefined ? undefined : yield* captureTemplate(logs);
       template = captured;
       status = captured === undefined ? "disabled" : "verifying";
+      if (captured !== undefined) {
+        source = "migration";
+        const stored = key === undefined ? undefined : encodeStoredTemplate(captured);
+        if (shared !== undefined && key !== undefined && stored !== undefined) {
+          shared.store.save(key, stored);
+        }
+      }
       return;
     }
     const verify = status === "verifying";
@@ -347,10 +526,17 @@ export const makeMigrationTemplate = () => {
     if (verify) status = "verified";
     yield* replayLogs(current.logs);
   });
-  return { wrap, status: () => status };
+  return { wrap, status: () => status, source: () => source };
 };
 
-const processTemplate = makeMigrationTemplate();
+const processStore = (): SharedTemplateStore | undefined => {
+  const location = publishedStoreLocation();
+  return location === undefined
+    ? undefined
+    : { store: makeDirectoryStore(location.directory), sourceDigest: location.sourceDigest };
+};
+
+const processTemplate = makeMigrationTemplate(processStore());
 
 /** Wraps the server's own migrations; it only runs them outside the server's Vitest setup. */
 export const withTestMigrationTemplate = <A, E, R>(

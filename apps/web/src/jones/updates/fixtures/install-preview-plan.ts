@@ -124,6 +124,7 @@ export function createScriptedInstallPlan(input: {
   readonly confirmManualClosure?: (message: string) => Promise<boolean>;
   readonly recoveryHistory?: boolean;
   readonly laptopOptions?: boolean;
+  readonly migrationLimit?: boolean;
 }) {
   const now = input.now ?? Date.now;
   const iso = () => new Date(now()).toISOString();
@@ -175,7 +176,12 @@ export function createScriptedInstallPlan(input: {
     schema: 1,
     current: null,
     last: null,
-    laptop: { environmentId: FIXTURE_LAPTOP, observedAt: iso(), activationBlocked: false },
+    laptop: {
+      environmentId: FIXTURE_LAPTOP,
+      observedAt: iso(),
+      activationBlocked: false,
+      ...(input.migrationLimit ? { activeGeneration: "fixture-generation-1" } : {}),
+    },
     view: { complete: false, autoInstall: 1 },
   };
   if (input.storageKey !== undefined) {
@@ -244,6 +250,7 @@ export function createScriptedInstallPlan(input: {
         boundAdmission: 1,
         autoInstall: 1,
         ...(input.laptopOptions ? { laptopAutoInstall: 1 } : {}),
+        ...(input.migrationLimit ? { migrationLimit: 1 } : {}),
         ...(native.current === null ? {} : { cancelPlan: 1 }),
         ...(input.recoveryHistory ? { recoveryHistory: 1 } : {}),
       },
@@ -316,6 +323,7 @@ export function createScriptedInstallPlan(input: {
         observedAt: iso(),
         activationBlocked: jones.phase === "preparing" || jones.phase === "installing",
         activeVersion: desktop.currentVersion,
+        ...(input.migrationLimit ? { activeGeneration: "fixture-generation-1" } : {}),
         ...(jones.installedSource === undefined
           ? {}
           : { activeSource: jones.installedSource.sha, activeTree: jones.installedSource.tree }),
@@ -462,6 +470,28 @@ export function createScriptedInstallPlan(input: {
   async function request(request: JonesInstallPlanRequest): Promise<JonesInstallPlanResult> {
     input.record("fixture-installPlan", request);
     if (request.type === "read") return result();
+    if (request.type === "set-migration-limit") {
+      if (
+        !input.migrationLimit ||
+        native.current ||
+        request.expectedGeneration !== native.laptop.activeGeneration
+      )
+        return refuse("unsupported", "Only preview limits are scripted.");
+      native = {
+        ...native,
+        view: {
+          ...native.view,
+          pendingMigration: {
+            target: request.target,
+            environmentId: request.environmentId,
+            generation: request.expectedGeneration,
+            migrationSeconds: request.migrationSeconds,
+          },
+        },
+      };
+      notify();
+      return result();
+    }
     if (request.type === "read-history") {
       const historyPlan =
         archived.get(request.planId) ??
@@ -517,17 +547,32 @@ export function createScriptedInstallPlan(input: {
         select: request.select,
         now: iso(),
       });
+      const { pendingMigration, ...view } = native.view;
+      const migrationSeconds =
+        request.laptop?.migrationSeconds ??
+        (pendingMigration &&
+        pendingMigration.environmentId === native.laptop.environmentId &&
+        pendingMigration.generation === native.laptop.activeGeneration &&
+        pendingMigration.target.laptopArtifactId === request.target.laptopArtifactId &&
+        pendingMigration.target.version === request.target.version &&
+        pendingMigration.target.sourceTree === request.target.sourceTree &&
+        pendingMigration.target.sourceSha === request.target.sourceSha
+          ? pendingMigration.migrationSeconds
+          : undefined);
       native = {
         ...native,
+        view,
         last: native.current ?? native.last,
         current:
-          input.laptopOptions && request.laptop?.action === "download"
+          input.laptopOptions && request.laptop !== undefined
             ? {
                 ...started,
                 laptop: {
                   ...started.laptop,
                   autoInstall: request.laptop.autoInstall === true,
-                  extendedMigration: request.laptop.extendedMigration === true,
+                  ...(migrationSeconds === undefined
+                    ? { extendedMigration: request.laptop.extendedMigration === true }
+                    : { migrationSeconds }),
                 },
               }
             : started,

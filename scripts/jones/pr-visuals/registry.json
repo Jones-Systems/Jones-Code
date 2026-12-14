@@ -1,0 +1,67 @@
+{
+  "schema": "jones-pr-visual-registry/v1",
+  "maxAutoScenarios": 3,
+  "smokeScenarioId": "chatThreadLinks",
+  "sceneFileTemplate": "apps/web/src/jones/prVisuals/scenes/<id>.ts",
+  "uiPathGlobs": ["apps/web/src/**/*.tsx", "apps/web/src/**/*.css", "apps/web/index.html"],
+  "uiExcludeGlobs": ["**/*.test.*", "**/*.browser.test.*", "**/*.spec.*", "**/*.stories.*"],
+  "scenarios": [
+    {
+      "id": "threadDetailsSideChat",
+      "title": "Thread Details & Side Chat",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
+        "apps/web/src/components/chat/ThreadRelationshipsControl.tsx",
+        "apps/web/src/components/chat/useSideChat.ts",
+        "apps/web/src/components/chat/threadDetailsItems.ts",
+        "apps/web/src/components/ChatView.tsx",
+        "apps/web/src/jones/linkedThreads/**"
+      ]
+    },
+    {
+      "id": "chatThreadLinks",
+      "title": "Chat Thread & Link Chips",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/chat/**",
+        "apps/web/src/components/ChatMarkdown*",
+        "apps/web/src/components/PromptInput*",
+        "apps/web/src/jones/threadLinks/**"
+      ]
+    },
+    {
+      "id": "sidebarWorkspace",
+      "title": "Sidebar & Workspace Hierarchy",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/Sidebar*",
+        "apps/web/src/components/sidebar/**",
+        "apps/web/src/components/DesktopUpdate*",
+        "apps/web/src/jones/workstreams/**"
+      ]
+    },
+    {
+      "id": "rightPanelAndDiff",
+      "title": "Right Panel & Diff View",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/DiffPanel*",
+        "apps/web/src/components/RightPanel*",
+        "apps/web/src/components/GitActions*",
+        "apps/web/src/components/PullRequest*"
+      ]
+    },
+    {
+      "id": "commandPalette",
+      "title": "Command Palette",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/CommandPalette*",
+        "apps/web/src/commandPaletteStore.ts",
+        "apps/web/src/commandPaletteBus.ts",
+        "apps/web/src/shortcuts/commandPaletteCommands.ts"
+      ]
+    }
+  ]
+}
