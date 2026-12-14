@@ -421,12 +421,13 @@ it("promotes an Auto draft with edits and displays the server's concrete pick", 
   await expect.element(claudeAuto).not.toBeInTheDocument();
 });
 
-// The accepted path runs with a prompt holding literal route syntax: it takes every step and
-// assertion a plain prompt would, and also checks the launch text is sent unchanged.
+// The accepted path uses literal route syntax and checks the launch text is sent unchanged.
+// The ongoing quota case also covers a quota that refuses only the paste. Newer text after a
+// reload is its own case: only PendingSendsCoordinator settles that refusal, from a draft
+// whose newer text was persisted and rehydrated.
 const recoveryOutcomes = [
   "accepted with literal route syntax",
   "refused",
-  "refused without local image persistence",
   "refused with ongoing image quota",
   "refused while the original draft has new text",
   "refused after reloading the original draft with new text",
@@ -438,8 +439,7 @@ const recoveryPng = Uint8Array.from(atob(recoveryImageBase64), (byte) => byte.ch
 
 it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (outcome) => {
   const ongoingImageQuota = outcome === "refused with ongoing image quota";
-  const denyLocalImagePersistence =
-    outcome === "refused without local image persistence" || ongoingImageQuota;
+  const denyLocalImagePersistence = ongoingImageQuota;
   const sameWindowRefusal = outcome === "refused while the original draft has new text";
   const hasNewerDraftText =
     sameWindowRefusal || outcome === "refused after reloading the original draft with new text";
@@ -555,7 +555,6 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
         Effect.succeed({ relativeUrl: "/upload", expiresAt: 0 }),
       )
     : undefined;
-  let denyImageBytes = denyLocalImagePersistence;
   const setItem = Storage.prototype.setItem;
   using denyImageWrite = denyLocalImagePersistence
     ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
@@ -564,7 +563,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
         value: string,
       ) {
         if (
-          denyImageBytes &&
+          denyLocalImagePersistence &&
           key === COMPOSER_DRAFT_STORAGE_KEY &&
           value.includes(recoveryImageBase64)
         ) {
@@ -619,7 +618,6 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       upload.mockRestore();
       status.mockRestore();
     }
-    denyImageBytes = ongoingImageQuota;
   }
 
   const mod = isMacPlatform(navigator.platform) ? "Meta" : "Control";

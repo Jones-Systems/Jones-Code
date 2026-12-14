@@ -153,7 +153,6 @@
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
-        "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
         "packages/contracts/src/settings.test.ts",
         "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
@@ -1364,9 +1363,7 @@
         "apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx",
         "apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx",
         "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
-        "apps/web/src/jones/composer/composerModelEffortShortcuts.test.ts",
-        "apps/web/src/jones/composer/composerShortcutRails.test.ts",
-        "apps/web/src/jones/composer/providerShortcutLabelColor.test.ts",
+        "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
         "apps/web/src/jones/subagents/accountDisplayName.test.ts",
         "apps/web/src/jones/composer/useWorktreeSetupRoute.browser.test.tsx",
         "apps/web/src/jones/composer/useComposerCardViewport.browser.test.tsx",
@@ -1459,7 +1456,6 @@
         "packages/client-runtime/src/jones/workQueueMetadata.test.ts",
         "packages/contracts/src/jones/environmentHttpGroups.test.ts",
         "packages/contracts/src/jones/workQueueMetadata.test.ts",
-        "apps/web/src/jones/workQueue/SentPrompts.browser.test.tsx",
         "apps/web/src/jones/workQueue/UnifiedQueuePage.browser.test.tsx",
         "apps/web/src/jones/workQueue/WorkQueueMetadataPanel.browser.test.tsx",
         "apps/web/src/jones/workQueue/classifySentPrompts.test.ts",
@@ -1471,7 +1467,6 @@
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
         "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/reviewTime.test.ts",
-        "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts",
         "apps/web/src/bootstrap.workQueue.test.ts"
@@ -1721,7 +1716,7 @@
         "scripts/jones/performance/current-qualification.node-test.mjs",
         "scripts/jones/performance/migration-restore.node-test.mjs"
       ],
-      "scope": "Qualification discovery includes receiving100\u2013104 owners and exact bootstrap/historical-wire/lookup oracles. Actual055 birth lookup, missing-index refusal and rollback are synthetically tested; foreign007 remains foreign and installed-runtime qualification stays opt-in/unverified."
+      "scope": "Qualification discovery includes receiving100–104 owners and exact bootstrap/historical-wire/lookup oracles. Actual055 birth lookup, missing-index refusal and rollback are synthetically tested; foreign007 remains foreign and installed-runtime qualification stays opt-in/unverified."
     },
     {
       "id": "preview-runtime-identity",
@@ -1805,10 +1800,7 @@
         "apps/web/src/components/preview/PreviewView.browser.test.tsx",
         "apps/web/src/components/settings/IntegrationsSettings.logic.test.ts",
         "apps/web/src/jones/previewCompanion/controller.test.ts",
-        "apps/web/src/jones/previewCompanion/guest.test.ts",
         "apps/web/src/jones/previewCompanion/inventory.test.ts",
-        "apps/web/src/jones/previewCompanion/snapshot.test.ts",
-        "apps/web/src/jones/previewCompanion/ticket.test.ts",
         "packages/client-runtime/src/jones/previewCompanion/http.test.ts",
         "packages/client-runtime/src/jones/previewCompanion/streamUnavailable.test.ts",
         "packages/client-runtime/src/preview/serverBrowserStream.test.ts",
@@ -2008,14 +2000,12 @@
         "apps/mobile/src/connection/storage.test.ts",
         "apps/desktop/src/app/DesktopConnectionCatalogStore.test.ts",
         "apps/desktop/src/app/DesktopConnectionCompatibilityHintStore.test.ts",
-        "apps/web/src/jones/fleetUpdates/JonesBlockedHostUpdates.browser.test.tsx",
         "packages/contracts/src/jones/ipcUpdateReports.test.ts",
         "apps/server/src/environment/ServerEnvironment.test.ts",
         "apps/web/src/jones/fleetUpdates/EnvironmentRow.browser.test.tsx",
         "apps/server/src/jones/updates/preparation/stage.test.ts",
         "apps/web/src/jones/fleetUpdates/publicationStatus.test.ts",
         "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
-        "apps/web/src/jones/fleetUpdates/followerStatus.test.ts",
         "apps/server/src/terminal/Manager.test.ts",
         "apps/server/src/jones/updates/UpdateAdmissionFence.test.ts",
         "apps/server/src/cloud/serviceLauncherClient.test.ts",
@@ -2082,7 +2072,6 @@
         "apps/server/src/jones/cloud/ownedScratch.test.ts",
         "apps/desktop/src/jones/updates/asarScratchRemoval.test.ts",
         "apps/web/src/jones/updates/JonesBuildStatus.browser.test.tsx",
-        "apps/web/src/jones/updates/installedSourceComparison.test.ts",
         "packages/contracts/src/jones/jonesSourceRelation.test.ts",
         "apps/server/src/jones/updates/sourceRelation.test.ts",
         "apps/web/src/jones/updates/installedSourceObservation.test.ts",
@@ -2363,8 +2352,7 @@
         "apps/web/src/jones/questionAnswer/QuickResponseSubmission.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/MonitorUI.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/answers.test.ts",
-        "apps/mobile/src/jones/questionAnswer/answers.test.ts",
-        "apps/web/src/jones/questionAnswer/displacedAnswer.test.ts"
+        "apps/mobile/src/jones/questionAnswer/answers.test.ts"
       ],
       "scope": "Mobile Input requests retain a selection per environment and thread, page through an accessible gesture zone, and scope answer and dismissal lifecycle to each request. With the regular composer anchored below the card, the live Input dispatch rule also controls the send label and concurrent approvals do not redirect ordinary chat. Dedicated question-card written answers and isolated answer attachments; the main web and mobile composers retain ordinary thread messages. Live questions force queue delivery to preserve waiting provider tools and needs-input state. Mobile question and approval actions surface scoped inline errors, preserve drafts for retry and clear failures on retry or authoritative resolution. Collapse, literal-answer, attachment and permission behavior remains. The legacy ChatComposer question branches stay inert through its slot hook to bound upstream divergence. The card reuses existing answer contracts and persisted request shapes without runtime activation. Workspace file-drag overlays clear on capture-phase drops without rerouting nested reply attachments. Structured owner requests use sequential progress-button navigation, Continue/Send and message-mode choice notes, Enter to advance or send (including literal prefilled answers), Shift+Enter for newline editing and all-question gating. Native provider text-replacement semantics remain; single choices advance or submit. Integrated UI and native evidence are separately root-owned. Web and mobile omit the selected-choice note label and redundant clear button; selecting the chosen option again retries it while retaining written notes. The web shared hook drops the unused footer toggle callback. Single-choice selection now submits or advances immediately through the existing guarded web/mobile hooks, preserving exact selected values, notes, attachment readiness and retries; multi-select and custom responses retain explicit controls. Direct shared-hook edits reuse their existing draft/submission engines, avoiding a duplicate state owner. The ordinary renderer is unchanged; the narrow shortcut guard ignores repeated/composing keys. Existing mobile permission-test harness integration remains an accepted shared test exception. The native desktop monitor uses the same immediate single-choice completion behavior in its existing input form, with draft-revision dispatch guards; its actual renderer test covers final-answer submission. Review follow-up: scratch-thread callback uses the new index-return contract. The monitor preserves offered free-text details alongside a single choice through its existing string answer format, with no IPC schema change; selecting the same radio retries without dropping the note. Its input-draft helpers are covered beside the existing monitor answer normalizer."
     },
@@ -2398,7 +2386,6 @@
         "apps/web/src/jones/settlementNotifications/localStorageStore.test.ts",
         "apps/web/src/jones/settlementNotifications/explicitDismiss.browser.test.tsx",
         "apps/web/src/jones/settlementNotifications/renderedToastLimit.test.ts",
-        "apps/web/src/jones/settlementNotifications/toastStackHeight.browser.test.tsx",
         "apps/mobile/src/jones/settlementNotifications/kvStore.test.ts",
         "apps/mobile/src/jones/settlementNotifications/navigation.test.ts",
         "apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts",
@@ -2632,11 +2619,8 @@
         "apps/web/src/jones/remoteAdmission/RequestsPage.browser.test.tsx",
         "apps/web/src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx",
         "apps/web/src/jones/remoteAdmission/ReviewPage.browser.test.tsx",
-        "apps/web/src/jones/remoteAdmission/attentionPersistence.test.ts",
         "apps/web/src/jones/remoteAdmission/presentation.test.ts",
-        "apps/web/src/jones/remoteAdmission/requestTime.test.ts",
         "apps/web/src/jones/remoteAdmission/reviewController.test.ts",
-        "apps/web/src/jones/remoteAdmission/runtime.test.ts",
         "apps/web/src/jones/remoteAdmission/store.test.ts",
         "apps/web/src/jones/remoteAdmission/useEvaluatorProviders.browser.test.tsx",
         "apps/web/src/reactCompilerCoverage.test.ts",
@@ -2720,7 +2704,7 @@
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/persistence/reconcileV2PreviewMigration.test.ts"
       ],
-      "scope": "Jones migrations 116\u2013119 register admission, delegation intents, admission integration and peer-link storage in the independent Jones loader. Imported unreleased upstream-ledger migrations 64/65 are removed from this task branch; their files are tombstoned without changing the boundary baseline. PeerLinks retains its existing service and uses the Jones-owned table identifier. Its existing database harness and upstream migration fixtures stay in place to prove integration while Jones isolation, retained-history and migration-plan tests cover the complete manifest. No released Jones migration identity or upstream schema is reassigned. Migration 121 adds only sparse Jones-owned remote-question observation and notice-intent rows, without upstream foreign keys or ledger changes; retained-history and complete-manifest checks include the added identity."
+      "scope": "Jones migrations 116–119 register admission, delegation intents, admission integration and peer-link storage in the independent Jones loader. Imported unreleased upstream-ledger migrations 64/65 are removed from this task branch; their files are tombstoned without changing the boundary baseline. PeerLinks retains its existing service and uses the Jones-owned table identifier. Its existing database harness and upstream migration fixtures stay in place to prove integration while Jones isolation, retained-history and migration-plan tests cover the complete manifest. No released Jones migration identity or upstream schema is reassigned. Migration 121 adds only sparse Jones-owned remote-question observation and notice-intent rows, without upstream foreign keys or ledger changes; retained-history and complete-manifest checks include the added identity."
     },
     {
       "id": "remote-request-evaluation",
@@ -2748,7 +2732,7 @@
         "apps/server/src/jones/mcp/userResponseRequest/questions.test.ts",
         "packages/client-runtime/src/jones/approvalChoices.test.ts"
       ],
-      "scope": "Provider-neutral self-only durable owner response MCP tool. Jones-owned service creates existing message-capable user input through an internal serialized command with active-run/root/provider validation; no public command or database schema changes. Contract export, internal union, orchestrator dispatch, HTTP registration and tool presentation/instruction hooks are narrow shared edits. Existing shared presentation/instruction tests cover their consumed hooks. Jones-local integration uses the existing replay harness with scoped synthetic state cleanup and real receipts, projections, recovery and response dispatch. Permission prompts remain authoritative; eligible live retries only. Provider-session attachment validates distinct MCP credential identities; detached and foreign callers remain refused. Additive 1\u20135-question input, per-prompt 1500-code-point bounds and multiline legacy input preserve legacy normalization. Batch integration proves incomplete rejection, ordered long reply, durable pending provider-start intent and replay deduplication without an effect worker. Tool and provider guidance require an explicit first (Recommended) option and rationale for genuine multi-option non-approval decisions, exempting action-status/result choices, acknowledgements and single-option prompts. Opt-in defaultDone normalizes to a standard Done option only for instruction-form action requests; explicit choices take precedence and absent/false preserve legacy retry identity. Shared client projection adds explained Approve/Deny choices for explicit approval wording in optionless app-owned requests, preserving persisted bytes, custom answers, authored choices and native prompts. Approval guidance requires descriptions and no recommendation. No event/schema migration or custom quick-response renderer."
+      "scope": "Provider-neutral self-only durable owner response MCP tool. Jones-owned service creates existing message-capable user input through an internal serialized command with active-run/root/provider validation; no public command or database schema changes. Contract export, internal union, orchestrator dispatch, HTTP registration and tool presentation/instruction hooks are narrow shared edits. Existing shared presentation/instruction tests cover their consumed hooks. Jones-local integration uses the existing replay harness with scoped synthetic state cleanup and real receipts, projections, recovery and response dispatch. Permission prompts remain authoritative; eligible live retries only. Provider-session attachment validates distinct MCP credential identities; detached and foreign callers remain refused. Additive 1–5-question input, per-prompt 1500-code-point bounds and multiline legacy input preserve legacy normalization. Batch integration proves incomplete rejection, ordered long reply, durable pending provider-start intent and replay deduplication without an effect worker. Tool and provider guidance require an explicit first (Recommended) option and rationale for genuine multi-option non-approval decisions, exempting action-status/result choices, acknowledgements and single-option prompts. Opt-in defaultDone normalizes to a standard Done option only for instruction-form action requests; explicit choices take precedence and absent/false preserve legacy retry identity. Shared client projection adds explained Approve/Deny choices for explicit approval wording in optionless app-owned requests, preserving persisted bytes, custom answers, authored choices and native prompts. Approval guidance requires descriptions and no recommendation. No event/schema migration or custom quick-response renderer."
     },
     {
       "id": "thread-reference-only",
@@ -2815,7 +2799,7 @@
         "apps/web/src/jones/updates/versionSkew.test.ts",
         "apps/web/src/jones/environmentFilters/SidebarEnvironmentFilters.browser.test.tsx",
         "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",
-        "apps/web/src/jones/updates/installedSourceComparison.test.ts",
+        "apps/web/src/jones/updates/installedSourceObservation.test.ts",
         "apps/server/src/environment/ServerEnvironment.test.ts",
         "apps/server/src/jones/updates/JonesUpdater.test.ts",
         "apps/server/src/jones/updates/stagedSelection.test.ts",
@@ -2837,7 +2821,7 @@
         "apps/web/src/components/Sidebar.logic.test.ts",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
-      "scope": "Device-local project and environment ordering across connected environments. Jones owns ranking, migration-compatible keys, absent-item retention and sortable Settings \u2192 Jones Code controls. Sidebar and the draft hero share picker organization controls, while preserving their respective selection behavior. Their browser integration and fake project shell update use the existing app harness. Shared hooks route sidebar, palette, draft and Run on lists through the same order without changing target environment defaults. uiStateStore persistence and restore-default wiring remain accepted shared edits; store tests require the upstream persistence harness."
+      "scope": "Device-local project and environment ordering across connected environments. Jones owns ranking, migration-compatible keys, absent-item retention and sortable Settings → Jones Code controls. Sidebar and the draft hero share picker organization controls, while preserving their respective selection behavior. Their browser integration and fake project shell update use the existing app harness. Shared hooks route sidebar, palette, draft and Run on lists through the same order without changing target environment defaults. uiStateStore persistence and restore-default wiring remain accepted shared edits; store tests require the upstream persistence harness."
     },
     {
       "id": "pr-lookup-git-state",
@@ -3059,7 +3043,7 @@
         "apps/web/src/jones/remoteAgentLineage/SubagentGroupHoverCard.browser.test.tsx",
         "apps/web/src/jones/remoteAgentLineage/subagentSummary.test.ts"
       ],
-      "scope": "Jones-owned scoped parent resolution and bounded machine presentation shared by header, timeline and Linked. The shared relationship panel combines local and remote rows before its existing group/window rendering; Jones-owned wrappers fold ancestry and delegated tasks into one default-closed Linked section that resets on thread selection. BranchToolbar changes only its panel presentation; project icons and toolbar controls remain owned by their existing components. Existing browser harness exceptions exercise mixed history pagination, status transitions, remote navigation, unavailable parents, collapse and task controls. Task and continuation location labels use the desktop client\u2019s primary or desktop-managed local connection identity; local destinations omit the location while remote and unknown destinations retain it, independent of the subject thread\u2019s environment. Browser clients retain explicit locations. No server, schema, authentication or lifecycle changes in this UI fold."
+      "scope": "Jones-owned scoped parent resolution and bounded machine presentation shared by header, timeline and Linked. The shared relationship panel combines local and remote rows before its existing group/window rendering; Jones-owned wrappers fold ancestry and delegated tasks into one default-closed Linked section that resets on thread selection. BranchToolbar changes only its panel presentation; project icons and toolbar controls remain owned by their existing components. Existing browser harness exceptions exercise mixed history pagination, status transitions, remote navigation, unavailable parents, collapse and task controls. Task and continuation location labels use the desktop client’s primary or desktop-managed local connection identity; local destinations omit the location while remote and unknown destinations retain it, independent of the subject thread’s environment. Browser clients retain explicit locations. No server, schema, authentication or lifecycle changes in this UI fold."
     },
     {
       "id": "incremental-typecheck",
@@ -3805,7 +3789,7 @@
         "packages/client-runtime/src/jones/descendantApproval/model.test.ts",
         "apps/web/src/jones/descendantApproval/DescendantApprovalBanner.browser.test.tsx",
         "apps/web/src/components/chat/ThreadActivityBanners.browser.test.tsx",
-        "apps/web/src/jones/threadMonitor/detail.test.ts",
+        "apps/web/src/jones/threadMonitor/snapshots.test.ts",
         "apps/mobile/src/jones/descendantApproval/DescendantApprovalCard.test.tsx",
         "apps/mobile/src/jones/descendantApproval/PendingApprovalStack.test.tsx",
         "apps/web/src/components/chat/useThreadLifecycle.browser.test.tsx"
@@ -4339,7 +4323,6 @@
         "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
         "apps/web/src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalThreadPlacement.test.ts",
-        "apps/web/src/jones/workstreams/personalRail.test.ts",
         "apps/web/src/jones/workstreams/personalInlineRename.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalThreadWindow.test.ts",
         "apps/web/src/jones/workstreams/personalThreadWindow.browser.test.tsx",
@@ -4562,7 +4545,7 @@
         "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/scripts/jones/currentFixtures.test.ts",
-        "apps/web/src/jones/workstreams/WorkstreamPickerProvenance.browser.test.tsx"
+        "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx"
       ],
       "scope": "Accepted HTTP starts offer bounded classification for never-assigned main conversations. A clear choice advances the assignment from revision 0 and commits provenance in the same transaction. An interactive move can supersede that initial automatic write. Ordinary replays skip observation, and verified bootstrap release identities are deduplicated durably. Only the policy-applied configured selection receives evidence. Managed Codex uses the guarded, tool-free Responses transport. The picker and snapshot expose committed, current provenance."
     },
