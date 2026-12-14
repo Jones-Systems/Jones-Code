@@ -1,18 +1,6 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- Standalone Node CLI runnable without workspace dependencies.
-/**
- * Publishes a built web frontend directory (for example `apps/web/dist`) into
- * the Jones Code UI variations folder (`~/.t3/ui-variations/<id>/` by default)
- * with a `variation.json` descriptor, using an atomic directory swap.
- *
- * Example:
- *   node scripts/jones/publish-ui-variation.ts \
- *     --source apps/web/dist \
- *     --id composer-model-picker \
- *     --name "Compact Model Picker & Separate Mic/Send" \
- *     --description "Fits High effort width and separates mic from Send." \
- *     --source-label "Local preview"
- */
+// Publishes a built web frontend directory into <baseDir>/ui-variations/<id>/ with variation.json via atomic rename.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
