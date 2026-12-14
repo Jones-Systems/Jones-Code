@@ -6,7 +6,7 @@ import {
   DocumentSectionErrorCode,
   type DocumentSectionsResult,
   type DocumentSectionsSelector,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/documentSections";
 import { AuthorizedRepository } from "./AuthorizedRepository.ts";
 import { DocumentSectionRefusal, extractDocumentSections, validateSelector } from "./pure.ts";
 import { readCommittedDocument } from "./rawGit.ts";

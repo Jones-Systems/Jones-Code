@@ -272,7 +272,8 @@ with tempfile.TemporaryDirectory(prefix='jones-activation-recheck-') as scratch:
     expected = {'protocol': 1, 'owner': 'desktop', 'generation': 'previous', 'home': str(root), 'databasePath': str(state / 'state.sqlite'),
                 'profile': str(root / 'profile'), 'environmentId': 'laptop', 'appPath': str(installed),
                 'appDigest': app_digest(installed)}
-    staged = {'handle': 'b' * 64, 'appPath': str(candidate)}
+    staged = {'handle': 'b' * 64, 'appPath': str(candidate), 'version': 'next',
+              'sourceSha': 'a' * 40, 'sourceTree': 'b' * 40}
     durable(manifest_path, expected)
     claim = dict(expected, transactionId=txid, stagedHandle=staged['handle'], preparationClaimProtocol=3, selectionPath='synthetic', selectionSha256='c' * 64)
     continuation = dict(claim, prepared=True)
