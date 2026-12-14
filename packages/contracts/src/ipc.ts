@@ -1,6 +1,7 @@
 import type { DesktopThreadMonitorMainBridge } from "./jones/desktopThreadMonitor.ts";
 import type { DesktopSuperwhisperBridge } from "./jones/superwhisper.ts";
 import type { DesktopJarvisStatusBridge } from "./jones/jarvisStatus.ts";
+import type { DesktopUiVariationsBridge } from "./jones/uiVariations.ts";
 import type { FleetDesktopRequest, FleetDesktopState } from "./jones/fleetUpdates/campaign.ts";
 import type {
   JonesInstallPlanRequest,
@@ -1223,6 +1224,7 @@ export interface DesktopBridge {
   previewCompanion?: DesktopCompanionBridge;
   superwhisper?: DesktopSuperwhisperBridge;
   jarvisStatus?: DesktopJarvisStatusBridge;
+  uiVariations?: DesktopUiVariationsBridge;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   chooseCustomFrontend?: () => Promise<void>;
