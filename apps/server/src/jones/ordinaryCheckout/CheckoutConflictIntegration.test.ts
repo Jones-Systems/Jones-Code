@@ -945,19 +945,23 @@ const mismatches: readonly (readonly [string, (input: Accept) => readonly Accept
   ],
 ];
 const commandIdentity = { commandId: "command", type: "thread.test" };
-it.effect.each(mismatches)(
-  "ordinary commit rejects %s against the frozen preflight",
-  ([_label, change]) =>
-    provide(
-      Effect.gen(function* () {
-        const { sql } = yield* seed;
-        const integration = yield* Integration.CheckoutConflictIntegration;
-        const commit = yield* integration.prepareOrdinary([preflight()]);
+// One frozen commit is reused: each refused commit writes nothing, so every mismatch is checked
+// against the same clean preflight, and the unchanged input still commits afterwards.
+it.effect("ordinary commit rejects every mismatch against the frozen preflight", () =>
+  provide(
+    Effect.gen(function* () {
+      const { sql } = yield* seed;
+      const integration = yield* Integration.CheckoutConflictIntegration;
+      const commit = yield* integration.prepareOrdinary([preflight()]);
+      for (const [label, change] of mismatches) {
         const denied = yield* sql.withTransaction(commit(change(acceptedInput))).pipe(Effect.flip);
-        assert.equal(denied.reason, "identity");
+        assert.equal(denied.reason, "identity", label);
         yield* assertEmpty;
-      }),
-    ),
+      }
+      yield* sql.withTransaction(commit([acceptedInput]));
+      assert.lengthOf(yield* sql`SELECT * FROM jones_ordinary_checkout_owners`, 1);
+    }),
+  ),
 );
 
 it.effect("ordinary preflight remains frozen after caller mutation", () =>

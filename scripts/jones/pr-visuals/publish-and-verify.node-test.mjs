@@ -9,10 +9,13 @@ import * as NodeZlib from "node:zlib";
 import {
   EVIDENCE_COMMENT_MARKER_PREFIX,
   SCHEMA_VERSION,
+  VIDEO_CARRIER_MARKER_PREFIX,
+  VIDEO_KEY_MARKER_PREFIX,
   VISUALS_MARKER_END,
   VISUALS_MARKER_START_PREFIX,
   computeManifestDigest,
   formatAttachAltKey,
+  formatVideoAltKey,
 } from "./manifest.mjs";
 import {
   PublishError,
@@ -25,7 +28,9 @@ import {
 } from "./publish.mjs";
 import {
   extractImgSrcsFromHtml,
+  extractVideoUrlsFromHtml,
   findLocalPathLeaks,
+  parseVideoReferences,
   parseVisualsMarker,
   verifyPublishedVisuals,
 } from "./verify.mjs";
@@ -107,7 +112,18 @@ function sha256Hex(bytes) {
   return NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 }
 
-function createBundle({ kinds = ["sheet", "before", "after", "diff"], afterSha = HEAD_SHA } = {}) {
+const FAKE_MP4_BYTES = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from("ftypmp42", "ascii"),
+  Buffer.alloc(64, 7),
+]);
+
+function createBundle({
+  kinds = ["sheet", "before", "after", "diff"],
+  afterSha = HEAD_SHA,
+  video = null,
+  mode = "source-diff",
+} = {}) {
   bundleCounter += 1;
   const dir = NodePath.join(scratchRoot, `bundle-${bundleCounter}`);
   NodeFS.mkdirSync(NodePath.join(dir, "frames", FRAME_ID), { recursive: true });
@@ -132,13 +148,32 @@ function createBundle({ kinds = ["sheet", "before", "after", "diff"], afterSha =
       height: 2,
     };
   });
+  const videoPath = `frames/${FRAME_ID}/clip.mp4`;
+  if (video !== null) {
+    const bytes = video.bytes ?? FAKE_MP4_BYTES;
+    NodeFS.writeFileSync(NodePath.join(dir, videoPath), bytes);
+    frame.video = {
+      relativePath: videoPath,
+      sha256: sha256Hex(bytes),
+      bytes: bytes.length,
+      width: 1280,
+      height: 720,
+      mediaType: "video/mp4",
+      codec: "h264",
+      durationMs: 4200,
+      side: "after",
+    };
+  }
   const manifest = {
     schema: SCHEMA_VERSION,
     bundleId: BUNDLE_ID,
     generatedAt: "2026-12-14T00:00:00.000Z",
-    mode: "source-diff",
+    mode,
     tier: "tier1-web-vitest",
-    revisions: { before: { sha: BASE_SHA }, after: { sha: afterSha } },
+    revisions:
+      mode === "single-revision"
+        ? { after: { sha: afterSha } }
+        : { before: { sha: BASE_SHA }, after: { sha: afterSha } },
     environment: { os: "linux", arch: "x64", chromiumVersion: "130.0.0.0", dpr: 1 },
     coverageLimits: ["Covers the chat thread scene only."],
     frames: [frame],
@@ -152,6 +187,9 @@ function createBundle({ kinds = ["sheet", "before", "after", "diff"], afterSha =
     manifest,
     digest: computeManifestDigest(manifest),
     altKey: (kind) => formatAttachAltKey(BUNDLE_ID, FRAME_ID, kind),
+    videoKey: formatVideoAltKey(BUNDLE_ID, FRAME_ID),
+    videoPath,
+    videoFile: NodePath.join(dir, videoPath),
     journalPath: NodePath.join(dir, "publish-journal.json"),
     receiptPath: NodePath.join(dir, "publish-receipt.json"),
   };
@@ -168,7 +206,11 @@ function readJsonOrNull(filePath) {
 function renderBodyHtml(body) {
   return body
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, '<a href="$2"><img src="$2" alt="$1"></a>');
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, '<a href="$2"><img src="$2" alt="$1"></a>')
+    .replace(
+      /^(https:\/\/github\.com\/user-attachments\/assets\/[A-Za-z0-9-]+)$/gm,
+      '<video src="$1" data-canonical-src="$1" controls="controls"></video>',
+    );
 }
 
 function createFakeGh({
@@ -245,15 +287,21 @@ function createFakeGh({
       if (script.postNothing) throw new Error("gh pr comment exited with status 1: no upload");
       const accepted =
         script.accept === undefined ? attachments : attachments.slice(0, script.accept);
-      const lines = accepted.map((attachment) => {
+      const nextAssetUrl = () => {
         const url = `https://github.com/user-attachments/assets/00000000-0000-4000-8000-${String(state.nextAssetId).padStart(12, "0")}`;
         state.nextAssetId += 1;
+        return url;
+      };
+      const lines = accepted.map((attachment) => {
+        const url = nextAssetUrl();
         state.hosted.set(url, {
-          contentType: "image/png",
+          contentType: attachment.absolutePath.endsWith(".mp4") ? "video/mp4" : "image/png",
           bytes: NodeFS.readFileSync(attachment.absolutePath),
         });
-        return `![${attachment.altKey}](${url})`;
+        // An image is keyed by its alt text; a video has none and is a bare URL line.
+        return attachment.altKey ? `![${attachment.altKey}](${url})` : url;
       });
+      if (script.extraUrl) lines.push(nextAssetUrl());
       const id = state.nextCommentId;
       state.nextCommentId += 1;
       const url = `${state.pr.url}#issuecomment-${id}`;
@@ -1128,3 +1176,552 @@ NodeTest.test(
     );
   },
 );
+
+const VIDEO_OPTIONS = { kinds: ["sheet", "after"], video: {} };
+const DRY_RUN_URL =
+  "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000000";
+const VIDEO_TAG = /<video\b[^>]*><\/video>/;
+const assetUrl = (id) =>
+  `https://github.com/user-attachments/assets/aaaaaaaa-0000-4000-8000-${String(id).padStart(12, "0")}`;
+const hostedUrl = (id) =>
+  `https://github.com/user-attachments/assets/00000000-0000-4000-8000-${String(id).padStart(12, "0")}`;
+
+async function publishedVideoFixture(bundleOptions = {}) {
+  const fixture = await publishedFixture({ ...VIDEO_OPTIONS, ...bundleOptions });
+  const receipt = readJsonOrNull(fixture.bundle.receiptPath);
+  const videoUrl = receipt.hostedUrlsByRelativePath[fixture.bundle.videoPath];
+  NodeAssert.match(videoUrl, /^https:\/\/github\.com\/user-attachments\/assets\//);
+  return { ...fixture, receipt, videoUrl };
+}
+
+function withVideoMarkup(gh, markup) {
+  gh.state.renderedHtmlOverride = renderBodyHtml(gh.state.pr.body).replace(VIDEO_TAG, markup);
+}
+
+function verifyVideoFixture(fixture, extra = {}) {
+  return verifyPublishedVisuals({
+    repo: REPO,
+    prNumber: PR_NUMBER,
+    manifest: fixture.bundle.manifest,
+    gh: fixture.gh,
+    fetchImpl: fixture.fetchImpl,
+    hostedUrlsByRelativePath: fixture.receipt.hostedUrlsByRelativePath,
+    ...extra,
+  });
+}
+
+NodeTest.test("publishes a video in its own carrier comment and verifies it live", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  const fetchImpl = createFetch(gh);
+  const result = await publish(bundle, gh, fetchImpl);
+
+  NodeAssert.equal(result.ok, true, JSON.stringify(result.verification?.failures));
+  NodeAssert.equal(result.verified, true);
+  NodeAssert.deepEqual(mutationsOf(gh), [
+    "postCommentWithAttachments",
+    "postCommentWithAttachments",
+    "updateIssueComment",
+    "updatePullRequestBody",
+  ]);
+  const [imagePost, videoPost] = callsNamed(gh, "postCommentWithAttachments");
+  NodeAssert.deepEqual(
+    imagePost.args[3].map((attachment) => attachment.altKey),
+    [bundle.altKey("sheet"), bundle.altKey("after")],
+  );
+  const videoAttachments = videoPost.args[3];
+  NodeAssert.equal(videoAttachments.length, 1);
+  NodeAssert.equal(videoAttachments[0].altKey, null);
+  NodeAssert.equal(videoAttachments[0].absolutePath, NodeFS.realpathSync(bundle.videoFile));
+  NodeAssert.equal(videoAttachments[0].filePath, videoAttachments[0].absolutePath);
+  NodeAssert.ok(videoAttachments[0].absolutePath.endsWith("clip.mp4"));
+  NodeAssert.ok(
+    videoPost.args[2].includes(
+      `${VIDEO_CARRIER_MARKER_PREFIX} head=${HEAD_SHA} bundle=${BUNDLE_ID} asset=${bundle.videoKey} -->`,
+    ),
+  );
+
+  const receipt = readJsonOrNull(bundle.receiptPath);
+  const videoUrl = receipt.hostedUrlsByRelativePath[bundle.videoPath];
+  NodeAssert.match(videoUrl, /^https:\/\/github\.com\/user-attachments\/assets\//);
+  NodeAssert.equal(gh.state.hosted.get(videoUrl).contentType, "video/mp4");
+
+  const body = gh.state.pr.body;
+  NodeAssert.ok(body.split("\n").includes(videoUrl), "the video is a bare URL line");
+  NodeAssert.ok(body.includes(`[Open the MP4 clip](${videoUrl})`));
+  NodeAssert.deepEqual(findLocalPathLeaks(body), []);
+  NodeAssert.ok(!body.includes(bundle.dir));
+
+  const evidence = gh.state.comments.find((comment) => comment.id === result.commentId);
+  NodeAssert.equal(parseVideoReferences(evidence.body).get(bundle.videoKey), videoUrl);
+  const keyedReference = `${VIDEO_KEY_MARKER_PREFIX} asset=${bundle.videoKey} url=${videoUrl} -->`;
+  NodeAssert.ok(evidence.body.includes(keyedReference));
+
+  const expectedUploads = [...["sheet", "after"].map(bundle.altKey), bundle.videoKey];
+  NodeAssert.deepEqual(result.uploadedAssets.toSorted(), expectedUploads.toSorted());
+  NodeAssert.deepEqual(result.reusedAssets, []);
+  NodeAssert.deepEqual(result.supersededCommentIds, []);
+  NodeAssert.equal(gh.state.comments.length, 2, "the video carrier is kept, never deleted");
+  const carrier = gh.state.comments.find((comment) => comment.id !== result.commentId);
+  NodeAssert.ok(carrier.body.includes(VIDEO_CARRIER_MARKER_PREFIX));
+  NodeAssert.ok(carrier.body.includes(videoUrl));
+  NodeAssert.ok(!carrier.body.includes("Superseded"));
+
+  NodeAssert.deepEqual(result.verification.expectedVideoUrls, [videoUrl]);
+  NodeAssert.equal(result.verification.renderedVideoCount, 1);
+  const verifiedVideo = result.verification.verifiedAssets.find((asset) => asset.url === videoUrl);
+  NodeAssert.equal(verifiedVideo.kind, "video");
+  NodeAssert.equal(verifiedVideo.contentType, "video/mp4");
+  NodeAssert.equal(verifiedVideo.bytes, FAKE_MP4_BYTES.length);
+
+  const journal = readJsonOrNull(bundle.journalPath);
+  NodeAssert.deepEqual(journal.uploadedVideos, { [bundle.videoKey]: videoUrl });
+  NodeAssert.equal(journal.status, "published");
+});
+
+NodeTest.test("publishes a single-revision capture that has no before revision", async () => {
+  const bundle = createBundle({ ...VIDEO_OPTIONS, mode: "single-revision" });
+  NodeAssert.equal(bundle.manifest.revisions.before, undefined);
+  const gh = createFakeGh();
+  const result = await publish(bundle, gh, createFetch(gh));
+
+  NodeAssert.equal(result.ok, true, JSON.stringify(result.verification?.failures));
+  const body = gh.state.pr.body;
+  NodeAssert.ok(body.includes("**Captured at `1111111`**"), body);
+  NodeAssert.ok(!body.includes("→"));
+  NodeAssert.equal(parseVisualsMarker(body).head, HEAD_SHA);
+  NodeAssert.equal(parseVisualsMarker(body).digest, bundle.digest);
+  const evidence = gh.state.comments.find((comment) => comment.id === result.commentId);
+  NodeAssert.ok(evidence.body.includes("| Captured at |"));
+  NodeAssert.ok(!evidence.body.includes("| Before (base) |"));
+  const receipt = readJsonOrNull(bundle.receiptPath);
+  NodeAssert.ok(body.split("\n").includes(receipt.hostedUrlsByRelativePath[bundle.videoPath]));
+});
+
+NodeTest.test("a video carrier whose upload was interrupted is still reconciled", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  gh.state.uploadScript = [{}, { fail: true }];
+
+  const result = await publish(bundle, gh, createFetch(gh));
+
+  NodeAssert.equal(result.ok, true, JSON.stringify(result.verification?.failures));
+  NodeAssert.equal(callsNamed(gh, "postCommentWithAttachments").length, 2);
+  const journal = readJsonOrNull(bundle.journalPath);
+  NodeAssert.deepEqual(Object.keys(journal.uploadedVideos), [bundle.videoKey]);
+  NodeAssert.match(journal.lastError, /upload interrupted/);
+  NodeAssert.equal(journal.attempts, 2);
+  NodeAssert.equal(journal.status, "published");
+});
+
+NodeTest.test("a video carrier with no hosted URL is retried with a new carrier", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  gh.state.uploadScript = [{}, { accept: 0 }, {}];
+
+  const result = await publish(bundle, gh, createFetch(gh));
+
+  NodeAssert.equal(result.ok, true, JSON.stringify(result.verification?.failures));
+  NodeAssert.equal(callsNamed(gh, "postCommentWithAttachments").length, 3);
+  const receipt = readJsonOrNull(bundle.receiptPath);
+  NodeAssert.equal(receipt.hostedUrlsByRelativePath[bundle.videoPath], hostedUrl(3));
+  NodeAssert.equal(gh.state.comments.length, 3, "the empty carrier is kept, never deleted");
+  NodeAssert.equal(result.supersededCommentIds.length, 0);
+});
+
+NodeTest.test("never trusts a video carrier holding zero or several hosted URLs", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  gh.state.uploadScript = [{}, { accept: 0 }, { extraUrl: true }];
+
+  await NodeAssert.rejects(
+    publish(bundle, gh, createFetch(gh), { maxUploadRetries: 1 }),
+    (error) => {
+      NodeAssert.equal(error.code, "upload_incomplete");
+      NodeAssert.ok(error.message.includes(bundle.videoKey));
+      NodeAssert.ok(error.message.includes(bundle.journalPath));
+      NodeAssert.ok(!error.message.includes(bundle.altKey("sheet")));
+      return true;
+    },
+  );
+
+  NodeAssert.equal(callsNamed(gh, "postCommentWithAttachments").length, 3);
+  NodeAssert.equal(callsNamed(gh, "updateIssueComment").length, 0);
+  NodeAssert.equal(callsNamed(gh, "updatePullRequestBody").length, 0);
+  NodeAssert.equal(gh.state.pr.body, PR_BODY);
+  NodeAssert.equal(gh.state.comments.length, 3);
+  const journal = readJsonOrNull(bundle.journalPath);
+  NodeAssert.equal(journal.status, "upload_incomplete");
+  NodeAssert.deepEqual(journal.uploadedVideos, {});
+  NodeAssert.match(journal.lastError, /holds 2 hosted URL\(s\); exactly one is required/);
+});
+
+NodeTest.test("a journalled video URL that no comment carries is never trusted", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  gh.state.uploadScript = [{}, { accept: 0 }];
+  const fetchImpl = createFetch(gh);
+  await rejectsWithCode(
+    publish(bundle, gh, fetchImpl, { maxUploadRetries: 0 }),
+    "upload_incomplete",
+  );
+
+  const phantom = assetUrl(255);
+  const journal = readJsonOrNull(bundle.journalPath);
+  journal.uploadedVideos = { [bundle.videoKey]: phantom };
+  NodeFS.writeFileSync(bundle.journalPath, `${JSON.stringify(journal, null, 2)}\n`);
+
+  const result = await publish(bundle, gh, fetchImpl);
+
+  NodeAssert.equal(result.ok, true, JSON.stringify(result.verification?.failures));
+  NodeAssert.equal(callsNamed(gh, "postCommentWithAttachments").length, 3);
+  NodeAssert.deepEqual(result.uploadedAssets, [bundle.videoKey]);
+  const receipt = readJsonOrNull(bundle.receiptPath);
+  NodeAssert.notEqual(receipt.hostedUrlsByRelativePath[bundle.videoPath], phantom);
+  NodeAssert.ok(!gh.state.pr.body.includes(phantom));
+});
+
+NodeTest.test("a rerun after a failed PR body edit reuses the hosted video", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  const humanEdit = `${PR_BODY}\nA reviewer added this line.\n`;
+  gh.state.afterPreimage = (pr) => {
+    pr.body = humanEdit;
+  };
+  const fetchImpl = createFetch(gh);
+  await rejectsWithCode(publish(bundle, gh, fetchImpl), "concurrent_pr_body_edit");
+  NodeAssert.equal(gh.state.hosted.size, 3);
+
+  const rerun = await publish(bundle, gh, fetchImpl);
+
+  NodeAssert.equal(rerun.ok, true, JSON.stringify(rerun.verification?.failures));
+  NodeAssert.deepEqual(rerun.uploadedAssets, []);
+  NodeAssert.deepEqual(
+    rerun.reusedAssets.toSorted(),
+    [...["sheet", "after"].map(bundle.altKey), bundle.videoKey].toSorted(),
+  );
+  NodeAssert.equal(gh.state.hosted.size, 3);
+  NodeAssert.equal(callsNamed(gh, "postCommentWithAttachments").length, 2);
+  const receipt = readJsonOrNull(bundle.receiptPath);
+  NodeAssert.ok(
+    gh.state.pr.body.split("\n").includes(receipt.hostedUrlsByRelativePath[bundle.videoPath]),
+  );
+  NodeAssert.ok(gh.state.pr.body.includes("A reviewer added this line."));
+});
+
+NodeTest.test("a second run on a published video bundle is a no-op", async () => {
+  const { bundle, gh, fetchImpl, result: first } = await publishedFixture(VIDEO_OPTIONS);
+  const bodyAfterFirst = gh.state.pr.body;
+  const mutationsBefore = mutationsOf(gh).length;
+  const commentsBefore = structuredClone(gh.state.comments);
+
+  const second = await publish(bundle, gh, fetchImpl);
+
+  NodeAssert.equal(second.ok, true);
+  NodeAssert.equal(second.reused, true);
+  NodeAssert.deepEqual(second.uploadedAssets, []);
+  NodeAssert.ok(second.reusedAssets.includes(bundle.videoKey));
+  NodeAssert.equal(second.commentId, first.commentId);
+  NodeAssert.equal(mutationsOf(gh).length, mutationsBefore);
+  NodeAssert.equal(gh.state.pr.body, bodyAfterFirst);
+  NodeAssert.deepEqual(gh.state.comments, commentsBefore);
+  NodeAssert.equal(second.verification.expectedVideoUrls.length, 1);
+});
+
+NodeTest.test("a dry run plans the video upload and a placeholder URL line", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  const result = await publish(bundle, gh, createFetch(gh), { dryRun: true });
+
+  NodeAssert.equal(result.ok, true);
+  NodeAssert.equal(result.plannedUploads.length, 3);
+  const planned = result.plannedUploads.at(-1);
+  NodeAssert.deepEqual(planned, {
+    altKey: bundle.videoKey,
+    kind: "video",
+    relativePath: bundle.videoPath,
+    bytes: FAKE_MP4_BYTES.length,
+    sha256: bundle.manifest.frames[0].video.sha256,
+  });
+  NodeAssert.ok(result.nextBody.split("\n").includes(DRY_RUN_URL));
+  NodeAssert.deepEqual(mutationsOf(gh), []);
+  NodeAssert.equal(gh.state.pr.body, PR_BODY);
+  NodeAssert.equal(NodeFS.existsSync(bundle.journalPath), false);
+});
+
+NodeTest.test("rejects an oversized, corrupt or missing video before any GitHub call", async () => {
+  const large = createBundle(VIDEO_OPTIONS);
+  const largeGh = createFakeGh();
+  await rejectsWithCode(
+    publish(large, largeGh, createFetch(largeGh), { maxVideoBytes: 16 }),
+    "asset_too_large",
+  );
+
+  const corrupt = createBundle(VIDEO_OPTIONS);
+  NodeFS.writeFileSync(corrupt.videoFile, Buffer.alloc(80, 1));
+  const corruptGh = createFakeGh();
+  await rejectsWithCode(publish(corrupt, corruptGh, createFetch(corruptGh)), "asset_corrupt");
+
+  const missing = createBundle(VIDEO_OPTIONS);
+  NodeFS.rmSync(missing.videoFile);
+  const missingGh = createFakeGh();
+  await rejectsWithCode(publish(missing, missingGh, createFetch(missingGh)), "asset_missing");
+
+  NodeAssert.equal(
+    largeGh.state.calls.length + corruptGh.state.calls.length + missingGh.state.calls.length,
+    0,
+  );
+});
+
+NodeTest.test("the video size cap is separate from the PNG cap", async () => {
+  const sixMegabytes = createBundle({
+    kinds: ["sheet", "after"],
+    video: { bytes: Buffer.alloc(6_000_000, 9) },
+  });
+  const gh = createFakeGh();
+  const dry = await publish(sixMegabytes, gh, createFetch(gh), { dryRun: true });
+  NodeAssert.equal(dry.ok, true);
+  NodeAssert.equal(dry.plannedUploads.find((upload) => upload.kind === "video").bytes, 6_000_000);
+  NodeAssert.deepEqual(mutationsOf(gh), []);
+  const callsAfterDryRun = gh.state.calls.length;
+  await rejectsWithCode(
+    publish(sixMegabytes, gh, createFetch(gh), { dryRun: true, maxVideoBytes: 5 * 1024 * 1024 }),
+    "asset_too_large",
+  );
+
+  const overDefault = createBundle({
+    kinds: ["sheet", "after"],
+    video: { bytes: Buffer.alloc(10_000_001, 5) },
+  });
+  await rejectsWithCode(
+    publish(overDefault, gh, createFetch(gh), { dryRun: true }),
+    "asset_too_large",
+  );
+
+  const pngBundle = createBundle(VIDEO_OPTIONS);
+  await rejectsWithCode(
+    publish(pngBundle, gh, createFetch(gh), { maxAssetBytes: 16, maxVideoBytes: 50_000_000 }),
+    "asset_too_large",
+  );
+  NodeAssert.equal(gh.state.calls.length, callsAfterDryRun);
+});
+
+NodeTest.test("rejects a video path that escapes the bundle directory", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const outside = NodePath.join(scratchRoot, "outside.mp4");
+  NodeFS.writeFileSync(outside, FAKE_MP4_BYTES);
+  const manifest = structuredClone(bundle.manifest);
+  manifest.frames[0].video.relativePath = "../outside.mp4";
+  NodeFS.writeFileSync(NodePath.join(bundle.dir, "manifest.json"), JSON.stringify(manifest));
+  const gh = createFakeGh();
+  await NodeAssert.rejects(publish(bundle, gh, createFetch(gh)), (error) => {
+    NodeAssert.ok(["path_traversal", "invalid_manifest"].includes(error.code), error.message);
+    return true;
+  });
+  NodeAssert.deepEqual(mutationsOf(gh), []);
+});
+
+NodeTest.test("supersedes a video carrier left by another bundle but keeps this one", async () => {
+  const bundle = createBundle(VIDEO_OPTIONS);
+  const gh = createFakeGh();
+  const foreignUrl = assetUrl(255);
+  const foreignBody = [
+    `${VIDEO_CARRIER_MARKER_PREFIX} head=${MOVED_SHA} bundle=old-bundle asset=pv:oldbundl:f:video -->`,
+    "",
+    "PR visual evidence video pv:oldbundl:f:video.",
+    "",
+    foreignUrl,
+    "",
+  ].join("\n");
+  gh.state.comments.push({
+    id: 4343,
+    url: `${gh.state.pr.url}#issuecomment-4343`,
+    body: foreignBody,
+  });
+
+  const result = await publish(bundle, gh, createFetch(gh));
+
+  NodeAssert.equal(result.ok, true, JSON.stringify(result.verification?.failures));
+  NodeAssert.deepEqual(result.supersededCommentIds, [4343]);
+  const prior = gh.state.comments.find((comment) => comment.id === 4343);
+  NodeAssert.ok(prior, "the foreign carrier must still exist");
+  NodeAssert.ok(prior.body.startsWith(`> **Superseded** by ${result.commentUrl}`));
+  NodeAssert.ok(prior.body.includes(foreignUrl));
+  NodeAssert.ok(prior.body.includes(VIDEO_CARRIER_MARKER_PREFIX));
+  const own = gh.state.comments.find(
+    (comment) =>
+      comment.id !== 4343 &&
+      comment.id !== result.commentId &&
+      comment.body.includes(VIDEO_CARRIER_MARKER_PREFIX),
+  );
+  NodeAssert.ok(!own.body.includes("Superseded"));
+});
+
+NodeTest.test("an image-only publish reports no video expectations", async () => {
+  const { result } = await publishedFixture();
+  NodeAssert.deepEqual(result.verification.expectedVideoUrls, []);
+  NodeAssert.equal(result.verification.renderedVideoCount, 0);
+  NodeAssert.ok(result.verification.verifiedAssets.every((asset) => asset.kind === undefined));
+});
+
+NodeTest.test("extractVideoUrlsFromHtml reads video, source and attachment-link carriers", () => {
+  const first = assetUrl(1);
+  const second = assetUrl(2);
+  const third = assetUrl(3);
+  const signed = `https://private-user-images.githubusercontent.com/1/${first.split("/").at(-1)}.mp4`;
+  const html = [
+    `<video src="${signed}?jwt=a&amp;b=2" data-canonical-src="${first}" controls></video>`,
+    `<video controls><source src="${second}" type="video/mp4"></video>`,
+    `<a href="${third}">clip</a>`,
+    `<a href="${third}">the same clip again</a>`,
+    `<a href="https://example.test/not-hosted.mp4">elsewhere</a>`,
+    `<img src="${first}" alt="an image is never video evidence">`,
+    `<picture><source src="https://example.test/ignored.png"></picture>`,
+  ].join("\n");
+  NodeAssert.deepEqual(extractVideoUrlsFromHtml(html), [
+    `${signed}?jwt=a&b=2`,
+    first,
+    second,
+    third,
+  ]);
+  NodeAssert.deepEqual(extractVideoUrlsFromHtml("<p>nothing</p>"), []);
+  NodeAssert.deepEqual(extractVideoUrlsFromHtml(undefined), []);
+});
+
+NodeTest.test("parseVideoReferences reads keyed video references only", () => {
+  const key = formatVideoAltKey(BUNDLE_ID, FRAME_ID);
+  const url = assetUrl(1);
+  const text = [
+    `- Video: [clip](${url}) ${VIDEO_KEY_MARKER_PREFIX} asset=${key} url=${url} -->`,
+    `${VIDEO_KEY_MARKER_PREFIX} asset=pv:nourl:f:video -->`,
+    "prose",
+  ].join("\n");
+  NodeAssert.deepEqual(Array.from(parseVideoReferences(text)), [[key, url]]);
+  NodeAssert.equal(parseVideoReferences(undefined).size, 0);
+});
+
+NodeTest.test("verifyPublishedVisuals matches the rendered <video> by canonical URL", async () => {
+  const fixture = await publishedVideoFixture();
+  const { gh, videoUrl } = fixture;
+  const id = videoUrl.split("/").at(-1);
+  const signed = `https://private-user-images.githubusercontent.com/9/${id}.mp4?jwt=abc`;
+
+  withVideoMarkup(gh, `<video src="${signed}" data-canonical-src="${videoUrl}" controls></video>`);
+  const canonical = await verifyVideoFixture(fixture);
+  NodeAssert.equal(canonical.ok, true, JSON.stringify(canonical.failures));
+  NodeAssert.equal(canonical.renderedVideoCount, 1);
+
+  withVideoMarkup(gh, `<video src="${signed}" controls></video>`);
+  const signedOnly = await verifyVideoFixture(fixture);
+  NodeAssert.equal(signedOnly.ok, true, JSON.stringify(signedOnly.failures));
+
+  withVideoMarkup(gh, `<video controls><source src="${videoUrl}" type="video/mp4"></video>`);
+  const nested = await verifyVideoFixture(fixture);
+  NodeAssert.equal(nested.ok, true, JSON.stringify(nested.failures));
+  NodeAssert.equal(nested.renderedVideoCount, 1);
+
+  withVideoMarkup(gh, `<a href="${videoUrl}">clip</a>`);
+  const link = await verifyVideoFixture(fixture);
+  NodeAssert.equal(link.ok, true, JSON.stringify(link.failures));
+  NodeAssert.equal(link.renderedVideoCount, 0);
+});
+
+NodeTest.test("verifyPublishedVisuals never accepts an <img> as the rendered video", async () => {
+  const fixture = await publishedVideoFixture();
+  const { gh, videoUrl } = fixture;
+
+  withVideoMarkup(gh, `<img src="${videoUrl}" alt="a video is not an image">`);
+  const asImage = await verifyVideoFixture(fixture);
+  NodeAssert.equal(asImage.ok, false);
+  const missing = asImage.failures.find((failure) => failure.code === "rendered_video_missing");
+  NodeAssert.deepEqual(missing.urls, [videoUrl]);
+  NodeAssert.ok(!asImage.failures.some((failure) => failure.code === "rendered_img_missing"));
+
+  gh.state.renderedHtmlOverride = "<p>No pictures here</p>";
+  const nothing = await verifyVideoFixture(fixture);
+  NodeAssert.ok(nothing.failures.some((failure) => failure.code === "rendered_video_missing"));
+  NodeAssert.ok(nothing.failures.some((failure) => failure.code === "rendered_img_missing"));
+});
+
+NodeTest.test("verifyPublishedVisuals checks the hosted video response", async () => {
+  const fixture = await publishedVideoFixture();
+  const { gh, videoUrl } = fixture;
+  const failuresFor = async (override) => {
+    const report = await verifyVideoFixture(fixture, {
+      fetchImpl: createFetch(gh, new Map([[videoUrl, override]])),
+    });
+    NodeAssert.ok(!report.verifiedAssets.some((asset) => asset.url === videoUrl));
+    return report.failures.filter((failure) => failure.url === videoUrl);
+  };
+
+  const [notVideo] = await failuresFor({ contentType: "image/png" });
+  NodeAssert.equal(notVideo.code, "asset_content_type");
+  NodeAssert.equal(notVideo.kind, "video");
+  const [notFound] = await failuresFor({ status: 404, contentType: "text/html" });
+  NodeAssert.equal(notFound.code, "asset_http_status");
+  NodeAssert.equal(notFound.status, 404);
+  const [empty] = await failuresFor({ contentType: "video/mp4", body: "" });
+  NodeAssert.equal(empty.code, "asset_empty");
+
+  const healthy = await verifyVideoFixture(fixture);
+  NodeAssert.equal(healthy.ok, true, JSON.stringify(healthy.failures));
+});
+
+NodeTest.test("verifyPublishedVisuals finds the video from the block alone", async () => {
+  const fixture = await publishedVideoFixture();
+  const report = await verifyPublishedVisuals({
+    repo: REPO,
+    prNumber: PR_NUMBER,
+    gh: fixture.gh,
+    fetchImpl: fixture.fetchImpl,
+  });
+  NodeAssert.equal(report.ok, true, JSON.stringify(report.failures));
+  NodeAssert.deepEqual(report.expectedVideoUrls, [fixture.videoUrl]);
+  const verified = report.verifiedAssets.find((asset) => asset.url === fixture.videoUrl);
+  NodeAssert.equal(verified.kind, "video");
+});
+
+NodeTest.test("verifyPublishedVisuals reports a block that lost its video link", async () => {
+  const fixture = await publishedVideoFixture();
+  const { gh, videoUrl } = fixture;
+  gh.state.pr.body = gh.state.pr.body
+    .split("\n")
+    .filter((line) => line !== videoUrl && !line.includes(`](${videoUrl})`))
+    .join("\n");
+
+  const report = await verifyVideoFixture(fixture);
+
+  NodeAssert.equal(report.ok, false);
+  const missing = report.failures.find((failure) => failure.code === "video_url_missing");
+  NodeAssert.ok(missing, JSON.stringify(report.failures));
+  NodeAssert.equal(missing.frameId, FRAME_ID);
+  NodeAssert.equal(missing.url, videoUrl);
+});
+
+NodeTest.test("the default gh client attaches a video by its bare path", async () => {
+  const { calls, execFile } = fakeExecFile(() => ({ stdout: "https://example.test/c\n" }));
+  const client = createDefaultGhClient({ execFile });
+  const commentArgs = ["pr", "comment", String(PR_NUMBER), "--repo", REPO, "--body-file", "-"];
+
+  await client.postCommentWithAttachments(REPO, PR_NUMBER, "carrier", [
+    { altKey: null, absolutePath: "/bundle/clip.mp4" },
+  ]);
+  NodeAssert.deepEqual(calls.at(-1).args, [...commentArgs, "--attach", "/bundle/clip.mp4"]);
+  NodeAssert.equal(calls.at(-1).input, "carrier");
+
+  await client.postCommentWithAttachments(REPO, PR_NUMBER, "carrier", [
+    { altKey: null, filePath: "/bundle/other.mp4" },
+  ]);
+  NodeAssert.deepEqual(calls.at(-1).args, [...commentArgs, "--attach", "/bundle/other.mp4"]);
+
+  await NodeAssert.rejects(
+    client.postCommentWithAttachments(REPO, PR_NUMBER, "x", [
+      { altKey: null, absolutePath: "/bundle/a#b.mp4" },
+    ]),
+    (error) => error.code === "unattachable_path",
+  );
+  await NodeAssert.rejects(
+    client.postCommentWithAttachments(REPO, PR_NUMBER, "x", [{ altKey: null }]),
+    (error) => error.code === "unattachable_path",
+  );
+});

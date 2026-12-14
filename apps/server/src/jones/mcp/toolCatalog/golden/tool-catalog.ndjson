@@ -1,4 +1,4 @@
-{"schema":"jones.mcp-tool-catalog/v1","tools":181}
+{"schema":"jones.mcp-tool-catalog/v1","tools":183}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"71b41ffc63931cf60ee97030cb3e2937dd1a2a741e3bd11db4e8404b30d76c57","name":"ci_logs"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"1bc58d5f904e4e8574e3d3b94f6aafbc1dde05cc9e79f4dc28d9f0cec5997761","name":"ci_rerun"}
 {"enabledWhen":"always","inputSchemaSha256":"7795e9d1c416ca5efe56e9cc77e3c482fc8de55fbb6e70686663759c6a4d8715","name":"comment_on_issue"}
@@ -106,6 +106,8 @@
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"6079f883ec1d6044494c07cc3ebb6a150f021b0dfa391c08e7fe0db4ccdbd6ab","name":"t3_request_user_response"}
 {"enabledWhen":"always","inputSchemaSha256":"2a721b54b8e11a46d1067bdcffb7e75492ad81c0aa6eca7c177c02d1cf0572e5","name":"t3_requests_list"}
 {"enabledWhen":"always","inputSchemaSha256":"9417f97b514ac2ad055c535d45a480bcf3ba161393260ab763ac5dd4d557db0f","name":"t3_requests_read"}
+{"enabledWhen":"always","inputSchemaSha256":"ba9af7a1ee29388d99e76e289ab691eaf97bfe940d890b63e75481fe730acdaf","name":"t3_settings_read"}
+{"enabledWhen":"always","inputSchemaSha256":"d54f1b01dfdb737e5407fbc9cbafb6e8c69929bc0e10ea4d06f47ca5471d394d","name":"t3_settings_update"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"8de74305facd4475e6609533e5ec4dd02eabbc5e1ac354068518e20f5bb67f23","name":"t3_source_history"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"53582d9d7229826e75097ac478787ca403c94ce74e4611571be1b03c706952cc","name":"t3_source_list"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"923b083c9bcab2e3d3e07c7d9b4401688ad9f3d5e2c2f0c48fcd43052bdcb71b","name":"t3_source_read"}

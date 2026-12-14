@@ -2,6 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ContextMenuItem } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { setActiveFocusArrangement } from "../focusMode/focusModeSession";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import {
   isThreadPopoutMenuId,
@@ -25,6 +26,7 @@ const baseItems: ReadonlyArray<ContextMenuItem> = [
 
 beforeEach(() => {
   usePopoutSlotStore.setState({ left: null, right: null });
+  setActiveFocusArrangement(null);
 });
 
 describe("withThreadPopoutMenu", () => {
@@ -93,6 +95,21 @@ describe("withThreadPopoutMenu", () => {
       ["copy", true],
       ["archive", true],
     ]);
+  });
+
+  it("offers only the right gutter when left-aligned Focus Mode is active", () => {
+    setActiveFocusArrangement("left-aligned");
+    const items = withThreadPopoutMenu(baseItems, a);
+    expect(items.map((item) => item.id)).toEqual([
+      "rename",
+      POPOUT_RIGHT_MENU_ID,
+      "copy",
+      "archive",
+    ]);
+    expect(items.find((item) => item.id === POPOUT_RIGHT_MENU_ID)).toMatchObject({
+      label: "Open in Right Gutter",
+      separatorBefore: true,
+    });
   });
 });
 

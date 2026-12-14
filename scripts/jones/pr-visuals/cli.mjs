@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -15,6 +16,7 @@ import {
 } from "./export-tree.mjs";
 import {
   ASSET_KINDS,
+  MANIFEST_MODES,
   computeFileSha256,
   computeManifestDigest,
   validateManifest,
@@ -37,8 +39,8 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
 class UsageError extends Error {
-  constructor(message) {
-    super(message);
+  constructor(message, options) {
+    super(message, options);
     this.name = "UsageError";
   }
 }
@@ -73,6 +75,51 @@ const COMMANDS = {
       out: STRING,
       "skip-install": FLAG,
       "keep-scratch": FLAG,
+      json: FLAG,
+    },
+  },
+  "capture-e2e": {
+    summary: "Run a full-app scenario on both revisions and write an evidence bundle.",
+    usage:
+      "capture-e2e --scenario <path> [--mode diff|bug-proof] [--before <sha>] [--after <sha>] [--camera <sha|worktree>] [--out <dir>] [--video] [--video-side before|after] [--video-label <label>] [--expected-assertion <text>] [--proof-labels <csv>] [--skip-install] [--keep-scratch] [--json]",
+    options: {
+      scenario: STRING,
+      mode: STRING,
+      before: STRING,
+      after: STRING,
+      camera: STRING,
+      out: STRING,
+      video: FLAG,
+      "video-side": STRING,
+      "video-label": STRING,
+      "expected-assertion": STRING,
+      "proof-labels": STRING,
+      "skip-install": FLAG,
+      "keep-scratch": FLAG,
+      json: FLAG,
+    },
+  },
+  import: {
+    summary: "Normalize existing screenshots and an optional recording into an evidence bundle.",
+    usage:
+      "import --source preview|electron|mobile-showcase|mobile-audit|agent-device|scenario-proof [--mode source-diff|single-revision] --out <dir> [--before-dir <dir>] [--after-dir <dir>] [--before-manifest <file>] [--after-manifest <file>] [--dir <dir>] [--manifest <file>] [--file <path>...] [--before-sha <sha>] [--after-sha <sha>] [--sha <sha>] [--recording <path>] [--recording-label <label>] [--coverage <text>] [--json]",
+    options: {
+      source: STRING,
+      mode: STRING,
+      out: STRING,
+      "before-dir": STRING,
+      "after-dir": STRING,
+      "before-manifest": STRING,
+      "after-manifest": STRING,
+      dir: STRING,
+      manifest: STRING,
+      file: { type: "string", multiple: true },
+      "before-sha": STRING,
+      "after-sha": STRING,
+      sha: STRING,
+      recording: STRING,
+      "recording-label": STRING,
+      coverage: STRING,
       json: FLAG,
     },
   },
@@ -115,12 +162,12 @@ const COMMANDS = {
     },
   },
   verify: {
-    summary: "Check the live PR body, rendered images and hosted URLs.",
+    summary: "Check the live PR body, rendered media and hosted URLs.",
     usage: "verify --pr <N> [--repo <owner/repo>] [--bundle <dir>] [--historical] [--json]",
     options: { pr: STRING, repo: STRING, bundle: STRING, historical: FLAG, json: FLAG },
   },
   doctor: {
-    summary: "Read-only check of the tools and access publishing needs.",
+    summary: "Read-only check of visual evidence tools and publishing access.",
     usage: "doctor [--repo <owner/repo>] [--json]",
     options: { repo: STRING, json: FLAG },
   },
@@ -214,8 +261,8 @@ async function readPngHeader(filePath) {
 }
 
 /**
- * Re-checks a bundle against its manifest: every asset must be a regular file
- * inside the bundle with the recorded size, hash and PNG dimensions.
+ * Re-checks a bundle against its manifest. All assets must be regular files
+ * inside the bundle with the recorded size and hash. PNGs also match their dimensions.
  */
 async function readAndVerifyBundle(bundleDir) {
   const root = await NodeFSP.realpath(bundleDir).catch((error) => {
@@ -232,13 +279,15 @@ async function readAndVerifyBundle(bundleDir) {
     throw new Error(`manifest.json is invalid:\n- ${validation.errors.join("\n- ")}`);
 
   const problems = [];
+  const rootPrefix = root.endsWith(NodePath.sep) ? root : root + NodePath.sep;
+  const assetKinds = [...ASSET_KINDS, "video"];
   for (const frame of manifest.frames) {
-    for (const kind of ASSET_KINDS) {
+    for (const kind of assetKinds) {
       const asset = frame[kind];
       if (!asset) continue;
       const label = `${frame.frameId} ${kind}`;
       const absolute = NodePath.resolve(root, asset.relativePath);
-      if (!absolute.startsWith(root + NodePath.sep)) {
+      if (!absolute.startsWith(rootPrefix)) {
         problems.push(`${label}: ${asset.relativePath} escapes the bundle.`);
         continue;
       }
@@ -247,15 +296,21 @@ async function readAndVerifyBundle(bundleDir) {
         problems.push(`${label}: ${asset.relativePath} is missing or not a regular file.`);
         continue;
       }
+      const resolved = await NodeFSP.realpath(absolute);
+      if (!resolved.startsWith(rootPrefix)) {
+        problems.push(`${label}: ${asset.relativePath} escapes the bundle.`);
+        continue;
+      }
       if (info.size !== asset.bytes) {
         problems.push(
           `${label}: ${asset.relativePath} is ${info.size} bytes, expected ${asset.bytes}.`,
         );
       }
-      if ((await computeFileSha256(absolute)) !== asset.sha256) {
+      if ((await computeFileSha256(resolved)) !== asset.sha256) {
         problems.push(`${label}: ${asset.relativePath} does not match its SHA-256.`);
       }
-      const header = await readPngHeader(absolute);
+      if (kind === "video") continue;
+      const header = await readPngHeader(resolved);
       if (header === null || header.width !== asset.width || header.height !== asset.height) {
         problems.push(
           `${label}: ${asset.relativePath} is not a PNG of ${asset.width}x${asset.height}.`,
@@ -372,6 +427,117 @@ async function commandCapture(options) {
     ],
   );
   return 0;
+}
+
+function reportProducedBundle(options, result, verb) {
+  const {
+    bundleDir,
+    manifest,
+    manifestPath,
+    compareHtmlPath,
+    proofVerdict,
+    warnings,
+    scratchRoot,
+  } = result;
+  const frames = summarizeFrames(manifest);
+  const digest = computeManifestDigest(manifest);
+  emit(
+    options,
+    {
+      bundleDir,
+      manifestPath,
+      compareHtmlPath,
+      bundleId: manifest.bundleId,
+      digest,
+      frames,
+      proofVerdict,
+      warnings,
+      scratchRoot,
+    },
+    [
+      `${verb} ${frames.length} frame(s) into ${bundleDir}`,
+      ...frames.map(describeFrameLine),
+      `Bundle ${manifest.bundleId}, digest ${digest}`,
+      `Compare page: ${compareHtmlPath}`,
+      ...(warnings ?? []).map((warning) => `  warning: ${warning}`),
+    ],
+  );
+  return 0;
+}
+
+async function commandCaptureE2e(options) {
+  if (!options.scenario?.trim()) throw new UsageError("--scenario <path> is required.");
+  const mode = options.mode ?? "diff";
+  if (mode !== "diff" && mode !== "bug-proof") {
+    throw new UsageError("--mode must be diff or bug-proof.");
+  }
+  const videoSide = options["video-side"];
+  if (videoSide !== undefined && videoSide !== "before" && videoSide !== "after") {
+    throw new UsageError("--video-side must be before or after.");
+  }
+  const cameraFromWorktree = options.camera === "worktree";
+  const cameraSha = cameraFromWorktree ? "worktree" : optionalSha(options.camera, "--camera");
+  const { beforeSha, afterSha } = await resolveMergeBaseAndHead({
+    cwd: REPO_ROOT,
+    beforeSha: options.before,
+    afterSha: options.after,
+  });
+  const { runTier2Capture } = await import("./runner-tier2.mjs");
+  const outDir =
+    options.out ??
+    NodePath.join(
+      NodeOS.tmpdir(),
+      `jones-pr-visuals-e2e-${afterSha.slice(0, 7)}-${NodeCrypto.randomUUID()}`,
+    );
+  const result = await runTier2Capture({
+    repoDir: REPO_ROOT,
+    scenario: options.scenario,
+    mode,
+    beforeSha,
+    afterSha,
+    cameraSha,
+    cameraSourceDir: cameraFromWorktree ? REPO_ROOT : undefined,
+    outDir,
+    video: Boolean(options.video),
+    videoSide,
+    videoFrameLabel: options["video-label"],
+    expectedFailureAssertion: options["expected-assertion"],
+    proofLabels: parseCsv(options["proof-labels"]),
+    installDeps: !options["skip-install"],
+    keepScratch: Boolean(options["keep-scratch"]),
+  });
+  return reportProducedBundle(options, result, "Captured");
+}
+
+async function commandImport(options) {
+  if (!options.source?.trim()) throw new UsageError("--source is required.");
+  if (!options.out?.trim()) throw new UsageError("--out <dir> is required.");
+  if (options.mode !== undefined && !MANIFEST_MODES.includes(options.mode)) {
+    throw new UsageError(`--mode must be one of ${MANIFEST_MODES.join(", ")}.`);
+  }
+  const { VALID_IMPORT_SOURCES, importVisualBundle } = await import("./import.mjs");
+  if (!VALID_IMPORT_SOURCES.includes(options.source)) {
+    throw new UsageError(`--source must be one of ${VALID_IMPORT_SOURCES.join(", ")}.`);
+  }
+  const result = await importVisualBundle({
+    source: options.source,
+    mode: options.mode,
+    outDir: options.out,
+    beforeDir: options["before-dir"],
+    afterDir: options["after-dir"],
+    beforeManifest: options["before-manifest"],
+    afterManifest: options["after-manifest"],
+    dir: options.dir,
+    manifest: options.manifest,
+    files: options.file,
+    beforeSha: optionalSha(options["before-sha"], "--before-sha"),
+    afterSha: optionalSha(options["after-sha"], "--after-sha"),
+    sha: optionalSha(options.sha, "--sha"),
+    recordingPath: options.recording,
+    recordingLabel: options["recording-label"],
+    coverageLimits: options.coverage === undefined ? undefined : [options.coverage],
+  });
+  return reportProducedBundle(options, result, "Imported");
 }
 
 async function commandDispatch(options) {
@@ -550,7 +716,7 @@ async function commandPublish(options) {
     `Bundle: ${bundleDir}`,
   ];
   if (result.commentUrl) lines.push(`Evidence comment: ${result.commentUrl}`);
-  if (result.verified === true) lines.push("Verified: marker, rendered images and hosted URLs.");
+  if (result.verified === true) lines.push("Verified: marker, rendered media and hosted URLs.");
   if (result.verified === false) {
     lines.push(
       "Verification failed:",
@@ -670,6 +836,24 @@ async function commandDoctor(options) {
     ),
   );
 
+  for (const tool of ["ffmpeg", "ffprobe"]) {
+    checks.push(
+      await probe(tool, async () => {
+        try {
+          const { stdout } = await execFile(tool, ["-version"], { timeout: 5_000 });
+          return { detail: stdout.trim().split("\n")[0] };
+        } catch (error) {
+          const detail =
+            error?.code === "ENOENT" ? "not on PATH" : (error?.message ?? String(error));
+          return {
+            status: "warn",
+            detail: `${detail}. Optional recording support may be limited.`,
+          };
+        }
+      }),
+    );
+  }
+
   let ghClient = null;
   checks.push(
     await probe("gh", async () => {
@@ -710,6 +894,8 @@ async function commandDoctor(options) {
 const HANDLERS = {
   plan: commandPlan,
   capture: commandCapture,
+  "capture-e2e": commandCaptureE2e,
+  import: commandImport,
   dispatch: commandDispatch,
   pull: commandPull,
   "compare-html": commandCompareHtml,
@@ -739,7 +925,9 @@ export async function runCli(argv) {
         allowPositionals: false,
       }));
     } catch (error) {
-      throw new UsageError(error instanceof Error ? error.message : String(error));
+      throw new UsageError(error instanceof Error ? error.message : String(error), {
+        cause: error,
+      });
     }
     return await HANDLERS[name](values);
   } catch (error) {

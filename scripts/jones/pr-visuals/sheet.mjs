@@ -110,19 +110,23 @@ function bannerLines({
   outcome,
   diffRatio,
   changedPixels,
+  singleRevision = false,
 }) {
-  const delta = formatDeltaPercent({ changedPixels, diffRatio });
-  const revisions =
-    beforeSha && afterSha
-      ? `${String(beforeSha).slice(0, 7)} → ${String(afterSha).slice(0, 7)}`
-      : null;
+  const delta = singleRevision ? null : formatDeltaPercent({ changedPixels, diffRatio });
+  let revisions = null;
+  if (singleRevision) {
+    revisions = afterSha ? `Captured (${String(afterSha).slice(0, 7)})` : "Captured";
+  } else if (beforeSha && afterSha) {
+    revisions = `${String(beforeSha).slice(0, 7)} → ${String(afterSha).slice(0, 7)}`;
+  }
   const size = viewport ? `${viewport.width}×${viewport.height}` : null;
   const parts = [
     revisions,
     theme,
     size && dpr ? `${size} @${dpr}x` : size,
     tier,
-    outcome,
+    // "head-only" only means something relative to a base capture.
+    singleRevision ? null : outcome,
     delta ? `${delta} px` : null,
   ].filter(Boolean);
   return {
@@ -132,7 +136,11 @@ function bannerLines({
   };
 }
 
-function columnLabel({ role, outcome, beforeSha, afterSha }) {
+function columnLabel({ role, outcome, beforeSha, afterSha, singleRevision = false }) {
+  if (singleRevision) {
+    const captured = String(afterSha ?? "").slice(0, 7);
+    return captured === "" ? "Captured" : `Captured (${captured})`;
+  }
   if (role === "before") {
     const base = `Before (${String(beforeSha ?? "").slice(0, 7)})`;
     return outcome === "anchored" ? `${base} — Not present on base (anchored view)` : base;
@@ -141,9 +149,61 @@ function columnLabel({ role, outcome, beforeSha, afterSha }) {
   return outcome === "head-only" ? `${base} — New on head (not present on base)` : base;
 }
 
-function chromeSvg({ layout, banner, outcome, anchorLabel, labels }) {
+/**
+ * A sheet with no before capture and no base revision (the explicit
+ * single-revision mode, no recorded base SHA, or the same SHA on both sides)
+ * is a lone capture, not a comparison, so it gets neutral copy instead of
+ * "head-only" or "Not present on base".
+ */
+export function isSingleRevisionSheet({ beforePath, mode, beforeSha, afterSha } = {}) {
+  const hasBefore = typeof beforePath === "string" && beforePath.length > 0;
+  if (hasBefore) return false;
+  if (mode === "single-revision" || !beforeSha) return true;
+  return Boolean(afterSha) && beforeSha === afterSha;
+}
+
+/** The text a sheet shows, kept pure so tests can check it without reading pixels. */
+export function describeSheetCopy({
+  title,
+  frameId,
+  theme,
+  viewport,
+  dpr,
+  tier,
+  beforeSha,
+  afterSha,
+  outcome = "paired",
+  diffRatio,
+  changedPixels,
+  singleRevision = false,
+}) {
+  const headOnly = outcome === "head-only";
+  return {
+    singleRevision,
+    chipText: singleRevision ? "captured" : String(outcome),
+    banner: bannerLines({
+      title,
+      frameId,
+      theme,
+      viewport,
+      dpr,
+      tier,
+      beforeSha,
+      afterSha,
+      outcome,
+      diffRatio: headOnly ? undefined : diffRatio,
+      changedPixels: headOnly ? undefined : changedPixels,
+      singleRevision,
+    }),
+    labels: {
+      before: columnLabel({ role: "before", outcome, beforeSha, afterSha, singleRevision }),
+      after: columnLabel({ role: "after", outcome, beforeSha, afterSha, singleRevision }),
+    },
+  };
+}
+
+function chromeSvg({ layout, banner, outcome, chipText, anchorLabel, labels }) {
   const { canvas, bannerHeight, headerY, imageY, contentHeight, columns } = layout;
-  const chipText = String(outcome);
   const chipWidth = chipText.length * 9 + 22;
   const chipX = canvas.width - OUTER_PADDING - chipWidth - 14;
   const textWidth = chipX - OUTER_PADDING - 28;
@@ -335,6 +395,7 @@ export async function composeComparisonSheet({
   anchorLabel,
   diffRatio,
   changedPixels,
+  mode,
   renderer = "auto",
 }) {
   if (typeof afterPath !== "string" || afterPath.length === 0) {
@@ -358,27 +419,27 @@ export async function composeComparisonSheet({
     after: images.after,
     hasAnchorNote: Boolean(note),
   });
+  const copy = describeSheetCopy({
+    title,
+    frameId,
+    theme,
+    viewport,
+    dpr,
+    tier,
+    beforeSha,
+    afterSha,
+    outcome,
+    diffRatio,
+    changedPixels,
+    singleRevision: isSingleRevisionSheet({ beforePath, mode, beforeSha, afterSha }),
+  });
   const svg = chromeSvg({
     layout,
-    banner: bannerLines({
-      title,
-      frameId,
-      theme,
-      viewport,
-      dpr,
-      tier,
-      beforeSha,
-      afterSha,
-      outcome,
-      diffRatio: headOnly ? undefined : diffRatio,
-      changedPixels: headOnly ? undefined : changedPixels,
-    }),
+    banner: copy.banner,
     outcome,
+    chipText: copy.chipText,
     anchorLabel: note,
-    labels: {
-      before: columnLabel({ role: "before", outcome, beforeSha, afterSha }),
-      after: columnLabel({ role: "after", outcome, beforeSha, afterSha }),
-    },
+    labels: copy.labels,
   });
 
   await NodeFSP.mkdir(NodePath.dirname(outPath), { recursive: true });

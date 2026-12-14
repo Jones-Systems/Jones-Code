@@ -421,6 +421,7 @@ export function applyServerSettingsPatch(
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
+    usageModelFilter,
     mcpServers: mcpServersPatch,
     removeProjectMcpServer,
     setAgentMcpServerOff,
@@ -529,6 +530,7 @@ export function applyServerSettingsPatch(
         : setAgentMcpServerOff.off
           ? [...disabled, setAgentMcpServerOff.name]
           : disabled.filter((name) => name !== setAgentMcpServerOff.name),
+    ...(usageModelFilter === undefined ? {} : { usageModelFilter: usageModelFilter ?? undefined }),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

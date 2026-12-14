@@ -57,6 +57,8 @@ import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
 import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
+import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
+import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
 import { attachThreadMonitor, type ThreadMonitorHost } from "../jones/threadMonitor/host.ts";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
@@ -444,12 +446,15 @@ export const make = Effect.gen(function* () {
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const threadMonitors = new Set<ThreadMonitorHost>();
   const attentionPanels = new Set<AttentionPanelManager>();
+  const focusDisplays = new Set<FocusDisplayHost>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const monitor of threadMonitors) monitor.dispose();
       threadMonitors.clear();
       for (const panel of attentionPanels) panel.dispose();
       attentionPanels.clear();
+      for (const display of focusDisplays) display.dispose();
+      focusDisplays.clear();
     }),
   );
   // A thread pop-out is an empty window the main renderer draws into, so it shares that page's
@@ -579,6 +584,7 @@ export const make = Effect.gen(function* () {
       }),
     );
     threadMonitors.add(threadMonitor);
+    focusDisplays.add(attachFocusDisplay(window));
     attentionPanels.add(
       attachAttentionPanel({
         main: window,

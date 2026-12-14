@@ -179,11 +179,20 @@ it.effect("requires a clean query retirement with no user Stop or winning comple
     const active = Effect.succeed(true);
     const untouched = Effect.succeed(false);
     const retire = (close: Effect.Effect<void, string>, still = active, stopped = untouched) =>
-      retireSilentClaudeQuery(close, 10_000, still, stopped);
+      retireSilentClaudeQuery(close, 10_000, still, stopped, true);
     assert.isTrue((yield* retire(Effect.void))?.confirmedSilence);
     assert.isFalse((yield* retire(Effect.fail("exit unknown")))?.confirmedSilence);
     assert.isFalse((yield* retire(Effect.void, active, active))?.confirmedSilence);
-    assert.isUndefined(yield* retire(Effect.void, untouched));
+    assert.deepEqual(yield* retire(Effect.void, untouched), {
+      stalled: false,
+      retired: true,
+      stopped: false,
+      confirmedSilence: false,
+    });
+    assert.isFalse(
+      (yield* retireSilentClaudeQuery(Effect.void, 10_000, active, untouched, false))
+        .confirmedSilence,
+    );
     const waiting = yield* retire(Effect.never).pipe(Effect.forkChild({ startImmediately: true }));
     yield* TestClock.adjust("10 seconds");
     assert.isFalse((yield* Fiber.join(waiting))?.confirmedSilence);

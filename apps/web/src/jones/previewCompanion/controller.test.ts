@@ -4,8 +4,17 @@ import {
   type DesktopCompanionBridge,
   type DesktopCompanionState,
   type DesktopCompanionTicketRequest,
+  type AuthSessionState,
 } from "@t3tools/contracts";
 import { subscribeCompanionController } from "./controller.ts";
+import { registerCompanionGuest } from "./guest.ts";
+import {
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+  type PreparedConnection,
+} from "@t3tools/client-runtime/connection";
+import { companionTicketEligibility } from "./ticket.ts";
+
 const environmentId = EnvironmentId.make("env");
 const initial: DesktopCompanionState = {
   config: { enabled: true, environmentId, hostId: "mini", label: "Mini", browserOnly: true },
@@ -118,5 +127,120 @@ describe("renderer companion controller", () => {
     pending[2]!({ _tag: "unavailable" });
     await flush();
     expect(f.bridge.completeTicket).not.toHaveBeenCalled();
+  });
+});
+
+describe("companion guest registration", () => {
+  it("does not navigate until registration has installed guards", async () => {
+    let finish!: () => void;
+    const navigate = vi.fn();
+    const register = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const result = registerCompanionGuest({
+      ready: Promise.resolve(),
+      isCurrent: () => true,
+      register,
+      url: () => "https://preview.test/",
+      navigate,
+    });
+    await Promise.resolve();
+    expect(register).toHaveBeenCalledOnce();
+    expect(navigate).not.toHaveBeenCalled();
+    finish();
+    await expect(result).resolves.toBe(true);
+    expect(navigate).toHaveBeenCalledWith("https://preview.test/");
+  });
+  it("never loads an assignment removed during registration", async () => {
+    let current = true;
+    const navigate = vi.fn();
+    await expect(
+      registerCompanionGuest({
+        ready: Promise.resolve(),
+        isCurrent: () => current,
+        register: async () => {
+          current = false;
+        },
+        url: () => "https://preview.test/",
+        navigate,
+      }),
+    ).resolves.toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+  it("keeps about:blank when registration rejects", async () => {
+    const navigate = vi.fn();
+    await expect(
+      registerCompanionGuest({
+        ready: Promise.resolve(),
+        isCurrent: () => true,
+        register: async () => {
+          throw new Error("unassigned");
+        },
+        url: () => "https://preview.test/",
+        navigate,
+      }),
+    ).rejects.toThrow("unassigned");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+const prepared: PreparedConnection = {
+  environmentId,
+  label: "Fixture",
+  httpBaseUrl: "https://fixture.test",
+  socketUrl: "wss://fixture.test/ws",
+  httpAuthorization: { _tag: "Bearer", token: "fixture-only" },
+  target: new BearerConnectionTarget({ environmentId, label: "Fixture", connectionId: "fixture" }),
+};
+const session: AuthSessionState = {
+  authenticated: true,
+  auth: {
+    policy: "remote-reachable",
+    bootstrapMethods: ["one-time-token"],
+    sessionMethods: ["bearer-access-token"],
+    sessionCookieName: "fixture",
+  },
+  scopes: ["preview:operate", "orchestration:read"],
+  sessionMethod: "bearer-access-token",
+};
+const input = { registered: true, enabled: true, prepared, session };
+describe("renderer transferable ticket eligibility", () => {
+  it("uses a registered enabled connection and current grants", () => {
+    expect(companionTicketEligibility(input)).toBeNull();
+    expect(companionTicketEligibility({ ...input, registered: false })).toEqual({
+      _tag: "unavailable",
+    });
+    expect(companionTicketEligibility({ ...input, enabled: false })).toEqual({
+      _tag: "unavailable",
+    });
+    expect(
+      companionTicketEligibility({
+        ...input,
+        session: { ...session, scopes: ["orchestration:read"] },
+      }),
+    ).toEqual({ _tag: "auth_required" });
+    expect(
+      companionTicketEligibility({ ...input, prepared: { ...prepared, httpAuthorization: null } }),
+    ).toEqual({ _tag: "auth_required" });
+  });
+  it("rejects relay and base paths as unsupported before a ticket request", () => {
+    expect(
+      companionTicketEligibility({
+        ...input,
+        prepared: {
+          ...prepared,
+          target: new RelayConnectionTarget({ environmentId, label: "Relay" }),
+        },
+      }),
+    ).toEqual({ _tag: "unsupported" });
+    expect(
+      companionTicketEligibility({
+        ...input,
+        prepared: { ...prepared, httpBaseUrl: "https://fixture.test/prefix" },
+      }),
+    ).toEqual({ _tag: "unsupported" });
   });
 });

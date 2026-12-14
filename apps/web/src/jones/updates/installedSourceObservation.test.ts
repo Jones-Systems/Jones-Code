@@ -7,13 +7,13 @@ import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vite-plus/test";
-
 import {
   installedComparisonFor,
   installedSourceAncestry,
   installedSourcePair,
   readInstalledSourceAncestry,
 } from "./installedSourceObservation";
+import { compareInstalledSource } from "./installedSourceComparison";
 
 const REPOSITORY = "Jones-Systems/Jones-Code";
 const HOST = "a".repeat(40),
@@ -153,4 +153,49 @@ describe("reading ancestry from this laptop's server", () => {
       expect((yield* read(200, { ...report("ahead"), head: OTHER })).ancestry).toBeUndefined();
     }),
   );
+});
+
+const repository = "Jones-Systems/Jones-Code";
+const hostSha = "a".repeat(40);
+const laptopSha = "b".repeat(40);
+
+describe("installed source comparison", () => {
+  it("matches equal full commits and keeps distinct commits unordered without ancestry", () => {
+    expect(compareInstalledSource({ host, laptop: host })).toBe("matches");
+    expect(compareInstalledSource({ host, laptop })).toBe("different");
+  });
+
+  it("orders the host against the laptop only from ancestry for exactly these commits", () => {
+    const ancestry = (relation: "ahead" | "behind" | "identical" | "diverged") => ({
+      base: hostSha,
+      head: laptopSha,
+      relation,
+    });
+    expect(compareInstalledSource({ host, laptop, ancestry: ancestry("ahead") })).toBe("older");
+    expect(compareInstalledSource({ host, laptop, ancestry: ancestry("behind") })).toBe("newer");
+    expect(compareInstalledSource({ host, laptop, ancestry: ancestry("diverged") })).toBe(
+      "diverged",
+    );
+    expect(compareInstalledSource({ host, laptop, ancestry: ancestry("identical") })).toBe(
+      "different",
+    );
+    expect(
+      compareInstalledSource({
+        host,
+        laptop,
+        ancestry: { base: laptopSha, head: hostSha, relation: "ahead" },
+      }),
+    ).toBe("different");
+  });
+
+  it("does not compare a missing, abbreviated, or other-repository source", () => {
+    expect(compareInstalledSource({ laptop })).toBe("unavailable");
+    expect(compareInstalledSource({ host })).toBe("unavailable");
+    expect(compareInstalledSource({ host: { repository, sha: "aaaaaaa" }, laptop })).toBe(
+      "unavailable",
+    );
+    expect(
+      compareInstalledSource({ host: { repository: "someone/fork", sha: hostSha }, laptop }),
+    ).toBe("unavailable");
+  });
 });

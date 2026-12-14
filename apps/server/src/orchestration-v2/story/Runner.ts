@@ -49,8 +49,14 @@ const QUIET_TURNS = 16;
 
 export interface StoryOptions extends Pick<
   ProviderReplayHarness.ProviderReplayLayerOptions,
-  "threadGroupsEnabled" | "continueThreadsAfterServerUpdate" | "responseStreamingMode"
+  | "threadGroupsEnabled"
+  | "continueThreadsAfterServerUpdate"
+  | "responseStreamingMode"
+  | "startRefusalProbeLayer"
+  | "useProductionThreadManagement"
 > {
+  /** Stop at this event's durable receipt, before claiming its outbox effects. */
+  readonly deferEffectsAfter?: Extract<Step, { _tag: "Emit" }>["event"];
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
 }
@@ -74,6 +80,7 @@ const run = Effect.fn("Story.run")(function* (
   {
     name,
     defaultModel,
+    deferEffectsAfter,
     providers,
     ...harnessOptions
   }: StoryOptions & {
@@ -301,6 +308,7 @@ const run = Effect.fn("Story.run")(function* (
         if (built.end === "eof") yield* Queue.end(turn.session);
         else if (built.end !== undefined) yield* Queue.fail(turn.session, built.end);
         if (built.ingested !== undefined) yield* awaitRecorded(afterSequence, built.ingested);
+        if (built.ingested !== undefined && step.event === deferEffectsAfter) return;
         return yield* settle;
       }
       case "Projection": {

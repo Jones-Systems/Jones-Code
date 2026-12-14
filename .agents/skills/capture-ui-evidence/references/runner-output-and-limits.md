@@ -2,35 +2,42 @@
 
 ## PR screenshot publication and limits
 
-For automated before/after shared-renderer screenshots, use the advisory
+For Tier 1 before/after shared-renderer screenshots, use the advisory
 [Jones PR visuals workflow](../../../../.github/workflows/jones-pr-visuals.yml)
-or `vp run visuals:capture` on a linked remote host. Use T3 Browser Preview for
-live exploration and debugging, the Linux Electron runner below for native
-desktop shell behavior, and [test-t3-mobile](../../test-t3-mobile/SKILL.md) for
-native mobile. Check the bundle manifest for the exact comparison, candidate
-and camera commits, scenario coverage and pixel deltas. An anchored frame uses
-a fallback view of the base. A head-only frame supplies candidate evidence
-only. An unchanged frame records zero differing pixels for that scene.
+or `vp run visuals:capture` on a linked remote host. Tier 2 runs a web scenario
+with `vp run visuals:capture-e2e` in `diff` or `bug-proof` mode. Read the
+recorded verdict alongside the pixel deltas. Use `vp run visuals:import` to
+bring existing Preview, Electron, mobile or scenario-proof captures into the
+same bundle format. Import a single build in `single-revision` mode and use
+`source-diff` for independently captured base and candidate builds.
+
+Check the manifest for the source revisions, camera commit when applicable,
+scenario coverage and pixel deltas. An anchored frame uses a fallback view of
+the base. A head-only frame supplies candidate evidence only. An unchanged
+frame records zero differing pixels for that scene. When an optional H.264
+MP4 is included, review its recorded side and inspect the clip alongside the
+stills. If a clip was omitted, check the bundle's coverage limits.
 
 On the laptop, `vp run visuals:publish --from-run <run-id> --pr <N>` (or
 `vp run visuals:publish --bundle <dir> --pr <N>`) uses a comment-first flow:
 
-1. Upload PNGs to the evidence comment with user-authenticated
-   `gh pr comment --attach` and read back the hosted URLs. GitHub rejects the
-   Actions `GITHUB_TOKEN` for attachment uploads. After partial uploads, the
-   publisher uses readback to identify missing files before retrying.
+1. Upload PNGs and optional MP4 clips with user-authenticated
+   `gh pr comment --attach` and read back the hosted URLs from the evidence
+   comments. GitHub rejects the Actions `GITHUB_TOKEN` for attachment uploads.
+   After partial uploads, the publisher uses readback to identify missing files
+   before retrying.
 2. Update the PR description from its current head and raw body, using only
-   hosted URLs. Show the composed side-by-side PNG as the primary image and
-   put the raw before, after and diff PNGs in a collapsed `<details>` table.
+   hosted URLs. Show the composed sheet as the primary image and put the raw
+   PNGs in a collapsed `<details>` table.
    Preserve the evidence comment link and existing PR metadata.
 
-Run `vp run visuals:verify --pr <N>` to check the live head, rendered HTML
-and hosted image responses. Open the images in the rendered PR view before
-reporting **Visuals: Captured**. To inspect the same PNGs in-thread, use
+Run `vp run visuals:verify --pr <N> --bundle <dir>` to check the live head,
+rendered HTML and hosted PNG and MP4 responses. Open the images and play any
+recordings in the rendered PR view before reporting **Visuals: Captured**.
+To inspect the bundle in-thread, use
 `vp run visuals:compare-html --bundle <dir>` and pass `compare.html` to
-`html_preview` followed by `html_render`. These tools are review viewers only.
-They never substitute for rendered PR screenshots or qualify a PR as
-**Visuals: Captured**.
+`html_preview` followed by `html_render`. Keep the rendered PR as the
+published evidence record.
 
 ## Run lifecycle
 
@@ -85,8 +92,8 @@ Pass its absolute path through `--build-receipt`. The command rejects changed so
 ## Sharing evidence
 
 Use the [comment-first publisher](#pr-screenshot-publication-and-limits) above
-for Tier 1 bundles. The manual steps below apply to other captures, including
-Linux Electron runs and recordings.
+for bundles from any tier, including imported Linux Electron runs and
+recordings. The manual steps below apply to evidence shared outside a bundle.
 
 The default `.t3/ui-evidence/runs/` output is task-local and untracked. The runner
 does not upload or commit captures. Never commit PR-only media in Jones Code;

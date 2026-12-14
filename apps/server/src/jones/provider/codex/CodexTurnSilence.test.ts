@@ -32,6 +32,7 @@ const startWatch = Effect.fnUntraced(function* (
     .watch({
       runtimeGeneration: GENERATION,
       nativeThreadId: THREAD,
+      nativeTurnId: "turn-1",
       isCurrent: Effect.sync(() => options.current?.() ?? true),
       isSuppressed: Effect.sync(() => options.suppressed?.() ?? false),
       onSilent: (silentMs) =>
@@ -46,7 +47,7 @@ const startWatch = Effect.fnUntraced(function* (
 });
 
 describe("CodexTurnSilence", () => {
-  it.effect("grants a full grace window on wake only once per turn", () =>
+  it.effect("grants a full grace window on wake only once without progress", () =>
     Effect.gen(function* () {
       const base = yield* Clock.Clock;
       let jump = 0;
@@ -68,6 +69,35 @@ describe("CodexTurnSilence", () => {
       yield* Fiber.join(watcher);
       assert.deepEqual(fired, [BUDGET + 3_600_000]);
     }),
+  );
+
+  it.effect.each(["turn-1", "other"] as const)(
+    "renews wake grace only for same-turn output (%s)",
+    (turnId) =>
+      Effect.gen(function* () {
+        const base = yield* Clock.Clock;
+        let jump = 0;
+        const { fired, observe } = yield* startWatch().pipe(
+          Effect.provideService(Clock.Clock, {
+            ...base,
+            currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe() + jump,
+            monotonicTimeNanosUnsafe: () =>
+              base.monotonicTimeNanosUnsafe() + BigInt(jump) * 1_000_000n,
+            sleep: (duration) => base.sleep(duration),
+          }),
+        );
+        yield* TestClock.adjust(BUDGET - 1);
+        jump += 3_600_000;
+        yield* TestClock.adjust(1);
+        observe(frame("item/agentMessage/delta", { threadId: THREAD, turnId, delta: "answer" }));
+        observe(frame("thread/status/changed"));
+        yield* TestClock.adjust(BUDGET - 1);
+        jump += 3_600_000;
+        yield* TestClock.adjust(1);
+        assert.deepEqual(fired, turnId === "turn-1" ? [] : [BUDGET + 3_600_000]);
+        yield* TestClock.adjust(BUDGET);
+        assert.lengthOf(fired, 1);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("fails a turn that sends nothing for the whole budget, once", () =>
@@ -121,6 +151,8 @@ describe("CodexTurnSilence", () => {
       const { fired, observe } = yield* startWatch();
 
       yield* TestClock.adjust(BUDGET - 1);
+      observe(frame("thread/status/changed"));
+      observe(frame("thread/tokenUsage/updated"));
       observe({ id: 3, result: { thread: { id: THREAD } } });
       observe(frame("item/agentMessage/delta", { threadId: "thread-2" }));
       observe(frame("item/agentMessage/delta"), "generation-2");
@@ -279,6 +311,7 @@ describe("CodexTurnSilence", () => {
         .watch({
           runtimeGeneration: GENERATION,
           nativeThreadId: THREAD,
+          nativeTurnId: "turn-1",
           isCurrent: Effect.succeed(true),
           isSuppressed: Effect.succeed(false),
           onSilent: (silentMs) => Effect.sync(() => void fired.push(silentMs)),
@@ -302,6 +335,7 @@ describe("CodexTurnSilence", () => {
           .watch({
             runtimeGeneration: GENERATION,
             nativeThreadId: THREAD,
+            nativeTurnId: "turn-1",
             isCurrent: Effect.succeed(true),
             isSuppressed: Effect.succeed(false),
             onSilent: (ms, observation) =>

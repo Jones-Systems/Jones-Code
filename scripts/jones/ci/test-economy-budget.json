@@ -1,0 +1,113 @@
+{
+  "schema": "jones.test-economy-budget/v1",
+  "description": "Ceilings for Jones-owned test economy in the five main suites, enforced by scripts/jones/ci/test-economy-budget.node-test.mjs in the CI contract tests. Ownership follows scripts/jones/boundary (inventory.json and fragments). Jones test files are jones-owned or jones-tests-in-upstream .test, .browser.test, .node-test and .source-test sources; production LOC counts jones-owned non-test sources. Testkits, fixtures, harnesses and case tables count as test LOC. Fixture, snapshot, mock and generated directories and declaration files are excluded. LOC counts non-empty lines.",
+  "policy": {
+    "tinyTestFile": {
+      "maxNonEmptyLinesExclusive": 80,
+      "maxRegistrations": 3
+    },
+    "runtimeSeconds": "maxRuntimeSeconds is the slowest successful job (shard) wall-clock time for the suite's CI test job: Test Server N, Test Web N, Test Desktop, Test Mobile and Test Client Runtime. It is checked only when --timings names a jones.test-economy-timings/v1 file. Initial targets come from main CI runs 49223411266 and 49046149212 (slowest shards: server 941 s, web 897 s unsharded and 386 s sharded, desktop 208 s, mobile 332 s, client runtime 102 s) and sit below each job's timeout.",
+    "ratchet": "Initial ceilings are the baseline plus transition headroom (headroom below) so in-flight pull requests do not fail falsely. When consolidation lowers a metric below its baseline, --report prints the lower ceiling: lower the budget, record the new baseline in the same pull request, and keep or shrink the headroom. Raising a ceiling past baseline + headroom is rejected; it requires a new baseline and an explicit justification in the pull request. A tiny-file exception needs a reason."
+  },
+  "baseline": {
+    "commit": "76526e5f697092c639228fc07ea30227be59e857",
+    "date": "2026-12-14T05:30:27-05:00",
+    "suites": {
+      "apps/server": {
+        "jonesTestFiles": 968,
+        "jonesTinyTestFiles": 79,
+        "jonesTestLoc": 594877,
+        "jonesProdLoc": 222224,
+        "jonesTestToProdLocRatio": 2.677
+      },
+      "apps/web": {
+        "jonesTestFiles": 407,
+        "jonesTinyTestFiles": 49,
+        "jonesTestLoc": 142490,
+        "jonesProdLoc": 90716,
+        "jonesTestToProdLocRatio": 1.571
+      },
+      "apps/desktop": {
+        "jonesTestFiles": 113,
+        "jonesTinyTestFiles": 11,
+        "jonesTestLoc": 52901,
+        "jonesProdLoc": 35756,
+        "jonesTestToProdLocRatio": 1.479
+      },
+      "apps/mobile": {
+        "jonesTestFiles": 102,
+        "jonesTinyTestFiles": 23,
+        "jonesTestLoc": 28040,
+        "jonesProdLoc": 15893,
+        "jonesTestToProdLocRatio": 1.764
+      },
+      "packages/client-runtime": {
+        "jonesTestFiles": 136,
+        "jonesTinyTestFiles": 14,
+        "jonesTestLoc": 65096,
+        "jonesProdLoc": 20929,
+        "jonesTestToProdLocRatio": 3.11
+      }
+    }
+  },
+  "headroom": {
+    "apps/server": {
+      "jonesTestFiles": 6,
+      "jonesTinyTestFiles": 2,
+      "jonesTestToProdLocRatio": 0.04
+    },
+    "apps/web": {
+      "jonesTestFiles": 4,
+      "jonesTinyTestFiles": 1,
+      "jonesTestToProdLocRatio": 0.04
+    },
+    "apps/desktop": {
+      "jonesTestFiles": 2,
+      "jonesTinyTestFiles": 1,
+      "jonesTestToProdLocRatio": 0.04
+    },
+    "apps/mobile": {
+      "jonesTestFiles": 2,
+      "jonesTinyTestFiles": 1,
+      "jonesTestToProdLocRatio": 0.04
+    },
+    "packages/client-runtime": {
+      "jonesTestFiles": 2,
+      "jonesTinyTestFiles": 1,
+      "jonesTestToProdLocRatio": 0.04
+    }
+  },
+  "budgets": {
+    "apps/server": {
+      "maxJonesTestFiles": 974,
+      "maxJonesTinyTestFiles": 81,
+      "maxJonesTestToProdLocRatio": 2.72,
+      "maxRuntimeSeconds": 1080
+    },
+    "apps/web": {
+      "maxJonesTestFiles": 411,
+      "maxJonesTinyTestFiles": 50,
+      "maxJonesTestToProdLocRatio": 1.62,
+      "maxRuntimeSeconds": 600
+    },
+    "apps/desktop": {
+      "maxJonesTestFiles": 115,
+      "maxJonesTinyTestFiles": 12,
+      "maxJonesTestToProdLocRatio": 1.52,
+      "maxRuntimeSeconds": 300
+    },
+    "apps/mobile": {
+      "maxJonesTestFiles": 104,
+      "maxJonesTinyTestFiles": 24,
+      "maxJonesTestToProdLocRatio": 1.81,
+      "maxRuntimeSeconds": 420
+    },
+    "packages/client-runtime": {
+      "maxJonesTestFiles": 138,
+      "maxJonesTinyTestFiles": 15,
+      "maxJonesTestToProdLocRatio": 3.15,
+      "maxRuntimeSeconds": 180
+    }
+  },
+  "tinyFileExceptions": []
+}

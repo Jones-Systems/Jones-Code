@@ -13,6 +13,7 @@ import {
   classifyClaudeSilenceFrame,
   claudeSilenceFailureMessage,
   nextClaudeSilenceDeadline,
+  silenceNowMs,
   retireSilentClaudeQuery,
   waitForClaudeSilence,
   offerWithinClaudeBudget,
@@ -3357,6 +3358,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_thread_search",
   "mcp__t3-code__t3_preview_list",
   "mcp__t3-code__t3_environment_read",
+  "mcp__t3-code__t3_settings_read",
   "mcp__t3-code__t3_install_status",
   "mcp__t3-code__t3_environment_links",
   "mcp__t3-code__t3_mcp_servers_read",
@@ -6267,6 +6269,8 @@ interface ActiveClaudeTurnContext {
   // True from the prompt's offer until the turn shows it started; routine frames in between
   // (queued, init, hook progress) restart the silence budget instead of clearing it.
   awaitingPromptStart?: boolean | undefined;
+  promptOfferCommitted?: true;
+  promptOfferAbandoned?: true;
   // When the current stretch without real progress began; restarts keep it, so the whole stretch
   // stays under one ceiling. Cleared by the first substantive frame.
   silenceWake?: { used: boolean } | undefined;
@@ -8495,6 +8499,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             unansweredRequestFailure(claudeSilenceFailureMessage(ceilingBound)),
             // Once the stop is sent, a frame clearing the silence must not skip forced settlement.
             Effect.map(Ref.get(activeTurn), (active) => active === context),
+            context.promptOfferCommitted === true && context.awaitingPromptStart === false,
           );
         });
 
@@ -8504,6 +8509,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context,
             unansweredRequestFailure(CLAUDE_OFFER_UNANSWERED_MESSAGE),
             Effect.map(Ref.get(activeTurn), (active) => active === context),
+            false,
           );
 
         const clearUnansweredRequestWatch = (context: ActiveClaudeTurnContext) => {
@@ -8522,7 +8528,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const since = yield* DateTime.now;
             context.unansweredRequestSince = since;
             const deadline = nextClaudeSilenceDeadline({
-              nowMs: DateTime.toEpochMillis(since),
+              nowMs: yield* silenceNowMs,
               phaseStartedAtMs: context.preProgressStartedAtMs,
             });
             context.preProgressStartedAtMs = deadline.phaseStartedAtMs;
@@ -8536,8 +8542,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   context.preProgressStartedAtMs = start;
               },
             ).pipe(
-              Effect.andThen(
-                failUnansweredRequest(context, since, deadline.ceilingBound).pipe(
+              Effect.flatMap((ceilingBound) =>
+                failUnansweredRequest(context, since, ceilingBound).pipe(
                   Effect.forkIn(sessionScope),
                 ),
               ),
@@ -8558,6 +8564,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context: ActiveClaudeTurnContext,
           failure: OrchestrationV2ProviderFailure,
           stillStalled: Effect.Effect<boolean>,
+          confirmable = false,
         ) {
           // A user Stop already in flight keeps its interrupted outcome.
           if ((yield* Ref.get(interruptedTurns)).has(context.providerTurnId)) return;
@@ -8574,16 +8581,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               Ref.get(interruptedTurns).pipe(
                 Effect.map((turns) => turns.has(context.providerTurnId)),
               ),
+              confirmable,
             );
-            if (!result) return;
-            if (result.stopped) delete context.retryBudgetFailure;
+            // A real SDK result can settle the turn during close. The exit watcher
+            // still delegated this query's process and subagent cleanup to us.
+            if (!result.stalled || result.stopped) delete context.retryBudgetFailure;
             else if (result.confirmedSilence)
               context.retryBudgetFailure = { ...failure, code: "claude_silence_stop_confirmed" };
             yield* Ref.update(queryContext, (current) => (current === liveQuery ? null : current));
             yield* finalizeActiveTurnAfterQueryExit(
               liveQuery,
               undefined,
-              result.stopped && result.retired,
+              (result.stopped || !result.stalled) && result.retired,
+              !result.stalled,
             ).pipe(
               Effect.provideService(ClaudeProducerContext, undefined),
               Effect.provideService(ClaudeEventProducerContext, sessionEventProducer),
@@ -12466,7 +12476,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status: interrupted ? "interrupted" : "failed",
               evidenceKind: interrupted ? "attributed_abort" : "local_failure",
               completedAt: yield* DateTime.now,
-              ...(claudeQueryLeftNoSession(closedQuery) ? { promptDropped: true as const } : {}),
+              ...(claudeQueryLeftNoSession(closedQuery) || context.promptOfferAbandoned
+                ? { promptDropped: true as const }
+                : {}),
               ...(interrupted
                 ? {}
                 : {
@@ -17576,10 +17588,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               });
             });
             // `offer` may call this twice; a second call must not restore notes compaction cleared.
-            let offerCommitted = false;
             const commitOffer = () => {
-              if (offerCommitted) return;
-              offerCommitted = true;
+              if (context.promptOfferCommitted) return;
+              context.promptOfferCommitted = true;
               pdfReservation.commit();
               if (appContextSent) {
                 context.appContextOffered = claudeAppContextDigests(appContext);
@@ -17591,7 +17602,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // Read when offered: an adopted native session can replace the opened id.
               yield* startUserTurnForWakeReports(context.nativeThreadId);
               yield* turnInput.revalidateStartAdmission ?? Effect.void;
-              const offerStartedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+              const offerStartedAtMs = yield* silenceNowMs;
+              if (!turnInput.resume) context.awaitingPromptStart = true;
               // The offer is inside the budget too: a write to a wedged CLI never returns.
               const hung = yield* Effect.uninterruptibleMask((restore) =>
                 restore(
@@ -17600,12 +17612,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   Effect.tap((abandoned) => (abandoned ? Effect.void : Effect.sync(commitOffer))),
                 ),
               );
-              if (hung) return true;
+              if (hung) {
+                if (!context.promptOfferCommitted) context.promptOfferAbandoned = true;
+                return true;
+              }
               // The silence budget runs from the offer; until the turn shows real progress, each
               // routine root frame restarts it, so a hung hook or MCP reconnect is failed after a
               // whole silent budget. A resume probe's empty prompt may draw no frame.
-              if (!turnInput.resume) {
-                context.awaitingPromptStart = true;
+              if (!turnInput.resume && context.awaitingPromptStart === true) {
                 context.preProgressStartedAtMs = offerStartedAtMs;
                 yield* armUnansweredRequestWatch(context);
               }

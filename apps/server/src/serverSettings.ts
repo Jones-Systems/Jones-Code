@@ -348,6 +348,29 @@ interface ConfiguredTextGeneration {
   readonly transport: "generator" | "provider";
 }
 
+// Merge-based patch fields need their default as a baseline when explicitly replaced.
+type SettingsPatchPlan = {
+  readonly patch: ServerSettingsPatch;
+  readonly replace?: ReadonlyArray<
+    | "favorites"
+    | "providerModelPreferences"
+    | "offeredSourceControlProviders"
+    | "sourceControlWritingStyle"
+  >;
+};
+type PrepareSettingsPatch = (
+  current: ServerSettings,
+) => Effect.Effect<SettingsPatchPlan, ServerSettingsError>;
+
+const applyPreparedPatch = (current: ServerSettings, plan: SettingsPatchPlan): ServerSettings =>
+  applyServerSettingsPatch(
+    {
+      ...current,
+      ...Object.fromEntries((plan.replace ?? []).map((key) => [key, DEFAULT_SERVER_SETTINGS[key]])),
+    },
+    plan.patch,
+  );
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -367,6 +390,7 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      prepare?: PrepareSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -440,17 +464,19 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     patch: ServerSettingsPatch,
+    prepare?: PrepareSettingsPatch,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
-      Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
-        Effect.tap((nextSettings) =>
-          validateExplicitTextGenerationSelection(nextSettings, patch, "test settings"),
-        ),
-        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
-      ),
+      Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        const plan = prepare === undefined ? undefined : yield* prepare(current);
+        const updated =
+          plan === undefined ? yield* update(current) : applyPreparedPatch(current, plan);
+        const next = yield* normalizeServerSettings(updated);
+        yield* validateExplicitTextGenerationSelection(next, plan?.patch ?? patch, "test settings");
+        yield* Ref.set(currentSettingsRef, next);
+        return resolveTextGenerationProvider(next);
+      }),
     );
 
   return {
@@ -462,10 +488,11 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       Ref.get(currentSettingsRef).pipe(
         Effect.map((settings) => configuredTextGeneration(settings, projectId)),
       ),
-    updateSettings: (patch) =>
+    updateSettings: (patch, prepare) =>
       updateTestSettings(
         (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
         patch,
+        prepare,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings(
@@ -1461,8 +1488,9 @@ const make = Effect.gen(function* () {
   };
 
   const updateAndPersistSettings = (
-    patch: ServerSettingsPatch,
+    initialPatch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    prepare?: PrepareSettingsPatch,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1489,81 +1517,95 @@ const make = Effect.gen(function* () {
             cause: new Error(`settings.json is unusable: ${settingsHealth.malformedReason}`),
           });
         }
-        // An older client echoes a reference as the redacted marker; restore it before vetting so
-        // a removed provider's reference is cleared below rather than restored by persistence.
-        const updated = withoutRedirectedSecrets(
-          current,
-          withEchoedObservabilityUrls(
-            current,
-            withEchoedSecretReferences(current, yield* update(current)),
-          ),
-        );
-        // Vet before secrets: a variable the policy hides from clients is not one they removed.
-        const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
-        if (vetted._tag === "Locked") {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "write-managed-setting",
-            managedSetting: vetted.path,
-            managedBy: managedPolicy?.organization,
-          });
-        }
-        const vettedProviders = managedProviders.vetWrite(current, vetted.settings);
-        if (vettedProviders._tag === "Locked") {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "write-managed-setting",
-            managedSetting: vettedProviders.path,
-            managedBy: managedPolicy?.organization,
-          });
-        }
-        if (vettedProviders._tag === "Disallowed") {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "use-disallowed-provider",
-            providerInstanceId: vettedProviders.instanceId,
-            providerLabel: vettedProviders.label,
-            managedBy: managedPolicy?.organization,
-          });
-        }
-        yield* validateExplicitTextGenerationSelection(
-          vettedProviders.settings,
+        const plan = prepare === undefined ? undefined : yield* prepare(current);
+        const patch = plan?.patch ?? initialPatch;
+        return yield* guardRetentionSettings(
+          sql,
           patch,
-          settingsPath,
-        );
-        // After vetting, which can keep stored variables a policy hides from clients.
-        const persisted = yield* persistSettingsSecrets(
-          current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
-        );
-        const next = yield* normalizeServerSettings(persisted.settings);
-        const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
-            yield* bumpSecretWriteGeneration;
-            const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
-            const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
-            if (Exit.isFailure(materializedExit)) {
-              yield* rollbackSecretChanges;
-              return yield* Effect.failCause(materializedExit.cause);
+            // An older client echoes a reference as the redacted marker; restore it before vetting so
+            // a removed provider's reference is cleared below rather than restored by persistence.
+            const updated = withoutRedirectedSecrets(
+              current,
+              withEchoedObservabilityUrls(
+                current,
+                withEchoedSecretReferences(
+                  current,
+                  plan === undefined ? yield* update(current) : applyPreparedPatch(current, plan),
+                ),
+              ),
+            );
+            // Vet before secrets: a variable the policy hides from clients is not one they removed.
+            const vetted = managed.vetWrite(
+              current,
+              yield* normalizeServerSettings(updated),
+              patch,
+            );
+            if (vetted._tag === "Locked") {
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "write-managed-setting",
+                managedSetting: vetted.path,
+                managedBy: managedPolicy?.organization,
+              });
             }
-            const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
-            if (Exit.isFailure(writeExit)) {
-              yield* rollbackSecretChanges;
-              return yield* Effect.failCause(writeExit.cause);
+            const vettedProviders = managedProviders.vetWrite(current, vetted.settings);
+            if (vettedProviders._tag === "Locked") {
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "write-managed-setting",
+                managedSetting: vettedProviders.path,
+                managedBy: managedPolicy?.organization,
+              });
             }
-            yield* Cache.set(settingsCache, cacheKey, {
-              settings: next,
-              parseFailure: Option.none(),
-            });
-            yield* providerContinuity.remember(next);
-            materialized = { source: next, value: toEffective(materializedExit.value) };
-            return materialized.value;
-          }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
+            if (vettedProviders._tag === "Disallowed") {
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "use-disallowed-provider",
+                providerInstanceId: vettedProviders.instanceId,
+                providerLabel: vettedProviders.label,
+                managedBy: managedPolicy?.organization,
+              });
+            }
+            yield* validateExplicitTextGenerationSelection(
+              vettedProviders.settings,
+              patch,
+              settingsPath,
+            );
+            // After vetting, which can keep stored variables a policy hides from clients.
+            const persisted = yield* persistSettingsSecrets(
+              current,
+              withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+            );
+            const next = yield* normalizeServerSettings(persisted.settings);
+            const resolved = yield* Effect.uninterruptibleMask(() =>
+              Effect.gen(function* () {
+                yield* bumpSecretWriteGeneration;
+                const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
+                const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
+                if (Exit.isFailure(materializedExit)) {
+                  yield* rollbackSecretChanges;
+                  return yield* Effect.failCause(materializedExit.cause);
+                }
+                const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
+                if (Exit.isFailure(writeExit)) {
+                  yield* rollbackSecretChanges;
+                  return yield* Effect.failCause(writeExit.cause);
+                }
+                yield* Cache.set(settingsCache, cacheKey, {
+                  settings: next,
+                  parseFailure: Option.none(),
+                });
+                yield* providerContinuity.remember(next);
+                materialized = { source: next, value: toEffective(materializedExit.value) };
+                return materialized.value;
+              }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
+            );
+            yield* emitChange(resolved);
+            return resolved;
+          }),
         );
-        yield* emitChange(resolved);
-        return resolved;
       }).pipe(
-        (effect) => guardRetentionSettings(sql, patch, effect),
         Effect.mapError((cause) =>
           compiledMain3acaCodec29(cause)
             ? cause
@@ -1777,11 +1819,19 @@ const make = Effect.gen(function* () {
             : configured;
         }),
       ),
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
+    updateSettings: (patch, prepare) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+            Effect.as(applyServerSettingsPatch(current, patch)),
+          ),
+        prepare === undefined
+          ? undefined
+          : (current) =>
+              prepare(current).pipe(
+                Effect.tap((plan) => ensureSecretProviderWritesAllowed(plan.patch, settingsPath)),
+              ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>

@@ -81,3 +81,45 @@ it.effect("moves a near-expired Claude phase across wake and retains the bounded
     yield* Fiber.join(task);
   }),
 );
+
+it.effect("a backward wall clock step cannot extend a Claude silence deadline", () =>
+  Effect.gen(function* () {
+    const base = yield* Clock.Clock;
+    let offset = 0;
+    const wall = () => base.currentTimeMillisUnsafe() + offset;
+    const clock: Clock.Clock = {
+      ...base,
+      currentTimeMillisUnsafe: wall,
+      currentTimeMillis: Effect.sync(wall),
+      monotonicTimeNanos: base.monotonicTimeNanos,
+      monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+      sleep: (duration) => base.sleep(duration),
+    };
+    const task = yield* waitForClaudeSilence(
+      nextClaudeSilenceDeadline({ nowMs: 0, phaseStartedAtMs: undefined }),
+      { used: false },
+      () => assert.fail("clock correction is not a wake"),
+    ).pipe(Effect.provideService(Clock.Clock, clock), Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("1 minute");
+    offset -= 3_600_000;
+    yield* TestClock.adjust("9 minutes");
+    assert.isDefined(task.pollUnsafe());
+    assert.isFalse(yield* Fiber.join(task));
+  }),
+);
+
+it.effect("reports the ceiling that actually expires after a wake", () =>
+  Effect.gen(function* () {
+    const deadline = nextClaudeSilenceDeadline({ nowMs: 0, phaseStartedAtMs: -1_200_000 });
+    assert.isFalse(deadline.ceilingBound);
+    let ticks = 0;
+    const task = yield* waitForClaudeSilence(
+      deadline,
+      { used: false },
+      () => {},
+      (ms) => Effect.sleep(++ticks === 2 ? 3_600_000 : ms),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust(4_200_000);
+    assert.isTrue(yield* Fiber.join(task));
+  }),
+);

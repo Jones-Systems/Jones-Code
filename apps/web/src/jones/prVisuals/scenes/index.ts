@@ -3,6 +3,7 @@
 // here, never rename one.
 import type { VisualScene } from "../kit/sdk";
 import { chatThreadLinks } from "./chatThreadLinks";
+import { commandPalette } from "./commandPalette";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { sidebarWorkspace } from "./sidebarWorkspace";
 import { threadDetailsSideChat } from "./threadDetailsSideChat";
@@ -12,6 +13,7 @@ export const SCENE_IDS = [
   "chatThreadLinks",
   "sidebarWorkspace",
   "rightPanelAndDiff",
+  "commandPalette",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -21,6 +23,7 @@ export const SCENES = {
   chatThreadLinks,
   sidebarWorkspace,
   rightPanelAndDiff,
+  commandPalette,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {
