@@ -1,9 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
-import {
-  getSuperwhisperTargetKey,
-  type SuperwhisperArmState,
-  type SuperwhisperTarget,
-} from "@t3tools/contracts";
+import type { SuperwhisperArmState, SuperwhisperTarget } from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { useId, type PointerEvent } from "react";
@@ -12,11 +8,7 @@ import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import type { MessageResolver } from "../../i18n/messages";
 import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
 import { superwhisperArmLabel } from "./superwhisperPresentation";
-import {
-  useSuperwhisperArmForTarget,
-  useSuperwhisperStore,
-  useSuperwhisperSupported,
-} from "./superwhisperStore";
+import { useSuperwhisperCaptureForTarget, useSuperwhisperSupported } from "./superwhisperStore";
 
 const keepFocus = (event: PointerEvent) => event.preventDefault();
 
@@ -53,9 +45,7 @@ export function ComposerSuperwhisperButton({
 }) {
   const router = useRouter();
   const supported = useSuperwhisperSupported();
-  const arm = useSuperwhisperArmForTarget(target);
-  const key = getSuperwhisperTargetKey(target);
-  const pending = useSuperwhisperStore((store) => store.pendingByTarget[key]?.phase);
+  const { arm, pending } = useSuperwhisperCaptureForTarget(target);
   const resolve = useMessages();
   const reasonId = useId();
   if (!supported) return null;
