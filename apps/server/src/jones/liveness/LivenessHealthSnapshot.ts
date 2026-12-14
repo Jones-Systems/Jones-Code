@@ -1,4 +1,4 @@
-import { ObligationKind } from "@t3tools/contracts";
+import { ObligationKind } from "@t3tools/contracts/jones/threadWait";
 
 import type { ProjectThreadWaitInput } from "../threadWait/projectThreadWait.ts";
 import {
