@@ -1,18 +1,16 @@
+import { ProjectId, ThreadId, type IsoDateTime } from "@t3tools/contracts/baseSchemas";
 import {
-  ProjectId,
-  ThreadId,
   TripwireEffectDecision,
   deriveScopeKey,
   tripwireLevelFor,
   type EvaluateTripwiresInput,
-  type IsoDateTime,
   type ProgressTripwire,
   type TripwireAdvance,
   type TripwireCheckRun,
   type TripwireEpisode,
   type TripwireKind,
   type TripwireThreadObservations,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

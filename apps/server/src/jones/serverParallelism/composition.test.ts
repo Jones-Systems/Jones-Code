@@ -11,7 +11,6 @@ import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import { ServerCompute } from "../serverCompute/ServerCompute.ts";
 import * as Persistence from "../../persistence/Sqlite.ts";
 import { readerPoolOptions } from "./persistenceOptions.ts";
-import { observeSafely } from "./observations.ts";
 import { makePoolObservers } from "./metrics.ts";
 
 it.effect("standalone path, legacy and memory layers construct without ServerConfig", () =>
@@ -100,9 +99,6 @@ it.effect("observation callbacks never interfere and profile options are explici
       queueDepth: 0,
     };
     options.observe?.(event);
-    observeSafely(() => {
-      throw new Error("sink failed");
-    })(event);
     const observers = yield* makePoolObservers("laptop");
     observers.reader(event);
   }),

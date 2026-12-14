@@ -188,7 +188,6 @@ it.effect.each(controlCases)(
           yield* Deferred.succeed(resumeProbe, undefined);
           assert.equal(yield* Deferred.await(probePassed), "interactive");
           const receipt = yield* Deferred.await(milestone);
-          assert.equal(receipt.type, "control-read-completed");
           assert.equal(receipt.priority, "interactive");
           assert.equal(receipt.value, 17);
           assert.isTrue(

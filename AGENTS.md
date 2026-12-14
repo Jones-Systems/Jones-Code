@@ -25,13 +25,23 @@ Source changes do not update an installed application, adopt a runtime, publish
 a release, or authorize deployment. Report source and operational results
 separately.
 
+## Engineering craft here
+
+- Keep Jones logic and tests in Jones-owned modules to ease T3 imports. Use
+  small, recorded hooks in T3-owned files. Explain shared-file edits.
+- Preserve upstream tests. Record boundary changes and run
+  `node scripts/jones/check-boundary.ts --strict`. Use `jones_` for new Jones
+  tables, indexes and triggers. Preserve released names.
+- Clients and servers upgrade independently. Keep wire compatibility and
+  capability negotiation in `packages/contracts`. Preserve stored event decoding
+  and replay, legacy projection decoders, and `t3-*` compatibility names.
+- Test affected replay and hydration failures. Exercise changed renderer flows
+  in the Browser panel.
+
 ## Jones-owned changes
 
 Before adding or changing Jones-specific behavior, follow the
 [extraction rules](docs/operations/contributor-guidance.md#keep-jones-changes-separate-from-upstream).
-Keep Jones logic and tests in Jones-owned modules, with small recorded hooks
-into T3-owned files. This reduces recurring conflicts when importing T3 Code;
-it does not eliminate compatibility work. Explain necessary shared-file edits.
 Database changes follow the [Jones database boundary](docs/operations/contributor-guidance.md#jones-database-boundary):
 never change upstream schema, ledgers or rows; keep Jones metadata in sparse
 Jones-owned tables keyed by upstream IDs, without references to upstream tables.
@@ -42,9 +52,6 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
   its filesystem, provider credentials, processes, and state. A remote client
   must not substitute its own machine's resources. The desktop renderer follows
   this boundary even when the desktop app also hosts a server.
-- Clients and servers upgrade independently. Preserve wire compatibility and
-  capability negotiation in `packages/contracts`, and preserve decoding and
-  replay of persisted events.
 - For an affected behavior, check applicable clients, provider adapters, MCP
   and scheduled-task access, entry points, reverse states, and connection modes.
   Use the contribution checklist before calling the change complete.

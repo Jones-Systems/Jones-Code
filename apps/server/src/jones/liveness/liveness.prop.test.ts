@@ -1,4 +1,4 @@
-import { ObligationKind } from "@t3tools/contracts";
+import { ObligationKind } from "@t3tools/contracts/jones/threadWait";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Effect from "effect/Effect";
