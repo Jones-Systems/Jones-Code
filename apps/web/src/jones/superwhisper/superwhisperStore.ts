@@ -246,10 +246,6 @@ export function useSuperwhisperCaptureForTarget(target: SuperwhisperTarget | nul
   );
 }
 
-export function useSuperwhisperArmForTarget(target: SuperwhisperTarget | null) {
-  return useSuperwhisperCaptureForTarget(target).arm;
-}
-
 export function useSuperwhisperArmForDraft(draftId: DraftId) {
-  return useSuperwhisperArmForTarget({ kind: "draft", draftId });
+  return useSuperwhisperCaptureForTarget({ kind: "draft", draftId }).arm;
 }
