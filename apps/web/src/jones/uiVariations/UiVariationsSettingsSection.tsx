@@ -7,10 +7,7 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import {
-  SettingsSection,
-  useSettingsSearchTarget,
-} from "../../components/settings/settingsLayout";
+import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";

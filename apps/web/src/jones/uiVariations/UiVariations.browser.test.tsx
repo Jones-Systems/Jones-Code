@@ -37,40 +37,36 @@ describe("UiVariationsSettingsSection", () => {
       for (const listener of listeners) listener();
     });
 
-    const list = vi.fn(
-      async (): Promise<UiVariationsSnapshot> => ({
-        variationsDir: "/Users/example/.t3/ui-variations",
-        activeVariationId,
-        activeCustomFrontend:
-          activeVariationId === null
-            ? null
-            : `/Users/example/.t3/ui-variations/${activeVariationId}`,
-        variations: [
-          {
-            id: "composer-model-picker",
-            name: "Compact Model Picker & Separate Mic/Send",
-            description: "Fits High effort width and puts mic left of Superwhisper.",
-            directory: "/Users/example/.t3/ui-variations/composer-model-picker",
-            createdAt: "2026-12-14T00:00:00.000Z",
-            updatedAt: "2026-12-14T00:00:00.000Z",
-            branch: "t3/fix-model-spacing-and-composer-controls",
-            commit: "48feb77170",
-            source: "Local preview",
-          },
-          {
-            id: "ui-variations-switcher",
-            name: "UI Variations Switcher",
-            description: "One-click switching between folder-backed UI variations.",
-            directory: "/Users/example/.t3/ui-variations/ui-variations-switcher",
-            createdAt: "2026-12-14T01:00:00.000Z",
-            updatedAt: "2026-12-14T01:00:00.000Z",
-            branch: "t3/ui-variations-switcher",
-            commit: "abcdef1234",
-            source: "Local",
-          },
-        ],
-      }),
-    );
+    const list = vi.fn(async (): Promise<UiVariationsSnapshot> => ({
+      variationsDir: "/Users/example/.t3/ui-variations",
+      activeVariationId,
+      activeCustomFrontend:
+        activeVariationId === null ? null : `/Users/example/.t3/ui-variations/${activeVariationId}`,
+      variations: [
+        {
+          id: "composer-model-picker",
+          name: "Compact Model Picker & Separate Mic/Send",
+          description: "Fits High effort width and puts mic left of Superwhisper.",
+          directory: "/Users/example/.t3/ui-variations/composer-model-picker",
+          createdAt: "2026-12-14T00:00:00.000Z",
+          updatedAt: "2026-12-14T00:00:00.000Z",
+          branch: "t3/fix-model-spacing-and-composer-controls",
+          commit: "48feb77170",
+          source: "Local preview",
+        },
+        {
+          id: "ui-variations-switcher",
+          name: "UI Variations Switcher",
+          description: "One-click switching between folder-backed UI variations.",
+          directory: "/Users/example/.t3/ui-variations/ui-variations-switcher",
+          createdAt: "2026-12-14T01:00:00.000Z",
+          updatedAt: "2026-12-14T01:00:00.000Z",
+          branch: "t3/ui-variations-switcher",
+          commit: "abcdef1234",
+          source: "Local",
+        },
+      ],
+    }));
 
     using _bridge = installDesktopBridge({
       uiVariations: {
