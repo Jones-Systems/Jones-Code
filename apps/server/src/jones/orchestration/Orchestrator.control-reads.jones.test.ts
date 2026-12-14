@@ -8,6 +8,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  OrchestrationV2StoredEvent,
   type OrchestrationV2ServerCommand,
   RunId,
   RuntimeRequestId,
@@ -20,6 +21,7 @@ import * as Path from "effect/Path";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -34,6 +36,14 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+
+// A receipt replay reads its events back from storage, where decoding fills schema
+// defaults that the accepted in-memory events can omit; compare their stored form.
+const StoredEvents = Schema.Array(OrchestrationV2StoredEvent);
+const encodeStoredEvents = Schema.encodeSync(StoredEvents);
+const decodeStoredEvents = Schema.decodeSync(StoredEvents);
+const storedForm = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+  decodeStoredEvents(encodeStoredEvents(events));
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -144,7 +154,7 @@ it.effect("persists message blocking and rejects foreign content before any effe
     const beforeReplay = yield* captureState;
     const replayed = yield* orchestrator.dispatch(acceptedCommand);
     assert.equal(replayed.sequence, accepted.sequence);
-    assert.deepEqual(replayed.storedEvents, accepted.storedEvents);
+    assert.deepEqual(storedForm(replayed.storedEvents), storedForm(accepted.storedEvents));
     assert.deepEqual(yield* captureState, beforeReplay);
     const assertBlocked = (command: OrchestrationV2ServerCommand) =>
       Effect.gen(function* () {
@@ -373,7 +383,7 @@ it.effect("keeps peer blocking and accepted receipts across a scoped SQLite clos
         );
         const replayed = yield* orchestrator.dispatch(acceptedCommand);
         assert.equal(replayed.sequence, accepted.sequence);
-        assert.deepEqual(replayed.storedEvents, accepted.storedEvents);
+        assert.deepEqual(storedForm(replayed.storedEvents), storedForm(accepted.storedEvents));
         assert.deepEqual(
           yield* sql`SELECT * FROM orchestration_command_receipts WHERE command_id = ${acceptedCommand.commandId}`,
           receiptBefore,
@@ -472,7 +482,7 @@ it.effect(
       assert.isAbove(effectsAfter.length, effectsBefore.length);
       const replayed = yield* orchestrator.dispatch(queuedCommand);
       assert.equal(replayed.sequence, accepted.sequence);
-      assert.deepEqual(replayed.storedEvents, accepted.storedEvents);
+      assert.deepEqual(storedForm(replayed.storedEvents), storedForm(accepted.storedEvents));
       yield* orchestrator.dispatch(resume);
       assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_effect_outbox`, effectsAfter);
       assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);

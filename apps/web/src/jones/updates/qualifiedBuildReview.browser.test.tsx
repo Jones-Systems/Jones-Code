@@ -48,7 +48,8 @@ vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
   useEnvironments: () => ({ environments: [] }),
 }));
-vi.mock("../../components/ProviderUpdatesAction", () => ({
+vi.mock("../../components/ProviderUpdatesAction", async (original) => ({
+  ...(await original<typeof import("../../components/ProviderUpdatesAction")>()),
   useCheckProviderUpdates: () => mocks.checkProviders,
   useProviderUpdates: () => ({
     machines: mocks.providers

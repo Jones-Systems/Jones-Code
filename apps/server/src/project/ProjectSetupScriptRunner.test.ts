@@ -877,7 +877,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
       assert.deepEqual(result.lines, expected);
       assert.equal(result.exitCode, 0);
       assert.equal(result.submitted.at(-1), "\r");
-      assert.isTrue(result.submitted.startsWith(" \x1b[200~"));
+      // A line editor receives one paste; its leading space still suppresses history.
+      assert.isTrue(result.submitted.startsWith("\x1b[200~ "));
       assert.isTrue(result.submitted.endsWith("\x1b[201~\r"));
       assert.notInclude(result.submitted.slice(0, -1), "\r");
       for (const line of result.shellInput.slice(0, -1).split("\n")) {

@@ -1,6 +1,5 @@
 import { createScriptedInstallPlan } from "./install-preview-plan";
 import { installStatusStore } from "../../installStatus/panelUi";
-import { requestConfirmDialog } from "../../../confirmDialog";
 import {
   DesktopUpdateActionResultSchema,
   DesktopUpdateStateSchema,
@@ -207,7 +206,9 @@ export function installPreviewBridge(
     laptopOptions: true,
     migrationLimit: true,
     recoveryHistory: selectedScenario === "recovery-history",
-    confirmManualClosure: async (message) => (await requestConfirmDialog(message)) ?? false,
+    // The confirm dialog reaches env.ts, which reads the bridge once at evaluation; load it after install.
+    confirmManualClosure: async (message) =>
+      (await (await import("../../../confirmDialog")).requestConfirmDialog(message)) ?? false,
     nextLaptopOutcome: (action) => {
       const outcome = action === "download" ? stored.nextDownload : stored.nextInstall;
       stored = {

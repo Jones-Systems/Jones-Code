@@ -5807,12 +5807,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           task.completionDelivery?.state !== "disposed",
       );
     const delivery = cohort?.delivery;
-    // Upstream: a disposal that keeps queued delivery (archive) carries only runs and tasks; that
-    // caller already cancelled every queued run, so its delivery run is never re-cancelled here.
+    // Upstream's archive disposal carries only runs and tasks. Jones Stop and replacement callers
+    // also keep queued delivery but carry messages, so their wake is still trimmed below.
+    const deliveryProjection = "messages" in input.projection ? input.projection : undefined;
     const deliveryRun =
-      input.cancelQueuedDelivery === false
+      deliveryProjection === undefined
         ? undefined
-        : completionDeliveryRun(input.projection, delivery);
+        : completionDeliveryRun(deliveryProjection, delivery);
     const keptDelivery =
       keepsResults &&
       delivery != null &&
@@ -5940,13 +5941,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
-      input.cancelQueuedDelivery !== false &&
+      deliveryProjection !== undefined &&
       removesStoppedMembers &&
       deliveryRun?.status === "queued" &&
       deliveryRun.userMessageId === keptDelivery.messageId &&
       retainedDelivery !== null
     ) {
-      const message = completionDeliveryMessage(input.projection, keptDelivery);
+      const message = completionDeliveryMessage(deliveryProjection, keptDelivery);
       if (message !== undefined) {
         yield* emitEvent({
           type: "message.updated",

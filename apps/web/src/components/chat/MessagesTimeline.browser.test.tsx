@@ -955,6 +955,14 @@ describe("MessagesTimeline work rows", () => {
         routeThreadKey={routeThreadKey}
         isWorking
         runningRunId={RunId.make("run-1")}
+        // Jones labels a run without confirmed provider activity "Connecting", not "Working".
+        latestRun={{
+          runId: RunId.make("run-1"),
+          status: "running",
+          startedAt: CREATED_AT,
+          completedAt: null,
+          providerActivityStarted: true,
+        }}
         timelineEntries={[
           subagent("child-a"),
           subagent("child-b"),
@@ -3145,9 +3153,10 @@ describe("MessagesTimeline subagents", () => {
           preview: "Audited 12 packages",
         },
       ] as const
-    ).flatMap((scenario) => [1, 2].map((count) => ({ ...scenario, count }))),
+    ).flatMap((scenario) => [1, 2, 4].map((count) => ({ ...scenario, count }))),
   )(
-    "shows $count $status subagents with '$preview', grouping only multiple agents",
+    // Agents show inline with work; only those past three fold away.
+    "shows $count $status subagents with '$preview', folding only agents past three",
     async ({ status, progress, result, preview, count }) => {
       const onOpenThread = vi.fn();
       await using _screen6 = await renderTimeline(
@@ -3183,13 +3192,15 @@ describe("MessagesTimeline subagents", () => {
       // A settled run folds its work behind a "Worked for" summary.
       const fold = buttons(/^Worked for/)[0];
       if (fold) await click(fold);
-      if (count > 1) {
-        expect(children()).toHaveLength(0);
-        await click(button(`${count} subagents`));
+      expect(buttons(`${count} subagents`)).toHaveLength(0);
+      const hidden = Math.max(0, count - 3);
+      expect(children()).toHaveLength(count - hidden);
+      if (hidden > 0) {
+        await click(button(`Show ${hidden} more`));
+        await vi.waitFor(() => expect(children()).toHaveLength(count));
       } else {
-        expect(buttons(`${count} subagents`)).toHaveLength(0);
+        expect(buttons(/^Show \d+ more$/)).toHaveLength(0);
       }
-      expect(children()).toHaveLength(count);
       expect(text()).toContain(preview);
       expect(text()).not.toContain("Inspect the package");
       if (result?.trim() && result !== preview) expect(text()).not.toContain(result);
@@ -3200,9 +3211,9 @@ describe("MessagesTimeline subagents", () => {
         undefined,
         "primary",
       );
-      if (count > 1) {
-        await click(button(`${count} subagents`));
-        await vi.waitFor(() => expect(children()).toHaveLength(0));
+      if (hidden > 0) {
+        await click(button("Show less"));
+        await vi.waitFor(() => expect(children()).toHaveLength(count - hidden));
       }
     },
   );

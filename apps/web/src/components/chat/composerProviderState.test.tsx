@@ -404,7 +404,8 @@ describe("getComposerReasoningStep", () => {
   }
 
   it.each([
-    { direction: 1, expected: "low" },
+    // Persistent is an ordinary stop in the reasoning cycle.
+    { direction: 1, expected: "persistent" },
     { direction: -1, expected: "medium" },
   ] as const)(
     "steps $direction from the displayed project default and persists the explicit choice",
