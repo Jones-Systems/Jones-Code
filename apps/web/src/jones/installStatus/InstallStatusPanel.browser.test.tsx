@@ -1,3 +1,4 @@
+import "./testing/reactOwnerStacks";
 import { applyThemePalette } from "../../themePalette";
 import { describe, expect, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -18,7 +19,7 @@ import { InstallStatusPanel } from "./InstallStatusPanel";
 import { INSTALL_STATUS_PATH, InstallStatusPage } from "./InstallStatusPage";
 import { InstallStatusSidebar } from "./InstallStatusSidebar";
 import { startMainAppLocationTracking } from "../../components/sidebar/mainAppLocation";
-import type { InstallStatusStore } from "./panelUi";
+import { createInstallStatusStore, type InstallStatusStore } from "./panelUi";
 import { startInstallPlanController } from "./InstallPlanController";
 import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { bindInstallPlanServices, type InstallPlanServices } from "./services";
@@ -77,6 +78,7 @@ const fixtureRecoveryToken = "22222222-2222-4222-8222-222222222222";
 
 async function setup(
   options: {
+    laptopOptions?: boolean;
     refuseFirstDownload?: boolean;
     refuseFirstInstall?: boolean;
     loseCleanupReply?: boolean;
@@ -105,6 +107,7 @@ async function setup(
     },
     record: (action, input) => calls.push({ action, input }),
     ...(options.recoveryHistory ? { recoveryHistory: true } : {}),
+    ...(options.laptopOptions ? { laptopOptions: true } : {}),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const retainedFollower = options.retainedFollower;
@@ -289,6 +292,8 @@ async function setup(
   );
   controller ??= startController();
   await expect.poll(() => fixture.store.get().native).not.toBeNull();
+  if (options.laptopOptions)
+    await expect.poll(() => fixture.store.get().native?.view.laptopAutoInstall).toBe(1);
   const publish = async (state: DesktopUpdateState) => {
     await act(() => {
       desktop = state;
@@ -1164,7 +1169,7 @@ describe("Install status receipt fixture", () => {
     expect(fixture.store.get().previewSelection).toHaveLength(0);
     await click(screen, "Done");
     expect(fixture.store.get().previewSelection.map((device) => device.label)).toEqual(["Mini"]);
-    // Outside Edit, only the plan-level auto-install checkbox is shown for selected devices.
+    // Earlier desktops still show only the server master checkbox outside Edit.
     expect([...checkboxes()].map((el) => el.getAttribute("aria-label"))).toEqual([
       "Auto-install all when downloaded",
     ]);
@@ -2499,6 +2504,223 @@ describe("Install status scrollbars", () => {
 });
 
 describe("Install status inline confirmation and auto-install", () => {
+  it("opts in per machine, keeps migration independent and downloads the reviewed selection", async () => {
+    await using world = await setup({ laptopOptions: true });
+    const { screen, fixture, calls } = world;
+    const checkbox = (name: string) => screen.getByRole("checkbox", { name, exact: true });
+    const all = checkbox("Auto-install all when downloaded");
+    const laptop = checkbox("Auto-install Laptop");
+    const migration = checkbox("Allow 30 minutes for Laptop migration");
+    await expect.element(laptop).not.toBeChecked();
+    await expect.element(migration).not.toBeChecked();
+    expect(screen.container.textContent).toContain(
+      "restarts Jones Code and can interrupt active work",
+    );
+    await click(screen, "Edit");
+    await checkbox("Include VPS").click();
+    await checkbox("Include Mini").click();
+    await checkbox("Auto-install all included devices").click();
+    await click(screen, "Cancel");
+    expect(fixture.store.get().previewSelection).toEqual([]);
+    await expect.element(laptop).not.toBeChecked();
+    await click(screen, "Edit");
+    await checkbox("Include VPS").click();
+    await checkbox("Include Mini").click();
+    await click(screen, "Done");
+    await migration.click();
+    await all.click();
+    await expect.element(laptop).toBeChecked();
+    await expect.element(checkbox("Auto-install Mini")).toBeChecked();
+    await all.click();
+    await expect.element(laptop).not.toBeChecked();
+    await expect.element(migration).toBeChecked();
+    await checkbox("Auto-install VPS").click();
+    await laptop.click();
+    await expect.element(all).toHaveAttribute("data-indeterminate");
+    await click(screen, "Download on Laptop");
+    await expect
+      .poll(
+        () =>
+          calls.find(
+            (call) =>
+              call.action === "fixture-installPlan" &&
+              (call.input as { type: string }).type === "start",
+          )?.input,
+      )
+      .toMatchObject({
+        target: { laptopArtifactId: 9001, version: "0.1.0-fixture.2" },
+        laptop: { action: "download", autoInstall: true, extendedMigration: true },
+        select: expect.arrayContaining([
+          expect.objectContaining({ label: "VPS", autoInstall: true }),
+          expect.objectContaining({ label: "Mini" }),
+        ]),
+      });
+    expect(
+      fixture.snapshot().current?.devices.find((device) => device.label === "Mini")?.autoInstall,
+    ).not.toBe(true);
+  });
+
+  it.each(["Auto-install all when downloaded", "Auto-install Laptop"])(
+    "allows %s to revoke Laptop during the recovery check",
+    async (control) => {
+      await using world = await setup({ laptopOptions: true });
+      const { screen, fixture, calls } = world;
+      await click(screen, "Edit");
+      await screen.getByRole("checkbox", { name: "Include VPS" }).click();
+      await click(screen, "Done");
+      await screen.getByRole("checkbox", { name: "Auto-install all when downloaded" }).click();
+      await click(screen, "Download on Laptop");
+      await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
+      await world.stageLaptop();
+      const checkbox = screen.getByRole("checkbox", { name: control, exact: true });
+      await expect.element(checkbox).toBeChecked();
+      await checkbox.click();
+      await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(false);
+      expect(fixture.snapshot().current?.devices[0]?.autoInstall === true).toBe(
+        control === "Auto-install Laptop",
+      );
+      await expect.element(button(screen, "Install on Laptop")).toBeInTheDocument();
+      expect(calls.some((call) => call.action === "fixture-laptop-install")).toBe(false);
+    },
+  );
+
+  it("recovers only the selected automatic installs after a verified Laptop restart", async () => {
+    await using world = await setup({ laptopOptions: true });
+    const { screen, fixture, calls } = world;
+    await click(screen, "Edit");
+    for (const name of ["Include VPS", "Include Mini", "Auto-install VPS", "Auto-install Laptop"])
+      await screen.getByRole("checkbox", { name, exact: true }).click();
+    await click(screen, "Done");
+    await click(screen, "Download on Laptop");
+    await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
+    await world.stageLaptop();
+    await act(async () => {
+      await fixture.beginAutomaticLaptopInstall();
+      world.controller.close();
+    });
+
+    // The replacement controller has no renderer state or preview choices.
+    const fresh = createInstallStatusStore();
+    const restarted = startInstallPlanController(world.services, fresh);
+    try {
+      await expect
+        .poll(() => fresh.get().native?.current?.laptop.operations.at(-1)?.step)
+        .toBe("install");
+      expect(fresh.get().native?.current?.laptop.gate).toBeUndefined();
+      expect(calls.some((c) => c.action === "fixture-host-operationStart")).toBe(false);
+      await world.commitLaptop();
+      await expect
+        .poll(
+          () =>
+            fixture
+              .snapshot()
+              .current?.devices.filter((d) => d.operations.at(-1)?.receipt?.phase === "running")
+              .length,
+        )
+        .toBe(2);
+      await act(() => fixture.settleHost("Mini", "staged"));
+      await act(() => fixture.settleHost("VPS", "staged"));
+      const steps = (label: string) =>
+        fixture
+          .snapshot()
+          .current?.devices.find((d) => d.label === label)
+          ?.operations.map((op) => op.step);
+      await expect.poll(() => steps("VPS")).toEqual(["download", "install"]);
+      expect(steps("Mini")).toEqual(["download"]);
+      expect(calls.filter((c) => c.action === "fixture-laptop-install")).toHaveLength(1);
+      expect(calls.some((c) => c.action === "fixture-review")).toBe(false);
+    } finally {
+      restarted.close();
+    }
+  });
+
+  it("drops consent for a replacement artifact and keeps a staged Laptop install manual", async () => {
+    await using world = await setup({ laptopOptions: true });
+    const { screen, fixture, calls } = world;
+    const laptop = screen.getByRole("checkbox", { name: "Auto-install Laptop" });
+    const migration = screen.getByRole("checkbox", {
+      name: "Allow 30 minutes for Laptop migration",
+    });
+    await laptop.click();
+    await migration.click();
+    await expect.element(laptop).toBeChecked();
+    await expect.element(migration).toBeChecked();
+    const desktop = world.desktop();
+    await world.publish({
+      ...desktop,
+      jones: { ...desktop.jones!, provenance: { ...desktop.jones!.provenance!, artifactId: 9002 } },
+    });
+    await expect.element(laptop).not.toBeChecked();
+    await expect.element(migration).not.toBeChecked();
+    await world.stageLaptop();
+    await expect.element(laptop).not.toBeInTheDocument();
+    expect(screen.container.textContent).toContain("Install it manually on Laptop");
+    await migration.click();
+    expect(fixture.snapshot().current).toBeNull();
+    await click(screen, "Install on Laptop");
+    await confirmInline(screen);
+    await expect
+      .poll(
+        () =>
+          calls.find(
+            (call) =>
+              call.action === "fixture-installPlan" &&
+              (call.input as { type: string }).type === "start",
+          )?.input,
+      )
+      .toMatchObject({
+        target: { laptopArtifactId: 9002 },
+        laptop: { action: "install", extendedMigration: true },
+      });
+    expect(calls.some((call) => call.action === "fixture-laptop-download")).toBe(false);
+  });
+
+  it("edits a running Laptop download and explains a manual hold once staged", async () => {
+    await using world = await setup({ laptopOptions: true });
+    const { screen, fixture, calls } = world;
+    await click(screen, "Download on Laptop");
+    await expect
+      .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
+      .toBe("running");
+    await click(screen, "Laptop");
+    await screen.getByRole("checkbox", { name: "Auto-install Laptop" }).click();
+    await expect
+      .poll(
+        () =>
+          calls.find(
+            (call) =>
+              call.action === "fixture-installPlan" &&
+              (call.input as { type: string }).type === "edit",
+          )?.input,
+      )
+      .toMatchObject({
+        laptop: { autoInstall: true },
+        select: [],
+        deselect: [],
+      });
+    await world.stageLaptop();
+    const native = fixture.store.get().native!;
+    const plan = native.current!;
+    await act(() =>
+      fixture.store.update({
+        native: {
+          ...native,
+          current: {
+            ...plan,
+            revision: plan.revision + 1,
+            laptop: {
+              ...plan.laptop,
+              autoInstallHold: "Automatic install paused. Install manually.",
+            },
+          },
+        },
+      }),
+    );
+    expect(screen.container.textContent).toContain("Automatic install paused. Install manually.");
+    expect(screen.container.querySelector('[aria-label="Auto-install Laptop"]')).toBeNull();
+    expect(calls.some((call) => call.action === "fixture-laptop-install")).toBe(false);
+  });
+
   it("confirms or cancels device installs inline inside the panel without calling external dialogs", async () => {
     await using world = await setup();
     const { screen, fixture, calls } = world;

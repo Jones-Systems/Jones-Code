@@ -94,12 +94,16 @@ async function withFixture(
     });
     database = new NodeSqlite.DatabaseSync(permit.canonicalPath);
     database.exec("PRAGMA journal_mode = DELETE");
+    // Commit the common seed once. Case-specific changes still run after the
+    // baseline rows are durable, including cases that introduce sidecars.
+    database.exec("BEGIN");
     for (const [, table] of countTables) {
       database.exec(`CREATE TABLE "${table}" (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)`);
       database
         .prepare(`INSERT INTO "${table}" (id, payload) VALUES (?, ?)`)
         .run(1, payloadSentinel);
     }
+    database.exec("COMMIT");
     configure?.(database, permit.canonicalPath);
     const dbstat = !!database
       .prepare("SELECT 1 FROM pragma_module_list WHERE name = 'dbstat'")
@@ -372,7 +376,7 @@ const readyCode =
 // Cancellation may follow the ready marker immediately; arm resistance before publishing it.
 const blockedCode = `process.on('SIGTERM',()=>{});${readyCode}Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);`;
 
-describe("jones-sqlite-health — closed fixture integration", () => {
+describe.concurrent("jones-sqlite-health — closed fixture integration", () => {
   it("refuses the old HOME/.t3/worktrees scratch shape before inspecting its absent parent", () => {
     const syntheticHome = NodePath.join(
       NodeOS.tmpdir(),
@@ -588,19 +592,49 @@ describe("jones-sqlite-health — closed fixture integration", () => {
     try {
       safeToClean = false;
       const adapted: { schema?: ReturnType<typeof readSchema> } = {};
-      const accepted = await withClosedSyntheticFixture(
-        { ...options, childName: "adapted" },
-        async (context) => {
+      const raw: {
+        context?: ClosedSyntheticFixture;
+        schema?: ReturnType<typeof readSchema>;
+        report?: HealthEnvelope;
+      } = {};
+      // Each producer and consumer has its own child root and receipt. Join both
+      // outcomes before deciding whether the parent root can be released.
+      const [adaptedRun, rawRun] = await Promise.allSettled([
+        withClosedSyntheticFixture({ ...options, childName: "adapted" }, async (context) => {
           adapted.schema = readSchema(context);
           return sqliteHealthConsumerOutcome(context.receiptSha256, await readHealth(context));
-        },
-      );
-      safeToClean =
+        }),
+        withClosedSyntheticFixture({ ...options, childName: "raw" }, async (context) => {
+          raw.context = context;
+          raw.schema = readSchema(context);
+          raw.report = await readHealth(context);
+          return raw.report as unknown as ClosedFixtureConsumerOutcome<HealthEnvelope>;
+        }),
+      ]);
+      if (adaptedRun.status === "rejected") throw adaptedRun.reason;
+      const accepted = adaptedRun.value;
+      const rejected: unknown = rawRun.status === "rejected" ? rawRun.reason : null;
+      const evidence =
+        rejected instanceof Error ? (rejected as SyntheticFixtureError).evidence : undefined;
+      // Release the parent only with the independent closure evidence for both children.
+      safeToClean = Boolean(
         accepted.cleanup.outcome === "complete" &&
         accepted.childReceipt.closed &&
         accepted.childReceipt.reaped &&
         accepted.childReceipt.outcome !== "unknown" &&
-        consumerClosed(accepted.value);
+        consumerClosed(accepted.value) &&
+        evidence?.cleanup.outcome === "retained" &&
+        evidence.cleanup.reason === "invalid_consumer_outcome" &&
+        raw.context &&
+        raw.report &&
+        evidence.childReceipt === raw.context.childReceipt &&
+        evidence.receipt === raw.context.receipt &&
+        raw.context.childReceipt.closed &&
+        raw.context.childReceipt.reaped &&
+        raw.context.childReceipt.outcome !== "unknown" &&
+        raw.context.receipt.closure.completed &&
+        consumerClosed(raw.report),
+      );
       if (!adapted.schema) throw new Error("adapted schema oracle is absent");
       expectBoundedHealth(accepted.value, adapted.schema);
       const custodyPin = syntheticFixtureReceiptSha256(fixtureCustodyReceipt(accepted.receipt));
@@ -621,40 +655,7 @@ describe("jones-sqlite-health — closed fixture integration", () => {
       expect(accepted.cleanup.outcome).toBe("complete");
       expect(NodeFS.existsSync(NodePath.join(root, "adapted"))).toBe(false);
 
-      safeToClean = false;
-      const raw: {
-        context?: ClosedSyntheticFixture;
-        schema?: ReturnType<typeof readSchema>;
-        report?: HealthEnvelope;
-      } = {};
-      const rejected = await withClosedSyntheticFixture(
-        { ...options, childName: "raw" },
-        async (context) => {
-          raw.context = context;
-          raw.schema = readSchema(context);
-          raw.report = await readHealth(context);
-          return raw.report as unknown as ClosedFixtureConsumerOutcome<HealthEnvelope>;
-        },
-      ).then(
-        () => null,
-        (error: unknown) => error,
-      );
       if (!(rejected instanceof Error)) throw new Error("raw health report unexpectedly released");
-      const evidence = (rejected as SyntheticFixtureError).evidence;
-      // The original test owner cleans this refusal only after both captured lifetimes closed.
-      safeToClean = Boolean(
-        evidence?.cleanup.outcome === "retained" &&
-        evidence.cleanup.reason === "invalid_consumer_outcome" &&
-        raw.context &&
-        raw.report &&
-        evidence.childReceipt === raw.context.childReceipt &&
-        evidence.receipt === raw.context.receipt &&
-        raw.context.childReceipt.closed &&
-        raw.context.childReceipt.reaped &&
-        raw.context.childReceipt.outcome !== "unknown" &&
-        raw.context.receipt.closure.completed &&
-        consumerClosed(raw.report),
-      );
       expect((rejected as SyntheticFixtureError).code).toBe("invalid_consumer_outcome");
       expect(evidence?.cleanup.outcome).toBe("retained");
       expect(NodeFS.existsSync(NodePath.join(root, "raw"))).toBe(true);
@@ -696,7 +697,7 @@ describe("jones-sqlite-health — closed fixture integration", () => {
   });
 });
 
-describe("jones-sqlite-health — d-readonly", () => {
+describe.concurrent("jones-sqlite-health — d-readonly", () => {
   it("attributes V2 counts to shared events and command receipts despite conflicting obsolete tables", async () => {
     await withFixture(
       async (fixture) => {
@@ -1016,7 +1017,7 @@ describe("jones-sqlite-health — d-readonly", () => {
   });
 });
 
-describe("jones-sqlite-health — d-deadline", () => {
+describe.concurrent("jones-sqlite-health — d-deadline", () => {
   it("ends a stdin stream that never reaches EOF within the total deadline", async () => {
     await withFixture(async (fixture) => {
       const result = await cli(

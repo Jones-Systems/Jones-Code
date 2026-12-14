@@ -32,6 +32,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
+import { createRunningThreadSelector } from "../jones/desktopKeepAlive/selection";
 import { environmentPresentations } from "./presentation";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { serverEnvironment } from "./server";
@@ -140,8 +141,7 @@ function isDetailDone<E>(result: AsyncResult.AsyncResult<EnvironmentThreadState,
 
 /**
  * Keep-alive only targets desktop-managed local backends (primary and local WSL):
- * local loopback streams preserve instant thread switches without burning wire
- * bandwidth on remote, relay, or SSH-tunnel environments.
+ * remote, relay, and SSH-tunnel environments never spend bandwidth on it.
  */
 export function localKeepAliveEnvironmentIds(
   catalog: EnvironmentCatalogState,
@@ -184,15 +184,10 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentThreadState, E>>;
 }) {
   const runningThreadIdsAtom = Atom.family((environmentId: EnvironmentId) => {
-    let previous: ReadonlyArray<ThreadId> = [];
-    return Atom.make((get) => {
-      const running = get(input.threadsAtom(environmentId)).flatMap((thread) =>
-        isRunning(thread.status) ? [thread.id] : [],
-      );
-      if (arrayElementsEqual(previous, running)) return previous;
-      previous = running;
-      return running;
-    }).pipe(Atom.withLabel(`web-running-thread-ids:${environmentId}`));
+    const selectRunning = createRunningThreadSelector(isRunning);
+    return Atom.make((get) => selectRunning(get(input.threadsAtom(environmentId)))).pipe(
+      Atom.withLabel(`web-running-thread-ids:${environmentId}`),
+    );
   });
 
   return Atom.make((get): KeptThreads => {

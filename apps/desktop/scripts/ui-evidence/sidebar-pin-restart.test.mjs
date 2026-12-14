@@ -124,6 +124,7 @@ NodeTest.test(
   async () => {
     const threads = [];
     const events = [];
+    const selection = [];
     const locator = (selector = "", role = "") => ({
       waitFor: async () => {},
       count: async () =>
@@ -133,7 +134,11 @@ NodeTest.test(
           ? 0
           : 1,
       isVisible: async () => true,
-      click: async () => {},
+      hover: async () => selection.push(["hover", selector, role]),
+      getByText: (title, { exact }) => ({
+        waitFor: async ({ state }) => selection.push([state, selector, title, exact]),
+      }),
+      click: async () => selection.push(["click", selector, role]),
       focus: async () => {},
       getByRole: (_, { name }) => locator(selector, name),
     });
@@ -166,7 +171,7 @@ NodeTest.test(
       page: {
         locator,
         getByTestId: () => locator(),
-        waitForFunction: async () => {},
+        waitForFunction: async (_, threadId) => selection.push(["route", threadId]),
         keyboard: {
           press: async () => {
             events.push("pin-gesture");
@@ -178,5 +183,13 @@ NodeTest.test(
       message: "Scenario assertion failed: Backend target is pinned",
     });
     NodeAssert.deepEqual(events, ["read", "read"]);
+    const { threadId, title } = ctx.fixture;
+    const row = shelfRowSelector(threadId, false);
+    NodeAssert.deepEqual(selection, [
+      ["hover", row, title],
+      ["visible", '[data-slot="tooltip-popup"][data-open]', title, true],
+      ["click", row, title],
+      ["route", threadId],
+    ]);
   },
 );

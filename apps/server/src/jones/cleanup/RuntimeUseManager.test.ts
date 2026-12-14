@@ -54,6 +54,7 @@ import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExec
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import * as Ownership from "../../serverOwnership.ts";
@@ -238,7 +239,7 @@ const fixture = <A, E>(
         const persistence = Layer.effectDiscard(
           Effect.gen(function* () {
             yield* Incarnation.bindOpen(open);
-            yield* runMigrations();
+            yield* withTestMigrationTemplate(runMigrations());
             yield* Incarnation.revalidateOpen(open);
           }),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })));

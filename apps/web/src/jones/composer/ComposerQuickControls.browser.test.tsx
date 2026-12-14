@@ -142,6 +142,26 @@ describe("composer quick controls", () => {
     await expect.element(persistent).not.toBeInTheDocument();
   });
 
+  it("fits the selected effort after switching from Extra high back to High", async () => {
+    reset();
+    await using screen = await render(
+      <Fixture descriptors={[extendedEffort, extendedTier]} badgeEffortDisplay="label" />,
+      { router: false },
+    );
+    const badge = screen.container.querySelector("[data-chat-provider-model-picker]")!;
+    const width = () => badge.getBoundingClientRect().width;
+    const high = screen.getByRole("button", { name: "High reasoning", exact: true });
+    const extra = screen.getByRole("button", { name: "Extra high reasoning", exact: true });
+    await expect.element(extra).toBeEnabled();
+    const highWidth = width();
+    await userEvent.click(extra);
+    await expect.poll(width).toBeGreaterThan(highWidth);
+    expect(badge.textContent).toContain("Extra high");
+    await userEvent.click(high);
+    await expect.poll(width).toBe(highWidth);
+    expect(badge.textContent).toContain("High");
+  });
+
   it.each(["label", "bars"] as const)(
     "keeps the click targets in place as the %s model badge changes",
     async (badgeEffortDisplay) => {

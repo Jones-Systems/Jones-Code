@@ -1,3 +1,4 @@
+import "./testing/reactOwnerStacks";
 import "../../index.css";
 import { describe, expect, it } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";

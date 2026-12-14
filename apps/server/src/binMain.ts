@@ -12,6 +12,12 @@ export async function runCliCommand() {
     printCliVersion();
     return;
   }
+  if (command === "__jones-native-authority-transition") {
+    const { runNativeAuthorityTransition } =
+      await import("./jones/updates/nativeAuthorityTransition.ts");
+    await runNativeAuthorityTransition();
+    return;
+  }
   if (command === "__jones-reconcile-preparation") {
     const { runNativeEffectsRecoveryCommand } =
       await import("./jones/updates/preparation/nativeEffectsRecovery.ts");

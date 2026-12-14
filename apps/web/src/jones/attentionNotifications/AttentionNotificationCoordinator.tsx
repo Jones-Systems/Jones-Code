@@ -6,7 +6,7 @@ import { getAttentionPanelBridge } from "./attentionPanelBridge";
 import type { AttentionEntry } from "./attentionStack";
 import { useGuardHoldHandlers } from "./guardHoldActions";
 import { useGuardHoldDesktopNotifications } from "./guardHoldNotifications";
-import { useAnswerDraftBridge, useAttentionStack } from "./useAttentionStack";
+import { useAttentionStack, useAttentionSurface } from "./useAttentionStack";
 
 /**
  * Mounts the notification stack in the main window: the floating dock for questions waiting
@@ -16,11 +16,11 @@ import { useAnswerDraftBridge, useAttentionStack } from "./useAttentionStack";
  */
 export function AttentionNotificationCoordinator() {
   const navigate = useNavigate();
-  useAnswerDraftBridge();
-  const dock = useAttentionStack("dock");
-  const popout = useAttentionStack("popout");
+  const stack = useAttentionStack();
+  const dock = useAttentionSurface(stack, "dock");
+  const popout = useAttentionSurface(stack, "popout");
   const guardHolds = useGuardHoldHandlers();
-  useGuardHoldDesktopNotifications(dock.allEntries);
+  useGuardHoldDesktopNotifications(stack.entries);
   const bridge = getAttentionPanelBridge();
   const [panelFailed, setPanelFailed] = useState(false);
   const popoutCount = popout.entries.length;

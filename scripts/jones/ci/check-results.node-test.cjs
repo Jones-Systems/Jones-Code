@@ -159,10 +159,12 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     ["test_client_runtime", "client-runtime"],
   ])
     assert.ok(jobs[job].includes(`vp run --filter @t3tools/${packageName} test`));
-  assert.doesNotMatch(jobs.test_web, /matrix:|--shard/);
+  assert.match(jobs.test_web, /name: Test Web \$\{\{ matrix\.shard \}\}/);
+  assert.match(jobs.test_web, /fail-fast: false/);
+  assert.match(jobs.test_web, /shard: \[1, 2\]/);
   assert.equal(
     jobs.test_web.match(/^ +TEST_COMMAND: (.+)$/m)?.[1],
-    'vp run --filter @t3tools/web test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"',
+    'vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"',
   );
   for (const node of ["24.22.1", "26.8.2"]) {
     assert.ok(jobs.native_enrollment_qualification.includes(node));

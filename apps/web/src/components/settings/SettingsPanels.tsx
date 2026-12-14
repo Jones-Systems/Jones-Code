@@ -40,6 +40,7 @@ import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../..
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { useBoardAppearanceRestore } from "../../jones/sidebarAppearance/boardAppearanceRestore";
+import { openInstallStatus } from "../../jones/installStatus/entrypoints";
 import { ProviderUpdateChecksDescription } from "../../jones/settings/ProviderUpdateCopy";
 import { DesktopBackgroundPreparationRow } from "../../jones/updates/DesktopBackgroundPreparation";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
@@ -390,21 +391,35 @@ export function AboutVersionSection() {
         description={description}
         managed={updatesDenial}
         control={
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={buttonDisabled || isUpdateActionPending}
-                  onClick={handleButtonClick}
-                >
-                  {buttonLabel}
-                </Button>
-              }
-            />
-            {buttonTooltip ? <TooltipPopup>{buttonTooltip}</TooltipPopup> : null}
-          </Tooltip>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {updateState?.jones?.provenance &&
+            window.desktopBridge?.installPlan &&
+            (action === "download" || action === "install") ? (
+              <Button
+                size="sm"
+                variant="outline"
+                render={<Link to="/install-status" />}
+                onClick={() => openInstallStatus()}
+              >
+                {gt`Install options`}
+              </Button>
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={buttonDisabled || isUpdateActionPending}
+                    onClick={handleButtonClick}
+                  >
+                    {buttonLabel}
+                  </Button>
+                }
+              />
+              {buttonTooltip ? <TooltipPopup>{buttonTooltip}</TooltipPopup> : null}
+            </Tooltip>
+          </div>
         }
       />
       {hasDesktopBridge &&

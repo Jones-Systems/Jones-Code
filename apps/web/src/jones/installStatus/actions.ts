@@ -1090,7 +1090,7 @@ export type PanelActionTarget = PlanTarget & {
   readonly operationId?: string | null;
   readonly laptopEnvironmentId?: EnvironmentId;
   readonly stagedHandle?: string;
-  readonly preview?: { readonly sourceSha: string; readonly sourceTree: string };
+  readonly preview?: JonesInstallPlan["target"];
 };
 
 async function checkPanel(
@@ -1289,6 +1289,7 @@ export async function performPanelAction(
   const { services, store } = binding;
   if (environmentId === "laptop") {
     if (action === "abandon-stage") return abandonLaptopStage(binding, target, overrides);
+    const preview = target.preview === undefined ? undefined : store.get();
     const desktop = await services.bridge.getUpdateState();
     const desktopTarget = targetForDesktop(desktop);
     const { result, plan } =
@@ -1303,14 +1304,17 @@ export async function performPanelAction(
       (target.laptopEnvironmentId !== undefined &&
         result.state.laptop.environmentId !== target.laptopEnvironmentId) ||
       (target.preview !== undefined
-        ? result.state.current !== null
+        ? result.state.current !== null || preview?.previewId !== target.planId
         : plan === null || plan.revision !== target.expectedRevision) ||
       (target.operationId !== undefined &&
         (plan?.laptop.operations.at(-1)?.operationId ?? null) !== target.operationId) ||
       (action !== "check-build" &&
         (desktopTarget === undefined ||
           desktopTarget.sourceSha !== intended.sourceSha ||
-          desktopTarget.sourceTree !== intended.sourceTree)) ||
+          desktopTarget.sourceTree !== intended.sourceTree ||
+          (target.preview !== undefined &&
+            (desktopTarget.version !== intended.version ||
+              desktopTarget.laptopArtifactId !== intended.laptopArtifactId)))) ||
       (action === "install" && desktop.jones?.stagedHandle !== target.stagedHandle)
     )
       throw new Error(
@@ -1320,6 +1324,7 @@ export async function performPanelAction(
       planId: target.preview === undefined ? target.planId : null,
       environmentId: result.state.laptop.environmentId,
       expectedRevision: plan?.revision,
+      ...(preview === undefined ? {} : { preview }),
       binding,
     };
     if (action === "download") {

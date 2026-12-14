@@ -64,8 +64,13 @@ export class MonitorPeerStore {
     done: false,
   };
   quick: string | null = null;
+  private initialGroupEdits: Set<ThreadMonitorGroup> | null = new Set();
   private replayDetail: ThreadMonitorDetail | null = null;
+  private deferredViewState: ThreadMonitorViewState | null = null;
+  // Revisions belong to the publisher generation, even when an editor can't be mounted.
+  private viewStateRevision = 0;
   private retired = new Set<string>();
+  private dismissed = new Map<string, ThreadMonitorLifetime>();
   private assembly: MonitorChunkState | null = null;
   private requestedRestoreIdentityReplay = false;
   private listeners = new Set<() => void>();
@@ -79,12 +84,16 @@ export class MonitorPeerStore {
   };
   getRevision = () => this.revision;
   private readSnapshot() {
+    // Keep correlated outcomes through a temporary absence, but expose them only
+    // when the same lifetime is present in a complete view.
+    const results = new Map<string, ThreadMonitorActionResult>();
+    for (const [id, result] of this.results) if (this.live(result)) results.set(id, result);
     return {
       rows: new Map(this.rows),
       retainedRows: new Map(this.retainedRows),
       environments: new Map(this.environments),
       drafts: new Map(this.drafts),
-      results: new Map(this.results),
+      results,
       actions: new Map(this.actions),
       counts: this.counts,
       countsReady: this.countsReady,
@@ -121,6 +130,7 @@ export class MonitorPeerStore {
     this.changed();
   }
   toggleGroup(group: ThreadMonitorGroup) {
+    this.initialGroupEdits?.add(group);
     this.collapsed = { ...this.collapsed, [group]: !this.collapsed[group] };
     this.changed();
   }
@@ -136,8 +146,43 @@ export class MonitorPeerStore {
     this.publishExpanded();
     this.changed();
   }
+  get listScrollState() {
+    return (this.deferredViewState ?? this.viewState)?.list;
+  }
+  private saveViewState(state: ThreadMonitorViewState, deferred: boolean) {
+    this.deferredViewState = deferred ? state : null;
+    this.viewState = deferred ? null : state;
+  }
+  // An optimistic editor capture may be rejected by the publisher. Keep explicit
+  // group edits until replay or an echo confirms the initial presentation.
+  private takeInitialGroups(state: ThreadMonitorViewState) {
+    const edits = this.initialGroupEdits;
+    this.initialGroupEdits = null;
+    if (!edits?.size) return null;
+    const collapsed = { ...state.collapsed };
+    let changed = false;
+    for (const group of edits) {
+      if (collapsed[group] !== this.collapsed[group]) changed = true;
+      collapsed[group] = this.collapsed[group];
+    }
+    return changed ? collapsed : null;
+  }
+  private restoreViewState(state: ThreadMonitorViewState, deferred: boolean) {
+    this.viewStateRevision = state.revision;
+    const collapsed = this.takeInitialGroups(state);
+    if (collapsed) {
+      this.publishViewState({ ...state, collapsed }, deferred);
+    } else {
+      this.saveViewState(state, deferred);
+    }
+    this.applyViewState();
+    this.changed();
+  }
   private applyViewState() {
-    const state = this.viewState;
+    // A replacement peer can restore the list before its editor's machine returns.
+    const state = this.deferredViewState
+      ? { ...this.deferredViewState, editor: null }
+      : this.viewState;
     this.authoritativeViewState = state;
     this.viewStateApplyVersion++;
     this.collapsed = state?.collapsed ?? {
@@ -152,6 +197,22 @@ export class MonitorPeerStore {
       this.expanded = true;
       this.publishExpanded();
     }
+  }
+  // Disabling a saved machine removes its rows without retiring its lifetime.
+  // Keep the last editor identity, but no editable row, until that lifetime returns.
+  private suspendedEditor() {
+    const editor = this.viewState?.editor;
+    if (!editor || !this.accepts(editor.ref) || this.environments.has(editor.ref.environmentId))
+      return null;
+    // Back releases the selection and must still clear the publisher's retained editor.
+    if (
+      editor.quick ||
+      (this.selection &&
+        sameMonitorLifetime(this.selection, editor.ref) &&
+        sameThread(this.selection, editor.ref))
+    )
+      return editor;
+    return null;
   }
   accepts(ref: ThreadMonitorLifetime) {
     return (
@@ -171,10 +232,13 @@ export class MonitorPeerStore {
       this.retainedRows.clear();
       this.drafts.clear();
       this.results.clear();
+      this.dismissed.clear();
       this.actions.clear();
       this.retired.clear();
       this.assembly = null;
       this.requestedRestoreIdentityReplay = false;
+      this.initialGroupEdits = new Set();
+      this.deferredViewState = null;
       this.selection = null;
       this.detail = null;
       this.counts = emptyCounts();
@@ -182,6 +246,7 @@ export class MonitorPeerStore {
       this.viewRevision = -1;
       this.error = null;
       this.viewState = null;
+      this.viewStateRevision = 0;
       this.applyViewState();
       this.replayDetail = null;
       this.changed();
@@ -189,17 +254,22 @@ export class MonitorPeerStore {
     }
     if (frame.type === "invalidateEnvironment") {
       if (frame.publisherGeneration !== this.generation) return;
-      this.retired.add(monitorLifetimeKey(frame));
+      const retiredKey = monitorLifetimeKey(frame);
+      if (this.retired.has(retiredKey)) return;
+      this.retired.add(retiredKey);
+      this.viewStateRevision++;
       this.assembly = null;
-      if (this.viewState) {
-        this.viewState = clearedMonitorViewState(this.viewState, frame);
+      const previous = this.deferredViewState ?? this.viewState;
+      if (previous) {
+        const cleared = clearedMonitorViewState(previous, frame);
+        this.saveViewState(cleared, this.deferredViewState !== null && cleared.editor !== null);
         this.applyViewState();
       }
       this.replayDetail = null;
       const environment = this.environments.get(frame.environmentId);
       if (environment?.environmentEpoch === frame.environmentEpoch)
         this.environments.delete(frame.environmentId);
-      for (const entries of [this.rows, this.drafts, this.results, this.actions]) {
+      for (const entries of [this.rows, this.drafts, this.results, this.actions, this.dismissed]) {
         for (const [key, entry] of entries)
           if (sameMonitorLifetime(entry, frame)) entries.delete(key);
       }
@@ -216,28 +286,58 @@ export class MonitorPeerStore {
     if (frame.type === "theme") return;
     if (frame.type === "viewState") {
       const state = frame.state;
-      if (
-        state.publisherGeneration !== this.generation ||
-        (state.editor !== null && !this.live(state.editor.ref)) ||
-        (this.viewState !== null && state.revision <= this.viewState.revision)
-      )
+      const previous = this.deferredViewState ?? this.viewState;
+      const deferred = this.deferredViewState?.editor;
+      // The replay or the echo of a newer local list edit can finish restoring
+      // this exact editor at the same revision. Older frames cannot undo edits.
+      const restoring =
+        deferred &&
+        state.editor &&
+        this.live(deferred.ref) &&
+        sameMonitorLifetime(deferred.ref, state.editor.ref) &&
+        sameThread(deferred.ref, state.editor.ref) &&
+        deferred.quick === state.editor.quick;
+      if (state.publisherGeneration !== this.generation || state.revision < this.viewStateRevision)
         return;
-      this.viewState = state;
-      if (
+      if (!restoring && previous && state.revision === previous.revision) {
+        // The first local editor capture can have the same revision as the
+        // publisher's saved state. Reconcile the group flags without replacing
+        // the locally active editor or replaying its focus.
+        const collapsed = this.takeInitialGroups(state);
+        if (collapsed) {
+          this.collapsed = collapsed;
+          this.publishViewState({ ...previous, collapsed }, false);
+          this.changed();
+        }
+        return;
+      }
+      if (state.editor && !this.live(state.editor.ref)) {
+        const ref = state.editor.ref;
+        if (this.accepts(ref) && !this.environments.has(ref.environmentId)) {
+          this.restoreViewState(state, true);
+        }
+        return;
+      }
+      const detail =
         state.editor &&
         !state.editor.quick &&
         this.replayDetail &&
+        sameMonitorLifetime(this.replayDetail, state.editor.ref) &&
         sameThread(this.replayDetail, state.editor.ref)
-      ) {
-        this.selection = {
-          ...refOf(this.replayDetail),
-          selectionId: this.replayDetail.selectionId,
-        };
-        this.detail = this.replayDetail;
+          ? this.replayDetail
+          : null;
+      // A list-edit echo may precede the full replay. Keep the editor deferred
+      // until that replay supplies its selection, even at the same revision.
+      if (restoring && !deferred.quick && !detail) {
+        if (state.revision > this.viewStateRevision) this.restoreViewState(state, true);
+        return;
+      }
+      if (detail) {
+        this.selection = { ...refOf(detail), selectionId: detail.selectionId };
+        this.detail = detail;
       }
       this.replayDetail = null;
-      this.applyViewState();
-      this.changed();
+      this.restoreViewState(state, false);
       return;
     }
     if (frame.type === "view") {
@@ -273,13 +373,35 @@ export class MonitorPeerStore {
         }
         for (const ref of chunk.removed) rows.delete(monitorThreadKey(ref));
       }
+      const suspended = this.suspendedEditor();
+      const deferred = this.deferredViewState?.editor?.ref;
+      const missingEditor = deferred && !this.live(deferred) ? deferred : null;
+      const missingSelection = this.selection && !this.live(this.selection) ? this.selection : null;
       this.environments = environments;
       this.rows = rows;
+      if (this.selection && !this.live(this.selection)) this.detail = null;
+      if (
+        suspended?.quick &&
+        !this.selection &&
+        this.quick === null &&
+        this.live(suspended.ref) &&
+        rows.has(monitorThreadKey(suspended.ref))
+      ) {
+        // Restore the draft without stealing focus or reverting other local UI changes.
+        this.quick = monitorThreadKey(suspended.ref);
+      }
       this.counts = frame.counts;
       this.countsReady = true;
       this.viewRevision = frame.revision;
       this.error = null;
       this.assembly = null;
+      // Resumed detail can arrive ahead of this membership update. Replay once
+      // on the transition back to live, including for a peer recreated while disabled.
+      if (deferred && environments.has(deferred.environmentId) && !this.live(deferred))
+        this.deferredViewState = null;
+      const needsReplay =
+        (missingEditor && this.live(missingEditor)) ||
+        (missingSelection && this.live(missingSelection));
       this.changed();
       if (!this.requestedRestoreIdentityReplay) {
         this.requestedRestoreIdentityReplay = true;
@@ -288,13 +410,25 @@ export class MonitorPeerStore {
           type: "requestSnapshot",
           restoreIdentityReplay: { publisherGeneration: frame.publisherGeneration },
         }).catch(() => undefined);
+      } else if (needsReplay) {
+        void this.dispatch({ type: "requestSnapshot" }).catch(() => undefined);
       }
       return;
     }
     if (frame.type === "draft") {
-      if (!this.live(frame.draft)) return;
       const key = monitorDraftKey(frame.draft, frame.draft.requestId);
-      if (frame.draft.revision > (this.drafts.get(key)?.revision ?? -1)) {
+      const previous = this.drafts.get(key);
+      // A recreated peer may only know the result, not which draft was sent.
+      // Keep authoritative updates to an existing mirror through temporary absence.
+      if (
+        !this.live(frame.draft) &&
+        (!previous ||
+          !this.accepts(frame.draft) ||
+          this.environments.has(frame.draft.environmentId) ||
+          !sameMonitorLifetime(previous, frame.draft))
+      )
+        return;
+      if (frame.draft.revision > (previous?.revision ?? -1)) {
         this.drafts.set(key, frame.draft);
         this.changed();
       }
@@ -324,8 +458,12 @@ export class MonitorPeerStore {
       this.changed();
       return;
     }
-    if (frame.type === "actionResult" && this.live(frame)) {
+    if (frame.type === "actionResult" && this.accepts(frame)) {
+      if (this.dismissed.has(frame.actionId)) return;
       const prior = this.results.get(frame.actionId);
+      // The broker can time out a pending command while the list is hidden.
+      // Only advance a known operation while its machine is absent.
+      if (!this.live(frame) && (!prior || this.environments.has(frame.environmentId))) return;
       if (
         prior &&
         (prior.commandId !== frame.commandId ||
@@ -376,24 +514,43 @@ export class MonitorPeerStore {
       this.changed();
     }
   }
-  updateViewState(state: Omit<ThreadMonitorViewState, "revision">) {
+  dismissResult(actionId: string) {
+    const result = this.results.get(actionId);
+    if (!result || result.status === "pending" || result.status === "unknown") return;
+    this.dismissed.set(actionId, refOf(result));
+    this.results.delete(actionId);
+    this.changed();
+  }
+  updateViewState(capture: Omit<ThreadMonitorViewState, "revision">) {
+    const previous = this.deferredViewState ?? this.viewState;
     if (
-      state.publisherGeneration !== this.generation ||
-      (state.editor !== null && !this.live(state.editor.ref))
+      capture.publisherGeneration !== this.generation ||
+      // The first empty DOM capture can precede the publisher's ready replay.
+      (capture.editor === null && !previous) ||
+      (capture.editor !== null && !this.live(capture.editor.ref))
     )
       return;
-    const previous = this.viewState;
+    // A disabled editor has no DOM node. List changes on other machines still apply.
+    const suspended =
+      capture.editor === null ? (this.deferredViewState?.editor ?? this.suspendedEditor()) : null;
+    const state =
+      suspended && previous ? { ...capture, editor: suspended, detail: previous.detail } : capture;
     if (
       previous &&
       JSON.stringify({ ...previous, revision: 0 }) === JSON.stringify({ ...state, revision: 0 })
     )
       return;
-    this.viewState = { ...state, revision: (previous?.revision ?? 0) + 1 };
-    void this.dispatch({ type: "setViewState", state: this.viewState }).catch(() => {
+    this.publishViewState(state, capture.editor === null && this.deferredViewState !== null);
+    this.changed();
+  }
+  private publishViewState(state: Omit<ThreadMonitorViewState, "revision">, deferred: boolean) {
+    this.viewStateRevision++;
+    const next = { ...state, revision: this.viewStateRevision };
+    this.saveViewState(next, deferred);
+    void this.dispatch({ type: "setViewState", state: next }).catch(() => {
       this.error = "View state synchronization is unavailable";
       this.changed();
     });
-    this.changed();
   }
   draft(ref: ThreadMonitorRow, requestId: ThreadMonitorDraft["requestId"] = null) {
     return readDraft(this.drafts, ref, requestId);
@@ -450,8 +607,14 @@ export class MonitorPeerStore {
     this.actions.set(action.actionId, identityOf(action));
     report("pending", "Awaiting command acceptance");
     void this.dispatch(action).catch(() => {
-      if (this.live(action))
-        report("unknown", "Delivery is unknown. Reconcile this exact command; do not resend.");
+      this.receive({
+        ...refOf(action),
+        type: "actionResult",
+        actionId: action.actionId,
+        commandId: action.commandId,
+        status: "unknown",
+        reason: "Delivery is unknown. Reconcile this exact command; do not resend.",
+      });
     });
   }
 }

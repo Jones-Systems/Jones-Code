@@ -138,9 +138,17 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
     ctx.fixture.controlMetadataSha256 = NodeCrypto.createHash("sha256")
       .update(controlBefore)
       .digest("hex");
-    await shelfRow(ctx.page, fixture.threadId, false)
-      .getByRole("button", { name: fixture.title })
-      .click();
+    const target = shelfRow(ctx.page, fixture.threadId, false).getByRole("button", {
+      name: fixture.title,
+    });
+    // The sidebar drops presses just after the list moves. On this first hover, the
+    // thread details open after that guard and identify the row before the single click.
+    await target.hover();
+    await ctx.page
+      .locator('[data-slot="tooltip-popup"][data-open]')
+      .getByText(fixture.title, { exact: true })
+      .waitFor({ state: "visible" });
+    await target.click();
     await ctx.page.waitForFunction(
       (id) => location.pathname.includes(id) || location.hash.includes(id),
       fixture.threadId,

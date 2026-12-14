@@ -214,6 +214,9 @@ def alive(proof, deadline=None):
 
 HELPER_EXIT_SECONDS = 10
 QUIESCENCE_SETTLE_SECONDS = 5
+# The backend must finish database migrations before it can publish its trial receipt.
+TRIAL_READINESS_SECONDS = 15 * 60
+EXTENDED_TRIAL_READINESS_SECONDS = 30 * 60
 
 def kernel_child_pids(pid):
     import ctypes
@@ -1913,7 +1916,7 @@ def inspect_recovery(active, handle, selection_path, selection_sha256):
     finally:
         for descriptor in descriptors: os.close(descriptor)
 
-def activate(intent_file):
+def activate(intent_file, *, extended_migration=False):
     intent = read(intent_file)
     if 'stateRecovery' in intent and intent['stateRecovery'] != 'clone-required':
         raise RuntimeError('Unknown recovery policy; activation refused before effects.')
@@ -2017,7 +2020,7 @@ def activate(intent_file):
         release_writer_exclusion(exclusive_writers)
         candidate = launch(next_active, tx / 'trial-descriptor.json')
         record('trial', candidateWriter=candidate)
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + (EXTENDED_TRIAL_READINESS_SECONDS if extended_migration else TRIAL_READINESS_SECONDS)
         while not (tx / 'trial-receipt.json').exists():
             if not alive(candidate): raise RuntimeError('Candidate app stopped; native OS consent may be required.')
             if time.monotonic() >= deadline: raise RuntimeError('Candidate did not prove native readiness.')
@@ -3859,9 +3862,11 @@ parser.add_argument('--manual-plan')
 parser.add_argument('--snapshot', action='append')
 parser.add_argument('--automatic-install-retention', action='store_true')
 parser.add_argument('--require-clone', action='store_true')
+parser.add_argument('--extended-migration', action='store_true')
 parser.add_argument('--fix', action='store_true')
 parser.add_argument('arguments', nargs=argparse.REMAINDER)
 args = parser.parse_args()
+if args.extended_migration and not args.activate: parser.error('--extended-migration requires --activate')
 if args.process_identity is not None:
     if any(value not in (None, False, []) for name, value in vars(args).items() if name != 'process_identity'):
         parser.error('--process-identity cannot be combined with manifest, other flags or arguments')
@@ -4042,7 +4047,7 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         print(json.dumps(preparation_command(preparation_operation, active, args.inspect_preparation or args.retire_preparation, args.plan_sha256, args.quiescent)))
     elif operation:
         print(json.dumps(selection_command(operation, active, handle, args.selection, args.selection_sha256, args.claim_activation, transaction_id, args.withdrawable)))
-    elif args.activate: activate(args.activate)
+    elif args.activate: activate(args.activate, extended_migration=args.extended_migration)
     elif args.launch:
         transactions = manifest_path.parent / 'jones-updates' / 'transactions'
         if transactions.exists():

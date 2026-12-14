@@ -151,6 +151,7 @@ async function fixture(
   await NodeFSP.writeFile(
     NodePath.join(home, "runtime", "jones-active-install.json"),
     JSON.stringify(active),
+    { mode: 0o600 },
   );
   if (terminal !== undefined) {
     const transaction = NodePath.join(home, "runtime", "jones-updates", "transactions", handle);
@@ -2401,6 +2402,7 @@ it("persists original kernel requesters before preparation and retains the singl
     await controller.download();
     preflight.mockResolvedValueOnce(undefined);
     expect(await controller.install(handle)).toMatchObject({ accepted: true, failed: false });
+    expect(spawn.mock.calls.at(-1)?.[1]).not.toContain("--extended-migration");
     expect(order).toEqual(["identity:41", "identity:42", "claim", "prepare"]);
     expect(processProofs).toHaveBeenCalledTimes(1);
   } finally {
@@ -2736,12 +2738,27 @@ it.each([
         return child;
       });
       const operationId = "11111111-1111-4111-8111-111111111111";
-      expect(await controller.install(handle, undefined, { operationId })).toMatchObject({
+      expect(
+        await controller.install(handle, undefined, { operationId, extendedMigration: true }),
+      ).toMatchObject({
         accepted: true,
         completed: false,
       });
+      expect(spawn).toHaveBeenLastCalledWith(
+        "/usr/bin/python3",
+        [
+          expect.any(String),
+          "--manifest",
+          controller.manifestPath,
+          "--activate",
+          intentPath,
+          "--extended-migration",
+        ],
+        { detached: true, stdio: "ignore" },
+      );
       expect((await controller.laptopEvidence()).reopenToCheckInstall).toBeUndefined();
       const intent = JSON.parse(await NodeFSP.readFile(intentPath, "utf8"));
+      expect(intent).not.toHaveProperty("extendedMigration");
       const journal = {
         intent: outcome === "different-intent" ? { ...intent, listener: "other-listener" } : intent,
         phase: outcome === "blocked" ? "blocked" : "rolled-back",
