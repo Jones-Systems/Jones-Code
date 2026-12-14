@@ -54,7 +54,6 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as ThreadMetadataReads from "./jones/orchestration/threadMetadataReads.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Background from "./background/BackgroundPolicy.ts";
@@ -83,24 +82,9 @@ it.effect.each([
       const events: ServerLifecycleStreamEvent[] = [];
       const heartbeat = yield* Deferred.make<{ threadCount: number; projectCount: number }>();
       const existingId = ThreadId.make("bootstrap-existing-root");
-      const subagentId = ThreadId.make("bootstrap-subagent");
-      const queries: ThreadMetadataReads.ThreadMetadataQuery[] = [];
-      const metadataDefaults: Omit<ThreadMetadataReads.ThreadMetadata, "id" | "lineage"> = {
-        projectId,
-        branch: null,
-        worktreePath: null,
-        pullRequests: [],
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        createdAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
-        updatedAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
-        pinnedAt: null,
-        pinOrderKey: null,
-        deletedAt: null,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-      };
+      // The store's welcome lookup skips subagent threads, so a project with only a
+      // subagent thread has no welcome thread, as upstream now looks it up.
+      const welcomeLookups: ProjectId[] = [];
       let launchCalls = 0;
       const recovery = {
         terminalizedRuns: 0,
@@ -122,45 +106,17 @@ it.effect.each([
                   }),
                 )
               : Effect.succeed(7),
-          list: (query = {}) =>
-            Effect.sync(() => {
-              queries.push(query);
-              return {
-                snapshotSequence: 0,
-                threads:
-                  scenario === "existing-root" || scenario === "subagent-only"
-                    ? [
-                        {
-                          ...metadataDefaults,
-                          id: subagentId,
-                          lineage: {
-                            parentThreadId: existingId,
-                            rootThreadId: existingId,
-                            relationshipToParent: "subagent" as const,
-                          },
-                        },
-                        ...(scenario === "existing-root"
-                          ? [
-                              {
-                                ...metadataDefaults,
-                                id: existingId,
-                                lineage: {
-                                  parentThreadId: null,
-                                  rootThreadId: existingId,
-                                  relationshipToParent: null,
-                                },
-                              },
-                            ]
-                          : []),
-                      ]
-                    : [],
-              };
-            }),
         }),
         NodeCrypto.layer,
         Path.layer,
         Layer.succeed(SqlClient.SqlClient, sql),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          findWelcomeThreadId: (id) =>
+            Effect.sync(() => {
+              welcomeLookups.push(id);
+              return scenario === "existing-root" ? existingId : null;
+            }),
+        }),
         Layer.mock(EventSink.EventSinkV2)({
           supersededTerminalTrace: SupersededTerminalTrace.make(),
         }),
@@ -365,7 +321,7 @@ it.effect.each([
           }
         }
         if (scenario !== "project-failure" && scenario !== "project-refused") {
-          assert.deepEqual(queries, [{ projectId, location: "active" }]);
+          assert.deepEqual(welcomeLookups, [projectId]);
           assert.equal(launchCalls, scenario === "existing-root" ? 0 : 1);
           const counts = yield* Deferred.await(heartbeat);
           assert.deepEqual(counts, {

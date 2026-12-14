@@ -819,7 +819,8 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         const rejection = path.join(plan.baseDir, "rejected-update");
         const databasePath = path.join(plan.baseDir, "userdata", "statev2.sqlite");
         yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
-        yield* fs.writeFileString(databasePath, "database");
+        // Install preflights the staged runtime against this database, so it must be SQLite.
+        new NodeSqlite.DatabaseSync(databasePath).close();
         yield* fs.writeFileString(
           runtime.entryPath,
           `#!${process.execPath}

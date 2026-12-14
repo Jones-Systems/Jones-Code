@@ -13,6 +13,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ThreadId,
+  OrchestrationV2StoredEvent,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -20,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -255,6 +257,14 @@ const seed = Effect.gen(function* () {
   });
   return orchestrator;
 });
+// A receipt replay reads its events back from storage, where decoding fills schema
+// defaults that the accepted in-memory events can omit; compare their stored form.
+const StoredEvents = Schema.Array(OrchestrationV2StoredEvent);
+const encodeStoredEvents = Schema.encodeSync(StoredEvents);
+const decodeStoredEvents = Schema.decodeSync(StoredEvents);
+const storedForm = <A extends { readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent> }>(
+  result: A,
+) => ({ ...result, storedEvents: decodeStoredEvents(encodeStoredEvents(result.storedEvents)) });
 const command = {
   type: "message.dispatch",
   commandId: CommandId.make("ordinary-message"),
@@ -305,7 +315,10 @@ it.effect(
       assert.equal(preflights, 1);
       yield* Ref.set(observation.physical, []);
       yield* Ref.set(observation.unavailable, true);
-      assert.deepEqual(yield* orchestrator.dispatch(command), { ...result, replayed: true });
+      assert.deepEqual(
+        storedForm(yield* orchestrator.dispatch(command)),
+        storedForm({ ...result, replayed: true as const }),
+      );
       assert.equal(yield* Ref.get(observation.calls), calls);
       assert.equal(yield* Ref.get(observation.preflights), preflights);
       assert.deepEqual(yield* Ref.get(observation.physical), []);

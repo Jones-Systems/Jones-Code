@@ -2900,6 +2900,14 @@ const make = Effect.gen(function* () {
       waitReason,
       observedAt,
     });
+    const summary = task.result ?? (task.status === "waiting" ? (task.progress ?? null) : null);
+    const latestTerminalSummary =
+      latestSummary ??
+      (terminal &&
+      (observation?.childProgress === undefined ||
+        observation.childProgress.latestTerminalRunId === task.remoteChild?.runId)
+        ? task.result
+        : null);
     return {
       taskId: task.id,
       childThreadId: null,
@@ -2922,7 +2930,7 @@ const make = Effect.gen(function* () {
       options: task.modelSelection?.options ?? [],
       executedModel: task.executedModel ?? null,
       // While admission there is pending, its progress says why.
-      summary: task.result ?? (task.status === "waiting" ? (task.progress ?? null) : null),
+      summary,
       resultContextTransferId: null,
       latestTerminalRunId: observation?.childProgress?.latestTerminalRunId ?? null,
       // Observed child progress is authoritative, including no terminal run yet.
@@ -2932,13 +2940,8 @@ const make = Effect.gen(function* () {
           : terminal
             ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
             : null,
-      latestTerminalSummary:
-        latestSummary ??
-        (terminal &&
-        (observation?.childProgress === undefined ||
-          observation.childProgress.latestTerminalRunId === task.remoteChild?.runId)
-          ? task.result
-          : null),
+      // As upstream does for local tasks, report only a different later answer.
+      latestTerminalSummary: latestTerminalSummary === summary ? null : latestTerminalSummary,
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.

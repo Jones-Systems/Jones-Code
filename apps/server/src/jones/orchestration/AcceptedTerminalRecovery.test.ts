@@ -15,6 +15,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -303,7 +304,9 @@ it.effect("a model read after subagent publication retries only the read and wri
       },
     });
     assert.equal(writes, 1);
-    assert.equal(reads, 2);
+    // The model read fails once and retries; the resumed-subagent unsettle check
+    // (as upstream now does) then reads the still-unsettled child thread once.
+    assert.equal(reads, 3);
   }).pipe(Effect.provide(ProviderEventIngestor.layer.pipe(Layer.provide(dependencies))));
 });
 
@@ -423,6 +426,39 @@ it.effect(
   () => {
     let reads = 0;
     let writes = 0;
+    const questionNodeId = NodeId.make("node:accepted-question");
+    const requestId = RuntimeRequestId.make("request:accepted-question");
+    // The question is pending in the store, so the sink's cancellation guard keeps its cleanup.
+    const question = {
+      request: {
+        id: requestId,
+        nodeId: questionNodeId,
+        providerTurnId,
+        nativeRequestRef: null,
+        kind: "user_input" as const,
+        status: "pending" as const,
+        responseCapability: { type: "live" as const, providerSessionId },
+        createdAt: now,
+        resolvedAt: null,
+      },
+      node: {
+        id: questionNodeId,
+        threadId,
+        runId,
+        parentNodeId: nodeId,
+        rootNodeId: nodeId,
+        kind: "user_input_request" as const,
+        status: "waiting" as const,
+        countsForRun: false,
+        providerThreadId,
+        providerTurnId,
+        nativeItemRef: null,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    };
     const uncertainSink = Layer.effect(
       EventSink.EventSinkV2,
       Effect.gen(function* () {
@@ -447,38 +483,43 @@ it.effect(
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         // The seed stores no provider turn, so the root turn's terminal has none to end.
         getThreadRecords: () => Effect.succeed({ providerTurns: [] }) as never,
+        // Only the first read sees the question: its pending request and that request's node.
         getPendingNativeRequests: () =>
-          Effect.sync(() => ({
-            runtimeRequests: [],
-            turnItems: [],
-            nodes:
-              ++reads === 1
-                ? [
-                    {
-                      id: NodeId.make("node:accepted-question"),
-                      threadId,
-                      runId,
-                      parentNodeId: nodeId,
-                      rootNodeId: nodeId,
-                      kind: "user_input_request" as const,
-                      status: "waiting" as const,
-                      countsForRun: false,
-                      providerThreadId,
-                      providerTurnId,
-                      nativeItemRef: null,
-                      runtimeRequestId: null,
-                      checkpointScopeId: null,
-                      startedAt: now,
-                      completedAt: null,
-                    },
-                  ]
-                : [],
-          })),
+          Effect.sync(() => {
+            const first = ++reads === 1;
+            return {
+              runtimeRequests: first ? [question.request] : [],
+              turnItems: [],
+              nodes: first ? [question.node] : [],
+            };
+          }),
       }),
     );
     const ingestorLayer = ProviderEventIngestor.layer.pipe(Layer.provide(dependencies));
     return Effect.gen(function* () {
       yield* seed;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("event:accepted-question-request"),
+            type: "runtime-request.updated",
+            threadId,
+            runId,
+            nodeId: questionNodeId,
+            occurredAt: now,
+            payload: question.request,
+          },
+          {
+            id: EventId.make("event:accepted-question-node"),
+            type: "node.updated",
+            threadId,
+            runId,
+            nodeId: questionNodeId,
+            occurredAt: now,
+            payload: question.node,
+          },
+        ],
+      });
       const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const input = {
         providerSessionId,
@@ -498,10 +539,16 @@ it.effect(
       const recovered = yield* captured.publish;
       assert.equal(reads, 1);
       assert.equal(writes, 1);
-      assert.equal(recovered.length, 1);
-      assert.equal(
-        recovered[0]?.event.type === "node.updated" ? recovered[0].event.payload.status : null,
-        "cancelled",
+      assert.deepEqual(
+        recovered.map(({ event }) =>
+          event.type === "runtime-request.updated" || event.type === "node.updated"
+            ? [event.type, event.payload.status]
+            : [event.type, null],
+        ),
+        [
+          ["runtime-request.updated", "cancelled"],
+          ["node.updated", "cancelled"],
+        ],
       );
     }).pipe(Effect.provide(Layer.mergeAll(databaseLayer, ingestorLayer)));
   },

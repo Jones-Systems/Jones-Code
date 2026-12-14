@@ -13343,7 +13343,14 @@ export const layer = Layer.effect(
       sql
         .withTransaction(
           Effect.gen(function* () {
-            const [first] = selections;
+            // A tail page reads backward from the end, so judge the windowed reader's
+            // eligibility on that range: a zero-size tail is a zero-size backward page.
+            const ranges = selections.map((options) =>
+              options.tail === true && options.beforePosition === undefined
+                ? { ...options, beforePosition: Number.POSITIVE_INFINITY }
+                : options,
+            );
+            const [first] = ranges;
             if (first === undefined) return [];
             // With crossed bounds or a zero-size backward page the two flags use different cursors.
             const { afterPosition = -1, beforePosition } = first;
@@ -13373,15 +13380,11 @@ export const layer = Layer.effect(
             if (hasTail && thread.deletedAt !== null) {
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             }
-            const pages = yield* Effect.forEach(selections, (options) => {
-              const range =
-                options.tail === true && options.beforePosition === undefined
-                  ? { ...options, beforePosition: Number.POSITIVE_INFINITY }
-                  : options;
-              return local === null
+            const pages = yield* Effect.forEach(ranges, (range) =>
+              local === null
                 ? selectTimelinePage(index!, range)
-                : readLocalTimelinePage(local, range);
-            });
+                : readLocalTimelinePage(local, range),
+            );
             const revisions = hasTail
               ? yield* sql<{ sequence: number | null }>`
                   SELECT MAX(sequence) AS sequence FROM orchestration_events

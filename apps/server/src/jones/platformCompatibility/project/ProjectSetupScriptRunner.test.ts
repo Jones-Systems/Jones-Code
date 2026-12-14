@@ -23,14 +23,13 @@ import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRu
 const decodeLegacyOwnedTerminalControl = Schema.decodeSync(LegacyOwnedTerminalControl);
 
 it.effect("resolves setup scripts through the standalone project service", () => {
+  // A ready POSIX line editor receives the command as one bracketed paste.
   const assertObservedCommand = (data: string | undefined, command: string) => {
     assert.ok(data);
     const token = /__T3_SETUP_DONE___([a-f0-9]{32}):/.exec(data)?.[1];
     assert.ok(token);
-    assert.equal(
-      data,
-      ` ( __t3_command=$(printf '%b_' '${command}'); eval "\${__t3_command%_}" ); printf '\\n__T3_SETUP_DONE___${token}:%s\\n' "$?"\r`,
-    );
+    const line = `( __t3_command=$(printf '%b_' '${command}'); eval "\${__t3_command%_}" ); printf '\\n__T3_SETUP_DONE___${token}:%s\\n' "$?"`;
+    assert.equal(data, `\x1b[200~ ${line}\x1b[201~\r`);
   };
   const listeners = new Set<
     Parameters<TerminalManager.TerminalManager["Service"]["subscribe"]>[0]

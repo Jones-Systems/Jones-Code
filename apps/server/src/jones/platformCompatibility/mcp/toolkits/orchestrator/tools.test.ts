@@ -72,7 +72,8 @@ describe("orchestrator MCP tool guidance", () => {
     const schema = Tool.getJsonSchema(tool) as {
       readonly properties?: Readonly<Record<string, unknown>>;
     };
-    assert.hasAllKeys(schema.properties ?? {}, ["environmentId", "search"]);
+    // Upstream adds refresh to re-probe provider model catalogs.
+    assert.hasAllKeys(schema.properties ?? {}, ["environmentId", "search", "refresh"]);
     assert.include(tool.description ?? "", "omittedModels");
     assert.include(tool.description ?? "", "pass search");
     assert.include(tool.description ?? "", "delegate_task with workspaceStrategy");

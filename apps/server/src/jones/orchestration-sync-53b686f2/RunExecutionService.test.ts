@@ -1276,6 +1276,10 @@ it.effect(
           providerSessionId: ProviderSessionId.make("session:subagent-interrupt-cascade"),
           session: {
             events: Stream.empty,
+            // One provider thread per session: the run subscribes without a snapshot filter.
+            providerSession: {
+              capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            },
             subscribeEvents: () =>
               Effect.succeed({
                 events: Stream.fromIterable([
@@ -1645,6 +1649,10 @@ it.effect("settles native subagents when a workspace handoff completes the root 
         providerSessionId: ProviderSessionId.make("session:subagent-workspace-handoff"),
         session: {
           events: Stream.empty,
+          // One provider thread per session: the run subscribes without a snapshot filter.
+          providerSession: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          },
           subscribeEvents: () =>
             Effect.succeed({
               // The provider event stream stays open: only settled children may end ingestion.
@@ -2293,6 +2301,10 @@ export function captureRootRunTermination(input: {
           driver,
           backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess,
           events: Stream.empty,
+          // One provider thread per session: the run subscribes without a snapshot filter.
+          providerSession: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          },
           subscribeEvents: () =>
             Effect.succeed({
               events:

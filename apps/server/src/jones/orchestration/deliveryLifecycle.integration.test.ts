@@ -14,6 +14,7 @@ import {
   type RunId,
   EventId,
   NodeId,
+  OrchestrationV2StoredEvent,
   ProviderDriverKind,
 } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
@@ -74,6 +75,13 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
   Layer.provide(NodeCrypto.layerSecureRandom),
 );
 
+// A receipt replay reads its events back from storage, where decoding fills schema
+// defaults that the accepted in-memory events can omit; compare their stored form.
+const StoredEvents = Schema.Array(OrchestrationV2StoredEvent);
+const encodeStoredEvents = Schema.encodeSync(StoredEvents);
+const decodeStoredEvents = Schema.decodeSync(StoredEvents);
+const storedForm = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+  decodeStoredEvents(encodeStoredEvents(events));
 const projectId = ProjectId.make("project:delivery-lifecycle");
 const instanceA = ProviderInstanceId.make("codex-delivery-a");
 const instanceB = ProviderInstanceId.make("codex-delivery-b");
@@ -1200,7 +1208,10 @@ describe("plan creation replay", () => {
             const replayedCreate = yield* orchestrator.dispatch(create);
             assert.isTrue(replayedCreate.replayed);
             assert.equal(replayedCreate.sequence, committedCreate.sequence);
-            assert.deepEqual(replayedCreate.storedEvents, committedCreate.storedEvents);
+            assert.deepEqual(
+              storedForm(replayedCreate.storedEvents),
+              storedForm(committedCreate.storedEvents),
+            );
             assert.equal(catalogReads, createReads);
             assert.lengthOf(
               replayedCreate.storedEvents.filter(
@@ -1245,7 +1256,10 @@ describe("plan creation replay", () => {
             const replayedMessage = yield* orchestrator.dispatch(message);
             assert.isTrue(replayedMessage.replayed);
             assert.equal(replayedMessage.sequence, committedMessage.sequence);
-            assert.deepEqual(replayedMessage.storedEvents, committedMessage.storedEvents);
+            assert.deepEqual(
+              storedForm(replayedMessage.storedEvents),
+              storedForm(committedMessage.storedEvents),
+            );
             assert.equal(catalogReads, messageReads);
             const after = yield* projections.getThreadProjection(targetId);
             assert.lengthOf(after.runs, 1);

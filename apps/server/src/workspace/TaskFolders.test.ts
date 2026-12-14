@@ -1170,10 +1170,17 @@ it.live("stops a multi-repository folder when interrupted while a submodule clon
       yield* Fiber.await(fiber);
 
       assert.isTrue(stopped, "the clone kept the interrupt waiting");
-      for (const name of ["api", "app"]) {
-        assert.equal(yield* worktreeCount(path.join(tmp, "shop", name)), 1);
-      }
-      assert.deepEqual(yield* (yield* TaskFolderStore.TaskFolderStore).list, []);
+      // Upstream's rollback forces removal. Jones never forces it: Git refuses the checkout whose
+      // submodule was cloning, so that checkout stays recorded for reconciliation.
+      assert.equal(yield* worktreeCount(path.join(tmp, "shop", "api")), 1);
+      const app = path.join(tmp, "shop", "app");
+      assert.equal(yield* worktreeCount(app), 2);
+      const kept = yield* (yield* TaskFolderStore.TaskFolderStore).list;
+      assert.lengthOf(kept, 1);
+      assert.deepEqual(
+        kept[0]!.repositories.map((repository) => repository.repositoryPath),
+        [app],
+      );
     }),
   ),
 );

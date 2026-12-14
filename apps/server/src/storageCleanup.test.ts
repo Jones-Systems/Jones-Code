@@ -494,6 +494,16 @@ const cleanupFixture = (
           return sqlOverride === undefined
             ? Effect.succeed([])
             : Reflect.apply(sqlOverride, thisArg, argumentsList);
+        // Upstream cleanup deletes a cleaned scope's checkpoint rows from the database
+        // that listed them, guarded by its thread still being deleted.
+        if (
+          sqlOverride !== undefined &&
+          (text.includes("DELETE FROM orchestration_v2_projection_checkpoint") ||
+            text.includes(
+              "SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL",
+            ))
+        )
+          return Reflect.apply(sqlOverride, thisArg, argumentsList);
         if (text.includes("scheduled_tasks"))
           return Effect.sync(() => scheduledThreadIds.map((threadId) => ({ threadId })));
         if (
@@ -3619,21 +3629,48 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  // Upstream reaches Git's removal here, which a late tracked edit refuses. Jones
+  // retirement holds a checkout with a sensitive ignored file before any removal starts, so
+  // every file stays where it was.
   it.live("keeps all files when a late tracked edit blocks removal", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setPolicy, editBeforeRemoval, removalArgs } =
+          yield* cleanupFixture();
+        setPolicy("tracked-changes");
+        editBeforeRemoval();
+        yield* fs.writeFileString(`${worktree}/notes.txt`, "untracked\n");
+        yield* fs.writeFileString(`${worktree}/.env`, "ignored\n");
+        const report = yield* service.runNow;
+        expect(report.entries[0]).toMatchObject({ outcome: "kept", bytes: null, files: null });
+        expect(report.entries[0]?.retirement?.reasonCodes).toContain("sensitive_ignored");
+        expect(report.bytesFreed).toBe(0);
+        expect(removalArgs()).toEqual([]);
+        expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("original\n");
+        expect(yield* fs.readFileString(`${worktree}/notes.txt`)).toBe("untracked\n");
+        expect(yield* fs.readFileString(`${worktree}/.env`)).toBe("ignored\n");
+      }),
+    ),
+  );
+  // Jones: in tracked-changes mode retirement journals and disposes untracked files before Git's
+  // own clean check, so a tracked edit that refuses the removal keeps only that edit.
+  it.live("preserves tracked edits written after the final status check", () =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, fs, worktree, setPolicy, editBeforeRemoval } = yield* cleanupFixture();
         setPolicy("tracked-changes");
         editBeforeRemoval();
         yield* fs.writeFileString(`${worktree}/notes.txt`, "untracked\n");
-        yield* fs.writeFileString(`${worktree}/.env`, "ignored\n");
         const report = yield* service.runNow;
         expect(report.entries[0]).toMatchObject({ outcome: "failed", bytes: null, files: null });
+        expect(report.entries[0]?.retirement).toMatchObject({
+          state: "partial",
+          reasonCodes: ["git_removal_refused"],
+        });
         expect(report.bytesFreed).toBe(0);
         expect(report.entries[0]?.reason).toContain("contains modified or untracked files");
         expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("late edit\n");
-        expect(yield* fs.readFileString(`${worktree}/notes.txt`)).toBe("untracked\n");
-        expect(yield* fs.readFileString(`${worktree}/.env`)).toBe("ignored\n");
+        expect(yield* fs.exists(`${worktree}/notes.txt`)).toBe(false);
       }),
     ),
   );
@@ -3867,10 +3904,16 @@ describe("storage cleanup reports and local file policies", () => {
             reason: `Has ignored files (${ignoredRelPath})`,
           });
 
+          // Upstream then removes the checkout. Under "any-local-files" Jones retirement holds
+          // every ignored root, the dependency installs included.
           yield* fs.remove(`${worktree}/${ignoredRelPath}`);
-          const removed = yield* service.runNow;
-          expect(removed.entries[0]).toMatchObject({ outcome: "removed" });
-          expect(yield* fs.exists(worktree)).toBe(false);
+          const held = yield* service.runNow;
+          expect(held.entries[0]).toMatchObject({ outcome: "kept" });
+          expect(held.entries[0]?.retirement?.reasonCodes).toEqual(["ignored"]);
+          expect(held.entries[0]?.retirement?.paths).toContain(
+            yield* fs.realPath(`${worktree}/${base}/pkg-000/node_modules`),
+          );
+          expect(yield* fs.exists(worktree)).toBe(true);
         }),
       ),
   );
@@ -3916,7 +3959,7 @@ describe("storage cleanup reports and local file policies", () => {
       runCleanupTest(
         Effect.gen(function* () {
           const git = yield* GitVcsDriver.GitVcsDriver;
-          const { service, worktree } = yield* submoduleCleanupFixture().pipe(
+          const { service, worktree, fs } = yield* submoduleCleanupFixture().pipe(
             Effect.provideService(GitVcsDriver.GitVcsDriver, {
               ...git,
               execute: (input) =>
@@ -3935,10 +3978,16 @@ describe("storage cleanup reports and local file policies", () => {
             }),
           );
           const report = yield* service.runNow;
+          // Upstream lists submodules here and reports the overflowing listing. Jones retirement
+          // holds a checkout with populated submodules before any such listing.
           expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
             outcome: "kept",
-            reason: "Submodule inspection exceeded the limit",
+            retirement: {
+              state: "not_retired",
+              reasonCodes: expect.arrayContaining(["populated_submodules", "submodule_gitdirs"]),
+            },
           });
+          expect(yield* fs.exists(worktree)).toBe(true);
         }),
       ),
   );

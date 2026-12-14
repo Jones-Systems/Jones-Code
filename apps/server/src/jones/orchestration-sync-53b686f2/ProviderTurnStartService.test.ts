@@ -1983,6 +1983,8 @@ function makeLocalCommandHarness(
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           // No retained binding publication: the start proceeds with its captured target.
           reconcileThreadBindingPublication: () => Effect.succeed(null),
+          // Upstream runs the baseline while the session is held for the turn start.
+          holdForTurnStart: (_input, effect) => effect,
           ...absentOptional<ProviderSessionManager.ProviderSessionManagerV2["Service"]>(
             "awaitThreadRetirement",
             "hasRetiredWriter",

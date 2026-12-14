@@ -2300,6 +2300,110 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ...sshEnv,
             ...privateObjectDirectoryEnv(writableObjects, objects, alternates.stdout),
           });
+          // One fetch downloads and moves the refs, so a remote moving on cannot fail it. Its
+          // reference-transaction hook adopts the download before Git moves the locked refs, and
+          // refuses the transaction, adopting nothing, if the remote's refspecs left the binding.
+          // Later `-c` wins, so the repository's own hooks still do not run.
+          const hooks = path.join(directory, "hooks");
+          const hook = path.join(hooks, "reference-transaction");
+          const boundRefspecs = path.join(hooks, "bound-refspecs");
+          // Git for Windows starts hooks with its own sh, which reads forward slashes.
+          const quoted = (value: string) =>
+            `'${(hostPlatform === "win32" ? value.replaceAll("\\", "/") : value).replaceAll("'", "'\\''")}'`;
+          const target = quoted(objects);
+          const writeHook = Effect.gen(function* () {
+            yield* fileSystem.makeDirectory(hooks);
+            yield* fileSystem.writeFileString(boundRefspecs, refspecs.join("\n"));
+            yield* fileSystem.writeFileString(
+              hook,
+              [
+                "#!/bin/sh",
+                'test "$1" = prepared || exit 0',
+                "cat >/dev/null",
+                `test "$(git config --get-all ${quoted(`remote.${remoteName}.fetch`)})" = "$(cat ${quoted(boundRefspecs)})" || exit 1`,
+                `cd ${quoted(directory)} || exit 1`,
+                // A pack's index goes last: Git reads a pack as soon as it sees the index. A link or
+                // copy, not a rename: Git for Windows may still hold the file open.
+                "for f in pack/pack-*.pack pack/pack-*.rev pack/pack-*.promisor [0-9a-f][0-9a-f]/* pack/pack-*.idx; do",
+                '  test -f "$f" || continue',
+                `  test -e ${target}/"$f" && continue`,
+                `  t=${target}/"\${f%/*}/tmp_t3code_\${f##*/}"`,
+                `  mkdir -p ${target}/"\${f%/*}" || exit 1`,
+                `  ln "$f" ${target}/"$f" 2>/dev/null || { cp "$f" "$t" && mv "$t" ${target}/"$f"; } || exit 1`,
+                "done",
+                "",
+              ].join("\n"),
+            );
+            yield* fileSystem.chmod(hook, 0o755);
+          });
+          // Git skips a hook it may not execute (a noexec mount) and moves the refs all the same,
+          // so the hook has to be seen to start first. Windows has no such permission.
+          const hookStarts =
+            hostPlatform === "win32"
+              ? Effect.succeed(true)
+              : commandSpawner
+                  .spawn(
+                    ChildProcess.make(hook, [], {
+                      cwd: directory,
+                      env: {},
+                      stdin: "ignore",
+                      stdout: "ignore",
+                      stderr: "ignore",
+                    }),
+                  )
+                  .pipe(
+                    Effect.flatMap((child) => child.exitCode),
+                    Effect.scoped,
+                    Effect.timeoutOption(PUSH_HOOKS_START_TIMEOUT),
+                    Effect.map((exitCode) => Option.isSome(exitCode) && exitCode.value === 0),
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  );
+          const hookReady = Effect.gen(function* () {
+            if (!(yield* gitAtLeast(cwd, 28))) return false;
+            yield* writeHook;
+            return yield* hookStarts;
+          });
+          if (yield* hookReady) {
+            yield* assertObjectStore;
+            yield* assertPrivateDirectory;
+            yield* bound
+              .run(
+                {
+                  operation,
+                  args: ["-c", `core.hooksPath=${hooks}`, ...fetchArgs("--quiet")],
+                  timeoutMs,
+                },
+                objectEnv(directory),
+              )
+              .pipe(
+                // Keeps what a failed fetch from the bound remote finished downloading, so the
+                // next poll need not again.
+                Effect.ensuring(
+                  Effect.gen(function* () {
+                    yield* assertRemoteStillBound;
+                    yield* assertObjectStore;
+                    yield* assertPrivateDirectory;
+                    yield* adoptStatusFetchObjects(directory, objects);
+                  }).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("Could not adopt a background Git fetch's objects", cause),
+                    ),
+                  ),
+                ),
+                // Git can update some refs before reporting an error.
+                Effect.ensuring(
+                  Effect.suspend(() =>
+                    invalidateListRefsSnapshots(
+                      gitCommonDir,
+                      currentListRefsGeneration(gitCommonDir),
+                    ),
+                  ),
+                ),
+              );
+            yield* assertObjectStore;
+            yield* assertRemoteStillBound;
+            return sshEnv;
+          }
           // Download into an attempt-owned store. A dry run leaves refs pointing at shared objects.
           yield* assertObjectStore;
           yield* assertPrivateDirectory;

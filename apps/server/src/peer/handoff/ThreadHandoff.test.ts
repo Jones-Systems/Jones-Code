@@ -380,8 +380,9 @@ const makeLaptop = (
         ? projectionStore
         : {
             ...projectionStore,
-            getShellSnapshot: (options) =>
-              pauseStartupScan.pipe(Effect.andThen(projectionStore.getShellSnapshot(options))),
+            // Upstream's startup scan reads only pending moves.
+            getPendingHandoffSnapshot: () =>
+              pauseStartupScan.pipe(Effect.andThen(projectionStore.getPendingHandoffSnapshot())),
           };
     const threadsHere =
       afterSettleReadsTurns === undefined

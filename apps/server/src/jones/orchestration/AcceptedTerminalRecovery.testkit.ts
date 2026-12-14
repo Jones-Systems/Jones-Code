@@ -63,23 +63,19 @@ function assertCheckpointWork(
   assert.equal(run.status, status);
   assert.deepEqual(run.completedAt, completedAt);
   assert.isNull(run.checkpointId);
-  assert.deepEqual(
-    result.committedEffects,
-    status === "completed"
-      ? [
-          {
-            id: `effect:checkpoint.capture:${run.id}`,
-            commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
-            threadId: run.threadId,
-            request: {
-              type: "checkpoint.capture",
-              runId: run.id,
-              scopeId: CheckpointScopeId.make(`checkpoint-scope:${key}`),
-            },
-          },
-        ]
-      : [],
-  );
+  // Upstream: failed runs keep a rollback checkpoint too.
+  assert.deepEqual(result.committedEffects, [
+    {
+      id: `effect:checkpoint.capture:${run.id}`,
+      commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+      threadId: run.threadId,
+      request: {
+        type: "checkpoint.capture",
+        runId: run.id,
+        scopeId: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+      },
+    },
+  ]);
 }
 
 // The upstream harness owns its consumer lifetime; registration avoids copying it.

@@ -311,7 +311,9 @@ describe("OrchestratorMcpService", () => {
           available = false;
           const retained = yield* service.taskStatus(scope, taskId);
           assert.deepEqual(retained.remoteObservation, pending.remoteObservation);
-          assert.equal(retained.latestTerminalSummary, latestTerminalSummary);
+          // The original run's answer is the summary, so it is not repeated.
+          assert.isNull(retained.latestTerminalSummary);
+          assert.equal(retained.summary, latestTerminalSummary);
           assert.equal(acknowledgements, 1);
           available = true;
           current = {
