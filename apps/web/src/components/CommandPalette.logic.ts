@@ -611,6 +611,8 @@ export function filterCommandPaletteGroups(
       readonly rootGroups: ReadonlyArray<CommandPaletteGroup>;
       readonly nestedItems: ReadonlyArray<CommandPaletteActionItem>;
     };
+    /** Jones groups ranked ahead of Actions/Threads on equal match classes during root search. */
+    leadingSearchGroups?: ReadonlyArray<CommandPaletteGroup>;
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     settingsSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     threadSearchItems: ReadonlyArray<CommandPaletteActionItem>;
@@ -652,8 +654,11 @@ export function filterCommandPaletteGroups(
     baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
   }
 
-  const searchableGroups = [...baseGroups];
   const searchesEverything = !input.isInSubmenu && !isActionsFilter;
+  const searchableGroups = [
+    ...(searchesEverything ? (input.leadingSearchGroups ?? []) : []),
+    ...baseGroups,
+  ];
   // On equal match classes, groups keep this order: threads, what people search
   // for most, right after commands.
   if (searchesEverything) {
