@@ -1,4 +1,4 @@
-import { CommandId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import type {
   ThreadMonitorPeerIntent,
@@ -164,6 +164,76 @@ describe("real monitor renderer interactions", () => {
     await expect.element(restore).not.toBeInTheDocument();
     expect(store.results.size).toBe(0);
   });
+  it("offers Reconcile for a quick reply that timed out before the reveal snapshot", async () => {
+    const { store, intents, rows, container } = setup();
+    await using screen = await render(<MonitorUI store={store} />, { container, router: false });
+    await expand(container);
+    const open = container.querySelector<HTMLButtonElement>('[data-monitor-thread-id="thread"]')!;
+    await act(() => open.focus());
+    const editor = container.querySelector<HTMLTextAreaElement>("[data-monitor-reply] textarea")!;
+    await userEvent.fill(editor, "send once");
+    await userEvent.keyboard("{Enter}");
+    const send = intents.find((intent) => intent.type === "send")!;
+    const replace = (enabled: boolean) => {
+      for (const frame of monitorSnapshot({
+        publisherGeneration: "generation",
+        revision: enabled ? 3 : 2,
+        environments: enabled ? [testEnvironment] : [],
+        rows: enabled ? rows : [],
+        counts: enabled
+          ? { needsYou: 1, working: 1, waiting: 1, done: 1 }
+          : { needsYou: 0, working: 0, waiting: 0, done: 0 },
+      }))
+        store.receive(frame);
+    };
+    await act(() => replace(false));
+    await act(() =>
+      store.receive({
+        ...refOf(send),
+        type: "actionResult",
+        actionId: send.actionId,
+        commandId: send.commandId,
+        status: "unknown",
+        reason: "Command acknowledgment is unavailable",
+        submittedDraftRevision: send.draftRevision,
+      }),
+    );
+    const reconcile = screen.getByRole("button", { name: "Reconcile", exact: true });
+    await expect.element(reconcile).not.toBeInTheDocument();
+    await act(() => replace(true));
+    expect(store.getSnapshot().results.get(send.actionId)?.status).toBe("unknown");
+    await reconcile.click();
+    expect(intents.filter((intent) => intent.type === "send")).toHaveLength(1);
+    expect(intents.find((intent) => intent.type === "reconcile")).toMatchObject({
+      originalActionId: send.actionId,
+      originalCommandId: send.commandId,
+      messageId: send.messageId,
+    });
+  });
+  it("keeps dismissed command notices out of same-generation snapshot replays", async () => {
+    const { store, rows, container } = setup();
+    const result = {
+      ...refOf(rows[2]!),
+      type: "actionResult" as const,
+      actionId: "accepted",
+      commandId: CommandId.make("sent"),
+      status: "accepted" as const,
+      reason: null,
+    };
+    store.receive(result);
+    await using screen = await render(<MonitorUI store={store} />, { container, router: false });
+    await expand(container);
+    const dismiss = screen.getByRole("button", { name: "Dismiss command notice", exact: true });
+    await dismiss.click();
+    await expect.element(dismiss).not.toBeInTheDocument();
+    await act(() => store.receive(result));
+    expect(store.getSnapshot().results.has(result.actionId)).toBe(false);
+    await expect.element(dismiss).not.toBeInTheDocument();
+    await act(() =>
+      store.receive({ ...result, actionId: "next", commandId: CommandId.make("next") }),
+    );
+    await expect.element(dismiss).toBeVisible();
+  });
   it("keeps the actual aggregate label and number text inside each tile at 320px and 200% text", async () => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { store, container } = setup();
@@ -196,6 +266,47 @@ describe("real monitor renderer interactions", () => {
     } finally {
       document.documentElement.style.fontSize = previousSize;
     }
+  });
+
+  it("keeps the latest list scroll when collapsing a peer with a deferred editor", async () => {
+    const { store, intents, container } = setup();
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      testRow({ threadId: ThreadId.make(`scroll-${index}`) }),
+    );
+    for (const frame of monitorSnapshot({
+      publisherGeneration: "generation",
+      revision: 2,
+      environments: [testEnvironment],
+      rows,
+      counts: { needsYou: 0, working: 0, waiting: rows.length, done: 0 },
+    }))
+      store.receive(frame);
+    const ref = refOf(testRow({ environmentId: EnvironmentId.make("disabled") }));
+    store.receive({
+      type: "viewState",
+      state: {
+        ...emptyMonitorViewState("generation"),
+        list: { scrollTop: 16, anchors: [] },
+        editor: { ref, quick: true, focused: true, selectionStart: 1, selectionEnd: 1 },
+      },
+    });
+    store.setExpanded(true);
+    await using screen = await render(<MonitorUI store={store} />, { container, router: false });
+    const list = container.querySelector<HTMLElement>(".list-scroll")!;
+    await expect.poll(() => list.scrollTop).toBe(16);
+    const latest = () => intents.filter((intent) => intent.type === "setViewState").at(-1)?.state;
+    list.scrollTop = 120;
+    await expect.poll(() => latest()?.list.scrollTop).toBe(120);
+    const saved = latest()!;
+    expect(saved.list.anchors.length).toBeGreaterThan(0);
+    expect(saved.editor?.ref).toEqual(ref);
+    await screen.getByRole("button", { name: "Collapse thread monitor", exact: true }).click();
+    const notch = container.querySelector<HTMLButtonElement>(".notch")!;
+    await act(() => notch.focus());
+    expect(document.activeElement).toBe(notch);
+    expect(list.getClientRects()).toHaveLength(0);
+    expect(latest()?.list).toEqual(saved.list);
+    expect(store.quick).toBeNull();
   });
 
   it("retains the peer expansion and editor contract when Hide is requested with a focused draft", async () => {

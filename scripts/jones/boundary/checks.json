@@ -5212,6 +5212,7 @@
         "apps/web/src/jones/threadMonitor/MonitorUI.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/actions.test.ts",
         "apps/web/src/jones/threadMonitor/answers.test.ts",
+        "apps/web/src/jones/threadMonitor/cohort.test.ts",
         "apps/web/src/jones/threadMonitor/peerStore.test.ts",
         "apps/web/src/jones/threadMonitor/planFollowUp.test.ts",
         "apps/web/src/jones/threadMonitor/store.test.ts",
