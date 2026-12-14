@@ -2,8 +2,6 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "ui-variations",
   "jonesOwnedPaths": [
-    "packages/contracts/src/jones/uiVariations.ts",
-    "packages/contracts/src/jones/uiVariations.test.ts",
     "apps/server/src/jones/uiVariations/UiVariationsService.ts",
     "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
     "apps/server/src/jones/uiVariations/staticOverride.ts",
@@ -20,9 +18,7 @@
     "apps/web/src/jones/uiVariations/UiVariationsSettingsSection.tsx",
     "apps/web/src/jones/uiVariations/SidebarUiVariationsButton.tsx",
     "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx",
-    "scripts/jones/publish-ui-variation.ts",
-    "docs/user/ui-variations.md",
-    "scripts/jones/boundary/fragments/ui-variations.json"
+    "docs/user/ui-variations.md"
   ],
   "hookPaths": [],
   "tombstones": [],

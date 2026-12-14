@@ -106,7 +106,16 @@ const handleSelect = Effect.gen(function* () {
   });
 });
 
-export const routeLayer = Layer.mergeAll(
-  HttpRouter.add("GET", UI_VARIATIONS_LIST_ROUTE, handleList),
-  HttpRouter.add("POST", UI_VARIATIONS_SELECT_ROUTE, handleSelect),
+export const routeLayer = HttpRouter.use(
+  Effect.fnUntraced(function* (router) {
+    const services = yield* Effect.context<
+      EnvironmentAuth.EnvironmentAuth | UiVariationsService.UiVariationsService
+    >();
+    yield* router.add("GET", UI_VARIATIONS_LIST_ROUTE, Effect.provideContext(handleList, services));
+    yield* router.add(
+      "POST",
+      UI_VARIATIONS_SELECT_ROUTE,
+      Effect.provideContext(handleSelect, services),
+    );
+  }),
 ).pipe(Layer.provide(UiVariationsService.layer));

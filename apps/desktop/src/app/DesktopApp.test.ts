@@ -258,6 +258,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopSuperwhisperService.DesktopSuperwhisperService, {}),
           Layer.mock(DesktopJarvisStatusService.DesktopJarvisStatusService, {}),
           Layer.mock(DesktopUiVariationsService.DesktopUiVariationsService, {
+            variationsDir: "/tmp/ui-variations",
             onChange: () => Effect.void,
           }),
           Layer.mock(DesktopIpc.DesktopIpc, {}),

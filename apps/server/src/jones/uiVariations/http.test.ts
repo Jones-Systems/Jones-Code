@@ -56,7 +56,7 @@ describe("UiVariations HTTP and static override", () => {
           UiVariationsHttp.routeLayer,
           ServerHttp.layerStaticAndDevRoute,
         ).pipe(
-          Layer.provide(
+          Layer.provideMerge(
             Layer.mergeAll(
               authStub,
               HttpServer.layerServices,

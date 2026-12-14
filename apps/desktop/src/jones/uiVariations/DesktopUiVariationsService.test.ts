@@ -54,7 +54,7 @@ describe("DesktopUiVariationsService", () => {
               activeSource = { assetDirectory: resolved };
               for (const listener of listeners) listener();
               return undefined;
-            }),
+            }).pipe(Effect.orDie),
           restore: Effect.sync(() => {
             activeSource = undefined;
             for (const listener of listeners) listener();
