@@ -1719,6 +1719,158 @@ it.effect("settles native subagents when a workspace handoff completes the root 
   }),
 );
 
+it.effect("a workspace detach leaves process-bound work for the session closer", () =>
+  Effect.gen(function* () {
+    const key = "handoff-before-provider-close";
+    const now = yield* DateTime.now;
+    const { finalEvents } = yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      hasWorkspaceMoved: () => Effect.succeed(true),
+      backgroundTasksEndWithProcess: true,
+      events: (ids) =>
+        Stream.make(
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              id: ids.itemId,
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "running",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__t3_worktree_handoff",
+              input: {},
+            },
+          },
+          {
+            type: "subagent.updated",
+            driver,
+            subagent: makeRunOwnedSubagentFixture({
+              ids,
+              driver,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              childThreadId: ids.childThreadId,
+              status: "running",
+            }),
+          },
+        ).pipe(
+          Stream.concat(
+            Stream.fail(
+              new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver,
+                providerSessionId: ProviderSessionId.make(`session:${key}`),
+                raisedByT3: true,
+                detachedThreadId: ids.threadId,
+              }),
+            ),
+          ),
+        ),
+    });
+    assert.deepEqual(
+      finalEvents.flatMap((event) =>
+        event.type === "run.updated" ||
+        event.type === "subagent.updated" ||
+        event.type === "turn-item.updated"
+          ? [`${event.type}:${event.payload.status}`]
+          : [],
+      ),
+      ["run.updated:completed"],
+    );
+  }),
+);
+
+it.effect(
+  "fails the run but leaves native work for the closer when interrupt fails during sign-out",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const key = "released-session-interrupted-interrupt";
+      const ids = backgroundScenarioIds(key);
+      const child = {
+        ids,
+        driver,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: ids.childThreadId,
+        status: "running",
+      } as const;
+      const interrupted = yield* Ref.make(false);
+      const { observed, finalEvents } = yield* captureRootRunTermination({
+        key,
+        backgroundTasksEndWithProcess: true,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: () =>
+          Stream.make(
+            {
+              type: "provider_turn.updated" as const,
+              driver,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                nodeId: ids.rootNodeId,
+                runAttemptId: ids.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running" as const,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            childThreadCreatedEvent(ids),
+            { type: "subagent.updated", driver, subagent: makeRunOwnedSubagentFixture(child) },
+            { type: "node.updated", driver, node: makeRunOwnedSubagentNodeFixture(child) },
+            { type: "node.updated", driver, node: makeRunOwnedSubagentChildNodeFixture(child) },
+            {
+              type: "turn_item.updated",
+              driver,
+              turnItem: makeRunOwnedSubagentTurnItemFixture(child),
+            },
+            {
+              type: "turn_item.updated",
+              driver,
+              turnItem: makeLinkedChildTurnItemFixture({ ids, driver, type: "command_execution" }),
+            },
+          ).pipe(
+            Stream.concat(
+              Stream.fail(
+                new ProviderAdapter.ProviderAdapterEventStreamError({
+                  driver,
+                  providerSessionId: ProviderSessionId.make(`session:${key}`),
+                  raisedByT3: true,
+                  cause: "Provider sign-in changed.",
+                }),
+              ),
+            ),
+          ),
+        // An ACP session whose scope is already closing interrupts the join.
+        interruptTurn: () => Ref.set(interrupted, true).pipe(Effect.andThen(Effect.interrupt)),
+      });
+      assert.isTrue(yield* Ref.get(interrupted));
+      assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+      assert.isTrue(finalEvents.some((event) => event.type === "run.updated"));
+      assert.deepEqual(
+        finalEvents.filter(
+          (event) =>
+            event.threadId === ids.childThreadId ||
+            event.nodeId === ids.subagentNodeId ||
+            event.type === "subagent.updated" ||
+            (event.type === "turn-item.updated" && event.payload.type === "subagent"),
+        ),
+        [],
+      );
+    }),
+);
+
 it.effect("restores dropped inline handoffs when ingestion fails before the terminal", () =>
   Effect.gen(function* () {
     const key = "dropped-turn-ingest-error";
@@ -1949,6 +2101,7 @@ registerAcceptedTerminalRecoveryTests(captureRootRunTermination, rootTerminalEve
 export function captureRootRunTermination(input: {
   readonly key: string;
   readonly driver?: ProviderDriverKind;
+  readonly backgroundTasksEndWithProcess?: true;
   readonly shouldFinalizeRun: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
   readonly rejectTerminalWrite?: boolean;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
@@ -2125,6 +2278,7 @@ export function captureRootRunTermination(input: {
         providerSessionId: ProviderSessionId.make(`session:${input.key}`),
         session: {
           driver,
+          backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess,
           events: Stream.empty,
           subscribeEvents: Effect.succeed({
             events:

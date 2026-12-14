@@ -2478,14 +2478,23 @@ export const layer: Layer.Layer<
                   const routing = yield* Ref.get(eventRouting);
                   const rootProviderTurn = yield* Ref.get(latestRootProviderTurn);
                   const squashed = Cause.squash(cause);
-                  // An exclusive session closes when its thread detaches, and no terminal
-                  // follows. The process is gone, so a handoff settles here with no interrupt.
-                  if (
+                  const streamFailure =
                     isRunExecutionIngestError(squashed) &&
-                    isProviderEventStreamError(squashed.cause) &&
-                    squashed.cause.detachedThreadId === input.run.threadId &&
-                    (yield* workspaceHandedOff)
-                  ) {
+                    isProviderEventStreamError(squashed.cause)
+                      ? squashed.cause
+                      : undefined;
+                  // Detach, manual close and sign-out fail subscribers before teardown. Only
+                  // the closer can confirm process exit and recheck ownership of native work.
+                  const detached = streamFailure?.detachedThreadId === input.run.threadId;
+                  const releasedByManager = streamFailure?.raisedByT3 === true || detached;
+                  const releaseOwnsWork =
+                    releasedByManager && input.session.backgroundTasksEndWithProcess === true;
+                  if (releaseOwnsWork) {
+                    yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+                  }
+                  // An exclusive session sends no terminal when its thread detaches.
+                  // The handoff can complete before the session finalizers finish.
+                  if (detached && (yield* workspaceHandedOff)) {
                     const handedOff = yield* finalizeRootRun(
                       {
                         type: "turn.terminal",
@@ -2514,8 +2523,7 @@ export const layer: Layer.Layer<
                       ),
                     );
                     if (handedOff) {
-                      // Its tool calls, the handoff's own among them, died with that process.
-                      yield* endWorkLostAfterRootRun(completedAt);
+                      if (!releaseOwnsWork) yield* endWorkLostAfterRootRun(completedAt);
                       return;
                     }
                   }
@@ -2525,10 +2533,7 @@ export const layer: Layer.Layer<
                   });
                   // An adapter fails its stream when its runtime is gone. A failed write, or a session T3
                   // released or saw end, leaves work that can still report or that the releaser settles.
-                  const runtimeLost =
-                    isRunExecutionIngestError(squashed) &&
-                    isProviderEventStreamError(squashed.cause) &&
-                    squashed.cause.raisedByT3 !== true;
+                  const runtimeLost = streamFailure !== undefined && !releasedByManager;
                   if (yield* Ref.get(rootRunFinalized)) {
                     if (runtimeLost) yield* endWorkLostAfterRootRun(completedAt);
                     return;

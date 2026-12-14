@@ -76,6 +76,24 @@ describe("withThreadPopoutMenu", () => {
       if (isThreadPopoutMenuId(item.id)) expect(item.disabled).toBeUndefined();
     }
   });
+
+  it("places gutter actions directly below Stop thread in the sidebar section without a duplicate separator", () => {
+    const sidebarItems: ReadonlyArray<ContextMenuItem> = [
+      { id: "move-workspace", label: "Move to project…" },
+      { id: "stop-thread", label: "Stop thread", separatorBefore: true },
+      { id: "copy", label: "Copy", separatorBefore: true },
+      { id: "archive", label: "Archive", separatorBefore: true },
+    ];
+    const items = withThreadPopoutMenu(sidebarItems, a);
+    expect(items.map((item) => [item.id, Boolean(item.separatorBefore)])).toEqual([
+      ["move-workspace", false],
+      ["stop-thread", true],
+      [POPOUT_LEFT_MENU_ID, false],
+      [POPOUT_RIGHT_MENU_ID, false],
+      ["copy", true],
+      ["archive", true],
+    ]);
+  });
 });
 
 describe("runThreadPopoutMenuAction", () => {

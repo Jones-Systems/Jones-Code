@@ -165,4 +165,38 @@ describe("personal thread window visibility", () => {
       }).showMoreCount,
     ).toBe(0);
   });
+
+  it("keeps always-show threads visible when collapsed, beyond the limit, and in Unassigned", () => {
+    const base = routedState(6);
+    const state = {
+      ...base,
+      alwaysShowThreadKeys: new Set([
+        personalThreadKey(threads[2]!),
+        personalThreadKey(threads[11]!),
+      ]),
+    };
+    expect(
+      projectPersonalThreadWindow(
+        threads,
+        { ...window, collapsed: true },
+        { state, retainedThreadKey: null },
+      ).visibleThreads,
+    ).toEqual([threads[2], threads[6], threads[11]]);
+
+    expect(
+      projectPersonalThreadWindow(threads, window, { state, retainedThreadKey: null }),
+    ).toEqual({
+      visibleThreads: [...threads.slice(0, 5), threads[6], threads[11]],
+      hiddenCount: 9,
+      showMoreCount: 9,
+    });
+
+    expect(
+      projectPersonalThreadWindow(
+        threads,
+        { ...window, collapsed: true },
+        { state, retainedThreadKey: null, includeRoutedUnseen: false },
+      ).visibleThreads,
+    ).toEqual([threads[2], threads[11]]);
+  });
 });

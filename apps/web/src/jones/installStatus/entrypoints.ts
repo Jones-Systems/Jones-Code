@@ -75,6 +75,9 @@ export function targetForDesktop(
         repository: "Jones-Systems/Jones-Code",
         sourceSha: p.sourceSha,
         sourceTree: p.sourceTree,
+        ...(p.version !== undefined && Number.isSafeInteger(p.artifactId) && p.artifactId > 0
+          ? { laptopArtifactId: p.artifactId }
+          : {}),
         version:
           p.version ?? state!.downloadedVersion ?? state!.availableVersion ?? state!.currentVersion,
         ...(p.buildStartedAt === undefined ? {} : { buildStartedAt: p.buildStartedAt }),
@@ -82,7 +85,9 @@ export function targetForDesktop(
 }
 export function selectionFor(device: InstallStatusDevice): JonesInstallPlanSelection | undefined {
   const route = selectability(device.observation, device.fleetStatus);
-  return route.selectable && device.canOperate
+  return route.selectable &&
+    device.canOperate &&
+    device.observation.state?.environmentId === device.environmentId
     ? {
         environmentId: device.environmentId,
         label: device.label,
@@ -142,9 +147,6 @@ export async function routeInstallStatusPill(
     return "opened";
   }
   if (!hasOtherUpdates && desktopCanPreviewInstallPlan(desktop)) {
-    const source = targetForDesktop(desktop)!.sourceSha;
-    if (store.get().previewTargetSource !== source)
-      store.update({ previewTargetSource: source, previewSelection: [] });
     store.open();
     return "opened";
   }
@@ -166,6 +168,11 @@ type LaptopRouteTarget = {
   readonly environmentId: EnvironmentId | undefined;
   readonly expectedRevision?: number | undefined;
   readonly binding?: InstallPlanBinding;
+  // Only Install status submits its own draft. Settings and Connections never inherit it.
+  readonly preview?: Pick<
+    InstallStatusSnapshot,
+    "previewId" | "previewSelection" | "previewLaptop"
+  >;
 };
 
 async function readNativeBridge(
@@ -221,7 +228,22 @@ async function routeLaptop(
     const overlap = retainedRecoveryIssue(read.state, read.state.laptop.environmentId);
     if (overlap !== undefined) throw new Error(overlap);
   }
-  const previewSelection = store.get().previewSelection;
+  const draft = expected?.preview;
+  const latest = store.get();
+  const previewSelection = draft?.previewSelection ?? [];
+  const options = draft?.previewLaptop;
+  if (
+    draft !== undefined &&
+    (current !== null ||
+      latest.previewId !== draft.previewId ||
+      latest.previewSelection !== draft.previewSelection ||
+      latest.previewLaptop !== draft.previewLaptop ||
+      (previewSelection.some((entry) => entry.autoInstall) && read.state.view.autoInstall !== 1) ||
+      ((options?.autoInstall || options?.extendedMigration) &&
+        (read.state.view.laptopAutoInstall !== 1 || target.laptopArtifactId === undefined)) ||
+      (options?.autoInstall && (action !== "download" || desktop.jones?.phase !== "available")))
+  )
+    throw new Error("The displayed build or device choices changed. Review Install status again.");
   const request =
     current?.target.sourceSha === target.sourceSha
       ? {
@@ -233,10 +255,15 @@ async function routeLaptop(
         }
       : {
           type: "start" as const,
-          origin,
+          origin: draft === undefined ? origin : ("update-button" as const),
           target,
           select: previewSelection,
-          laptop: { action, ...(review === undefined ? {} : { review }) },
+          laptop: {
+            action,
+            ...(options?.autoInstall ? { autoInstall: true } : {}),
+            ...(options?.extendedMigration ? { extendedMigration: true } : {}),
+            ...(review === undefined ? {} : { review }),
+          },
         };
   const result = await (dispatch === undefined
     ? binding === undefined
@@ -268,7 +295,7 @@ async function routeLaptop(
     native: result.state,
     error: result.refused?.message ?? skippedMessage,
     showLast: false,
-    ...(result.refused === undefined ? { previewSelection: [] } : {}),
+    ...(result.refused === undefined ? { previewSelection: [], previewLaptop: {} } : {}),
   });
   store.open();
   const issue = nativePlanIssue(result);
@@ -371,6 +398,13 @@ export async function routeLaptopInstall(
   return { accepted: true, completed: false, state } satisfies DesktopUpdateActionResult;
 }
 
+export interface JonesBulkInstallOptions {
+  readonly laptopId: EnvironmentId;
+  readonly selected: ReadonlySet<EnvironmentId>;
+  readonly autoInstall: ReadonlySet<EnvironmentId>;
+  readonly extendedMigration: boolean;
+}
+
 interface JonesHandoffTarget {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -397,7 +431,23 @@ export async function handOffJonesTargets(
     readonly generation: string;
     readonly requireFollower?: boolean;
   },
+  options?: JonesBulkInstallOptions,
 ): Promise<readonly JonesHandoffResult[]> {
+  if (options !== undefined) {
+    if (
+      reviewedBuild === undefined ||
+      match !== undefined ||
+      !options.selected.has(options.laptopId) ||
+      [...options.autoInstall].some((id) => !options.selected.has(id))
+    )
+      throw new Error("Review the selected Laptop build and devices again.");
+    targets = targets.filter(
+      ({ environmentId }) =>
+        environmentId !== options.laptopId && options.selected.has(environmentId),
+    );
+    if (new Set(targets.map((t) => t.environmentId)).size !== options.selected.size - 1)
+      throw new Error("The selected machines changed. Review Updates again.");
+  }
   const binding = installPlanServices();
   if (binding?.services.bridge.installPlan === undefined) {
     if (reviewedBuild !== undefined) throw new Error("The native install plan is unavailable.");
@@ -448,6 +498,11 @@ export async function handOffJonesTargets(
   if (
     reviewedBuild !== undefined &&
     (current !== null ||
+      (options !== undefined &&
+        (read.state.view.laptopAutoInstall !== 1 ||
+          read.state.laptop.environmentId !== options.laptopId ||
+          (read.state.view.autoInstall !== 1 &&
+            [...options.autoInstall].some((id) => id !== options.laptopId)))) ||
       target?.sourceSha !== reviewedBuild.sourceSha ||
       target.sourceTree !== reviewedBuild.sourceTree ||
       target.version !== reviewedBuild.version ||
@@ -477,7 +532,11 @@ export async function handOffJonesTargets(
       const observed = observations[index];
       if (observed?.status !== "fulfilled") throw new Error("Fresh host status unavailable.");
       const device = observed.value;
-      if (device.environmentId !== entry.environmentId)
+      if (
+        device.environmentId !== entry.environmentId ||
+        (device.observation.state?.environmentId !== undefined &&
+          device.observation.state.environmentId !== entry.environmentId)
+      )
         throw new Error("The observed host does not match this device.");
       if (
         device.observation.freshness === "fresh" &&
@@ -507,7 +566,11 @@ export async function handOffJonesTargets(
           ),
         });
       } else {
-        selections.push(selection);
+        selections.push(
+          options?.autoInstall.has(entry.environmentId)
+            ? { ...selection, autoInstall: true }
+            : selection,
+        );
         results.push({ ...entry, handedOff: true, message: "Handed to Install status" });
       }
     } catch {
@@ -543,7 +606,13 @@ export async function handOffJonesTargets(
           select: selections,
           ...(match === undefined ? {} : { expectedRunningGeneration: match.generation }),
           ...(desktop?.jones?.phase === "available" && desktop.jones.capability.download
-            ? { laptop: { action: "download" as const } }
+            ? {
+                laptop: {
+                  action: "download" as const,
+                  ...(options?.autoInstall.has(options.laptopId) ? { autoInstall: true } : {}),
+                  ...(options?.extendedMigration ? { extendedMigration: true } : {}),
+                },
+              }
             : {}),
         };
   const result = await (dispatch === undefined
@@ -913,6 +982,6 @@ export async function routeNativeLaptopAction(
   } else await routeLaptopDownload(binding.services.bridge, desktop, dispatch, expected);
   return {
     kind: "handled",
-    message: "Handed to Install status on Laptop. Every install requires review.",
+    message: m(msg("Handed to Install status on Laptop.")),
   };
 }

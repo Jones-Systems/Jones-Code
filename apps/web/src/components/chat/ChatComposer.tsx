@@ -2484,9 +2484,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
   });
-  // The mic shares the send button's pill. A pending question's text Submit stays apart from it.
-  // Either way its status floats above it, so no dictation state moves the footer.
-  const joinsSpeechControls = pendingPrimaryAction === null;
   // The level row stands in for an empty draft from the first sound until the transcript lands, so
   // stopping never flashes the placeholder. A draft that already had text stays readable, and its
   // level floats above the composer instead.
@@ -2530,7 +2527,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // Another draft's recording dims this mic in place, so the footer keeps its width.
     speechInput.available || speechDownload || speechInput.busyElsewhere ? (
       <ComposerSpeechControls
-        joined={joinsSpeechControls}
+        size={isComposerPrimaryActionsCompact ? "compact" : "default"}
         floatingStatus
         download={speechDownload}
         state={speechInput.state}
@@ -5192,16 +5189,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     hideCompactToggle={false}
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
-                    speechNotice={joinsSpeechControls ? speechNotice : null}
-                    speechAction={joinsSpeechControls ? speechControls : null}
                   >
-                    {joinsSpeechControls || !speechControls ? null : (
+                    {!speechControls ? null : (
                       <span className="relative flex shrink-0 items-center">
                         <ComposerFloatingNotice>{speechNotice}</ComposerFloatingNotice>
                         {speechControls}
                       </span>
                     )}
-                    {/* Superwhisper stays its own button beside the send pill's built-in voice control. */}
                     <ComposerSuperwhisperButton
                       target={
                         typeof composerDraftTarget === "string"
