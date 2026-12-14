@@ -127,8 +127,8 @@ it.effect(
         expect(cleared.entries.map(({ state }) => state)).toEqual(["inherited", "inherited"]);
         const settings = yield* Settings.ServerSettingsService;
         expect(
-          (yield* settings.getSettings).projectSettingsOverrides[projectId],
-        ).not.toHaveProperty("providerInstances");
+          (yield* settings.getSettings).projectSettingsOverrides[projectId]?.providerInstances,
+        ).toEqual({});
         yield* agent.update({ projectId, set: { worktreeAllocation: null } });
         expect(
           (yield* agent.read({ projectId, keys: ["worktreeAllocation"] })).entries[0]?.state,

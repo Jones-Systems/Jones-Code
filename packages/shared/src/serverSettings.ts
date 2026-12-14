@@ -282,18 +282,13 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
-    const { providerInstances, ...fields } = entry;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(fields, true),
-      ...(providerInstances !== undefined
-        ? Object.keys(providerInstances).length === 0
-          ? {}
-          : { providerInstances }
-        : storedProviderInstances === undefined
-          ? {}
-          : { providerInstances: storedProviderInstances }),
+      ...pickOverrideKeys(entry, true),
+      ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
+        ? {}
+        : { providerInstances: storedProviderInstances }),
     });
   }
   return Object.fromEntries(next);

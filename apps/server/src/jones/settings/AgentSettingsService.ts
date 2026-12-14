@@ -142,6 +142,8 @@ function filteredOverrides(value: unknown) {
       const allowed = Object.entries(entry).flatMap(([key, value]) => {
         const access = settingAccess(key, true);
         if (!isProjectSetting(key) || access === undefined || access === "excluded") return [];
+        if (key === "providerInstances" && isRecord(value) && Object.keys(value).length === 0)
+          return [];
         return [[key, key === "defaultProjectScripts" ? redactScripts(value) : value]];
       });
       return allowed.length > 0 ? [[id, Object.fromEntries(allowed)]] : [];
