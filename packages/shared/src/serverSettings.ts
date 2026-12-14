@@ -282,13 +282,18 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
+    const { providerInstances, ...fields } = entry;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(entry, true),
-      ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
-        ? {}
-        : { providerInstances: storedProviderInstances }),
+      ...pickOverrideKeys(fields, true),
+      ...(providerInstances !== undefined
+        ? Object.keys(providerInstances).length === 0
+          ? {}
+          : { providerInstances }
+        : storedProviderInstances === undefined
+          ? {}
+          : { providerInstances: storedProviderInstances }),
     });
   }
   return Object.fromEntries(next);
@@ -408,6 +413,7 @@ export function applyServerSettingsPatch(
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
+    usageModelFilter,
     mcpServers: mcpServersPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
@@ -506,6 +512,7 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    ...(usageModelFilter === undefined ? {} : { usageModelFilter: usageModelFilter ?? undefined }),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

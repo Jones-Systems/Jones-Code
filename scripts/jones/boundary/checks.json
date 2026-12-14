@@ -2,6 +2,34 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "agent-settings",
+      "tests": [
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/mcp/settings/handlers.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/mcp/registrationComposition.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/environmentTheme.test.ts",
+        "apps/server/src/serverSettings.test.ts",
+        "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/components/settings/scopedSettings.test.ts",
+        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "packages/shared/src/serverSettings.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/cli/settings.test.ts apps/server/src/jones/mcp/settings/handlers.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts apps/server/src/jones/settings/AgentSettingsService.test.ts apps/server/src/jones/mcp/registrationComposition.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/environmentTheme.test.ts apps/server/src/serverSettings.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts packages/contracts/src/settings.test.ts packages/shared/src/serverSettings.test.ts apps/server/src/cli/deferredImports.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/web/src/components/settings/scopedSettings.test.ts apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "node scripts/jones/incremental-typecheck/cli.ts --fresh apps/server packages/contracts packages/shared",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "laptop-test-guard",
       "tests": ["scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"],
       "commands": [
