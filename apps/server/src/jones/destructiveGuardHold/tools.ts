@@ -63,7 +63,7 @@ const mapFailure = (error: DestructiveGuardHoldError) =>
   });
 
 const requestDestructiveBatchApprovalHandler = McpToolAccess.actsAsCaller(
-  (proposal: typeof DestructiveGuardProposal.Type) =>
+  (proposal: DestructiveGuardProposal) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext;
       const threadId = scope.thread?.threadId;
@@ -80,6 +80,7 @@ const requestDestructiveBatchApprovalHandler = McpToolAccess.actsAsCaller(
         : yield* provenance.value.currentRun(threadId).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new OrchestratorMcpFailure({
                   code: "orchestration_error",
                   message: "Where this run came from could not be read, so no request was made.",

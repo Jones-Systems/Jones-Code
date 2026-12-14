@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Materialize raw Git blobs in a newly allocated worktree.
+// oxlint-disable effecttsgo/node-builtin-import -- Materialize raw Git blobs in a newly allocated worktree.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {

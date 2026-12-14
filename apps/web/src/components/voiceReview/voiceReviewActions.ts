@@ -201,15 +201,15 @@ export const VOICE_REVIEW_TEXT_LIMIT = 100_000;
 export function actionOutcome(action: PendingReviewAction) {
   switch (action) {
     case "pause":
-      return m(msg("Paused. Automatic release is stopped until you resume or send."));
+      return m(msg("Paused. It stays here until you resume or send."));
     case "play":
-      return m(msg("Resumed. Automatic release continues."));
+      return m(msg("Resumed. Its review time continues."));
     case "edit-save":
       return m(msg("Saved. The prompt stays paused."));
     case "edit-cancel":
       return m(msg("Local changes discarded."));
     case "send-now":
-      return m(msg("Sent. The prompt is released for delivery."));
+      return m(msg("Released. Delivery is not confirmed yet; Queued and Sent show its progress."));
     case "delete":
       return m(msg("Deleted before send. This prompt will not be delivered."));
   }

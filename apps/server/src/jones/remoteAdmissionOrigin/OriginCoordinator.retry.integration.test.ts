@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
@@ -359,6 +360,7 @@ const regression = (
           return yield* Schema.decodeUnknownEffect(input.success)(response).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new OrchestratorMcpFailure({
                   code: "orchestration_error",
                   message: "Invalid synthetic peer response.",

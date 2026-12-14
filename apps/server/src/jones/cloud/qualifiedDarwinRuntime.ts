@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Native staging is a Promise boundary with per-command cleanup timers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Native staging is a Promise boundary with per-command cleanup timers.
 // Headless Darwin uses the same native service pointer and state pair as Linux.
 // Staging inspects the DMG/ASAR without launching Electron on the live home.
 import {

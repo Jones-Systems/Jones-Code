@@ -217,7 +217,7 @@ describe("OpenCode owned reconnect deadline", () => {
         Effect.provide(
           Layer.mergeAll(
             TestProviderHost.layer({ cwd }).pipe(Layer.provide(NodeServices.layer)),
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
             McpProviderSessions.layer,
             NodeServices.layer,
             NodeCrypto.layer,

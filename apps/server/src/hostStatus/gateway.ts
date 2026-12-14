@@ -36,7 +36,9 @@ export function hostStatusConfigFromEnv(
   );
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class InvalidResponse extends Error {}
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class StaleResponse extends Error {}
 class CollectorDisconnected extends StaleResponse {}
 
@@ -239,7 +241,7 @@ async function readHost(
 ): Promise<HostStatus> {
   if (!config) return { id, status: "unavailable", reason: "not_configured" };
   const controller = new AbortController();
-  // @effect-diagnostics-next-line globalTimers:off - native fetch deadline; cleared on every completion.
+  // oxlint-disable-next-line effecttsgo/global-timers -- native fetch deadline; cleared on every completion.
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const base = new URL(config.url);

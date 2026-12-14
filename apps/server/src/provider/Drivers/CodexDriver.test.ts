@@ -3,7 +3,7 @@ import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- mocks node:fs watch to drive parent-directory events; fixture paths are joined inline
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "node:path";
@@ -65,7 +65,6 @@ vi.mock("../../orchestration-v2/Adapters/CodexAdapterV2.ts", async (importOrigin
 const layerDeps = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-codex-driver-maintenance-",
 }).pipe(
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   Layer.provideMerge(IdAllocator.layer),
   // The Codex adapter fences native effects through the real control-admission owner.
   Layer.provideMerge(ControlAdmission.layer),
@@ -115,6 +114,7 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
       HttpClient.make(() => Effect.die("Disabled Codex must not make an HTTP request")),
     ),
   ),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layerTest = ProviderHostLive.layer.pipe(Layer.provideMerge(layerDeps));
 
@@ -764,9 +764,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
               path === binaryPath ? Effect.succeed(fixture.realPath) : fs.realPath(path),
           }),
         );
-        // The updater keeps the host environment and only replaces CODEX_HOME.
+        // The updater keeps the host environment and only replaces CODEX_HOME. Like every
+        // provider env, its PATH ends with the vendor CLI install folder under HOME.
         expect((yield* instance.snapshot.resolveMaintenance()).update?.env).toEqual({
-          PATH: "/usr/bin:/bin",
+          PATH: "/usr/bin:/bin:/synthetic-home/.local/bin",
+          HOME: "/synthetic-home",
           JONES_FIXTURE_ENV: "preserved",
           CODEX_HOME: fixture.home,
         });
@@ -774,6 +776,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }).pipe(
       Effect.provideService(HostProcess.Environment, {
         PATH: "/usr/bin:/bin",
+        HOME: "/synthetic-home",
         JONES_FIXTURE_ENV: "preserved",
         CODEX_HOME: "/unrelated/account",
       }),

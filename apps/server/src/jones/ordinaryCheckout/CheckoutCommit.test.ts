@@ -203,7 +203,7 @@ it.effect(
 );
 
 const prepareCase = Effect.gen(function* () {
-  const graph = yield* makeCommitFixture();
+  const graph = yield* makeCommitFixture({ reuseMigratedSchema: true });
   const id = ThreadId.make("witness-thread");
   const now = yield* DateTime.now;
   const iso = DateTime.formatIso(now);
@@ -341,8 +341,9 @@ it.effect.each([
             : variant === "provider-batch"
               ? yield* g.sink.withProviderBatch(write).pipe(Effect.exit)
               : variant === "foreign-client"
-                ? yield* Effect.gen(function* () {
-                    const foreign = yield* makeCommitFixture();
+                ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+                  yield* Effect.gen(function* () {
+                    const foreign = yield* makeCommitFixture({ reuseMigratedSchema: true });
                     return yield* foreign.sink.commitCommand(input).pipe(Effect.exit);
                   })
                 : yield* write.pipe(Effect.exit);
@@ -424,7 +425,8 @@ it.effect.each([
         const before = yield* g.sql`SELECT * FROM orchestration_events ORDER BY sequence`;
         const result =
           variant === "interruption"
-            ? yield* Effect.gen(function* () {
+            ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+              yield* Effect.gen(function* () {
                 const { ordinaryCheckout: _prepared, ...freshInput } = g.input;
                 const fiber = yield* sink.commitCommand(freshInput).pipe(Effect.forkChild);
                 yield* Deferred.await(entered);

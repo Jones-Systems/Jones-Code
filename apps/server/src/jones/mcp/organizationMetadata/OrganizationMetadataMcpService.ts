@@ -89,6 +89,7 @@ const make = Effect.gen(function* () {
   const server = yield* HttpServer.HttpServer;
   return OrganizationMetadataMcpService.of({
     getInvocationContext: Effect.fn("OrganizationMetadataMcpService.getInvocationContext")(
+      // oxlint-disable-next-line eslint/require-yield -- legacy Jones generator keeps the Effect.gen shape
       function* (caller) {
         const { address } = server;
         let loopbackOrigin: string | null = null;
@@ -123,6 +124,7 @@ const make = Effect.gen(function* () {
         const snapshot = yield* snapshots.getShellSnapshot().pipe(
           NodeSqliteClient.readOnly,
           Effect.mapError(
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             () => new OrganizationMetadataError({ reason: "local-operation-failed" }),
           ),
         );

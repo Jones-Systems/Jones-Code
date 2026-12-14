@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - compares a private digest in native provider callbacks.
+// oxlint-disable effecttsgo/node-builtin-import -- compares a private digest in native provider callbacks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import type {

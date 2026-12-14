@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Offer expiry is a client refusal only; the server requalifies before native retirement.
+// oxlint-disable effecttsgo/global-date -- Offer expiry is a client refusal only; the server requalifies before native retirement.
 import { jonesBuildLabels } from "@t3tools/shared/jones/buildTime";
 import { sameJonesUpdateAlternative } from "@t3tools/contracts/jones/jonesUpdates";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -342,9 +342,7 @@ export function observeJonesUpdateSnapshot<A, E, R>(
               if (cursor.wait === "wait") yield* pause(waitDelay);
               if (cursor.wait === "retry") yield* pause(retryDelay(cursor.failures));
               return yield* read(cursor.after).pipe(
-                Effect.flatMap((state) =>
-                  Clock.currentTimeMillis.pipe(Effect.map((now) => [state, now] as const)),
-                ),
+                Effect.zipWith(Clock.currentTimeMillis, (state, now) => [state, now] as const),
                 Effect.map(([state, now]): readonly [JonesUpdateObservation, Cursor] => {
                   latest = state;
                   latestIsFresh = state !== null;

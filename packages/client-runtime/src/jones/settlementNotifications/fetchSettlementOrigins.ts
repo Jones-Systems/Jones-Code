@@ -15,9 +15,11 @@ import { ManagedRelayDpopSigner } from "../../relay/managedRelay.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "../../state/environmentHttpAuth.ts";
 import type { SettlementArrival, SettlementOriginDetails } from "./model.ts";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class SettlementOriginsResponseMismatch extends Data.TaggedError(
   "SettlementOriginsResponseMismatch",
 ) {}
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class SettlementOriginsUnavailable extends Data.TaggedError("SettlementOriginsUnavailable") {}
 
 export const fetchSettlementOrigins = Effect.fn("clientRuntime.settlementNotifications.origins")(

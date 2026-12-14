@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Check the portable SHA-256 against the platform digest.
+// oxlint-disable effecttsgo/node-builtin-import -- Check the portable SHA-256 against the platform digest.
 import * as NodeCrypto from "node:crypto";
 
 import { describe, expect, it } from "@effect/vitest";

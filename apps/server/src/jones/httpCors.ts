@@ -1,4 +1,8 @@
-import { PREVIEW_COMPANION_HTTP_BASE, REMOTE_ADMISSION_POLICY_PATH } from "@t3tools/contracts";
+import {
+  PREVIEW_COMPANION_HTTP_BASE,
+  REMOTE_ADMISSION_POLICY_PATH,
+  VOICE_REVIEW_SETTINGS_PATH,
+} from "@t3tools/contracts";
 import { FLEET_UPDATES_HTTP_BASE } from "@t3tools/contracts/jones/fleet-updates";
 
 const putPaths = new Set([
@@ -7,6 +11,7 @@ const putPaths = new Set([
   `${FLEET_UPDATES_HTTP_BASE}/leader`,
   `${FLEET_UPDATES_HTTP_BASE}/plan-directive`,
   `${PREVIEW_COMPANION_HTTP_BASE}/default`,
+  VOICE_REVIEW_SETTINGS_PATH,
 ]);
 const previewCompanionThreadPath = new RegExp(`^${PREVIEW_COMPANION_HTTP_BASE}/threads/[^/]+$`);
 const webhookPath = /^\/api\/hooks\/[^/]+\/[^/]+$/;

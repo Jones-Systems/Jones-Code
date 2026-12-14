@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Standalone recovery shares the launcher's built-in-only native boundary.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

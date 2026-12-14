@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact disposable Git fixtures exercise qualification and preservation without live application state.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact disposable Git fixtures exercise qualification and preservation without live application state.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

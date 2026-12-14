@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock
 // The preparation worker is its own process: it owns its signals, stdio and exit. `bin.ts`
 // dispatches here before the CLI module graph (and its signal handling) loads.
 import * as NodeOS from "node:os";
@@ -33,6 +33,7 @@ import { preparationCancellationBudget } from "./cancellationBudget.ts";
 
 const HEARTBEAT_MS = 2_000;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class PreparationAborted extends Error {
   readonly reason: "cancelled" | "parent-exited" | "deadline";
   constructor(reason: PreparationAborted["reason"]) {

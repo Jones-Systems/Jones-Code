@@ -70,14 +70,36 @@ Known shared consumers:
 The header's fixed panel controls expose their actual element to ChatHeader.
 The Jones host-status clearance hook measures overlap and reserves an 8px gap,
 including when the monitor/maximize controls appear or the chat column resizes.
-Host pills keep their existing progressive compression. Quick M/H/E controls
+Host pills keep their existing progressive compression. Quick effort controls
 use a 15% black selection overlay, increasing to 20% on hover.
+
+In a wide draft or thread composer, choose a model offering persistent reasoning.
+The [quick controls](../../apps/web/src/jones/composer/ComposerQuickControls.tsx)
+show **P** after **E**. Select **P** for Persistent, then **E** to return to
+Extra High. Choose **H** and check that the model button shrinks to fit High.
+Double-click **E** on a model offering Max and verify Max is selected.
+The highlight should follow the selection. Switch to a model without
+persistent reasoning and check that **P** disappears. The
+[browser test](../../apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx)
+exercises the control and saved selection without sending a turn.
 
 The focused browser regression checks growing controls, narrowing the header,
 moving controls outside its column, and restoring the original layout. Local
 verification used an isolated component harness with reused dependencies;
 full app navigation and packaged native clients remain unverified. No sidebar
 behavior, telemetry collection, or provider configuration changed.
+
+### Provider account shortcuts
+
+In a wide draft, use two synthetic accounts from the same provider. Pick a
+different model on each account. Hover over the other account's
+[shortcut](../../apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx)
+and click it. If both accounts offer the current model, the tooltip and
+selection should show that model. Repeat from the same starting draft with
+the current model missing on the target account. Expect its remembered model,
+then its picker default if neither model is available.
+The [browser test](../../apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx)
+checks the label and click without sending a turn.
 
 ### Thread controls in Focus Mode gutters
 
@@ -158,7 +180,7 @@ Its [Linked section](../../apps/web/src/jones/linkedThreads/LinkedThreadsSection
 starts collapsed and resets closed when the selected thread changes. The header
 shows distinct related threads, a plus sign for incomplete results, the running
 agent count and a Continued shortcut when a successor exists. Expanding it
-exposes Continuations, Parents, Delegated tasks, Children, and Siblings & peers.
+exposes Continuations, Parents, Delegated tasks, Side chats, Children, and Siblings & peers.
 The groups retain fork ancestry, context transfers, previous agents and their
 existing task controls. A related thread appears once, with additional
 relationships shown as secondary labels.
@@ -186,6 +208,42 @@ The [Linked browser regression](../../apps/web/src/jones/linkedThreads/LinkedThr
 and [lineage browser regression](../../apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx)
 cover component interactions; integrated runtime captures and backend readback
 are separate evidence. This map does not claim the journey has been exercised.
+
+### Start Side Chat
+
+In a started web or desktop thread, [Start Side Chat](../../apps/web/src/jones/linkedThreads/StartSideChat.tsx)
+follows project scripts in the workspace section. Check a blank draft, a busy
+thread with an unsent draft, a worktree being prepared and an older server
+without `sideChatDigest`. The action appears only on started main threads
+and explains when the workspace or server is unavailable.
+
+Open a tab, let the parent make progress, then ask for a diagram. Verify the
+parent keeps its draft and active turn. The first question uses recent excerpts
+at send time. Close the tab, reload and open **Linked → Side chats** to see the
+same diagram again. Check that the sidebar stays unchanged. Closing an unused
+tab should remove just that conversation.
+
+For a provider with Jones Code tools, check the parent's `t3_thread_links`
+result for the direct child. Read its activity with `t3_thread_read`, then
+read the local completed render by `itemId` in the activity view. The parent can
+page through `savedHtml` for a stored page up to 2 MiB. Other threads and
+inherited items should return ordinary tool history only.
+
+### Consume a Superwhisper recording
+
+On macOS desktop, open a draft or existing thread. The
+[waveform button](../../apps/web/src/jones/superwhisper/ComposerSuperwhisperButton.tsx)
+sits between the voice input microphone and the separate round Send button.
+The mic and waveform use the same idle styling, and Send uses the theme color. In the
+[synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
+click **Consume Superwhisper recording** with setup pending. Expect a red
+**Starting…** button, then **Waiting…** when the desktop announces the capture.
+Click again during either state, recording or post-processing. Cancellation
+should restore the waveform without sending, even after a delayed setup reply.
+Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
+An empty retained draft should remain in the sidebar after cancellation.
+The fixture resets its own draft and bridge. Packaged macOS capture and real
+recordings remain unverified.
 
 ### Queued-message batch steering
 
@@ -339,6 +397,14 @@ only overlays opened by the journey. Preserve state for inspection.
 | Reopen/restore                                                | Close a fixture view through the app, then invoke the configured [reopen shortcut](../../apps/web/src/components/ReopenClosedViewShortcut.tsx); separately exercise thread-action restore in [useThreadActions](../../apps/web/src/hooks/useThreadActions.ts).                                                                                  | Restored draft/server route matches its retained target; reset by returning to the initial view. Archive/delete/restore effects need task-owned fixture state.                                   |
 | Composer promotion and recovery                               | With separately authorized provider execution, submit a synthetic draft; observe route promotion and retained composer. Exercise background/fan-out navigation and **Restore prompt** only with their controlled success/failure fixtures.                                                                                                      | No lost newer draft and correct server target. These ChatView paths are discovered, not provider-tested; there is no provider-free business-behavior stand-in here.                              |
 | Chat to Settings                                              | Follow provider/model setup, scheduled-task or connection links described in [Settings entry paths](settings.md#entry-paths-and-journeys).                                                                                                                                                                                                      | Correct settings section and scope; use Escape/back navigation to return to the fixture thread.                                                                                                  |
+
+In a message with a top-level thread, a fork and delegated threads, check
+that only the delegated links show **SUB** after the title (icon, name, then
+tag). Include an archived child and a child on a linked machine. Narrow the view
+until a long title truncates. The tag should remain visible. Copy the link and
+open it to verify the original title and destination. The composer and sent
+thread references share the same chip. A title alone cannot establish
+delegation on older servers.
 
 Right-click a resolved thread reference in a fixture conversation and open
 **Assign thread**. Choose a Workstream, reopen the menu to confirm the checked

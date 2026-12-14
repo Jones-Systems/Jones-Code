@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Narrow packaged Electron qualification host; never imports application startup.
+// oxlint-disable effecttsgo/node-builtin-import -- Narrow packaged Electron qualification host; never imports application startup.
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { app, BrowserWindow, ipcMain, session } from "electron";

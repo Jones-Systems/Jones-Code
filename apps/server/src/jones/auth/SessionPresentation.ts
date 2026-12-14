@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synchronous SHA-256 labels untrusted presentation metadata; no credential material is hashed or persisted.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous SHA-256 labels untrusted presentation metadata; no credential material is hashed or persisted.
 import * as NodeCrypto from "node:crypto";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import type { AuthClientSession } from "@t3tools/contracts";
@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 
 export class SessionPresentationError extends Schema.TaggedError<SessionPresentationError>()(
@@ -85,6 +86,7 @@ export const makeSessionPresentation = Effect.gen(function* () {
       }),
     );
   });
+  // One read snapshot on a reader, so presence and session lists never wait for the writer.
   const overlay = Effect.fn("SessionPresentation.overlay")(function* (
     authorized: AuthClientSession,
   ) {
@@ -124,6 +126,6 @@ export const makeSessionPresentation = Effect.gen(function* () {
         } satisfies AuthClientSession;
       }),
     );
-  });
+  }, NodeSqliteClient.readOnly);
   return { write, overlay };
 });

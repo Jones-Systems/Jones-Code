@@ -1,5 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- This byte-preserving Promise boundary owns its exact Git child, deadline, bounded pipes and cancellation cleanup.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- This byte-preserving Promise boundary owns its exact Git child, deadline, bounded pipes and cancellation cleanup.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

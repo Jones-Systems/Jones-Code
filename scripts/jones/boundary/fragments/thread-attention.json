@@ -4,6 +4,7 @@
   "jonesOwnedPaths": [
     "apps/web/src/jones/threadStatusFilter/attention.ts",
     "apps/web/src/jones/threadStatusFilter/attention.test.ts",
+    "packages/client-runtime/src/jones/threadDelegation.ts",
     "packages/shared/src/jones/threadAttention.ts",
     "packages/shared/src/jones/threadAttention.test.ts",
     "apps/server/src/jones/threadAttention.ts",
@@ -55,7 +56,23 @@
       "to": "packages/shared/src/jones/threadAttention.ts"
     },
     {
+      "from": "packages/client-runtime/src/state/threadShell.ts",
+      "to": "packages/client-runtime/src/jones/threadDelegation.ts"
+    },
+    {
       "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadSubagentsPanel.tsx",
+      "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/steadyShells.ts",
       "to": "packages/shared/src/jones/threadAttention.ts"
     }
   ]

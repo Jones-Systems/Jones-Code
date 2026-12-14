@@ -94,6 +94,7 @@ export const startLauncherHandoff = Effect.fn("LauncherHandoff.start")(function*
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
   const quiet = readHostWork.pipe(
     Effect.provideService(SqlClient.SqlClient, sql.value),
+    // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
     Effect.flatMap((work) =>
       fence.value.activeProviderUpdateCount.pipe(
         Effect.map((activeProviderUpdates) => ({ ...work, activeProviderUpdates })),

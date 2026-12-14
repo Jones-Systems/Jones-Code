@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as WorkspaceProvenance from "../workspaceLifecycle/Provenance.ts";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../runtimeIdentity/CodexReplayIdentity.ts";
@@ -68,7 +69,7 @@ import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 const now = "2026-10-02T12:34:56Z";
 const deadline = "2099-01-01T00:00:00.000Z";
 const actor = AuthSessionId.make("sql-fixture-actor");
-const database = Layer.effectDiscard(runMigrations().pipe(Effect.map(() => undefined))).pipe(
+const database = Layer.effectDiscard(runMigrations().pipe(Effect.asVoid)).pipe(
   Layer.provideMerge(memory),
 );
 const realRepository = RepositorySqlite.layer.pipe(Layer.provideMerge(database));
@@ -904,7 +905,7 @@ const scenario = (mode: Mode) =>
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
             McpProviderSessions.layer,
           ),
         ),

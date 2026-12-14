@@ -32,17 +32,14 @@
     "apps/server/src/mcp/toolkits/thread/handlers.ts",
     "apps/server/src/mcp/toolkits/thread/tools.ts",
     "apps/server/src/orchestration-v2/ProviderSwitchService.ts",
+    "packages/shared/src/t3McpToolPresentation.ts"
+  ],
+  "tombstones": [
     "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-    "packages/shared/src/t3McpToolPresentation.ts",
     "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
     "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts"
   ],
-  "tombstones": [],
   "allowedImports": [
-    {
-      "from": "apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts",
-      "to": "apps/server/src/jones/threadConfiguration/ownerIngress.ts"
-    },
     {
       "from": "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
       "to": "apps/server/src/jones/threadConfiguration/ownerIngress.ts"
@@ -124,11 +121,11 @@
       "to": "apps/server/src/jones/threadConfiguration/ownerSelectionStore.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
-      "to": "apps/server/src/jones/threadConfiguration/ownerIngress.ts"
+      "from": "apps/server/src/orchestration-v2/EventSink.test.ts",
+      "to": "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/EventSink.test.ts",
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
       "to": "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.ts"
     }
   ]

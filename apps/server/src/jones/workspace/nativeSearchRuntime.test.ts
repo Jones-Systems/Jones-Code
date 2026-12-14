@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native parity fixtures own only temporary synthetic workspaces.
+// oxlint-disable effecttsgo/node-builtin-import -- Native parity fixtures own only temporary synthetic workspaces.
 import {
   FileFinder,
   type FileItem,
@@ -488,7 +488,7 @@ it.live(
         // Git stops one line past the per-file cap, so the caller can report that the file is capped.
         expect(substrings.trimEnd().split("\n")).toHaveLength(101);
         expect(substrings).not.toContain("Needle!");
-        expect(yield* grep(2, true)).toBe("words.txt\0" + "102\0Needle!\n");
+        expect(yield* grep(2, true)).toBe("words.txt\u0000102\u0000Needle!\n");
       }),
     ),
 );

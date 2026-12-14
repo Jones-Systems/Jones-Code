@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The detached launcher validates durable timestamps without an Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- The detached launcher validates durable timestamps without an Effect runtime.
 // The detached launcher owns these receipts outside the rollback database.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
@@ -88,6 +88,7 @@ export interface UpdateOperationCause {
   readonly message: string;
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class FailedOperationUnsettledError extends Error {
   readonly code = "failed-operation-unsettled";
   readonly operationId: string;

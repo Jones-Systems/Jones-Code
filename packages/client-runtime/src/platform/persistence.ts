@@ -31,11 +31,13 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
       "list-disabled-targets",
       "list-compatibility-hints",
       "set-compatibility-hint",
+      "list-pinned-targets",
       "register-connection",
       "set-connection-routes",
       "reorder-environments",
       "remove-connection",
       "set-connection-enabled",
+      "set-connection-pinned",
       "load-shell",
       "save-shell",
       "load-thread",
@@ -63,6 +65,9 @@ export class ConnectionTargetStore extends Context.Service<
       ReadonlyArray<StoredConnectionCompatibilityHint>,
       ConnectionPersistenceError
     >;
+    /** Environments removed on this device and not registered again since. */
+    readonly listRemoved: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
+    readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
   }
 >()("@t3tools/client-runtime/platform/persistence/ConnectionTargetStore") {}
 
@@ -89,6 +94,7 @@ export class ConnectionRegistrationStore extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly remove: (
       environmentId: EnvironmentId,
+      options?: { readonly preservePin?: boolean },
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly setEnabled: (
       environmentId: EnvironmentId,
@@ -99,6 +105,11 @@ export class ConnectionRegistrationStore extends Context.Service<
       environmentId: EnvironmentId,
       routeBinding: string,
       kind: StoredConnectionCompatibilityHint["kind"] | null,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly forgetRemoved: Effect.Effect<void, ConnectionPersistenceError>;
+    readonly setPinned: (
+      environmentId: EnvironmentId,
+      pinned: boolean,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
   }
 >()("@t3tools/client-runtime/platform/persistence/ConnectionRegistrationStore") {}

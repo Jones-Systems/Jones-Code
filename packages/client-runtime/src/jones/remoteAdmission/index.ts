@@ -22,6 +22,7 @@ const failureMessages: Record<RemoteAdmissionFailureKind, string> = {
   other: "Remote request review could not be loaded.",
 };
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 export class RemoteAdmissionError extends Data.TaggedError("RemoteAdmissionError")<{
   readonly kind: RemoteAdmissionFailureKind;
   readonly message: string;

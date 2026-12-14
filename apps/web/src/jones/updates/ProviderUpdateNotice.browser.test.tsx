@@ -1,4 +1,5 @@
-import { act, render, fakeTimers } from "../../../test/render";
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { act, render as renderTest, fakeTimers } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -90,6 +91,40 @@ import { describeUpdateEverything } from "~/components/sidebar/updateEverything.
 const wsl = EnvironmentId.make("ui-update-wsl");
 const laptop = EnvironmentId.make("ui-update-laptop");
 
+// Toast and dialog enter/resize/exit CSS transitions (500ms) stall Playwright actionability
+// checks without testing transition duration; leave animations intact for spinner play-state checks.
+async function render(
+  ui: Parameters<typeof renderTest>[0],
+  options?: Parameters<typeof renderTest>[1],
+) {
+  const style = document.createElement("style");
+  style.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(style);
+  try {
+    const screen = await renderTest(ui, options);
+    return {
+      ...screen,
+      async [Symbol.asyncDispose]() {
+        try {
+          await screen[Symbol.asyncDispose]();
+        } finally {
+          style.remove();
+        }
+      },
+    };
+  } catch (error) {
+    style.remove();
+    throw error;
+  }
+}
+
+let actualProviderUpdatesPromise: Promise<typeof import("./useProviderUpdates")> | undefined;
+function getActualProviderUpdates() {
+  return (actualProviderUpdatesPromise ??=
+    vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates"));
+}
+
 function notice() {
   return (
     <ToastProvider>
@@ -141,6 +176,7 @@ describe("Jones install handoff in the composed update dialog", () => {
         list={{ builds: [build, other], unavailable: false }}
         onSelect={choose}
       />,
+      { router: false },
     );
     const picker = page.getByRole("combobox", { name: "Jones Code build" });
     await expect.element(picker).toHaveValue("201");
@@ -177,6 +213,7 @@ describe("Jones install handoff in the composed update dialog", () => {
         onConfirm={confirm}
         {...(mixed ? { onProvidersOnly: updateProviders } : {})}
       />,
+      { router: false },
     );
     const dialog = page.getByRole("alertdialog");
     await expect.element(dialog.getByRole("heading", { name: "Update 1 machine?" })).toBeVisible();
@@ -329,8 +366,7 @@ describe("current provider update notice rows", () => {
           : [provider(entry.label.toLowerCase().replaceAll(" ", "-"))],
       ]),
     );
-    const { useJonesProviderUpdates: useFleetUpdates } =
-      await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
+    const { useJonesProviderUpdates: useFleetUpdates } = await getActualProviderUpdates();
     function Notice() {
       return noticeWithUpdates(useFleetUpdates());
     }
@@ -485,8 +521,7 @@ describe("current provider update notice rows", () => {
     fleet.updateProvider.mockImplementation(async ({ environmentId }) =>
       AsyncResult.success({ providers: fleet.providers.get(environmentId) ?? [] }),
     );
-    const { useJonesProviderUpdates: useFleetProviderUpdates } =
-      await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
+    const { useJonesProviderUpdates: useFleetProviderUpdates } = await getActualProviderUpdates();
     function FleetUpdateNotice() {
       return noticeWithUpdates(useFleetProviderUpdates());
     }
@@ -917,7 +952,7 @@ describe("current provider update notice rows", () => {
     using closeToast = vi.spyOn(toastManager, "close").mockImplementation(() => {});
     state.updates = { ...updates(), noticeKey: "grace-first", isAnySettling: true };
     {
-      await using screen = await render(<ProviderUpdateNotice />);
+      await using screen = await render(<ProviderUpdateNotice />, { router: false });
       await act(() => vi.advanceTimersByTimeAsync(29_999));
       expect(addToast).not.toHaveBeenCalled();
       await act(() => vi.advanceTimersByTimeAsync(1));

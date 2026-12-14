@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeProcess from "node:process";
@@ -202,7 +203,9 @@ async function createFixture(options: FixtureOptions = {}) {
     try {
       await NodeFSP.rm(allocated, { recursive: true, force: true });
     } catch (cleanup) {
-      throw new AggregateError([failure, cleanup], "Fixture setup and cleanup failed.");
+      throw new AggregateError([failure, cleanup], "Fixture setup and cleanup failed.", {
+        cause: cleanup,
+      });
     }
     throw failure;
   }

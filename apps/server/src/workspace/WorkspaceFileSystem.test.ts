@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -19,7 +19,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { vi } from "vite-plus/test";
 import { nativeWorkspaceTestLayer } from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
-// @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as LayerMap from "effect/LayerMap";

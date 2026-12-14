@@ -66,6 +66,7 @@ it.effect(
   () => {
     let evaluations = 0;
     const evaluate: Admission.RemoteAdmissionEvaluator = (captured) =>
+      // oxlint-disable-next-line eslint/require-yield -- legacy Jones generator keeps the Effect.gen shape
       Effect.gen(function* () {
         evaluations++;
         if (evaluations === 1) expect(captured).toEqual(envelope);

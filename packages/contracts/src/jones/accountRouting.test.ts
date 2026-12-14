@@ -66,6 +66,9 @@ it("decodes family intent only at the launch boundary and keeps concrete legacy 
     options,
   });
   expect(() => decodeRoutingLaunch({ driverKind: "cursor", model: "test-model" })).toThrow();
+  // The advertised schema requires only the model; decoding still needs an instance or a family.
+  expect(() => decodeRoutingLaunch({ model: "test-model" })).toThrow();
+  expect(() => decodeRoutingLaunch({ instanceId: 7, model: "test-model" })).toThrow();
   expect(() => decodeModel(familySelection)).toThrow();
   expect(decodeRoutingLaunch({ provider: "legacy-codex", model: "test-model" })).toEqual({
     instanceId: "legacy-codex",

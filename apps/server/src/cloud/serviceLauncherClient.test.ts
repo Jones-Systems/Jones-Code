@@ -11,9 +11,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ProcessRunner from "../processRunner.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
@@ -173,14 +176,17 @@ const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
       Effect.provideService(UpdateAdmission.UpdateAdmissionFence, fence),
       Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
       Effect.provideService(HostProcess.Environment, host.env),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     );
   });
 
 // regression: #34502 a remote update never replaces the launcher, so an installed one stays protocol 3
-it.effect.each([3])(
-  "waits for a protocol-%i launcher to durably commit the trial update ID, then moves owned launchers",
-  (protocol) =>
+it.effect.each([
+  { protocol: 3, launcherHome: "service spelling" },
+  { protocol: 3, launcherHome: "symlink to the service home" },
+])(
+  "waits for a protocol-$protocol launcher to commit, then moves owned launchers using a $launcherHome",
+  ({ protocol, launcherHome }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -188,12 +194,25 @@ it.effect.each([3])(
       const baseDir = path.join(root, ".t3");
       const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
       const installed = path.join(root, ".local/bin/t3");
-      for (const file of [exe("1.0.0"), exe("1.1.0")]) {
+      const recordedLauncher = path.join(root, "custom/bin/t3");
+      for (const version of ["1.0.0", "1.1.0"]) {
+        const file = exe(version);
         yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-        yield* fs.writeFileString(file, "");
+        yield* fs.writeFileString(file, `#!/bin/sh\necho '${version}'\n`, { mode: 0o755 });
       }
       yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
       yield* fs.symlink(exe("1.0.0"), installed);
+      yield* fs.makeDirectory(path.dirname(recordedLauncher), { recursive: true });
+      const alias = path.join(root, "t3-home");
+      yield* fs.symlink(baseDir, alias);
+      const launcherTarget =
+        launcherHome === "service spelling"
+          ? exe("1.0.0")
+          : path.join(alias, "runtime/versions/1.0.0/t3");
+      yield* fs.writeFileString(recordedLauncher, posixLauncherScript(launcherTarget), {
+        mode: 0o755,
+      });
+      yield* fs.writeFileString(path.join(baseDir, "runtime/launchers"), `${recordedLauncher}\n`);
 
       const pending = {
         id: "update-1",
@@ -253,6 +272,9 @@ it.effect.each([3])(
       host.emit({ type: "committed", updateId: committed.id });
       expect(yield* Fiber.join(prepared)).toEqual(committed);
       assert.equal(yield* fs.readFileString(installed), posixLauncherScript(exe("1.1.0")));
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const version = yield* spawner.string(ChildProcess.make(recordedLauncher, ["--version"]));
+      expect(version.trim()).toBe("1.1.0");
 
       // A later start replays the stored outcome; user pins made since then stay put.
       yield* fs.remove(installed);

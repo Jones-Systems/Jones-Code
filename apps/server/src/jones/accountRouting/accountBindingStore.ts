@@ -21,6 +21,7 @@ import type {
   AutoLaunchWorkspace,
 } from "./accountBinding.ts";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class AccountBindingMismatch extends Data.TaggedError("AccountBindingMismatch")<{
   readonly message: string;
 }> {}

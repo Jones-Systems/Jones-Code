@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded lstat/readdir classification and a hashed read of leftover files; deletion runs in ReadOnlyRemoval's no-follow helper.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded lstat/readdir classification and a hashed read of leftover files; deletion runs in ReadOnlyRemoval's no-follow helper.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";

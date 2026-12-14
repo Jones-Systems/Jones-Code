@@ -133,6 +133,7 @@ export const make = Effect.fn("RetainedWsHandlers.make")(function* (
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new CurrentRuntimeStopRequestError({
                 reason: "captured_runtime_stop_rejected",
               }),

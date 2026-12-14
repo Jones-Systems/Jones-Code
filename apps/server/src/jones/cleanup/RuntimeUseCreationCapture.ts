@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Original creation coverage observes no-follow physical metadata outside application transactions.
+// oxlint-disable effecttsgo/node-builtin-import -- Original creation coverage observes no-follow physical metadata outside application transactions.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

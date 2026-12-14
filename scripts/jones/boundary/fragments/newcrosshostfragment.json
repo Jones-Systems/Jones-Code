@@ -29,6 +29,18 @@
   ],
   "allowedImports": [
     {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/linkedSendReceipt.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/tools.ts",
+      "to": "apps/server/src/jones/peerTransport/SendOriginTool.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/handlers.ts",
+      "to": "apps/server/src/jones/peerTransport/SendOriginTool.ts"
+    },
+    {
       "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
       "to": "apps/server/src/jones/remoteDelegation/LaunchLookup.ts"
     },
@@ -223,6 +235,10 @@
     {
       "from": "apps/server/src/peer/PeerForwarding.test.ts",
       "to": "apps/server/src/jones/remoteDelegation/RemoteDelegation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     }
   ]
 }

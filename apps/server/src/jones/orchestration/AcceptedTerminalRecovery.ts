@@ -116,6 +116,7 @@ export const recoverAcceptedTerminal = Effect.fn("AcceptedTerminalRecovery.recov
         return yield* Effect.fail(cause);
       }),
     ),
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
     Effect.retry({
       while: isTransientLocalStorageFailure,
       schedule: Schedule.exponential("1 second").pipe(

@@ -62,11 +62,9 @@ const serveSnapshot = Effect.fn("WorkspaceInspection.serveSnapshot")(function* (
   if (client._tag === "None") return refuse(401, "A linked environment session is required.");
   if (!client.value.peerLink) return refuse(403, "A linked environment session is required.");
   const settings = yield* ServerSettings.ServerSettingsService;
-  const linksEnabled = settings.getSettings.pipe(
-    Effect.map((current) => current.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!(yield* linksEnabled)) return refuse(403, "Linked environments is disabled on the source.");
+  // Linked environments are always on unless a managed policy turns them off.
+  if (settings.managedPolicy?.limits?.linkedEnvironments === false)
+    return refuse(403, "Linked environments is disabled on the source.");
   const input = yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(8192)),
     Effect.flatMap(decodeInput),
@@ -108,7 +106,6 @@ const serveSnapshot = Effect.fn("WorkspaceInspection.serveSnapshot")(function* (
       error.message,
     );
   }
-  if (!(yield* linksEnabled)) return refuse(403, "Linked environments is disabled on the source.");
   const body = encodeSnapshot(exported.success);
   if (body === null) return refuse(422, "The snapshot contains too many omissions to report.");
   return HttpServerResponse.uint8Array(body, {

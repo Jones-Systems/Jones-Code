@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Runs inside the preparation worker. Locks serialize owners; durable lifecycle evidence must
 // additionally prove process-group and native-effect release before scratch can be removed.
 import * as NodeFSP from "node:fs/promises";

@@ -118,6 +118,15 @@ types does not prove preservation of Effect's custom diagnostics. That is why
 stock TSRS or a different fast checker cannot replace the incumbent based on
 vendor timings alone. Compatibility and total workflow cost decide adoption.
 
+The workspace carries two Effect toolchains, pinned independently. TSRS
+`typecheck` uses `@effect/tsgo@0.57.0` through the `@effect/tsgo-tsrs` alias.
+The root `@effect/tsgo@0.76.2` belongs to upstream's `check`, which runs
+`effect-tsgo vp check` and reports Effect diagnostics as `effecttsgo/*` Oxlint
+rules. The base TypeScript configuration therefore keeps Effect diagnostics off;
+the TSRS contract tests use `tsconfig.jones-effect-reference.json`. Suppress a
+finding with `oxlint-disable effecttsgo/<rule> -- <reason>`: `check` rejects
+`@effect-diagnostics` comments. Changing either pin requires its own qualification.
+
 The compiler checks types and diagnostics. It does not speed up runtime code,
 replace Vite's bundling, or establish a saving on every build. Fresh compiler
 runs, retained checks, and task-cache hits are different workloads.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
 import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
 import * as NodeCrypto from "node:crypto";
@@ -46,6 +46,7 @@ export type JonesActionsBlockedReason =
   | "unsupported-platform";
 
 /** Messages deliberately exclude gh stderr, credentials and artifact redirect URLs. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesActionsError extends Error {
   readonly reason: JonesActionsBlockedReason;
   constructor(reason: JonesActionsBlockedReason) {
@@ -1208,7 +1209,11 @@ export class JonesActionsClient {
           await NodeFSP.rm(attempt.attemptRoot, { recursive: true, force: true });
         } catch (cleanup) {
           if (failure !== undefined)
-            throw new AggregateError([failure, cleanup], "Artifact staging and cleanup failed.");
+            // oxlint-disable-next-line no-unsafe-finally -- A cleanup failure must replace the pending outcome so a leaked attempt is never reported as success.
+            throw new AggregateError([failure, cleanup], "Artifact staging and cleanup failed.", {
+              cause: cleanup,
+            });
+          // oxlint-disable-next-line no-unsafe-finally -- A cleanup failure must replace the pending outcome so a leaked attempt is never reported as success.
           throw cleanup;
         }
       }

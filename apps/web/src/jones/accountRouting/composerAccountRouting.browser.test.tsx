@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 // The picker model list is virtualized and needs the app's layout styles.
 import "~/index.css";
 import "~/components/ChatView";
@@ -11,21 +12,33 @@ import {
 } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  type AnyRouter,
+} from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { AppRoot } from "../../AppRoot";
+import { AppSidebarLayout } from "../../components/AppSidebarLayout";
+import { ThreadRouteView } from "../../components/ThreadRouteView";
+import { SharedTooltipProvider } from "../../components/ui/shared-tooltip";
+import { SidebarProvider } from "../../components/ui/sidebar";
+import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
 import {
   COMPOSER_DRAFT_STORAGE_KEY,
   DraftId,
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
+import { I18nProvider } from "../../i18n/I18nProvider";
 import { isMacPlatform } from "../../lib/utils";
-import { getRouter } from "../../router";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { readThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
@@ -43,6 +56,7 @@ import {
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
+import { PendingSendsCoordinator } from "../pendingSends/PendingSendsCoordinator";
 import { pendingSends } from "../pendingSends/store";
 import { AUTO_ACCOUNT_ROUTING } from "./composerAccountRouting";
 
@@ -54,11 +68,6 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
-
-// Settlement notifications persist across browser fixtures on this origin.
-vi.mock(import("../settlementNotifications/SettlementNotificationCoordinator"), () => ({
-  SettlementNotificationCoordinator: () => [],
-}));
 
 vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
@@ -94,9 +103,109 @@ vi.mock(import("~/environments/primary/httpLayer"), async (original) => {
   };
 });
 
+function ChatShellContent() {
+  const { shownTarget, modalOpen } = useShownThreadRouteTarget();
+  return shownTarget ? <ThreadRouteView target={shownTarget} background={modalOpen} /> : null;
+}
+
+function createChatTestRouter(initialPath: string, { sidebar = true } = {}) {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <ToastProvider>
+        <AnchoredToastProvider>
+          <SharedTooltipProvider>
+            <PendingSendsCoordinator />
+            {sidebar ? (
+              <AppSidebarLayout showSidebar>
+                <ChatShellContent />
+              </AppSidebarLayout>
+            ) : (
+              <SidebarProvider>
+                <ChatShellContent />
+              </SidebarProvider>
+            )}
+          </SharedTooltipProvider>
+        </AnchoredToastProvider>
+      </ToastProvider>
+    ),
+  });
+  const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+  const draftRoute = createRoute({ getParentRoute: () => rootRoute, path: "/draft/$draftId" });
+  const threadRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/$environmentId/$threadId",
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, draftRoute, threadRoute]),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
+    disableGlobalCatchBoundary: true,
+  });
+}
+
+function ChatTestRoot({ router }: { readonly router: AnyRouter }) {
+  return (
+    <I18nProvider>
+      <AppAtomRegistryProvider>
+        <RouterProvider router={router} />
+      </AppAtomRegistryProvider>
+    </I18nProvider>
+  );
+}
+
+const picker = page.getByTestId("provider-model-picker");
+const codexAuto = page.getByRole("button", { name: "Codex Auto", exact: true });
+const claudeAuto = page.getByRole("button", { name: "Claude Auto", exact: true });
+const accountRoutingEditor = page.getByTestId("composer-editor");
+const routingPrompt = "Send with automatic account selection";
+const routingCapability = () =>
+  appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.environment.capabilities
+    .accountAutoRouting;
+const WAIT_OPTIONS = { interval: 10 } as const;
+
+function disableTestEffects(): Disposable {
+  const style = document.createElement("style");
+  style.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+async function ensureViewport(width: number, height: number) {
+  if (innerWidth === width && innerHeight === height) return;
+  await page.viewport(width, height);
+}
+
+// Real Chromium IndexedDB with durability: "strict" fsyncs to host disk on every transaction.
+// Verify production requests "strict" durability on v2 records, then execute with "relaxed".
+function relaxAutoLaunchIdbDurability() {
+  let sawStrict = false;
+  const originalTransaction = IDBDatabase.prototype.transaction;
+  const spy = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+    this: IDBDatabase,
+    storeNames: string | Iterable<string>,
+    mode?: IDBTransactionMode,
+    options?: IDBTransactionOptions,
+  ) {
+    if (this.name === "jones:auto-launch-recovery" && options?.durability === "strict") {
+      sawStrict = true;
+      return originalTransaction.call(this, storeNames, mode, {
+        ...options,
+        durability: "relaxed",
+      });
+    }
+    return originalTransaction.call(this, storeNames, mode, options);
+  });
+  return {
+    sawStrict: () => sawStrict,
+    [Symbol.dispose]: () => spy.mockRestore(),
+  };
+}
+
 async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) {
+  vi.mocked(ensureWorktreeLayoutApproved).mockClear();
   const previousDrafts = useComposerDraftStore.getState();
   await using resources = new AsyncDisposableStack();
+  resources.use(disableTestEffects());
   resources.defer(() => {
     useComposerDraftStore.setState(previousDrafts, true);
   });
@@ -128,15 +237,7 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  await page.viewport(1400, 900);
-
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${bound.id}`] }),
-  );
-  await router.load();
-  resources.use(await render(<AppRoot router={router} />, { router: false }));
-  await refreshFakeShell();
-  await expect.element(page.getByText("Answer 0 for account-routing-bound.")).toBeVisible();
+  await ensureViewport(1400, 900);
 
   const draftId = DraftId.make("account-routing-draft");
   const threadId = ThreadId.make("account-routing-thread");
@@ -166,7 +267,6 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
       auto ? { explicit: true, accountRouting: AUTO_ACCOUNT_ROUTING } : undefined,
     );
   });
-  await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
   const updateCapabilities = (enabled: boolean, claudeAvailable = true) =>
     act(() =>
       updateFakeServerConfig((config) => ({
@@ -183,6 +283,12 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
       })),
     );
   if (auto) await updateCapabilities(true);
+  await refreshFakeShell();
+
+  const router = createChatTestRouter(`/draft/${draftId}`, { sidebar: false });
+  await router.load();
+  resources.use(await render(<ChatTestRoot router={router} />, { router: false, locale: false }));
+  await expect.element(accountRoutingEditor).toBeVisible();
   const owned = resources.move();
   return {
     previousDrafts,
@@ -196,15 +302,6 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }
-
-const picker = page.getByTestId("provider-model-picker");
-const codexAuto = page.getByRole("button", { name: "Codex Auto", exact: true });
-const claudeAuto = page.getByRole("button", { name: "Claude Auto", exact: true });
-const accountRoutingEditor = page.getByTestId("composer-editor");
-const routingPrompt = "Send with automatic account selection";
-const routingCapability = () =>
-  appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.environment.capabilities
-    .accountAutoRouting;
 
 it("offers Auto for eligible providers and lets a fresh draft opt in or pick a concrete account", async () => {
   await using fixture = await openAccountRoutingDraft();
@@ -251,10 +348,10 @@ it("offers Auto for eligible providers and lets a fresh draft opt in or pick a c
 it("keeps the Auto draft when the environment loses account routing", async () => {
   await using fixture = await openAccountRoutingDraft({ auto: true });
   const { delivery, draft, updateCapabilities } = fixture;
-  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
   await accountRoutingEditor.fill(routingPrompt);
   await updateCapabilities(false);
-  await vi.waitFor(() => expect(routingCapability()).toBe(false));
+  await vi.waitFor(() => expect(routingCapability()).toBe(false), WAIT_OPTIONS);
   await userEvent.keyboard("{Enter}");
   await expect
     .element(page.getByText(/Automatic account selection is unavailable here/))
@@ -269,7 +366,7 @@ it("keeps the Auto draft when the environment loses account routing", async () =
 it("keeps the Auto draft and skips layout approval when a new worktree is required", async () => {
   await using fixture = await openAccountRoutingDraft({ auto: true, worktree: true });
   const { delivery, draft } = fixture;
-  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
   await accountRoutingEditor.fill(routingPrompt);
   await userEvent.keyboard("{Enter}");
   await expect
@@ -286,10 +383,10 @@ it("keeps the Auto draft and skips layout approval when a new worktree is requir
 it("promotes an Auto draft with edits and displays the server's concrete pick", async () => {
   await using fixture = await openAccountRoutingDraft({ auto: true });
   const { delivery, draftId, previousDrafts, secondCodex, threadId, threadRef } = fixture;
-  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
   await accountRoutingEditor.fill(routingPrompt);
   await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(delivery.requests).toHaveLength(1));
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
   const request = delivery.requests[0]!;
   expect(request.method).toBe(ORCHESTRATION_V2_WS_METHODS.launchThread);
   expect(request.payload).toMatchObject({
@@ -315,7 +412,7 @@ it("promotes an Auto draft with edits and displays the server's concrete pick", 
     expect(
       useComposerDraftStore.getState().getComposerDraft(threadRef)?.accountRouting,
     ).toBeUndefined();
-  });
+  }, WAIT_OPTIONS);
   await expect.element(picker).toHaveAccessibleName(/GPT-5\.5/);
   await expect.element(picker).not.toHaveAccessibleName(/Codex Auto/);
   await picker.click();
@@ -337,6 +434,7 @@ const recoveryOutcomes = [
 ] as const;
 const recoveryImageBase64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const recoveryPng = Uint8Array.from(atob(recoveryImageBase64), (byte) => byte.charCodeAt(0));
 
 it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (outcome) => {
   const ongoingImageQuota = outcome === "refused with ongoing image quota";
@@ -346,9 +444,11 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   const hasNewerDraftText =
     sameWindowRefusal || outcome === "refused after reloading the original draft with new text";
   const isRefused = outcome === "refused" || denyLocalImagePersistence || hasNewerDraftText;
-  const png = Uint8Array.from(atob(recoveryImageBase64), (byte) => byte.charCodeAt(0));
+  const png = recoveryPng;
   const initialDrafts = useComposerDraftStore.getState();
   const initialStorage = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
+  using _effects = disableTestEffects();
+  using idbDurability = relaxAutoLaunchIdbDurability();
   using _cleanup = {
     [Symbol.dispose]: () => {
       for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
@@ -387,7 +487,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  await page.viewport(1400, 900);
+  await ensureViewport(1400, 900);
 
   const draftId = DraftId.make("account-routing-reload-draft");
   const threadId = ThreadId.make("account-routing-reload-thread");
@@ -410,7 +510,6 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   };
   const editor = page.getByTestId("composer-editor");
   const fillEmptyEditor = async (text: string) => {
-    await editor.click();
     expect(editor.element().textContent).toBe("");
     await editor.fill(text);
   };
@@ -435,13 +534,16 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       { accountRouting: AUTO_ACCOUNT_ROUTING, explicit: true },
     );
   });
-  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  const router = createChatTestRouter(`/draft/${draftId}`);
   await router.load();
-  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await using screen = await render(<ChatTestRoot router={router} />, {
+    router: false,
+    locale: false,
+  });
   await expect
     .element(page.getByRole("button", { name: /Thread account-routing-reload-bound/ }))
     .toBeVisible();
-  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
   await expect.element(picker).toHaveAccessibleName(/Codex Auto.*GPT-5\.5/);
   expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
   await fillEmptyEditor(prompt);
@@ -473,7 +575,11 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     : undefined;
   if (isRefused) {
     using _uploadUrl = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
-      Effect.succeed({ attachmentId: "auto-reload-upload", relativeUrl: "/upload", expiresAt: 0 }),
+      Effect.succeed({
+        attachmentId: "auto-reload-upload",
+        relativeUrl: "/upload",
+        expiresAt: 0,
+      }),
     );
     const status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200);
     const upload = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
@@ -492,7 +598,10 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       await expect
         .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
         .toBeEnabled();
-      await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1), WAIT_OPTIONS);
+      if (denyLocalImagePersistence) {
+        window.dispatchEvent(new Event("beforeunload"));
+      }
       await vi.waitFor(() => {
         const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
         if (denyLocalImagePersistence) {
@@ -505,7 +614,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
         } else {
           expect(draft?.persistedAttachments).toMatchObject([{ name: "auto-reload.png" }]);
         }
-      });
+      }, WAIT_OPTIONS);
     } finally {
       upload.mockRestore();
       status.mockRestore();
@@ -561,7 +670,8 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   }
 
   await userEvent.keyboard(`{${mod}>}{Enter}{/${mod}}`);
-  await vi.waitFor(() => expect(delivery.requests).toHaveLength(1));
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
+  if (isRefused) expect(idbDurability.sawStrict()).toBe(true);
   const first = delivery.requests[0]!;
   expect(first.method).toBe(ORCHESTRATION_V2_WS_METHODS.launchThread);
   expect(first.payload).toMatchObject({ accountRouting: { mode: "auto" }, threadId });
@@ -605,7 +715,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toMatch(/^\/draft\//);
     expect(router.state.location.pathname).not.toBe(`/draft/${draftId}`);
-  });
+  }, WAIT_OPTIONS);
   const nextPath = router.state.location.pathname;
   const nextDraftId = DraftId.make(nextPath.split("/").at(-1)!);
   await fillEmptyEditor(nextPrompt);
@@ -614,7 +724,10 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await expect.element(recoveryRow).toBeVisible();
   await expect.element(recoveryRow).not.toHaveAccessibleName(/Codex/);
   await recoveryRow.click();
-  await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/draft/${draftId}`));
+  await vi.waitFor(
+    () => expect(router.state.location.pathname).toBe(`/draft/${draftId}`),
+    WAIT_OPTIONS,
+  );
   await expect.element(retry).toBeVisible();
   if (hasNewerDraftText) {
     await fillEmptyEditor(newerPrompt);
@@ -625,9 +738,9 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     window.dispatchEvent(new Event("beforeunload"));
     for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
     await useComposerDraftStore.persist.rehydrate();
-    const reloadedRouter = getRouter(createMemoryHistory({ initialEntries: [path] }));
+    const reloadedRouter = createChatTestRouter(path);
     await reloadedRouter.load();
-    return render(<AppRoot router={reloadedRouter} />, { router: false });
+    return render(<ChatTestRoot router={reloadedRouter} />, { router: false, locale: false });
   };
   if (!sameWindowRefusal) await screen.unmount();
   await using reloaded = sameWindowRefusal ? undefined : await reloadFrom(nextPath);
@@ -640,7 +753,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   expect(delivery.requests).toHaveLength(1);
 
   await retry.click();
-  await vi.waitFor(() => expect(delivery.requests).toHaveLength(2));
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(2), WAIT_OPTIONS);
   const retried = delivery.requests[1]!;
   expect(retried.method).toBe(first.method);
   expect(retried.payload).toEqual(first.payload);
@@ -660,7 +773,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       expect(useComposerDraftStore.getState().getDraftSession(draftId)?.pendingAutoLaunch).toBe(
         undefined,
       );
-    });
+    }, WAIT_OPTIONS);
     const restoredImage = recoveredDraft()?.images[0];
     expect(await restoredImage?.file.arrayBuffer()).toStrictEqual(png.buffer);
     expect(readThreadShell(threadRef)).toBeNull();
@@ -669,10 +782,13 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       await act(() => useComposerDraftStore.getState().setPrompt(draftId, editedPrompt));
       await (reloaded ?? screen).unmount();
       await using _settled = await reloadFrom(`/draft/${draftId}`);
-      await vi.waitFor(() => expect(editor.element().textContent).toContain(editedPrompt));
+      await vi.waitFor(
+        () => expect(editor.element().textContent).toContain(editedPrompt),
+        WAIT_OPTIONS,
+      );
       await expect.element(recoveryRow).not.toBeInTheDocument();
       await expect.element(retry).not.toBeInTheDocument();
-      await vi.waitFor(() => expect(recoveredDraft()?.images).toHaveLength(1));
+      await vi.waitFor(() => expect(recoveredDraft()?.images).toHaveLength(1), WAIT_OPTIONS);
       await expect
         .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
         .toBeEnabled();
@@ -684,7 +800,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       await using _settled = await reloadFrom(`/draft/${draftId}`);
       await expect.element(editor).toHaveTextContent(newerPrompt);
       await page.getByRole("button", { name: new RegExp(prompt) }).click();
-      await vi.waitFor(() => expect(editor.element().textContent).toContain(prompt));
+      await vi.waitFor(() => expect(editor.element().textContent).toContain(prompt), WAIT_OPTIONS);
       await expect
         .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
         .toBeEnabled();
@@ -698,7 +814,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     await vi.waitFor(() => {
       expect(readThreadShell(threadRef)?.modelSelection).toEqual(acceptedModel);
       expect(useComposerDraftStore.getState().getDraftSession(draftId)).toBeNull();
-    });
+    }, WAIT_OPTIONS);
   }
   await expect.element(recoveryRow).not.toBeInTheDocument();
   expect(useComposerDraftStore.getState().getComposerDraft(nextDraftId)?.prompt).toBe(nextPrompt);

@@ -1,14 +1,16 @@
-// @effect-diagnostics nodeBuiltinImport:off - Gate receipts read the harness source and print JSON for the invoking run.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Gate receipts read the harness source and print JSON for the invoking run.
 import * as NodeConsole from "node:console";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 
+import { makeHistoryWorkers, seedBatches } from "./historyWorkers.testkit.ts";
 import { makeDatabase, runHistory, type Invariant } from "./launchIntentSim.testkit.ts";
 
 type IntentStoreModule = typeof import("../remoteDelegation/IntentStore.ts");
@@ -60,13 +62,16 @@ const FAULTS: Record<Invariant, Fault> = {
 };
 
 const HISTORIES = 1_000;
+/** Sweeps run on this thread and worker threads; planted faults only here, under the mocks. */
+const workers = makeHistoryWorkers("launchIntent", { makeDatabase, runHistory });
+afterAll(() => workers.close());
 const BUDGET_MS = 30_000;
 const CORE_LINE_LIMIT = 700;
 const SIMULATION = import.meta.dirname;
 
 /** Gate measurements are printed as JSON lines; `--silent=false` shows them on a passing run. */
 const receipt = (fields: Record<string, unknown>) =>
-  // @effect-diagnostics-next-line globalConsole:off - Raw JSON receipts must reach the invoking run, not Effect's TestConsole.
+  // oxlint-disable-next-line effecttsgo/global-console -- Raw JSON receipts must reach the invoking run, not Effect's TestConsole.
   NodeConsole.log(JSON.stringify({ suite: "W12 DST-3", ...fields }));
 
 /** Fault families the harness does not count itself, read from a history's trace. */
@@ -127,21 +132,30 @@ describe("launch-intent deterministic simulation (W12 DST-3)", () => {
 
   it.effect("G1/G3: 1,000 fixed-seed histories uphold every invariant inside 30 seconds", () =>
     Effect.gen(function* () {
-      const database = yield* makeDatabase;
       const totals: Record<string, number> = {};
       // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Gate G3 is a wall-time budget for this exact run, so the run is timed for real.
       const started = performance.now();
-      for (let seed = 0; seed < HISTORIES; seed++) {
-        // A violation fails here with its seed, step, invariant and whole trace.
-        const { counts, trace } = yield* runHistory(database, seed);
+      // A violation fails here with its seed, step, invariant and whole trace: the lowest
+      // failing seed's, as one thread running the seeds in order would report.
+      const histories = (yield* workers.run(seedBatches(HISTORIES, 50))).flat();
+      for (const { counts, trace } of histories)
         for (const [name, count] of Object.entries({ ...counts, ...census(trace) }))
           totals[name] = (totals[name] ?? 0) + count;
-        // Histories run on microtasks. This lets the worker's event loop turn between them.
-        yield* Effect.yieldNow;
-      }
       // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Gate G3 is a wall-time budget for this exact run, so the run is timed for real.
       const elapsedMs = Math.round(performance.now() - started);
-      receipt({ gate: "G1+G3", histories: HISTORIES, elapsedMs, budgetMs: BUDGET_MS, ...totals });
+      const { threads } = workers;
+      receipt({
+        gate: "G1+G3",
+        histories: HISTORIES,
+        threads,
+        elapsedMs,
+        budgetMs: BUDGET_MS,
+        ...totals,
+      });
+      assert.deepStrictEqual(
+        histories.map(({ seed }) => seed),
+        Array.from({ length: HISTORIES }, (_, seed) => seed),
+      );
       assert.isBelow(elapsedMs, BUDGET_MS);
       assert.strictEqual(totals.invariantChecks, totals.steps);
       assert.strictEqual(totals.refusedMismatches, totals.mismatchedRetries);
@@ -169,21 +183,28 @@ describe("launch-intent deterministic simulation (W12 DST-3)", () => {
 
   it.effect("G4: twenty runs of one seed slice produce byte-identical digests", () =>
     Effect.gen(function* () {
-      const reused = yield* makeDatabase;
       const seeds = Array.from({ length: 25 }, (_, seed) => seed);
-      const runs: Array<string> = [];
-      for (let run = 0; run < 20; run++) {
-        // Odd runs use a new database and the reverse order, so no history can lean on another.
-        const database = run % 2 === 0 ? reused : yield* makeDatabase;
-        const digests = new Map<number, string>();
-        for (const seed of run % 2 === 0 ? seeds : seeds.toReversed())
-          digests.set(seed, (yield* runHistory(database, seed)).digest);
-        runs.push(seeds.map((seed) => digests.get(seed)).join("\n"));
-      }
+      // Even runs reuse a thread's long-lived database, which earlier histories dirtied. Odd runs
+      // use a new database and the reverse order. The runs spread over threads, so no history
+      // can lean on another, on its database or on its thread.
+      const order = (run: number) => (run % 2 === 0 ? seeds : seeds.toReversed());
+      const batches = Array.from({ length: 20 }, (_, run) => ({
+        seeds: order(run),
+        fresh: run % 2 === 1,
+      }));
+      const runs = (yield* workers.run(batches)).map((histories, run) => {
+        assert.deepStrictEqual(
+          histories.map(({ seed }) => seed),
+          order(run),
+        );
+        const digests = new Map(histories.map(({ seed, digest }) => [seed, digest]));
+        return seeds.map((seed) => digests.get(seed)).join("\n");
+      });
       const [first] = runs;
       const sliceDigest = NodeCrypto.createHash("sha256").update(first!).digest("hex");
       const distinctRuns = new Set(runs).size;
-      receipt({ gate: "G4", runs: runs.length, seeds: "0-24", distinctRuns, sliceDigest });
+      const { threads } = workers;
+      receipt({ gate: "G4", runs: runs.length, threads, seeds: "0-24", distinctRuns, sliceDigest });
       assert.strictEqual(distinctRuns, 1);
       assert.strictEqual(new Set(first!.split("\n")).size, seeds.length);
     }),

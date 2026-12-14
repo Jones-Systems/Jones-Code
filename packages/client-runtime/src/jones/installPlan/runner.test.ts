@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Fixed timestamps and injected clocks exercise receipt, lease and review behavior.
 import { describe, expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -493,6 +492,7 @@ describe("bounded install plan runner", () => {
         Effect.promise(async () => {
           unblock.resolve();
           resumeNative.resolve();
+          // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- Awaits commands the test already started; nothing new starts here.
           await Promise.allSettled(inFlight);
         }),
       );

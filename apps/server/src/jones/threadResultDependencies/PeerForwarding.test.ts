@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -48,7 +49,12 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
     Layer.provideMerge(threadPorts),
     Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
     Layer.provide(
-      Layer.mock(Links.PeerLinks)({ enabled: Effect.succeed(true), get: () => Effect.succeedNone }),
+      Layer.mock(Links.PeerLinks)({
+        disabled: undefined,
+        enabled: Effect.succeed(true),
+        get: () => Effect.succeedNone,
+        currentGeneration: () => Effect.succeedSome("original-link"),
+      }),
     ),
     Layer.provide(
       Layer.mock(Peers.PeerMcpClient)({
@@ -163,6 +169,31 @@ it.effect("capability denial occurs before any send or durable intent", () => {
     assert.isFalse(seen.some((call) => call.tool === "t3_thread_send"));
     assert.deepEqual(yield* f.store.dependencies(f.waiter.id), []);
   }).pipe(Effect.provide(withPeer(seen, "old")));
+});
+
+it.effect("a conflicting ordinary SEND key cannot leave a result duty behind", () => {
+  const seen: Seen[] = [];
+  return Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const send = (awaitResult?: true) =>
+      forwarding
+        .call(scopeFor(f), OrchestratorToolkit.tools.t3_thread_send, EnvironmentId.make("peer"), {
+          threadId: f.receiver.id,
+          message: "Same text",
+          clientRequestId: "first-was-ordinary",
+          ...(awaitResult ? { awaitResult } : {}),
+        })
+        .pipe(Effect.flip);
+    assert.equal((yield* send()).code, "orchestration_error");
+    assert.equal((yield* send(true)).code, "request_conflict");
+    assert.lengthOf(
+      seen.filter((call) => call.tool === "t3_thread_send"),
+      1,
+    );
+    assert.deepEqual(yield* f.store.dependencies(f.waiter.id), []);
+    assert.equal((yield* f.store.duties(f.waiter.id)).outgoing, 0);
+  }).pipe(Effect.provide(withPeer(seen, "lost")));
 });
 
 it.effect("a receiver's write refusal releases the await-result duty", () => {

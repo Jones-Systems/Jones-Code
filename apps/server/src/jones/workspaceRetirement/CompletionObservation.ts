@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A killable, bounded metadata sink; never traverses output roots or invokes a content-proof primitive.
+// oxlint-disable effecttsgo/node-builtin-import -- A killable, bounded metadata sink; never traverses output roots or invokes a content-proof primitive.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { RESERVATION_DDL } from "./ParticipantGuard.ts";

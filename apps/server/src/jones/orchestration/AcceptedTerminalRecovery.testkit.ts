@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -36,7 +37,12 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type {
   captureRootRunTermination,
   rootTerminalEvent,
-} from "../../orchestration-v2/RunExecutionService.test.ts";
+} from "../orchestration-sync-53b686f2/RunExecutionService.test.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const admission = () => new SqliteReaderAdmissionError({ reason: "queue-timeout" });
 const busyWrite = () =>
@@ -211,7 +217,7 @@ export function registerAcceptedTerminalRecoveryTests(
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getCatalogSource: () => undefined,
         }),
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         ThreadCommandExecutor.layer,
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       );

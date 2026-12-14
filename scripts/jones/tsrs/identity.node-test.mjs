@@ -17,6 +17,9 @@ import {
 import { admit, launchVerified } from "./typecheck.ts";
 
 const repository = NodePath.resolve(import.meta.dirname, "../../..");
+// The repository base keeps Effect diagnostics off for `vp run check`; these contracts use
+// the diagnostics-on reference configuration.
+const EFFECT_REFERENCE_CONFIG = "tsconfig.jones-effect-reference.json";
 const scratch = NodePath.join(repository, "node_modules/.cache/jones/tsrs-tests");
 const roots = new Set();
 const jobs = new Set();
@@ -36,6 +39,19 @@ process.once("SIGTERM", () => {
   void stop("SIGTERM");
 });
 
+// Resolve and hash the checkout's compiler once. Each case still gets its own
+// copies for mutations, classification, launch and lock checks.
+async function compilerSources() {
+  const target = Identity.hostTarget();
+  NodeAssert.ok(target, "Lifecycle fixture requires an official Effect TSRS supported host");
+  const installed = await Identity.resolveInstalled(repository, target);
+  const bundled = await Identity.resolveBundled(installed);
+  const state = await Identity.classify(installed);
+  const stock = state.name === "S0" ? installed.executable : `${installed.executable}.original`;
+  return { installed, stock, patched: bundled.artifact };
+}
+
+let sources;
 async function fixture(t) {
   if (stopping.signal.aborted) throw new Error("Test run cancelled.");
   await NodeFSP.mkdir(scratch, { recursive: true });
@@ -45,18 +61,12 @@ async function fixture(t) {
     await NodeFSP.rm(root, { recursive: true, force: true });
     roots.delete(root);
   });
-  const target = Identity.hostTarget();
-  NodeAssert.ok(target, "Lifecycle fixture requires an official Effect TSRS supported host");
-  const installed = await Identity.resolveInstalled(repository, target);
-  const bundled = await Identity.resolveBundled(installed);
+  const { installed, stock, patched } = await (sources ??= compilerSources());
   const executable = NodePath.join(root, "node_modules/.pnpm/native/node_modules/native/tsrs");
   await NodeFSP.mkdir(NodePath.dirname(executable), { recursive: true });
-  // Resolve the stock bytes whether the repository is pristine or patched.
-  const state = await Identity.classify(installed);
-  const stock = state.name === "S0" ? installed.executable : `${installed.executable}.original`;
   await NodeFSP.copyFile(stock, executable);
   await NodeFSP.chmod(executable, 0o755);
-  return { installed: { ...installed, root, executable }, patched: bundled.artifact };
+  return { installed: { ...installed, root, executable }, patched };
 }
 
 async function patchedFixture(t) {
@@ -477,7 +487,7 @@ NodeTest.test(
     await NodeFSP.writeFile(
       NodePath.join(root, "tsconfig.json"),
       JSON.stringify({
-        extends: NodePath.join(repository, "tsconfig.base.json"),
+        extends: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         files: ["probe.ts"],
       }),
     );
@@ -544,31 +554,31 @@ NodeTest.test(
       {
         name: "root",
         parent: repository,
-        config: NodePath.join(repository, "tsconfig.base.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "scripts",
         parent: NodePath.join(repository, "scripts"),
-        config: NodePath.join(repository, "scripts/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "oxlint",
         parent: NodePath.join(repository, "oxlint-plugin-t3code"),
-        config: NodePath.join(repository, "oxlint-plugin-t3code/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "provider-testing",
         parent: NodePath.join(repository, "packages/provider-testing"),
-        config: NodePath.join(repository, "packages/provider-testing/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: true,
       },
       {
         name: "provider-sibling",
         parent: NodePath.join(repository, "packages"),
-        config: NodePath.join(repository, "tsconfig.base.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
     ];

@@ -46,10 +46,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -238,11 +240,6 @@ function streamedThreadId(event: ProviderAdapter.ProviderAdapterV2Event): Thread
 
 function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
   return terminal.status === "failed" && terminal.childTurnsContinue === true;
-}
-
-/** Launching runs still ingest running subagents; taking them over would duplicate events. */
-export function canRouteRelatedSubagent(status: OrchestrationV2Subagent["status"]): boolean {
-  return status === "completed";
 }
 
 function emptyOpenRunOwnedSubagentProjection(): OpenRunOwnedSubagentProjection {
@@ -705,6 +702,17 @@ export class RunExecutionIngestError extends Schema.TaggedError<RunExecutionInge
 }
 const isRunExecutionIngestError = Schema.is(RunExecutionIngestError);
 
+function hasUniqueViolation(cause: Cause.Cause<unknown>): boolean {
+  const seen = new Set<unknown>();
+  let value: unknown = Cause.squash(cause);
+  while (Predicate.isObject(value) && !seen.has(value)) {
+    seen.add(value);
+    if (SqlError.isSqlError(value) && value.reason._tag === "UniqueViolation") return true;
+    value = value.cause;
+  }
+  return false;
+}
+
 export const RunExecutionServiceV2Error = Schema.Union([
   RunExecutionStartError,
   RunExecutionIngestError,
@@ -739,6 +747,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   >;
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
+  readonly readLatestProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterV2TurnInput["readLatestProviderTurnOrdinal"];
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
@@ -2059,9 +2068,14 @@ export const layer: Layer.Layer<
           const nativeChildTurn =
             event.type === "provider_turn.updated" &&
             event.providerTurn.providerThreadId !== input.providerThread.id;
-          if (event.type === "provider_turn.updated" && !nativeChildTurn) {
-            firstRootProviderTurnId ??= event.providerTurn.id;
-          }
+          // A root turn may report only its turn.terminal, which the ingestor turns into its update.
+          const rootProviderTurnId =
+            event.type === "turn.terminal"
+              ? event.providerTurnId
+              : event.type === "provider_turn.updated" && !nativeChildTurn
+                ? event.providerTurn.id
+                : undefined;
+          firstRootProviderTurnId ??= rootProviderTurnId;
           const ingestInput = {
             analyticsContext: nativeChildTurn
               ? {
@@ -2072,8 +2086,8 @@ export const layer: Layer.Layer<
               : {
                   ...analyticsContext,
                   segment:
-                    event.type === "provider_turn.updated" &&
-                    event.providerTurn.id !== firstRootProviderTurnId
+                    rootProviderTurnId !== undefined &&
+                    rootProviderTurnId !== firstRootProviderTurnId
                       ? "continuation"
                       : input.attempt.reason,
                 },
@@ -2286,6 +2300,7 @@ export const layer: Layer.Layer<
                   ),
                 )
                 .pipe(
+                  // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
                   Effect.retry({
                     schedule: Schedule.exponential("1 second").pipe(
                       Schedule.modifyDelay(({ duration }) =>
@@ -2463,14 +2478,23 @@ export const layer: Layer.Layer<
                   const routing = yield* Ref.get(eventRouting);
                   const rootProviderTurn = yield* Ref.get(latestRootProviderTurn);
                   const squashed = Cause.squash(cause);
-                  // An exclusive session closes when its thread detaches, and no terminal
-                  // follows. The process is gone, so a handoff settles here with no interrupt.
-                  if (
+                  const streamFailure =
                     isRunExecutionIngestError(squashed) &&
-                    isProviderEventStreamError(squashed.cause) &&
-                    squashed.cause.detachedThreadId === input.run.threadId &&
-                    (yield* workspaceHandedOff)
-                  ) {
+                    isProviderEventStreamError(squashed.cause)
+                      ? squashed.cause
+                      : undefined;
+                  // Detach, manual close and sign-out fail subscribers before teardown. Only
+                  // the closer can confirm process exit and recheck ownership of native work.
+                  const detached = streamFailure?.detachedThreadId === input.run.threadId;
+                  const releasedByManager = streamFailure?.raisedByT3 === true || detached;
+                  const releaseOwnsWork =
+                    releasedByManager && input.session.backgroundTasksEndWithProcess === true;
+                  if (releaseOwnsWork) {
+                    yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+                  }
+                  // An exclusive session sends no terminal when its thread detaches.
+                  // The handoff can complete before the session finalizers finish.
+                  if (detached && (yield* workspaceHandedOff)) {
                     const handedOff = yield* finalizeRootRun(
                       {
                         type: "turn.terminal",
@@ -2499,8 +2523,7 @@ export const layer: Layer.Layer<
                       ),
                     );
                     if (handedOff) {
-                      // Its tool calls, the handoff's own among them, died with that process.
-                      yield* endWorkLostAfterRootRun(completedAt);
+                      if (!releaseOwnsWork) yield* endWorkLostAfterRootRun(completedAt);
                       return;
                     }
                   }
@@ -2510,10 +2533,7 @@ export const layer: Layer.Layer<
                   });
                   // An adapter fails its stream when its runtime is gone. A failed write, or a session T3
                   // released or saw end, leaves work that can still report or that the releaser settles.
-                  const runtimeLost =
-                    isRunExecutionIngestError(squashed) &&
-                    isProviderEventStreamError(squashed.cause) &&
-                    squashed.cause.raisedByT3 !== true;
+                  const runtimeLost = streamFailure !== undefined && !releasedByManager;
                   if (yield* Ref.get(rootRunFinalized)) {
                     if (runtimeLost) yield* endWorkLostAfterRootRun(completedAt);
                     return;
@@ -2594,41 +2614,53 @@ export const layer: Layer.Layer<
                     latestItemOrdinal + 1,
                   );
                   let nextRetryWarningAt = completedAt;
-                  yield* writeFinalRunEvents({
-                    run: input.run,
-                    rootNode: input.rootNode,
-                    checkpointScope: input.checkpointScope,
-                    providerThread,
-                    attempt: input.attempt,
-                    writeIfRunCurrent: {
-                      activeAttemptId: input.attempt.id,
-                      expectedStatus: "running",
-                    },
-                    openRunOwnedSubagents: openSubagents,
-                    lostToolCalls,
-                    ...(recoveredHandoffs === undefined
-                      ? {}
-                      : { restoredHandoffs: recoveredHandoffs }),
-                    ...(acceptedTerminal === null
-                      ? abandonedProviderTurn === null
+                  // A unique violation repeats on every retry, and the turn snapshot is the one
+                  // row keyed by provider data: settle without it, and stop if that still collides.
+                  const failedRunSnapshot =
+                    acceptedTerminal === null
+                      ? abandonedProviderTurn
+                      : (acceptedTerminal.providerTurn ?? null);
+                  const writeFailedRun = (withSnapshot: boolean) =>
+                    writeFinalRunEvents({
+                      run: input.run,
+                      rootNode: input.rootNode,
+                      checkpointScope: input.checkpointScope,
+                      providerThread,
+                      attempt: input.attempt,
+                      writeIfRunCurrent: {
+                        activeAttemptId: input.attempt.id,
+                        expectedStatus: "running",
+                      },
+                      openRunOwnedSubagents: openSubagents,
+                      lostToolCalls,
+                      ...(recoveredHandoffs === undefined
                         ? {}
-                        : { abandonedProviderTurn }
-                      : {
-                          acceptedNativeTerminal: acceptedTerminal,
-                          ...(accepted === null
-                            ? {}
-                            : { acceptedNativeCompletedAt: accepted.completedAt }),
-                          ...(acceptedTerminal.providerTurn === undefined
-                            ? {}
-                            : { abandonedProviderTurn: acceptedTerminal.providerTurn }),
-                        }),
-                    completedAt,
-                    terminal: failureTerminal,
-                    publicationTerminal: accepted?.event ?? failureTerminal,
-                    publicationStage: "failure-finalization",
-                    failureItemPersisted: false,
-                    refreshAfterTurn,
-                  }).pipe(
+                        : { restoredHandoffs: recoveredHandoffs }),
+                      ...(acceptedTerminal === null
+                        ? abandonedProviderTurn === null || !withSnapshot
+                          ? {}
+                          : { abandonedProviderTurn }
+                        : {
+                            acceptedNativeTerminal: acceptedTerminal,
+                            ...(accepted === null
+                              ? {}
+                              : { acceptedNativeCompletedAt: accepted.completedAt }),
+                            ...(acceptedTerminal.providerTurn === undefined || !withSnapshot
+                              ? {}
+                              : { abandonedProviderTurn: acceptedTerminal.providerTurn }),
+                          }),
+                      completedAt,
+                      terminal: failureTerminal,
+                      publicationTerminal: accepted?.event ?? failureTerminal,
+                      publicationStage: "failure-finalization",
+                      failureItemPersisted: false,
+                      refreshAfterTurn,
+                    });
+                  yield* writeFailedRun(true).pipe(
+                    Effect.catchCauseIf(
+                      (writeCause) => failedRunSnapshot !== null && hasUniqueViolation(writeCause),
+                      () => writeFailedRun(false),
+                    ),
                     // Storage failures can be defects; retry both failure channels.
                     Effect.catchCause((writeCause) =>
                       Effect.gen(function* () {
@@ -2651,12 +2683,14 @@ export const layer: Layer.Layer<
                         return yield* Effect.fail(writeCause);
                       }),
                     ),
+                    // oxlint-disable-next-line t3code/no-unbounded-retry -- a failed run must reach its terminal write; forked in the service scope, so only shutdown ends it
                     Effect.retry({
                       schedule: Schedule.exponential("1 second").pipe(
                         Schedule.modifyDelay(({ duration }) =>
                           Effect.succeed(Duration.min(duration, Duration.seconds(30))),
                         ),
                       ),
+                      while: (failure) => !(Cause.isCause(failure) && hasUniqueViolation(failure)),
                     }),
                     // Startup may cancel the consumer and fail its own terminal
                     // write. Only service shutdown or the atomic gate ends recovery.
@@ -2711,6 +2745,9 @@ export const layer: Layer.Layer<
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
+          ...(input.readLatestProviderTurnOrdinal === undefined
+            ? {}
+            : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
         };
         // Check after the context read: ingestion can settle the run while
         // it awaits. A failed ownership read fails the start below.

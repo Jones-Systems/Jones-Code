@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";

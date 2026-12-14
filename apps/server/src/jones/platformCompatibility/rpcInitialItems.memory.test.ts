@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - memory assertions run in an isolated Node process with explicit GC.
+// oxlint-disable effecttsgo/node-builtin-import -- memory assertions run in an isolated Node process with explicit GC.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";

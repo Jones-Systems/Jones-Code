@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { NodeId, ProviderThreadId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import { NodeId, ProviderThreadId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as BackgroundLiveness from "./ProviderSessionBackgroundLiveness.ts";
 
 type Input = Parameters<typeof BackgroundLiveness.providerSessionBackgroundLiveness>[0];

@@ -120,6 +120,7 @@ export type PacketV1ErrorReason = Extract<
   "packet-invalid" | "digest-mismatch" | "attachment-mismatch" | "too-large"
 >;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class PacketV1Error extends Error {
   readonly reason: PacketV1ErrorReason;
   readonly field: string;

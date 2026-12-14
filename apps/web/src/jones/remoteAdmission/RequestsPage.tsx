@@ -2,6 +2,8 @@ import { ReviewPage } from "./ReviewPage";
 import { useReviewController } from "./reviewRuntime";
 import { LAPTOP_RECEIVER, type RequestsSearch } from "./navigation";
 import { Link } from "@tanstack/react-router";
+import { LaptopIcon, SlidersHorizontalIcon } from "lucide-react";
+import { T } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
@@ -19,8 +21,8 @@ export function RequestsPage({ search }: { search?: RequestsSearch | undefined }
   return (
     <main className="h-full overflow-y-auto">
       <WorkspacePageContainer width="expanded" className="pt-14 sm:pt-6">
-        <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-          <div className="space-y-1">
+        <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+          <div className="min-w-0 space-y-1">
             <h1 className="text-2xl font-semibold tracking-tight">Requests</h1>
             <p className="text-sm text-muted-foreground">
               Review incoming requests on each receiving environment.
@@ -28,19 +30,30 @@ export function RequestsPage({ search }: { search?: RequestsSearch | undefined }
           </div>
           <Link
             to="/settings/connections"
-            className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            className="inline-flex items-center gap-1.5 rounded-md text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
+            <SlidersHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0" />
             Background evaluation settings
           </Link>
         </header>
         {!isReady ? (
-          <p role="status">Loading environments…</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            <T>Loading environments…</T>
+          </p>
         ) : environments.length === 0 ? (
-          <p role="status">Connect a receiving environment to review its requests.</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            <T>Connect a receiving environment to review its requests.</T>
+          </p>
         ) : null}
         {!environments.some((environment) => environment.environmentId === LAPTOP_RECEIVER) ? (
-          <section aria-label="Requests on Laptop">
-            <h2 className="text-sm font-medium">Laptop</h2>
+          <section
+            aria-label="Requests on Laptop"
+            className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg border border-dashed px-4 py-3"
+          >
+            <h2 className="flex min-w-0 items-center gap-2 text-base font-semibold">
+              <LaptopIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <T>Laptop</T>
+            </h2>
             <p className="text-xs text-muted-foreground">
               Not connected · Request state unavailable
             </p>
@@ -76,7 +89,7 @@ export function EnvironmentRequests({
 }) {
   const controller = useReviewController(environmentId);
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 border-t pt-6">
       <WorktreePublishSection environmentId={environmentId} label={label} />
       {controller ? (
         <ReviewPage environmentId={environmentId} label={label} search={search} />
@@ -116,9 +129,9 @@ function LegacyEnvironmentRequests({
   return (
     <section className="min-w-0 space-y-3" aria-label={`Requests on ${label}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-medium wrap-anywhere">
+        <h2 className="min-w-0 text-base font-semibold wrap-anywhere">
           {label}{" "}
-          <span className="text-muted-foreground">
+          <span className="text-sm font-normal text-muted-foreground">
             ·{" "}
             {terminal
               ? loadFailure === "unauthorized"
@@ -154,7 +167,10 @@ function LegacyEnvironmentRequests({
         </UnavailableControl>
       </div>
       {loadFailed ? (
-        <p role="alert" className="text-sm text-muted-foreground">
+        <p
+          role="alert"
+          className="rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-sm dark:bg-warning/12"
+        >
           {ownerLoadMessage(loadFailure ?? "other", label)}
           {terminal
             ? " Current requests are unknown for this session."
@@ -175,7 +191,9 @@ function LegacyEnvironmentRequests({
           Exact request unavailable in this receiver’s request list.
         </p>
       ) : snapshot.pending.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No pending requests on this environment.</p>
+        <p className="rounded-lg border border-dashed px-3 py-3 text-sm text-muted-foreground">
+          <T>No pending requests on this environment.</T>
+        </p>
       ) : null}
       {!terminal && error ? (
         <p role="alert" className="text-sm text-destructive">

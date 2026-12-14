@@ -28,7 +28,8 @@ const guard = (environmentId: EnvironmentId) =>
   Effect.suspend(() =>
     canOperate(environmentId) && supportsSettlementRestore(capabilities(environmentId))
       ? Effect.void
-      : Effect.fail(new Error("Settlement restore is no longer available on this connection.")),
+      : // oxlint-disable-next-line effecttsgo/global-error-in-effect-failure -- The command runner reports any failure as unavailable restore; the message is the only contract.
+        Effect.fail(new Error("Settlement restore is no longer available on this connection.")),
   );
 
 const makeCommands = (

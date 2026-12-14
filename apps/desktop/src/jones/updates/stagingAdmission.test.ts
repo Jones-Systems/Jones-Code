@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic staging root; denied admission never invokes mount/copy.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic staging root; denied admission never invokes mount/copy.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

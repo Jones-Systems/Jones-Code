@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeCrypto from "node:crypto";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";

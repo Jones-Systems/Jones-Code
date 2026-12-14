@@ -68,6 +68,16 @@ export function PromptMasterDetail({
     if (wide || selectedKey === null) return;
     container.current?.querySelector<HTMLElement>("[data-prompt-detail-heading]")?.focus();
   }, [selectedKey, wide]);
+  // With nothing listed there is nothing to select: one full-width empty state, plus a notice
+  // for a prompt that was selected before it left (for example, one just deleted).
+  if (visibleGroups.length === 0) {
+    return (
+      <div ref={container} className="min-w-0 space-y-4">
+        {selectedKey !== null ? detail : null}
+        {empty}
+      </div>
+    );
+  }
   return (
     <div
       ref={container}
@@ -75,35 +85,33 @@ export function PromptMasterDetail({
     >
       <div role="group" aria-label={label} className="min-w-0 space-y-4" {...frozen.handlers}>
         {!wide && selectedKey !== null && !selectedShown ? detail : null}
-        {visibleGroups.length === 0
-          ? empty
-          : visibleGroups.map((group) => (
-              <div key={group.key} className="min-w-0 space-y-1.5">
-                {visibleGroups.length > 1 ? (
-                  <h3 className="text-xs font-medium text-muted-foreground">
-                    {group.label} · {group.rows.length}
-                  </h3>
-                ) : null}
-                <ul
-                  className="m-0 min-w-0 list-none space-y-1.5 p-0"
-                  aria-label={`${label}: ${group.label}`}
-                >
-                  {group.rows.map((row) => (
-                    <li key={row.key} className="min-w-0">
-                      <PromptRow
-                        row={row}
-                        selected={row.key === selectedKey}
-                        onSelect={() => onSelect(row.key)}
-                        onFilterWorkstream={onFilterWorkstream}
-                      />
-                      {!wide && !row.gone && row.key === selectedKey ? (
-                        <div className="mt-2">{detail}</div>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
+        {visibleGroups.map((group) => (
+          <div key={group.key} className="min-w-0 space-y-1.5">
+            {visibleGroups.length > 1 ? (
+              <h3 className="text-xs font-medium text-muted-foreground">
+                {group.label} · {group.rows.length}
+              </h3>
+            ) : null}
+            <ul
+              className="m-0 min-w-0 list-none space-y-1.5 p-0"
+              aria-label={`${label}: ${group.label}`}
+            >
+              {group.rows.map((row) => (
+                <li key={row.key} className="min-w-0">
+                  <PromptRow
+                    row={row}
+                    selected={row.key === selectedKey}
+                    onSelect={() => onSelect(row.key)}
+                    onFilterWorkstream={onFilterWorkstream}
+                  />
+                  {!wide && !row.gone && row.key === selectedKey ? (
+                    <div className="mt-2">{detail}</div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
       </div>
       {wide ? <div className="min-w-0 md:sticky md:top-0 md:self-start">{detail}</div> : null}
     </div>

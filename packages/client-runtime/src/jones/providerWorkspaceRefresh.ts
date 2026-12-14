@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Composer lifecycles own this timer outside an Effect runtime.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Composer lifecycles own this timer outside an Effect runtime.
 import { PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS } from "@t3tools/contracts";
 
 const RETRY_COOLDOWN_MS = 10_000;

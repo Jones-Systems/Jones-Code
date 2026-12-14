@@ -47,6 +47,8 @@ export class OpenCodeServerOwner extends Context.Service<
       creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks,
       consumerKind?: "models" | "inventory" | "session" | "other",
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
+    /** Stops a server no one is borrowing now instead of waiting out its idle TTL. */
+    readonly closeIdle: Effect.Effect<void>;
   }
 >()("@t3tools/provider-opencode/server/OpenCodeServerOwner") {}
 
@@ -374,7 +376,31 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
       ),
   );
 
+  // Retires a server no one is borrowing now instead of waiting out its idle TTL, then waits,
+  // within the retirement bound, for it to settle. An unconfirmed exit stays fenced.
+  const closeIdle = mutex
+    .withPermit(
+      Effect.gen(function* () {
+        if (state.borrowers > 0) {
+          return undefined;
+        }
+        yield* cancelIdleClose();
+        return yield* retireActive(undefined);
+      }).pipe(Effect.uninterruptible),
+    )
+    .pipe(
+      Effect.flatMap((retirement) =>
+        retirement === undefined
+          ? Effect.void
+          : Deferred.await(retirement.settled).pipe(
+              Effect.timeoutOption(OPENCODE_SERVER_RETIREMENT_TIMEOUT),
+              Effect.ignore,
+            ),
+      ),
+    );
+
   const service = OpenCodeServerOwner.of({
+    closeIdle,
     withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (
       use,
       creationHooks,

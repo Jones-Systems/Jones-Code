@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Browser and native view lifecycles own this timer outside Effect.
+// oxlint-disable effecttsgo/global-timers -- Browser and native view lifecycles own this timer outside Effect.
 import { THREAD_READ_DWELL_MS } from "./threadReadDwell.ts";
 
 export interface ViewingRoutedArrival {

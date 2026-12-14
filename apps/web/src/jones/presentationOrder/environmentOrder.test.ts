@@ -32,3 +32,28 @@ it("preserves disconnected slots and returns to the current primary on reset", (
     )[0]!.environmentId,
   ).toBe("remote");
 });
+it("puts pinned environments first and applies the saved order within each section", () => {
+  const pinnedLate = {
+    environmentId: "pinned-late",
+    label: "Mike",
+    isPrimary: false,
+    pinned: true,
+  };
+  const pinnedEarly = {
+    environmentId: "pinned-early",
+    label: "Kilo",
+    isPrimary: false,
+    pinned: true,
+  };
+  const order = ["remote", "pinned-late", "local", "pinned-early"];
+  expect(
+    sortEnvironmentOptions([local, pinnedEarly, remote, pinnedLate], order).map(
+      (item) => item.environmentId,
+    ),
+  ).toEqual(["pinned-late", "pinned-early", "remote", "local"]);
+  expect(
+    sortEnvironmentOptions([local, pinnedEarly, remote, pinnedLate], order, {
+      pinnedFirst: false,
+    }).map((item) => item.environmentId),
+  ).toEqual(["remote", "pinned-late", "local", "pinned-early"]);
+});

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // A follower mints UUID v4 operation identifiers for its own stages, like the laptop does.
 import type {
   JonesUpdateExactInput,

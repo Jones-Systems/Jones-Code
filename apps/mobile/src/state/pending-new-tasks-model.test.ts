@@ -95,30 +95,33 @@ describe("buildPendingNewTasks", () => {
     const syncing = EnvironmentId.make("syncing");
     const readOnly = EnvironmentId.make("read-only");
     const retrying = EnvironmentId.make("retrying");
+    const held = EnvironmentId.make("held");
     const { modelSelection: _model, ...modelless } = queuedCreation("sending");
     const tasks = buildPendingNewTasks({
       queuedMessages: [
-        ...["sending", "syncing", "read-only", "retrying", "offline"].map(queuedCreation),
+        ...["sending", "syncing", "read-only", "retrying", "held", "offline"].map(queuedCreation),
         { ...modelless, messageId: MessageId.make("message-modelless") },
       ],
       drafts: {},
       sendGate: {
-        connectedEnvironmentIds: new Set([sending, syncing, readOnly, retrying]),
-        operableEnvironmentIds: new Set([sending, syncing, retrying]),
+        connectedEnvironmentIds: new Set([sending, syncing, readOnly, retrying, held]),
+        operableEnvironmentIds: new Set([sending, syncing, retrying, held]),
         automaticAccountEnvironmentIds: new Set(),
         shellStatuses: new Map([
           [sending, "live"],
           [syncing, "synchronizing"],
           [readOnly, "live"],
           [retrying, "live"],
+          [held, "live"],
         ]),
         retryingMessageIds: { [MessageId.make("message-retrying")]: true },
+        heldMessageIds: { [MessageId.make("message-held")]: true },
       },
     });
 
-    expect(tasks).toHaveLength(5);
+    expect(tasks).toHaveLength(6);
     expect(new Set(tasks.map((task) => task.environmentId))).toEqual(
-      new Set(["syncing", "read-only", "retrying", "offline", "sending"]),
+      new Set(["syncing", "read-only", "retrying", "held", "offline", "sending"]),
     );
   });
 
@@ -134,6 +137,7 @@ describe("buildPendingNewTasks", () => {
       operableEnvironmentIds: new Set([environmentId]),
       shellStatuses: new Map([[environmentId, "live"]] as const),
       retryingMessageIds: {},
+      heldMessageIds: {},
     };
     const input = { queuedMessages: [automatic, queuedCreation("sending")], drafts: {} };
 
@@ -186,6 +190,7 @@ describe("buildPendingNewTasks", () => {
         automaticAccountEnvironmentIds: new Set(),
         shellStatuses: new Map(),
         retryingMessageIds: {},
+        heldMessageIds: {},
       },
     });
 

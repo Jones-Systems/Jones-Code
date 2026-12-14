@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real loopback and UNIX socket fixtures exercise the CLI transports.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Real loopback and UNIX socket fixtures exercise the CLI transports.
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";

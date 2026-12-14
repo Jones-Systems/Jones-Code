@@ -150,6 +150,7 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
     yield* policy.value.assertAttached(caller.scope.thread.threadId).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new OrchestratorMcpFailure({
             code: "attach_required",
             message:
@@ -309,7 +310,7 @@ export const writesThreads = <P, A, E, R>(
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
           if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target);
+            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
           }
         }
@@ -667,6 +668,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             ? yield* PersonalForward.enrichAssignment(params).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new OrchestratorMcpFailure({
                       code: "orchestration_error",
                       message: "Personal Workstreams storage is unavailable.",

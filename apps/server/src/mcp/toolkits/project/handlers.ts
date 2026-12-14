@@ -6,6 +6,7 @@ import { clientLaunchIds } from "../../../jones/mcp/clientLaunch/ClientLaunchIde
 import { inheritsLinkedDelegationModes } from "../../../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
 import {
   CommandId,
+  type EnvironmentId,
   linkOriginIsFenced,
   MessageId,
   ThreadId,
@@ -14,6 +15,7 @@ import {
   ProjectId,
   type TaskFolderError,
   type Project as ProjectRecord,
+  type RunId,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
@@ -21,9 +23,11 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
+import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
@@ -66,7 +70,16 @@ import {
   resolveAutoLaunchModel,
   validateLaunchModel,
 } from "../../../jones/mcp/launchModelSelection.ts";
-import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as SpawnGroup from "../../spawnGroup.ts";
+import {
+  type Caller,
+  loadCaller,
+  newCommandId,
+  readCaller,
+  resolveProjectId,
+  unavailable,
+} from "../../threadAccess.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -211,7 +224,7 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   key: string,
 ) {
   const crypto = yield* Digest.Digest;
-  // @effect-diagnostics-next-line preferSchemaOverJson:off - a JSON pair keeps the caller apart from the key.
+  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- a JSON pair keeps the caller apart from the key.
   const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
   const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
@@ -237,6 +250,7 @@ const withSavedProjectSettings = Effect.gen(function* () {
           ? resolved.settings.defaultModelSelection
           : null,
       scripts: resolveProjectScripts(settings, project),
+      autoPull: resolved.settings.defaultAutoPull,
     };
   };
 });
@@ -310,6 +324,104 @@ const linkedWorkflowRun = (
     : undefined;
 };
 
+const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * For `notifyOnCompletion`: queues one message to the caller once the launch's first run and the
+ * work it delegated end. Best effort and detached from the tool call: a restart, a lost link or
+ * any error drops it. Stable ids make a launch retry's second notice a replay.
+ */
+const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
+  function* (
+    launched: {
+      readonly callerId: ThreadId;
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly runId: RunId;
+      readonly link: string | undefined;
+    },
+    environmentId?: EnvironmentId,
+  ) {
+    const { scope, threads } = yield* loadCaller();
+    const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+    const wait = { threadId: launched.threadId, runId: launched.runId };
+    const status =
+      environmentId === undefined
+        ? yield* threads
+            .waitForThread({
+              ...wait,
+              projectId: launched.projectId,
+              timeoutMs: NOTICE_WAIT_MS,
+              untilDelegatedWorkSettled: true,
+            })
+            .pipe(
+              Effect.map((result) => {
+                const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
+                return run == null ? undefined : runOutcome(run);
+              }),
+            )
+        : Option.isNone(forwarding)
+          ? undefined
+          : yield* forwarding.value
+              .waitForThread(scope, environmentId, {
+                ...wait,
+                timeoutMs: 45_000,
+                untilDelegatedWorkSettled: true,
+              })
+              .pipe(
+                Effect.repeat({
+                  while: (result) => result.timedOut,
+                  schedule: Schedule.spaced("1 second"),
+                }),
+                Effect.timeoutOption(NOTICE_WAIT_MS),
+                Effect.map(
+                  Option.match({
+                    onNone: () => undefined,
+                    onSome: (result) => result.resultRun?.status ?? result.status,
+                  }),
+                ),
+              );
+    // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
+    const { caller } = yield* loadCaller();
+    if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
+    const key = `${environmentId ?? "here"}:${launched.threadId}:${launched.runId}`;
+    const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`server:launch-notice:${key}`),
+      threadId: launched.callerId,
+      messageId: MessageId.make(`message:launch-notice:${key}`),
+      text: `The thread you launched, ${launched.link ?? launched.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}${where}.`,
+      notification: {
+        source: { kind: "system" },
+        outcome:
+          status === "completed" || status === "failed"
+            ? status
+            : status === "cancelled" || status === "interrupted"
+              ? "cancelled"
+              : "unknown",
+        summary: `Launched thread ${status}`,
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  },
+  (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
+);
+
+/**
+ * Upstream's spawn grouping for a thread a launch just made here. A replay or a resumed launch
+ * leaves the thread's group to the user.
+ */
+const groupLaunchedThread = (context: Caller, threadId: ThreadId) =>
+  context.caller === undefined
+    ? Effect.void
+    : SpawnGroup.groupSpawnedThread(context.scope, context.threads, context.caller.id, (group) =>
+        SpawnGroup.joinSpawnGroup(context.threads, threadId, group),
+      );
+
 export const launchThread = Effect.fn("mcp.launchThread")(function* (
   input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>,
   gate: McpToolAccess.ThreadStartGate,
@@ -342,13 +454,15 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     input.clientRequestId !== undefined &&
     modes.linkOrigin === undefined
   ) {
-    return yield* ClientLaunch.launch(
+    const launched = yield* ClientLaunch.launch(
       { ...input, clientRequestId: input.clientRequestId },
       keyedCaller,
       modes,
       gate,
       input.delegatedFrom !== undefined,
     );
+    if (!launched.replayed) yield* groupLaunchedThread(keyedCaller, launched.threadId);
+    return launched;
   }
   const { runtimeMode, interactionMode, linkOrigin } = modes;
 
@@ -679,10 +793,21 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
   );
   const thread = result.projection.thread;
   const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+  // One that raced the first call only shows as resumed.
+  if (!replaying && !result.resumed) yield* groupLaunchedThread(context, thread.id);
+  const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
+  if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
+    yield* notifyWhenLaunchEnds({
+      callerId: caller.id,
+      threadId: thread.id,
+      projectId: thread.projectId,
+      runId: run.id,
+      link,
+    });
   return {
     ...(originLink === undefined ? {} : { originLink }),
     threadId: thread.id,
-    link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
+    link,
     projectId: thread.projectId,
     modelSelection: thread.modelSelection,
     runId: run?.id ?? null,
@@ -774,6 +899,11 @@ const handlers = (
             code: "invalid_request",
             message: "The project was not found.",
           });
+        if (input.subagentBranches?.length && input.bundle === undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Subagent branches require a Git bundle.",
+          });
         if (input.worktreePath !== undefined && input.bundle !== undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -820,11 +950,15 @@ const handlers = (
                 handoffId: input.source.handoffId,
                 fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
                 bundle,
+                subagentBranches: input.subagentBranches,
                 uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
               });
+        // A moved thread keeps its group only where Thread groups is on.
+        const { group, ...moved } = input;
         return yield* imports
           .importThread({
-            ...input,
+            ...moved,
+            ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,
             interactionMode,

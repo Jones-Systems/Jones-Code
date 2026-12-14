@@ -166,6 +166,7 @@ export function makeCodexStartup(
       return yield* effect.pipe(
         Effect.provideService(StartupAttemptContext, attempt),
         Effect.raceFirst(deadline),
+        // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
         Effect.onExit((exit) => (Exit.isFailure(exit) ? abandon(attempt) : Effect.void)),
       );
     }),
@@ -251,6 +252,7 @@ export function makeCodexStartup(
         return yield* budgetFailure(attempt);
       }
       return yield* effect.pipe(
+        // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
         Effect.onExit((exit) => (Exit.isFailure(exit) ? abandon(attempt) : Effect.void)),
         Effect.mapError((cause) =>
           attempt.mayHaveIssued && !attempt.complete && !hasUnknownRuntimeBinding(cause)

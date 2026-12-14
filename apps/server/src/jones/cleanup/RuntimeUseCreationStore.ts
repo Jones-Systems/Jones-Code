@@ -181,10 +181,7 @@ const readCreationHistory = Effect.fn("RuntimeUseCreationStore.readSnapshot")(fu
 
 export const recordCapturedRuntimeUseCreationMaterial = Effect.fn(
   "RuntimeUseCreationStore.recordMaterial",
-)(function* (
-  verified: NativeWorkspaceVerified,
-  effects: readonly (typeof NativeCreationEffect.Type)[],
-) {
+)(function* (verified: NativeWorkspaceVerified, effects: readonly NativeCreationEffect[]) {
   const sql = yield* SqlClient.SqlClient;
   return yield* withCapturedRuntimeUseCreationMaterial(verified, (captured) =>
     Effect.gen(function* () {

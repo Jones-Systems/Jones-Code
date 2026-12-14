@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { type AssetResource, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useEffect } from "react";
 import { act, render, stubGlobal, type Screen } from "../../../test/render";

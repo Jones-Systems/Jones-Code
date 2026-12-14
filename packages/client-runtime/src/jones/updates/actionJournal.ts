@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Client reconciliation compares recorded receipt clocks; only target/native evidence supplies outcomes.
 import * as Schema from "effect/Schema";
 import { EnvironmentId } from "@t3tools/contracts";
 import {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- fd-relative no-follow chmod and delete run in a bounded helper script, like Disposal's unlink.
+// oxlint-disable effecttsgo/node-builtin-import -- fd-relative no-follow chmod and delete run in a bounded helper script, like Disposal's unlink.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";

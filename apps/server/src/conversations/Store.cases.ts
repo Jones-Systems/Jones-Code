@@ -1,8 +1,8 @@
 import * as NodeAssert from "node:assert/strict";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Persistence coverage needs a real Node SQLite file on a temporary path to verify reopen and read-only behavior.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Persistence coverage needs a real Node SQLite file on a temporary path to verify reopen and read-only behavior.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The synchronous persistence fixture needs native path semantics outside an Effect runtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The synchronous persistence fixture needs native path semantics outside an Effect runtime.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import type {

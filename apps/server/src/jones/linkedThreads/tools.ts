@@ -35,7 +35,7 @@ export const ThreadLinksTool = Tool.make("t3_thread_links", {
   parameters: ThreadLinksToolInput,
   success: LinkedThreadsListResult,
   description:
-    "List navigation-only links and sibling launches for a thread. Omit threadId for the caller; environmentId routes the query and threadEnvironmentId scopes its subject. Links grant no permissions, visibility, lineage or task management.",
+    "List navigation links, sibling launches and the caller’s own side chats. Omit threadId for self. environmentId routes, threadEnvironmentId scopes the subject. Links grant no access, lineage or control.",
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true)
@@ -102,7 +102,7 @@ export const threadLinksHandler = Access.reads((input: typeof ThreadLinksToolInp
   }),
 );
 export const threadLinkHandler = Access.writesThreads(
-  (input: typeof ThreadLinkToolInput.Type) => [input.threadId],
+  (input: ThreadLinkToolInput) => [input.threadId],
   (input) =>
     Effect.gen(function* () {
       const caller = yield* readCaller();
@@ -178,7 +178,7 @@ export const threadLinkHandler = Access.writesThreads(
           })
           .pipe(Effect.mapError(mcpFailure));
       }
-      const mirrorInput: typeof ThreadLinkToolInput.Type = {
+      const mirrorInput: ThreadLinkToolInput = {
         action: input.action,
         kind: result.link.kind === "launch" ? undefined : result.link.kind,
         from: result.link.from,

@@ -214,6 +214,7 @@ describe("definitively unsent history restoration", () => {
         }).pipe(
           Effect.andThen(sink.withProviderBatch(body)),
           Effect.tapError(() =>
+            // oxlint-disable-next-line effecttsgo/redundant-or-die -- legacy Jones generator dies per step
             Effect.gen(function* () {
               rollbacks += 1;
               yield* sql`DROP TRIGGER fail_unsent_restore`.pipe(Effect.orDie);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Standalone macOS rehearsal lab over private scratch; it never touches the live install.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Standalone macOS rehearsal lab over private scratch; it never touches the live install.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -69,6 +69,7 @@ const INSTALL_CLI = NodePath.join(import.meta.dirname, "rehearse-macos-lab-insta
 const NODE_CHILD_FLAGS = ["--max-semi-space-size=1", "--optimize-for-size"];
 const HELPER_MARKER = "\nparser = argparse.ArgumentParser()\n";
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Plain Node CLI error; this module has no Effect failure channel.
 export class LabFailure extends Error {}
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new LabFailure(message);

@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the pinned catalog; regeneration writes it.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the pinned catalog; regeneration writes it.
 import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -456,6 +457,7 @@ describe.skipIf(writing)("thread-bound tools refuse outside callers", () => {
 describe.runIf(writing)("regenerate the MCP tool catalog golden", () => {
   it.effect("writes the manifest and SHA256SUMS", () =>
     Effect.gen(function* () {
+      // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
       if (inCi) return yield* Effect.die(`${WRITE_ENV} refuses to run when CI=${process.env.CI}`);
       const manifest = renderManifest(yield* readCatalog);
       NodeFS.writeFileSync(new URL(MANIFEST, directory), manifest);

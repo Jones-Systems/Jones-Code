@@ -2,7 +2,20 @@ import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 
 import { planWritableSidebarReorder } from "./sidebarThreadDrop";
 
-type OrderAssignment = { id: string; orderKey: string };
+type OrderAssignment = { readonly id: string; readonly orderKey: string };
+
+type ReorderPlan =
+  | {
+      branch: "unchanged" | "leading-slot" | "keyed" | "tied-window";
+      assignments: readonly OrderAssignment[];
+    }
+  | {
+      branch: "validation";
+      assignments: null;
+      reason: "invalid-endpoints" | "group-mismatch";
+    }
+  | { branch: "leading-slot"; assignments: null; reason: "unwritable-sibling" }
+  | { branch: "tied-window"; assignments: null; reason: "no-writable-window" };
 
 function planKeylessMemberPlacement(
   order: readonly string[],
@@ -84,7 +97,7 @@ export function planWorkstreamThreadReorder(input: {
   readonly writableKeys: ReadonlySet<string>;
   readonly groupIdByKey: ReadonlyMap<string, string | null | undefined>;
   readonly destinationGroupId?: string | null;
-}): ReturnType<typeof planWritableSidebarReorder> {
+}): ReorderPlan {
   const { activeOrder, keysById, movedId, neighborId, after, writableKeys, groupIdByKey } = input;
   if (
     (!activeOrder.includes(movedId) && input.destinationGroupId === undefined) ||
@@ -92,25 +105,29 @@ export function planWorkstreamThreadReorder(input: {
     !writableKeys.has(movedId) ||
     !writableKeys.has(neighborId)
   ) {
-    return null;
+    return { branch: "validation", assignments: null, reason: "invalid-endpoints" };
   }
 
   const groupId =
     input.destinationGroupId === undefined
       ? (groupIdByKey.get(movedId) ?? null)
       : input.destinationGroupId;
-  if ((groupIdByKey.get(neighborId) ?? null) !== groupId) return null;
+  if ((groupIdByKey.get(neighborId) ?? null) !== groupId)
+    return { branch: "validation", assignments: null, reason: "group-mismatch" };
   const order = activeOrder.filter(
     (key) => key === movedId || (groupIdByKey.get(key) ?? null) === groupId,
   );
-  if (movedId === neighborId) return [];
+  if (movedId === neighborId) return { branch: "unchanged", assignments: [] };
   const next = order.filter((key) => key !== movedId);
   const movedIndex = next.indexOf(neighborId) + (after ? 1 : 0);
   next.splice(movedIndex, 0, movedId);
-  if (next.every((key, index) => key === order[index])) return [];
+  if (next.every((key, index) => key === order[index]))
+    return { branch: "unchanged", assignments: [] };
 
   const keyless = planKeylessMemberPlacement(next, movedIndex, keysById, writableKeys);
-  if (keyless !== undefined) return keyless;
+  if (keyless === null)
+    return { branch: "leading-slot", assignments: null, reason: "unwritable-sibling" };
+  if (keyless !== undefined) return { branch: "leading-slot", assignments: keyless };
 
   let assignments = planWritableSidebarReorder(next, keysById, movedId, writableKeys);
   if (assignments !== null) {
@@ -126,8 +143,11 @@ export function planWorkstreamThreadReorder(input: {
     }
   }
   // The local split touches only the moved row and keyed siblings past the keyless prefix.
+  const branch = assignments === null ? "tied-window" : "keyed";
   assignments ??= planTiedKeyWindow(next, movedIndex, keysById, writableKeys);
-  if (assignments === null || assignments.length < 2) return assignments;
+  if (assignments === null)
+    return { branch: "tied-window", assignments: null, reason: "no-writable-window" };
+  if (assignments.length < 2) return { branch, assignments };
 
   const leftward: Array<(typeof assignments)[number]> = [];
   const rightward: typeof leftward = [];
@@ -148,5 +168,5 @@ export function planWorkstreamThreadReorder(input: {
   // the lane order; placement replays each prefix and may reorder or reject these writes.
   const ordered = leftward.concat(rightward.reverse());
   if (moved) ordered.push(moved);
-  return ordered;
+  return { branch, assignments: ordered };
 }

@@ -8,7 +8,15 @@ import {
 import { create } from "zustand";
 import type { DraftId } from "../../composerDraftStore";
 
+interface PendingAction {
+  readonly id: symbol;
+  readonly phase: "starting" | "cancel-requested" | "cancelling";
+}
+
 interface SuperwhisperState {
+  pendingByTarget: Record<string, PendingAction>;
+  setPending(key: string, action: PendingAction): void;
+  clearPending(key: string, id: symbol): void;
   supported: boolean;
   root: SuperwhisperRootResolution | null;
   armsById: Record<string, SuperwhisperArmStatus>;
@@ -21,6 +29,7 @@ interface SuperwhisperState {
 
 const activePhases = new Set(["armed", "bound", "stabilizing", "delivering"]);
 const emptyState = {
+  pendingByTarget: {},
   supported: false,
   root: null,
   armsById: {},
@@ -32,6 +41,15 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
   const ended = new Set<string>();
   return {
     ...emptyState,
+    setPending: (key, action) =>
+      set((state) => ({ pendingByTarget: { ...state.pendingByTarget, [key]: action } })),
+    clearPending: (key, id) =>
+      set((state) => {
+        if (state.pendingByTarget[key]?.id !== id) return state;
+        const pendingByTarget = { ...state.pendingByTarget };
+        delete pendingByTarget[key];
+        return { pendingByTarget };
+      }),
     setStatus: ({ supported, root, activeArms }) => {
       set({ supported, root });
       for (const arm of activeArms) get().upsertArm(arm, true);

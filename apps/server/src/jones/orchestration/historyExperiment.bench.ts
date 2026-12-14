@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The opt-in benchmark emits raw machine-readable timing records without Effect logger metadata.
+// oxlint-disable effecttsgo/node-builtin-import -- The opt-in benchmark emits raw machine-readable timing records without Effect logger metadata.
 import { TurnItemId } from "@t3tools/contracts";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeConsole from "node:console";
@@ -103,7 +103,7 @@ describe("V2 history query characterization", () => {
                 if (round >= 0) projectionSamples[kind].push(ms);
               }
             }
-            // @effect-diagnostics-next-line globalConsole:off - The opt-in benchmark emits raw JSON records without logger metadata for machine-readable timing evidence.
+            // oxlint-disable-next-line effecttsgo/global-console -- The opt-in benchmark emits raw JSON records without logger metadata for machine-readable timing evidence.
             NodeConsole.log(
               JSON.stringify({
                 workload: "v2-history",

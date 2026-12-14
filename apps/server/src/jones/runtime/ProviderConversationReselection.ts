@@ -163,6 +163,7 @@ const make = Effect.gen(function* () {
         return yield* new ProviderConversationReselectionError({ reason: "actor_unavailable" });
     },
     Effect.mapError(
+      // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       () => new ProviderConversationReselectionError({ reason: "actor_unavailable" }),
     ),
   );
@@ -371,6 +372,7 @@ const make = Effect.gen(function* () {
     function* (candidate: ProviderConversationReselectionInput, principal: Principal) {
       const input = yield* decodePreviewInput(candidate, { onExcessProperty: "error" }).pipe(
         Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           () => new ProviderConversationReselectionError({ reason: "invalid_request" }),
         ),
       );
@@ -394,6 +396,7 @@ const make = Effect.gen(function* () {
   ) {
     const input = yield* decodeCommitInput(candidate, { onExcessProperty: "error" }).pipe(
       Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         () => new ProviderConversationReselectionError({ reason: "invalid_request" }),
       ),
     );
@@ -403,13 +406,12 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (
           Option.isSome(
-            yield* receipts
-              .getProjectByCommandId(input.commandId)
-              .pipe(
-                Effect.mapError(
-                  () => new ProviderConversationReselectionError({ reason: "state_unavailable" }),
-                ),
+            yield* receipts.getProjectByCommandId(input.commandId).pipe(
+              Effect.mapError(
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+                () => new ProviderConversationReselectionError({ reason: "state_unavailable" }),
               ),
+            ),
           )
         )
           return yield* new ProviderConversationReselectionError({
@@ -514,16 +516,16 @@ const make = Effect.gen(function* () {
             Effect.mapError(
               () =>
                 rejection ??
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new ProviderConversationReselectionError({ reason: "commit_unconfirmed" }),
             ),
           );
-        const thread = yield* projections
-          .getThread(input.threadId)
-          .pipe(
-            Effect.mapError(
-              () => new ProviderConversationReselectionError({ reason: "commit_unconfirmed" }),
-            ),
-          );
+        const thread = yield* projections.getThread(input.threadId).pipe(
+          Effect.mapError(
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+            () => new ProviderConversationReselectionError({ reason: "commit_unconfirmed" }),
+          ),
+        );
         return {
           commandId: input.commandId,
           threadId: input.threadId,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off preferSchemaOverJson:off runEffectInsideEffect:off -- Test-owned homes and synthetic launcher state; each trace phase runs its own effect to time it.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/run-effect-inside-effect -- Test-owned homes and synthetic launcher state; each trace phase runs its own effect to time it.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -109,6 +109,7 @@ export async function activeThreadContinuation(
             const rows = yield* markerRows;
             check(
               marked.length === 1 && rows.length === 1 && rows[0]!.status === "pending",
+              // oxlint-disable-next-line effecttsgo/global-json-in-effect -- legacy Jones code serializes plain JSON values
               `Expected one pending continuation marker, found ${JSON.stringify(rows)}.`,
             );
             return rows[0]!.thread_id;
@@ -134,6 +135,7 @@ export async function activeThreadContinuation(
           const rows = yield* markerRows;
           check(
             rows.length === 1 && rows[0]!.continue_without_preference === 0,
+            // oxlint-disable-next-line effecttsgo/global-json-in-effect -- legacy Jones code serializes plain JSON values
             `The failed batch did not roll back: ${JSON.stringify(rows)}.`,
           );
           yield* sql.unsafe("DROP TRIGGER rehearsal_fail_second");
@@ -145,6 +147,7 @@ export async function activeThreadContinuation(
               after.every(
                 (row) => row.status === "pending" && row.continue_without_preference === 1,
               ),
+            // oxlint-disable-next-line effecttsgo/global-json-in-effect -- legacy Jones code serializes plain JSON values
             `The retried batch did not mark both threads: ${JSON.stringify(after)}.`,
           );
         }).pipe(Effect.provide(layer)),

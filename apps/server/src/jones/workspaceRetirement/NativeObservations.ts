@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Host observations are capabilities, captured once by each retirement owner.
 import type { SqlError } from "effect/sql/SqlError";
 import * as NodeOS from "node:os";
 import * as Context from "effect/Context";

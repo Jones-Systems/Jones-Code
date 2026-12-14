@@ -1,10 +1,10 @@
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { PREPARED_TIMEOUT_MS, stateDirOwned } from "./serviceLauncher.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - observes the children the launcher spawns with Node built-ins.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- observes the children the launcher spawns with Node built-ins.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - the free-space probe is a plain Promise callback.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the free-space probe is a plain Promise callback.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - models the service manager reading disk through the launcher's Promise callback.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- models the service manager reading disk through the launcher's Promise callback.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeSqlite from "node:sqlite";
 
@@ -1568,13 +1568,17 @@ process.exit(0);
       const previous = names.map((name) => [name, process.env[name]] as const);
       yield* Effect.acquireRelease(
         Effect.sync(() => {
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           process.env.T3_WORKSTREAM_CONTROL_PLANE_URL = "http://127.0.0.1:8787/";
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           process.env.T3_SERVICE_LAUNCHER_CONTEXT = "stale-inherited-context";
         }),
         () =>
           Effect.sync(() => {
             for (const [name, value] of previous) {
+              // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
               if (value === undefined) delete process.env[name];
+              // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
               else process.env[name] = value;
             }
           }),

@@ -130,6 +130,7 @@ export async function superviseRun({ run, start, signals = process, remove = rem
             : true;
       namespaceProcess = { pid: child?.pid ?? null, startTicks, exited };
       run.namespaceProcess = namespaceProcess;
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- The enclosing try in this finally catches it and records the retained scratch.
       if (exited !== true) throw new Error("Namespace exit unproved; scratch retained");
       cleanup = await remove(run);
     } catch (caught) {

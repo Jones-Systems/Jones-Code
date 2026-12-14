@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native no-follow descriptor adapter; callers own the Effect lifetime.
+// oxlint-disable effecttsgo/node-builtin-import -- Native no-follow descriptor adapter; callers own the Effect lifetime.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

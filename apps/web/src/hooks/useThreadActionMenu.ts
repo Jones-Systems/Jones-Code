@@ -1,11 +1,22 @@
 import { openOwnedThreadMenu } from "../jones/workstreams/threadMenuBridge";
+import {
+  readPersonalThreadAlwaysShowState,
+  togglePersonalThreadAlwaysShow,
+} from "../jones/workstreams/personalAlwaysShowAction";
 import { SETTLEMENT_RESTORE_MENU_ID } from "../jones/settlementRestore/menu";
 import {
   undoSettleFromMenu,
   withThreadSettlementRestore,
 } from "../jones/settlementRestore/threadMenu";
+import {
+  joinableGroups,
+  openThreadGroupDialog,
+  ungrouped,
+  useSetThreadGroups,
+} from "../components/ThreadGroupDialog";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
+import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
   type AtomCommandResult,
@@ -30,6 +41,7 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
+  type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -53,6 +65,7 @@ import {
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
+import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -65,7 +78,6 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 export type ThreadActionMenuSelection = ThreadActionMenuId | typeof SETTLEMENT_RESTORE_MENU_ID;
 
@@ -86,8 +98,10 @@ export function useThreadActionMenu(input: {
   readonly onStartRename?: (() => void) | undefined;
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly canShareWithGuest: boolean;
+  /** Only where the menu belongs to the open thread, which is what the shortcuts act on. */
+  readonly shortcutLabel?: ThreadActionMenuState["shortcutLabel"];
 }) {
-  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
+  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest, shortcutLabel } = input;
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -113,6 +127,7 @@ export function useThreadActionMenu(input: {
   const stopThread = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
+  const setThreadGroups = useSetThreadGroups();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -136,28 +151,32 @@ export function useThreadActionMenu(input: {
   });
 
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
-  const readMenu = () => {
+  const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
     const now = new Date();
+    const alwaysShowState = readPersonalThreadAlwaysShowState(thread);
     const supports = {
       settlement: readEnvironmentSupportsSettlement(threadRef.environmentId),
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: readEnvironmentSupportsSnooze(threadRef.environmentId),
       pinning: readEnvironmentSupportsPinning(threadRef.environmentId),
+      alwaysShow: alwaysShowState.supported,
       titleRegeneration: readEnvironmentSupportsTitleRegeneration(threadRef.environmentId),
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+    const groups = joinableGroups([thread]);
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
       canRename: onStartRename !== undefined,
+      ...(groups ? { grouped: !!thread.group, groups } : {}),
       branch: thread.branch ?? null,
-      projectFilter: null,
       isPinned: thread.pinnedAt != null,
+      isAlwaysShow: alwaysShowState.isAlwaysShow,
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -175,6 +194,7 @@ export function useThreadActionMenu(input: {
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      ...(shortcutLabel ? { shortcutLabel } : {}),
     });
     const run = async (action: ThreadActionMenuSelection) => {
       const api = readLocalApi();
@@ -214,11 +234,17 @@ export function useThreadActionMenu(input: {
                 timestampFormat,
                 threadRef.environmentId,
               );
-        if (!preset) return;
+        if (!preset || snoozeAndAdvance(threadRef, preset)) return;
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           failureToast(m(msg("Failed to snooze thread")), squashAtomCommandFailure(result));
         }
+        return;
+      }
+      if (action.startsWith("group:")) {
+        // Read again: a group can be renamed or removed while the menu is open.
+        const group = joinableGroups([thread])?.find((g) => g.id === action.slice("group:".length));
+        if (group) void setThreadGroups([{ thread, group }]);
         return;
       }
       const reportFailure = async (
@@ -231,6 +257,12 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "group":
+          openThreadGroupDialog({ kind: "add", threads: [thread] });
+          return;
+        case "ungroup":
+          void setThreadGroups(ungrouped([thread]));
+          return;
         case "find":
           onFind?.(threadRef);
           return;
@@ -272,6 +304,7 @@ export function useThreadActionMenu(input: {
           );
           return;
         case "settle":
+          if (settleAndAdvance(threadRef)) return;
           await reportFailure(m(msg("Failed to settle thread")), () => settleThread(threadRef));
           return;
         case "unsettle":
@@ -291,6 +324,14 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
+        case "always-show":
+        case "stop-always-show":
+          await togglePersonalThreadAlwaysShow({
+            thread,
+            alwaysShow: action === "always-show",
+            isSettled: thread.settledOverride === "settled",
+          });
+          return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
@@ -444,7 +485,7 @@ export function useThreadActionMenu(input: {
     void (async () => {
       const api = readLocalApi();
       if (!api || threadRef === null) return;
-      const menu = readMenu();
+      const menu = readMenu(shortcutLabel);
       if (!menu) {
         failureToast(
           m(msg("Thread actions unavailable")),

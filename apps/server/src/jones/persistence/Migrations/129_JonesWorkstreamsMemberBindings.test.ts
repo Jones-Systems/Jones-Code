@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Framework-boundary restart tests own and remove their synthetic SQLite directory with Node filesystem APIs.
+// oxlint-disable effecttsgo/node-builtin-import -- Framework-boundary restart tests own and remove their synthetic SQLite directory with Node filesystem APIs.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

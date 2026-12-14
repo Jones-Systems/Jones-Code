@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Entry point for the inherited-pipe shutdown regression test.
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PreviewAutomationRuntimeIdentity } from "@t3tools/contracts";

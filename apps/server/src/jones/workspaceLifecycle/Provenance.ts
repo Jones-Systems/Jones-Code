@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The sidecar adapter uses create-only hard links and no-follow bounded reads in the observed Git admin directory.
+// oxlint-disable effecttsgo/node-builtin-import -- The sidecar adapter uses create-only hard links and no-follow bounded reads in the observed Git admin directory.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -98,16 +98,17 @@ const publish = Effect.fn("ProvenanceSidecar.publish")((record: Record) =>
           );
           try {
             const stat = await input.stat();
-            if (!stat.isFile() || stat.size > 65536) throw new Error("Invalid provenance sidecar");
+            if (!stat.isFile() || stat.size > 65536)
+              throw new Error("Invalid provenance sidecar", { cause: cause });
             const bytes = new Uint8Array(65537);
             const read = await input.read(bytes, 0, bytes.length, 0);
             if (read.bytesRead !== stat.size || read.bytesRead > 65536)
-              throw new Error("Changed provenance sidecar");
+              throw new Error("Changed provenance sidecar", { cause: cause });
             const existing = await compiledIncomingSchema1(
               new TextDecoder().decode(bytes.subarray(0, read.bytesRead)),
             );
             if (canonical(existing) !== canonical(record))
-              throw new Error("Conflicting provenance sidecar");
+              throw new Error("Conflicting provenance sidecar", { cause: cause });
           } finally {
             await input.close();
           }
@@ -119,9 +120,11 @@ const publish = Effect.fn("ProvenanceSidecar.publish")((record: Record) =>
         try {
           await NodeFSP.rm(scratch, { recursive: true, force: true });
         } catch (cleanup) {
+          // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
           throw new AggregateError(
             primaryFailure === undefined ? [cleanup] : [primaryFailure, cleanup],
             "Provenance scratch cleanup failed",
+            { cause: cleanup },
           );
         }
       }

@@ -18,12 +18,15 @@ import { getInitialServerConfig, request } from "../../rpc/client.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "../../state/environmentHttpAuth.ts";
 import { supportsSettlementRestore } from "./model.ts";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class SettlementRestoreUnsupportedError extends Data.TaggedError(
   "SettlementRestoreUnsupportedError",
 ) {}
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class SettlementRestoreInspectUnavailable extends Data.TaggedError(
   "SettlementRestoreInspectUnavailable",
 ) {}
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class SettlementRestoreInspectMismatch extends Data.TaggedError(
   "SettlementRestoreInspectMismatch",
 ) {}

@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-// @effect-diagnostics nodeBuiltinImport:off -- Explicit synthetic diagnostic emits JSON for its invoking harness.
+// oxlint-disable effecttsgo/node-builtin-import -- Explicit synthetic diagnostic emits JSON for its invoking harness.
 import * as NodeConsole from "node:console";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -228,7 +228,7 @@ const scenario = Effect.fn("ShellRetentionDiagnostic.scenario")(function* (
     .filter((measurement) => measurement.operation === "retained-query")
     .map((measurement) => measurement.milliseconds)
     .sort((a, b) => a - b);
-  // @effect-diagnostics-next-line globalConsoleInEffect:off -- Raw diagnostic output is consumed by the coordinator's serial TestServer invocation.
+  // oxlint-disable-next-line effecttsgo/global-console-in-effect -- Raw diagnostic output is consumed by the coordinator's serial TestServer invocation.
   NodeConsole.log(
     JSON.stringify({
       diagnostic: "remote-owner-shell-retention",

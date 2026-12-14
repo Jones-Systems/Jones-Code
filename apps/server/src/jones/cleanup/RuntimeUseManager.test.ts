@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Task-isolated native owner, directory and shared-database fixtures; no provider turns.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-isolated native owner, directory and shared-database fixtures; no provider turns.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as ConversationPolicy from "../conversationWorkspace/ConversationPolicy.ts";
@@ -53,6 +54,7 @@ import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExec
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import * as Ownership from "../../serverOwnership.ts";
@@ -237,7 +239,7 @@ const fixture = <A, E>(
         const persistence = Layer.effectDiscard(
           Effect.gen(function* () {
             yield* Incarnation.bindOpen(open);
-            yield* runMigrations();
+            yield* withTestMigrationTemplate(runMigrations());
             yield* Incarnation.revalidateOpen(open);
           }),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })));
@@ -444,6 +446,7 @@ const fixture = <A, E>(
             Layer.succeed(AgentScope, {
               wrap: ({ command, args }) => Effect.succeed({ command, args }),
               oomKilled: () => Effect.succeed(false),
+              hold: () => Effect.void,
               controlGroups: Effect.undefined,
               stop: () => Effect.void,
               kill: () => Effect.succeed(false),
@@ -540,6 +543,7 @@ const fixture = <A, E>(
           // Direct native-load calls below inherit that same revalidation port.
           const revalidateFixtureStart = Effect.fn("RuntimeUseManager.testRevalidateStart")(
             function* (id: ThreadId) {
+              // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
               yield* Effect.try(() => inspectHeldDatabaseOwner(owner.heldRuntimeOwner));
               const current = yield* projections.getThread(id);
               if (

@@ -89,15 +89,7 @@
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-      "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
-      "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
@@ -129,10 +121,6 @@
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
       "to": "apps/server/src/jones/providerRetirement/transferBindings.ts"
     },
@@ -143,14 +131,6 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
       "to": "apps/server/src/jones/providerRetirement/admissionWait.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/providerRetirement/admissionWait.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/providerRetirement/RetirementLedger.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",

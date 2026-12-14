@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-real-time-wait-in-tests -- Bounded OS absence probes after captured parent loss are cleanup evidence; application milestones use typed receipts.
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Real captured process/FD3 qualification, only with an explicit admitted command manifest.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Real captured process/FD3 qualification, only with an explicit admitted command manifest.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";

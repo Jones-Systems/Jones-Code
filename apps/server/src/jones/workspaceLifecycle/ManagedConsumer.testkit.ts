@@ -18,6 +18,7 @@ import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 
 import * as Path from "effect/Path";
@@ -354,7 +355,8 @@ export const fixture = Effect.gen(function* () {
     },
   };
   const platform = Layer.merge(
-    Layer.merge(NodeServices.layer, NodeCrypto.layer),
+    // Upstream provides HttpClient at the entry point; the runtime's text generators need one.
+    Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
     Layer.mock(SourceControl.SourceControlProviderRegistry)({
       resolveLink: () => Effect.die("Unused title link"),
     }),

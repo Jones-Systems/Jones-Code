@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- This native Promise boundary bounds termination with a cleanup-owned real-time deadline.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- This native Promise boundary bounds termination with a cleanup-owned real-time deadline.
 import * as NodeTimers from "node:timers";
 
 import type * as NodeWorkerThreads from "node:worker_threads";
@@ -16,7 +16,7 @@ export const retireReaderWorker = async (
         () => false,
       ),
       new Promise<false>((resolve) => {
-        // @effect-diagnostics-next-line globalTimers:off -- Worker termination must time out independently of any caller fiber or Effect test clock; finally clears this timer.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Worker termination must time out independently of any caller fiber or Effect test clock; finally clears this timer.
         timer = NodeTimers.setTimeout(() => resolve(false), timeoutMs);
       }),
     ]);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Closed validated JSON is framed on a bounded private pipe.
+// oxlint-disable effecttsgo/node-builtin-import -- Closed validated JSON is framed on a bounded private pipe.
 import type * as NodeStream from "node:stream";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded read-only no-follow metadata and Git observations.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded read-only no-follow metadata and Git observations.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";

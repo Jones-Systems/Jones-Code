@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Opt-in development process and its loopback client; never imported by the ordinary CLI.
+// oxlint-disable effecttsgo/node-builtin-import -- Opt-in development process and its loopback client; never imported by the ordinary CLI.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
@@ -71,6 +71,7 @@ const serve = (raw: unknown) =>
     if (
       ![binding.root, binding.home, binding.projectRoot, binding.sourceRoot].every(canonical) ||
       process.cwd() !== binding.sourceRoot ||
+      // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
       process.env.HOME !== binding.home ||
       !inside(binding.root, binding.home) ||
       !inside(binding.root, binding.projectRoot) ||

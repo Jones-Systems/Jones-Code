@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off preferSchemaOverJson:off - A Vitest browser command in the test runner's Node process over test-owned fleet homes.
+// oxlint-disable effecttsgo/node-builtin-import -- A Vitest browser command in the test runner's Node process over test-owned fleet homes.
 /**
  * Node side of the Install status UI rehearsal: one Vitest browser command owns one L1 fleet
  * (real plan coordinator and store, follower stacks behind fault proxies), loaded by URL so the

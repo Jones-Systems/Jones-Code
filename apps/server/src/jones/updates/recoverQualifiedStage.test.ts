@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic native fixtures exercise real receipts and archive validation.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native fixtures exercise real receipts and archive validation.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

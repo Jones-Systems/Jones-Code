@@ -35,6 +35,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
+import { cutGraphemes } from "./WorktreeSetupTracker.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -412,14 +413,7 @@ export const make = Effect.gen(function* () {
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(
-            cleaned.slice(
-              0,
-              splitsSurrogatePair(cleaned, OUTPUT_LINE_MAX_LENGTH)
-                ? OUTPUT_LINE_MAX_LENGTH - 1
-                : OUTPUT_LINE_MAX_LENGTH,
-            ),
-          );
+          return input.onOutputLine(cutGraphemes(cleaned, OUTPUT_LINE_MAX_LENGTH));
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -909,6 +903,7 @@ export const make = Effect.gen(function* () {
           readiness?.unsubscribe();
         }),
       ),
+      // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
           ? releaseWorkspaceDuty.pipe(

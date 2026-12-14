@@ -67,6 +67,12 @@ const pending = () =>
   });
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
+export const invalidResultRequest = () =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message:
+      "Follow-ups to a finished delegated child return a new task handle. Use task_status instead of awaitResult.",
+  });
 type SendCapture = Store.FollowUpEnvelope["send"];
 /** A steered message started no delegated task here, so the peer's task id has no local meaning. */
 const withoutRemoteTask = ({
@@ -243,6 +249,7 @@ export const make = Effect.gen(function* () {
     readonly capture: SendCapture;
     readonly requestDigest: string;
     readonly hasStableClientRequestId: boolean;
+    readonly ordinaryBound?: Effect.Effect<boolean, OrchestratorMcpFailure>;
     readonly directSend?: {
       readonly requestDigest: string;
       readonly legacyFollowUpKey: string;
@@ -280,8 +287,13 @@ export const make = Effect.gen(function* () {
     };
     const findExisting = Effect.gen(function* () {
       const exact = yield* store.find(commandId, request);
-      if (exact !== undefined || directKey === undefined) return exact;
-      return yield* store.findByCallerKey(caller.environmentId, parentThreadId, directKey, request);
+      if (exact !== undefined) return exact;
+      return yield* store.findByCallerKey(
+        caller.environmentId,
+        parentThreadId,
+        forwardedKey,
+        request,
+      );
     });
     const existing = yield* findExisting;
     if (existing !== undefined) {
@@ -313,13 +325,20 @@ export const make = Effect.gen(function* () {
       task.origin === "app_owned" &&
       task.remoteChild?.environmentId === environmentId &&
       task.remoteChild.threadId === capture.arguments.threadId;
+    // This marker routes future retries before intent lookup. Never leave one
+    // behind for a caller that lost the key while inspecting the child or peer.
+    const recordDirect = Effect.gen(function* () {
+      if (directKey === undefined) return;
+      if (input.ordinaryBound !== undefined && (yield* input.ordinaryBound)) return;
+      if ((yield* findExisting) !== undefined) return yield* pending();
+      yield* store.recordDirectSend(environmentId, directKey);
+    });
     const followUpNeeded = Effect.gen(function* () {
       if (yield* directSendRecorded) return false;
       const children = (yield* parentTasks).filter(isThere);
       if (children.some((task) => task.result !== null)) return true;
       // Claim the direct route before transmission. A retry must keep it after the child settles.
-      if (directKey !== undefined && children.length > 0)
-        yield* store.recordDirectSend(environmentId, directKey);
+      if (children.length > 0) yield* recordDirect;
       return false;
     });
     if (
@@ -330,6 +349,9 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError((error) => (error._tag === "SqlError" ? pending() : error))))
     )
       return undefined;
+    // The child can finish after forwarding validated awaitResult. A delegated
+    // reservation has no result dependency and must never carry its descriptor.
+    if (capture.arguments.resultRequest !== undefined) return yield* invalidResultRequest();
     if (!input.hasStableClientRequestId)
       return yield* denied(
         "Follow-ups require a stable clientRequestId before reservation; nothing was sent.",
@@ -374,7 +396,9 @@ export const make = Effect.gen(function* () {
         )
           return yield* pending();
         if (receipt.outcome === "accepted") {
-          yield* store.recordDirectSend(environmentId, directKey);
+          yield* sql
+            .withTransaction(recordDirect)
+            .pipe(Effect.mapError((error) => (error._tag === "SqlError" ? pending() : error)));
           return { replayedSend: receipt.sent } as const;
         }
         if (receipt.outcome === "rejected")
@@ -385,6 +409,7 @@ export const make = Effect.gen(function* () {
     return yield* port.inParentTransaction(
       scope.thread.threadId,
       Effect.gen(function* () {
+        if (input.ordinaryBound !== undefined && (yield* input.ordinaryBound)) return undefined;
         if (yield* directSendRecorded) return undefined;
         const replay = yield* findExisting;
         if (replay !== undefined) {
@@ -493,6 +518,8 @@ export const make = Effect.gen(function* () {
   ) {
     if (intent.launched !== null || intent.launchStarted || intent.status !== "pending")
       return yield* reconcile(intent);
+    if (intent.envelope.send.arguments.resultRequest !== undefined)
+      return yield* invalidResultRequest();
     const port = yield* owner();
     yield* originalLink(intent);
     const capabilities = yield* peers.call({

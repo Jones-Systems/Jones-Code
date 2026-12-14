@@ -1,4 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { FetchHttpClient } from "effect/http";
 import { SETTLEMENT_RESTORE_CAPABILITY } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -84,7 +86,8 @@ const providerInstance = {
 } satisfies ProviderInstance;
 
 const Platform = Layer.merge(
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  // Runtime text generators now take HttpClient from the entry point.
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),

@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the pinned Electron executable as Node with fixture-only SQLite state.
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the pinned Electron executable as Node with fixture-only SQLite state.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -289,6 +290,7 @@ async function settlementFixture(body: (home: string) => Promise<void>) {
       await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
     } catch (cleanup) {
       if (failure === undefined) throw cleanup;
+      // oxlint-disable-next-line eslint/preserve-caught-error -- The primary failure is the cause; the cleanup error stays in the aggregate.
       throw new AggregateError([failure, cleanup], "Startup fixture failed before cleanup", {
         cause: failure,
       });

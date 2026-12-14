@@ -3,7 +3,7 @@
  * accepted only while every table stays monotone, so rising CPU or falling available RAM
  * can never raise a ceiling.
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A policy digest needs a synchronous SHA-256.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A policy digest needs a synchronous SHA-256.
 import * as NodeCrypto from "node:crypto";
 
 import {

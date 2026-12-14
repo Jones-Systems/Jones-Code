@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Builds and inspects a real archive on the native filesystem.
 import { it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Independently fingerprint synthetic wire arguments.
+// oxlint-disable effecttsgo/node-builtin-import -- Independently fingerprint synthetic wire arguments.
 import * as NodeCrypto from "node:crypto";
 import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";

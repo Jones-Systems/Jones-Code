@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owns the supplied synthetic receipt watcher until observation or cancellation.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns the supplied synthetic receipt watcher until observation or cancellation.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -21,7 +21,7 @@ export async function watchFile(file: string, signal: AbortSignal) {
       };
       watcher.on("change", inspect);
       watcher.on("error", reject);
-      // @effect-diagnostics-next-line globalTimers:off -- Native fs.watch test observer uses a timer to cover coalesced events and is always cleared in finally.
+      // oxlint-disable-next-line effecttsgo/global-timers -- Native fs.watch test observer uses a timer to cover coalesced events and is always cleared in finally.
       recheck = setInterval(inspect, 250);
       signal.addEventListener("abort", aborted, { once: true });
       if (signal.aborted) aborted();

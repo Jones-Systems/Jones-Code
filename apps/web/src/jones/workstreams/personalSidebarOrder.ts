@@ -122,7 +122,11 @@ export function usePersonalSidebarActiveThreads(
           threads,
           windows[index]!,
           id === null
-            ? undefined
+            ? {
+                state,
+                retainedThreadKey: null,
+                includeRoutedUnseen: false,
+              }
             : {
                 state,
                 retainedThreadKey:

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { ThreadNow } from "../../components/chat/ThreadNow";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {

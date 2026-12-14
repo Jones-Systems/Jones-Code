@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolves the bundled worker and settings paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Resolves the bundled worker and settings paths.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 

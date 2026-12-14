@@ -1,11 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only analyzer boundary; no application modules or processes execute.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only analyzer boundary; no application modules or processes execute.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import type { Preprocessor } from "knip";
 import ts from "typescript-legacy";
-import * as Identity from "../tsrs/identity.ts";
 import { sourcePins, nativeImports } from "./foreignDeclarations.ts";
 
 type Options = Parameters<Preprocessor>[0];
@@ -65,13 +64,6 @@ const declarations: readonly Declaration[] = [
     symbol: "hyprctl",
     contract: "bounded optional session version probe",
   },
-  {
-    group: "compiler",
-    category: "unlisted",
-    file: "apps/web/tsconfig.json",
-    symbol: "@effect/language-service",
-    contract: "verified native compiler configuration namespace",
-  },
 ];
 const equal = (actual: unknown, expected: unknown, label: string) => {
   if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -84,7 +76,6 @@ const slash = (path: string) => path.split(NodePath.sep).join("/");
 export async function inspectContracts(
   groups: readonly Group[],
   read: (file: string) => Promise<string>,
-  verifyCompiler: () => Promise<{ readonly target: string; readonly artifactSHA256: string }>,
 ) {
   const sources: Array<{ file: string; sha256: string }> = [];
   for (const group of new Set(groups))
@@ -166,13 +157,7 @@ export async function inspectContracts(
     await visit("extension.js");
     equal([...seen].sort(), files.filter((file) => file.endsWith(".js")).sort(), "complete graph");
   }
-  let compiler: { readonly target: string; readonly artifactSHA256: string } | undefined;
-  if (groups.includes("compiler")) {
-    compiler = await verifyCompiler();
-    if (!compiler.target || !/^[a-f0-9]{64}$/.test(compiler.artifactSHA256))
-      throw new Error("Missing verified native compiler identity");
-  }
-  return { sources, ...(compiler ? { compiler } : {}) };
+  return { sources };
 }
 
 /** All owning proofs and metadata are checked before this function mutates any Knip finding. */
@@ -235,15 +220,6 @@ export default async function checkedForeignBindings<T extends ForeignOptions>(
   const proof = await inspectContracts(
     matches.map(({ declaration }) => declaration.group),
     read,
-    async () => {
-      const target = Identity.hostTarget();
-      if (!target)
-        throw new Error(
-          "Foreign compiler namespace needs supported official TSRS; fallback cannot qualify",
-        );
-      await Identity.verified(await Identity.resolveInstalled(root, target));
-      return { target, artifactSHA256: Identity.TARGETS[target].patched };
-    },
   );
   for (const category of ["unlisted", "binaries"] as const) {
     const count = Object.values(options.issues[category]).reduce(

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A run-local nonce distinguishes server holders; restart alone never proves a consumer absent.
+// oxlint-disable effecttsgo/node-builtin-import -- A run-local nonce distinguishes server holders; restart alone never proves a consumer absent.
 import * as Schema from "effect/Schema";
 import { PhysicalProcessObservation } from "@t3tools/contracts";
 import { DutyHolderJson } from "./DurableCodecs.ts";

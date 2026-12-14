@@ -18,6 +18,8 @@ import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { parseCliArgs } from "@t3tools/shared/cliArgs";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as LaunchedChild from "../process/launchedChild.ts";
 import * as SpawnWorker from "../process/SpawnWorker.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -53,10 +55,12 @@ import {
   makeClaudeEnvironment,
 } from "./Drivers/ClaudeHome.ts";
 import {
+  claudeLaunchArgParseOptions,
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
   readClaudeSettingsEnv,
 } from "./Drivers/ClaudeSkills.ts";
+import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { type ClaudeScopedLimitNames, claudeUsageResponseToLimits } from "./claudeUsageLimits.ts";
@@ -237,6 +241,8 @@ function spawnClaudeProbeOffThread({ command, args, cwd, env, signal }: ClaudeSp
   return child;
 }
 
+const CLAUDE_CAPABILITIES_PROBE_SETTINGS = { disableAllHooks: true };
+
 export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly executablePath: string;
   readonly abortController: AbortController;
@@ -245,6 +251,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly managedMcpConfig: boolean;
   readonly spawnVia: LaunchedChild.Spawn | "launcher-thread" | undefined;
   readonly autoRouting?: boolean;
+  readonly settingsFile?: string | undefined;
 }): ClaudeQueryOptions {
   const { spawnVia } = input;
   return {
@@ -258,8 +265,8 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     abortController: input.abortController,
     settingSources: input.autoRouting ? [] : [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
-    settings: {
-      disableAllHooks: true,
+    settings: input.settingsFile ?? {
+      ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
       ...(input.autoRouting ? { env: { CLAUDE_CODE_PLUGIN_DIRS: "" } } : {}),
     },
     allowedTools: [],
@@ -284,7 +291,10 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   };
 }
 
-function nonEmptyProbeString(value: string): string | undefined {
+// Older Claude Code CLIs send a plugin's unquoted YAML `argument-hint: [a|b]` as an array,
+// despite the SDK typing these fields as strings.
+function nonEmptyProbeString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
   const candidate = value.trim();
   return candidate ? candidate : undefined;
 }
@@ -307,7 +317,21 @@ export type ClaudeCapabilitiesProbe = {
   readonly settingsForRouting?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   /** Each settings source's `maxEffortLevel` caps; Claude Code clamps every higher effort. */
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
+  /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
+  readonly settingsBaseUrl?: string;
 };
+
+function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
+  const env =
+    settings?.effective && typeof settings.effective === "object" && "env" in settings.effective
+      ? settings.effective.env
+      : undefined;
+  return env && typeof env === "object" && "ANTHROPIC_BASE_URL" in env
+    ? typeof env.ANTHROPIC_BASE_URL === "string"
+      ? env.ANTHROPIC_BASE_URL
+      : undefined
+    : undefined;
+}
 
 // `getSettings` exists at runtime but is missing from the SDK's `Query` type, and older CLIs
 // reject the control request.
@@ -496,6 +520,52 @@ export const readClaudeQueryUsage = Effect.fn("ClaudeProvider.readClaudeQueryUsa
     : undefined;
 });
 
+const CLAUDE_LAUNCH_ARG_AUTH_ENV = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+] as const;
+
+/**
+ * The API key, token, and endpoint of an inline, absolute, or `~/` --settings launch argument,
+ * which chat applies. Nothing else is taken: hooks, helpers, and PATH-like env could run code or
+ * change what the probe launches. A project-relative file is not machine-wide.
+ */
+const readClaudeLaunchArgAuthEnv = Effect.fn("readClaudeLaunchArgAuthEnv")(function* (
+  claudeSettings: ClaudeSettings,
+): Effect.fn.Return<Record<string, string>, never, FileSystem.FileSystem | Path.Path> {
+  const path = yield* Path.Path;
+  const value =
+    parseCliArgs(claudeSettings.launchArgs, claudeLaunchArgParseOptions).flags.settings?.trim() ??
+    "";
+  const machineWide =
+    value.startsWith("{") ||
+    (value.length > 0 && path.isAbsolute(expandHomePath(value, yield* HostProcess.HomeDirectory)));
+  if (!machineWide) return {};
+  const settings = yield* readClaudeLaunchArgSettings({
+    settings: claudeSettings,
+    cwd: null,
+    fileSystem: yield* FileSystem.FileSystem,
+    path,
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  const env: Partial<Record<string, unknown>> = settings?.env ?? {};
+  return Object.fromEntries(
+    CLAUDE_LAUNCH_ARG_AUTH_ENV.flatMap((name) => {
+      const entry = env[name];
+      return typeof entry === "string" ? [[name, entry]] : [];
+    }),
+  );
+});
+
+const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      disableAllHooks: Schema.Boolean,
+      env: Schema.Record(Schema.String, Schema.String),
+    }),
+  ),
+);
+
 /** A never-yielding prompt allows local initialization IPC without sending an Anthropic request. */
 const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(function* (
   claudeSettings: ClaudeSettings,
@@ -506,7 +576,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
 ) {
   const includeUsage = includeStatus !== false;
   const includeSettings = includeStatus === true;
-  // @effect-diagnostics-next-line abortControllerInEffect:off - SDK accepts a controller and its gateway grace can outlive this probe.
+  // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- SDK accepts a controller and its gateway grace can outlive this probe.
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
     if (!abort.signal.aborted) abort.abort();
@@ -520,6 +590,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         cause: "Managed MCP cannot be suppressed by this probe.",
       });
     }
+    const launchAuthEnv = yield* readClaudeLaunchArgAuthEnv(claudeSettings);
     const executablePath = yield* resolveClaudeSdkExecutablePath(
       claudeSettings.binaryPath,
       claudeEnvironment,
@@ -530,8 +601,27 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         ? claudeGatewayDiscoveryGraceMs({
             ...claudeEnvironment,
             ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
+            ...launchAuthEnv,
           })
         : 0;
+    // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
+    let settingsFile: string | undefined;
+    if (Object.keys(launchAuthEnv).length > 0) {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      settingsFile = path.join(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-probe-" }),
+        "settings.json",
+      );
+      yield* fileSystem.writeFileString(
+        settingsFile,
+        yield* encodeClaudeProbeSettingsFile({
+          ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
+          env: autoRouting ? { ...launchAuthEnv, CLAUDE_CODE_PLUGIN_DIRS: "" } : launchAuthEnv,
+        }),
+        { mode: 0o600 },
+      );
+    }
     const platform = yield* HostProcess.Platform;
     const spawnVia =
       platform === "win32"
@@ -554,10 +644,11 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
             managedMcpConfig,
             spawnVia,
             autoRouting,
+            settingsFile,
           }),
         });
         const init = await q.initializationResult();
-        return { q, init, graceMs };
+        return { q, init, graceMs, launchBaseUrl: launchAuthEnv.ANTHROPIC_BASE_URL };
       },
       catch: (cause) => new ClaudeCapabilitiesProbeSdkError({ operation: "initialize", cause }),
     });
@@ -565,7 +656,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
     Effect.timeout(
       resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, environment),
     ),
-    Effect.flatMap(({ q, init, graceMs }) =>
+    Effect.flatMap(({ q, init, graceMs, launchBaseUrl }) =>
       Effect.gen(function* () {
         // The effort caps are read in parallel under the same deadline; workspace probes skip both.
         const usageCheckedAt = DateTime.formatIso(yield* DateTime.now);
@@ -601,6 +692,8 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
               Option.getOrUndefined,
             )
           : undefined;
+        // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
+        const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
         const account = init.account;
         return {
           email: account?.email,
@@ -614,6 +707,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsForRouting ? { settingsForRouting } : {}),
+          ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
@@ -627,6 +721,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
     Effect.tapError((error) =>
       Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
     ),
+    Effect.scoped,
   );
 });
 
@@ -855,6 +950,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
 
   // First-party account fields cannot verify custom endpoint credentials.
   const baseUrl =
+    capabilities.settingsBaseUrl ??
     (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
     resolvedEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
@@ -900,7 +996,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         auth: { status: "unauthenticated" },
         message:
           configDir === undefined
-            ? "Claude Code is not authenticated. Run `claude auth login` and try again."
+            ? "Claude Code is not signed in. Sign in to Claude Code in this provider's settings, or run `claude auth login`, then try again."
             : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") }),
       },
     });

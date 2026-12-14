@@ -5,7 +5,7 @@ import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@t3tools/c
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { T, useGT, Var } from "gt-react";
-import { FolderPlusIcon } from "lucide-react";
+import { FolderPlusIcon, ListTreeIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
@@ -79,6 +79,13 @@ export function DraftHeroHeadline({
   const isTriageDraftPrompt = useComposerDraftStore((store) =>
     draftId ? isTriagePrompt(store.getComposerDraft(draftId)?.prompt ?? "") : false,
   );
+  const groupName = useComposerDraftStore((store) =>
+    draftId ? (store.getDraftSession(draftId)?.group?.name ?? null) : null,
+  );
+  // A machine with Thread groups off starts the thread ungrouped, so the draft names no group.
+  const sendsToGroup =
+    environments.find((entry) => entry.environmentId === activeProjectRef?.environmentId)
+      ?.serverConfig?.settings.threadGroupsEnabled === true;
   const openAddProject = () => openCommandPalette({ open: "add-project", draftId });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
   const openProjectDraft = useNewThreadHandler();
@@ -152,14 +159,16 @@ export function DraftHeroHeadline({
       .map((group) => ({ value: group.projectKey, label: group.displayName })),
     { value: ADD_PROJECT_VALUE, label: gt`Add project` },
   ];
-  const pickerSearch = pickerQuery.trim();
+  const pickerSearch = pickerQuery.trim().normalize("NFC");
   const filteredPickerItems =
     pickerSearch.length === 0
       ? pickerItems
       : pickerItems.filter(
           (item) =>
             item.value !== ADD_PROJECT_VALUE &&
-            pickerFilter.contains(item, pickerSearch, (candidate) => candidate.label),
+            pickerFilter.contains(item, pickerSearch, (candidate) =>
+              candidate.label.normalize("NFC"),
+            ),
         );
   const selectedPickerItem = pickerItems.find((item) => item.value === activeProjectKey) ?? null;
 
@@ -180,7 +189,9 @@ export function DraftHeroHeadline({
     }
     pendingScratchRef.current = null;
     if (!moveDraftToProject(draftId, project)) {
-      return openProjectDraft(scopeProjectRef(project.environmentId, project.id));
+      const projectRef = scopeProjectRef(project.environmentId, project.id);
+      const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
+      return group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef);
     }
   };
   const startScratch = async (): Promise<boolean> => {
@@ -234,6 +245,10 @@ export function DraftHeroHeadline({
           render={
             <ComboboxTrigger
               render={<InlineButton tone="picker" />}
+              // A combobox is named only by attributes, never by the project name inside it.
+              aria-label={
+                isScratchDraft ? gt`No project` : (resolvedProjectTitle ?? gt`Choose a project`)
+              }
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
             />
@@ -259,6 +274,7 @@ export function DraftHeroHeadline({
           value={pickerQuery}
           onChange={(event) => setPickerQuery(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             const highlighted = highlightedPickerValueRef.current;
             const group = highlighted ? projectEntryByKey.get(highlighted)?.group : undefined;
             if (!group || !canPinProjectGroup(group) || !isProjectPinShortcut(event, keybindings)) {
@@ -391,6 +407,12 @@ export function DraftHeroHeadline({
       {scratchWorkspaceRoot === null ? null : (
         <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
           {isScratchDraft ? projectSelector : orStartWithoutProject}
+        </p>
+      )}
+      {groupName === null || !sendsToGroup ? null : (
+        <p className="mt-2 flex max-w-full items-center justify-center gap-1.5 text-muted-foreground text-sm">
+          <ListTreeIcon aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 truncate">{gt`In group ${{ name: groupName }}`}</span>
         </p>
       )}
     </div>

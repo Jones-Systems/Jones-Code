@@ -93,14 +93,6 @@
       "to": "apps/server/src/jones/provider/workModePrompt.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
-      "to": "packages/shared/src/jones/workMode.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "packages/shared/src/jones/workMode.ts"
-    },
-    {
       "from": "packages/client-runtime/src/work-log/threadFeed.ts",
       "to": "packages/shared/src/jones/workMode.ts"
     },

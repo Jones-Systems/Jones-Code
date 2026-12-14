@@ -7,7 +7,7 @@ import {
   inspectHandoffCheckout,
   resolveSource,
 } from "../jones/conversationWorkspace/SourceBroker.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import {
@@ -44,6 +44,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { clientModeCeiling } from "./McpInvocationContext.ts";
@@ -263,6 +264,15 @@ export const make = Effect.gen(function* () {
       Effect.andThen(projectCommandsForCurrentThread),
       Effect.orElseSucceed((): TaskFolders.ProjectCommands => "request-not-permitted"),
     );
+    // The repository's hooks are its own code: below Full access, Git starts none of them.
+    const withRepositoryHooksNow = Effect.provideServiceEffect(
+      GitVcsDriver.RepositoryHooks,
+      projectCommandsNow.pipe(
+        Effect.map((policy): GitVcsDriver.RepositoryHooksPolicy =>
+          policy === "permitted" ? { _tag: "all" } : { _tag: "none" },
+        ),
+      ),
+    );
 
     // A project that tracks repositories moves into a task folder: its own folder, which need
     // not be a repository, and a worktree of each tracked one.
@@ -339,10 +349,15 @@ export const make = Effect.gen(function* () {
     let worktreeBaseRef = freshness?.status === "selected" ? freshness.startRef : baseRef;
     let baseRefName = baseRef;
     let startedFromOrigin = freshness?.status === "selected";
+    // Set when a repository the project only contains could not get its worktree.
+    let leftOutDetail: string | undefined;
     if (startFromOrigin && projectIsRepository && !startedFromOrigin) {
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
-        .pipe(asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
+        .pipe(
+          withRepositoryHooksNow,
+          asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`),
+        );
       if (resolvedRemoteBase !== null) {
         worktreeBaseRef = resolvedRemoteBase.commitSha;
         baseRefName = `refs/remotes/${resolvedRemoteBase.remoteRefName}`;
@@ -396,6 +411,9 @@ export const make = Effect.gen(function* () {
                         startedFromOrigin =
                           !created.laidOutByProject &&
                           (startedFromOrigin || created.repositoriesStartedFromOrigin);
+                        leftOutDetail = TaskFolders.leftOutRepositoriesDetail(
+                          created.skippedRepositories,
+                        );
                         return {
                           path: created.taskFolder.projectPath,
                           refName: created.branch,
@@ -403,7 +421,7 @@ export const make = Effect.gen(function* () {
                         };
                       }),
                     ),
-          ).pipe(asOperationFailed("Unable to create the worktree")),
+          ).pipe(withRepositoryHooksNow, asOperationFailed("Unable to create the worktree")),
         );
         const worktreePath = worktree.path;
 
@@ -443,7 +461,7 @@ export const make = Effect.gen(function* () {
                 kept,
               });
           }
-        }).pipe(Effect.ignoreCause({ log: true }));
+        }).pipe(withRepositoryHooksNow, Effect.ignoreCause({ log: true }));
 
         const recheckAndBind = Effect.gen(function* () {
           yield* beforeWrite;
@@ -603,7 +621,7 @@ export const make = Effect.gen(function* () {
             setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
               : ""
-          }`,
+          }${leftOutDetail === undefined ? "" : ` ${leftOutDetail}`}`,
         };
         return result;
       }),
@@ -1013,6 +1031,20 @@ export const make = Effect.gen(function* () {
       const project = yield* loadProject(scope, projection.thread.projectId);
 
       const defaultStartFromOrigin = yield* readDefaultStartFromOrigin(project.id);
+      const { worktreePath, branch: recordedBranch } = projection.thread;
+      // The record follows HEAD only while a client watches it or at turn end; ask Git instead.
+      const checkedOutBranch =
+        worktreePath === null
+          ? null
+          : yield* gitWorkflow.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null));
+      if (
+        worktreePath !== null &&
+        checkedOutBranch !== null &&
+        checkedOutBranch !== recordedBranch
+      ) {
+        // Publishing the branch lets WorktreeBranchSync update every thread on this worktree.
+        yield* vcsStatusBroadcaster.refreshAfterCheckout(worktreePath);
+      }
 
       const provenance = yield* lookupProvenance({ threadId: scope.thread.threadId });
       const binding = Option.isSome(conversationPolicy)
@@ -1047,9 +1079,9 @@ export const make = Effect.gen(function* () {
                 handoffPhase: handoff?.phase ?? null,
               },
             }),
-        attached: projection.thread.worktreePath !== null,
-        worktreePath: projection.thread.worktreePath,
-        branch: projection.thread.branch,
+        attached: worktreePath !== null,
+        worktreePath,
+        branch: checkedOutBranch ?? recordedBranch,
         projectWorkspaceRoot: project.workspaceRoot,
         defaultStartFromOrigin,
         ...(provenance === undefined ? {} : { provenance }),

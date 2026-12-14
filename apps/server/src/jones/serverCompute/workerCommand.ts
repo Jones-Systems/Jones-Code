@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Same-build process bootstrap only; no provider launcher or inherited loader hooks.
+// oxlint-disable effecttsgo/node-builtin-import -- Same-build process bootstrap only; no provider launcher or inherited loader hooks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

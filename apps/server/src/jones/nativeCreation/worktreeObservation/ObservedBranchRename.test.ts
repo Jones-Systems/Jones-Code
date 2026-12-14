@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- replacement cases retain the original physical directory and compare inode witnesses.
+// oxlint-disable effecttsgo/node-builtin-import -- replacement cases retain the original physical directory and compare inode witnesses.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

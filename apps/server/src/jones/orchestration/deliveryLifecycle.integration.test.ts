@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Digest from "effect/crypto/Digest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -58,6 +59,11 @@ import * as Terminals from "../../terminal/Manager.ts";
 import * as Text from "../../textGeneration/TextGeneration.ts";
 import * as ControlAdmission from "./ControlAdmission.ts";
 import * as Metadata from "./threadMetadataReads.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const projectId = ProjectId.make("project:delivery-lifecycle");
 const instanceA = ProviderInstanceId.make("codex-delivery-a");
@@ -406,7 +412,7 @@ const fixture = (runEffectWorker: boolean) =>
         );
       }),
     ).pipe(
-      Layer.provide(IdAllocator.layer),
+      Layer.provide(layerIdAllocatorWithRandom),
       Layer.provide(ControlAdmission.layer),
       Layer.provide(NodeServices.layer),
     );
@@ -566,7 +572,7 @@ const fixture = (runEffectWorker: boolean) =>
           external,
           receipts,
           threads,
-          IdAllocator.layer,
+          layerIdAllocatorWithRandom,
           Metadata.layer.pipe(Layer.provide(database)),
         ),
       ),

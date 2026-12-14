@@ -11,7 +11,9 @@ const source = (path: string) =>
 describe("persistent Undo settle production entry points", () => {
   it("passes the hook action from HomeRouteScreen through HomeScreen to the shared row", () => {
     const route = source("home/HomeRouteScreen.tsx");
-    expect(route).toMatch(/undoSettleThread,[\s\S]*?\} = useThreadListActions\(/);
+    expect(route).toMatch(
+      /= useThreadListActions\(\);\s*const \{[\s\S]*?undoSettleThread,[\s\S]*?\} = threadListActions;/,
+    );
     expect(route).toContain("onUndoSettleThread={undoSettleThread}");
     expect(source("home/HomeScreen.tsx")).toContain(
       "onUndoSettleThread={props.onUndoSettleThread}",
@@ -19,7 +21,9 @@ describe("persistent Undo settle production entry points", () => {
   });
   it("passes the same action from ThreadNavigationSidebar to the shared row", () => {
     const sidebar = source("threads/ThreadNavigationSidebar.tsx");
-    expect(sidebar).toMatch(/undoSettleThread,[\s\S]*?\} = useThreadListActions\(/);
+    expect(sidebar).toMatch(
+      /= useThreadListActions\(\);\s*const \{[\s\S]*?undoSettleThread,[\s\S]*?\} = threadListActions;/,
+    );
     expect(sidebar).toContain("onUndoSettleThread={undoSettleThread}");
     const row = source("threads/thread-list-v2-items.tsx");
     expect(row).toContain("...settlementRestoreMenuItems({");

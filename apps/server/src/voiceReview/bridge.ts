@@ -26,6 +26,8 @@ import {
   VoiceReviewSendOptions,
   VoiceReviewSendReviewedPayload,
   VoiceReviewSendReviewedResult,
+  VoiceReviewHoldSettings,
+  VoiceReviewHoldSettingsPayload,
   VoiceReviewNotConfiguredError,
   VoiceReviewForbiddenError,
   VoiceReviewNotFoundError,
@@ -42,9 +44,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect FileSystem OpenFlag cannot express numeric O_NOFOLLOW | O_NONBLOCK credential guards.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem OpenFlag cannot express numeric O_NOFOLLOW | O_NONBLOCK credential guards.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - native descriptors preserve guarded open, fstat, bounded read, and finally close on the same credential file.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- native descriptors preserve guarded open, fstat, bounded read, and finally close on the same credential file.
 import * as NodeFSP from "node:fs/promises";
 import {
   ignoredLegacyVoiceReviewVariables,
@@ -66,7 +68,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const RECEIPT_LOOKUP_BUDGET_MS = 4_000;
 const RECENT_READ_TOTAL_MS = 13_000;
 const MAX_RECEIPT_LOOKUPS = 50;
-const missingSendOptionsRoute = Symbol("missingSendOptionsRoute");
+const missingBrokerRoute = Symbol("missingBrokerRoute");
 const Token = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(4096),
@@ -92,6 +94,17 @@ const decodeVoiceReviewSendReviewedPayload = Schema.decodeUnknownSync(
   VoiceReviewSendReviewedPayload,
 );
 const decodeVoiceReviewSendReviewedResult = Schema.decodeUnknownSync(VoiceReviewSendReviewedResult);
+const decodeVoiceReviewHoldSettingsOption = Schema.decodeUnknownOption(VoiceReviewHoldSettings);
+/** A settings answer counts only when it decodes and names this server's configured source. */
+const sourceHoldSettings = (raw: unknown, sourceId: string) => {
+  const settings = decodeVoiceReviewHoldSettingsOption(raw);
+  if (Option.isNone(settings) || settings.value.source_id !== sourceId)
+    throw new VoiceReviewUnavailableError({});
+  return settings.value;
+};
+const decodeVoiceReviewHoldSettingsPayload = Schema.decodeUnknownSync(
+  VoiceReviewHoldSettingsPayload,
+);
 const isVoiceReviewNotFoundError = Schema.is(VoiceReviewNotFoundError);
 const isVoiceReviewConflictError = Schema.is(VoiceReviewConflictError);
 const isVoiceReviewForbiddenError = Schema.is(VoiceReviewForbiddenError);
@@ -353,6 +366,8 @@ const isMissingBrokerRoute = async (response: Response): Promise<boolean> => {
 };
 
 const draftPath = (id: string) => `/v1/prompt-review/drafts/${encodeURIComponent(id)}`;
+const holdSettingsPath = (trusted: VoiceReviewConfig) =>
+  `/v1/prompt-review/settings?source_id=${encodeURIComponent(trusted.source_id)}`;
 
 export interface VoiceReviewThreadIdentity {
   readonly source_instance_id: string;
@@ -384,6 +399,24 @@ const { queue_delivery_omission: _brokerOmission, ...brokerRecentEntryFields } =
 const decodeVoiceReviewRecentEntryOption = Schema.decodeUnknownOption(
   Schema.Struct(brokerRecentEntryFields),
 );
+/**
+ * A broker's direct receipt this server cannot read (a newer failure category, say) is reported
+ * as an unknown outcome instead of being dropped, so its siblings never read as a complete
+ * success. Readable receipts pass through unchanged.
+ */
+const unreadableReceiptsAsUnknown = (raw: unknown): unknown => {
+  if (typeof raw !== "object" || raw === null || !("direct_delivery_receipts" in raw)) return raw;
+  const receipts = raw.direct_delivery_receipts;
+  if (!Array.isArray(receipts)) return raw;
+  return {
+    ...raw,
+    direct_delivery_receipts: receipts.map((receipt: unknown) =>
+      Option.isSome(decodeDirectDeliveryReceipt(receipt))
+        ? receipt
+        : { failureCategory: "dispatch_outcome_unknown" },
+    ),
+  };
+};
 const decodeThreadRegistrySnapshot = Schema.decodeUnknownSync(ThreadRegistrySnapshot);
 const decodeThreadRegistryComposedSnapshot = Schema.decodeSync(ThreadRegistryComposedSnapshot);
 const decodeThreadRegistryWorkstreams = Schema.decodeUnknownSync(ThreadRegistryWorkstreams);
@@ -419,11 +452,14 @@ export const makeVoiceReviewBridge = (
       readonly allowMissingRoute?: boolean;
       readonly reportForbidden?: boolean;
       readonly maxResponseBytes?: number;
+      readonly method?: "PUT";
+      /** Only 409 is a stale revision; any other rejection is reported as unavailable. */
+      readonly conflictOnlyOn409?: boolean;
     },
   ) => {
     const receiptSignal = options?.receiptSignal;
     const controller = new AbortController();
-    // @effect-diagnostics-next-line globalTimers:off - native fetch deadline; cleared on every completion.
+    // oxlint-disable-next-line effecttsgo/global-timers -- native fetch deadline; cleared on every completion.
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const token = await readToken(trusted.reviewer_token_file);
@@ -433,7 +469,7 @@ export const makeVoiceReviewBridge = (
         throw new VoiceReviewConflictError({});
       }
       const response = await fetcher(`${trusted.broker_url}${path}`, {
-        method: body === undefined ? "GET" : "POST",
+        method: options?.method ?? (body === undefined ? "GET" : "POST"),
         redirect: "error",
         cache: "no-store",
         signal:
@@ -449,7 +485,7 @@ export const makeVoiceReviewBridge = (
       });
       if (!response.ok) {
         if (options?.allowMissingRoute && response.status === 404) {
-          if (await isMissingBrokerRoute(response)) return missingSendOptionsRoute;
+          if (await isMissingBrokerRoute(response)) return missingBrokerRoute;
           throw new VoiceReviewNotFoundError({});
         }
         await response.body?.cancel();
@@ -457,6 +493,8 @@ export const makeVoiceReviewBridge = (
           throw new VoiceReviewForbiddenError({});
         if (response.status === 404) throw new VoiceReviewNotFoundError({});
         if (response.status === 409 || response.status === 422 || response.status === 400) {
+          if (options?.conflictOnlyOn409 && response.status !== 409)
+            throw new VoiceReviewUnavailableError({});
           if (options?.allowMissingRoute) throw new VoiceReviewUnavailableError({});
           // A read sends no revision, so a rejected read is not a draft conflict.
           if (body === undefined && response.status !== 409)
@@ -554,7 +592,7 @@ export const makeVoiceReviewBridge = (
       const expired = new Promise<void>((resolve) => {
         expire = resolve;
       });
-      // @effect-diagnostics-next-line globalTimers:off - one overall receipt-enrichment deadline, cleared after workers finish or abort.
+      // oxlint-disable-next-line effecttsgo/global-timers -- one overall receipt-enrichment deadline, cleared after workers finish or abort.
       const timeout = setTimeout(() => {
         controller.abort();
         expire();
@@ -698,7 +736,7 @@ export const makeVoiceReviewBridge = (
   const metadataMutation = async (
     principal: EnvironmentSessionPrincipalShape,
     path: string,
-    payload: typeof ThreadRegistryAssociationPayload.Type | typeof ThreadRegistryLabelPayload.Type,
+    payload: ThreadRegistryAssociationPayload | ThreadRegistryLabelPayload,
   ) => {
     const trusted = authorize(principal, true);
     const result = decodeThreadRegistryMutationReceipt(
@@ -731,7 +769,7 @@ export const makeVoiceReviewBridge = (
         ),
       );
       const readable = brokerList.entries.flatMap((raw) => {
-        const entry = decodeVoiceReviewRecentEntryOption(raw);
+        const entry = decodeVoiceReviewRecentEntryOption(unreadableReceiptsAsUnknown(raw));
         return Option.isSome(entry) ? [entry.value] : [];
       });
       const result =
@@ -795,8 +833,11 @@ export const makeVoiceReviewBridge = (
         source_id: trusted.source_id,
       });
       if (cursor !== undefined) query.set("cursor", cursor);
+      // A 403 is the broker's own grant refusing this read; it is reported, not retried soon.
       const result = decodeThreadRegistrySnapshot(
-        await request(trusted, `/v1/registry/snapshot?${query}`),
+        await request(trusted, `/v1/registry/snapshot?${query}`, undefined, {
+          reportForbidden: true,
+        }),
       );
       const memberships = new Map<string, readonly VoiceReviewPersonalMembership[]>();
       const unavailable = new Set(result.unavailable);
@@ -850,6 +891,8 @@ export const makeVoiceReviewBridge = (
         await request(
           trusted,
           `/v1/registry/workstreams?source_id=${encodeURIComponent(trusted.source_id)}`,
+          undefined,
+          { reportForbidden: true },
         ),
       );
     },
@@ -865,7 +908,7 @@ export const makeVoiceReviewBridge = (
     },
     correctAssociation: async (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryAssociationPayload.Type,
+      payload: ThreadRegistryAssociationPayload,
     ) =>
       metadataMutation(
         principal,
@@ -874,7 +917,7 @@ export const makeVoiceReviewBridge = (
       ),
     correctLabel: async (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryLabelPayload.Type,
+      payload: ThreadRegistryLabelPayload,
     ) =>
       metadataMutation(principal, "/v1/registry/labels", decodeThreadRegistryLabelPayload(payload)),
     diagnostics: async (principal: EnvironmentSessionPrincipalShape, id: string) => {
@@ -920,6 +963,8 @@ export const makeVoiceReviewBridge = (
         await request(
           trusted,
           `/v1/prompt-review/drafts?scope=${scope}&limit=${checkedLimit(limit)}&source_id=${encodeURIComponent(trusted.source_id)}`,
+          undefined,
+          { reportForbidden: true },
         ),
       );
       const drafts = list.drafts.flatMap((raw) => {
@@ -982,7 +1027,43 @@ export const makeVoiceReviewBridge = (
       const result = await request(trusted, `${draftPath(id)}/send-options`, undefined, {
         allowMissingRoute: true,
       });
-      return result === missingSendOptionsRoute ? null : decodeVoiceReviewSendOptions(result);
+      return result === missingBrokerRoute ? null : decodeVoiceReviewSendOptions(result);
+    },
+    /** The configured source's review time, or null when its broker has no settings route. */
+    holdSettings: async (principal: EnvironmentSessionPrincipalShape) => {
+      const trusted = authorize(principal, false);
+      // The broker answers 403 when its reviewer grant does not cover this source.
+      const result = await request(trusted, holdSettingsPath(trusted), undefined, {
+        allowMissingRoute: true,
+        reportForbidden: true,
+      });
+      return result === missingBrokerRoute ? null : sourceHoldSettings(result, trusted.source_id);
+    },
+    /**
+     * Changes the review time for prompts captured after the change. A stale revision is a
+     * conflict. Only an answer for this source at a newer revision with the requested value
+     * counts as saved; anything else is reported as unavailable, never as success.
+     */
+    updateHoldSettings: async (
+      principal: EnvironmentSessionPrincipalShape,
+      payload: VoiceReviewHoldSettingsPayload,
+    ) => {
+      const trusted = authorize(principal, true);
+      const validated = decodeVoiceReviewHoldSettingsPayload(payload);
+      const result = await request(
+        trusted,
+        holdSettingsPath(trusted),
+        { source_id: trusted.source_id, ...validated },
+        // Writes need the same operate scope as pause and play; the broker grant needs both.
+        { method: "PUT", reportForbidden: true, conflictOnlyOn409: true },
+      );
+      const settings = sourceHoldSettings(result, trusted.source_id);
+      if (
+        settings.revision <= validated.expected_revision ||
+        settings.hold_seconds !== validated.hold_seconds
+      )
+        throw new VoiceReviewUnavailableError({});
+      return settings;
     },
     sendReviewed: async (
       principal: EnvironmentSessionPrincipalShape,
@@ -1034,7 +1115,7 @@ export class VoiceReview extends Context.Service<
     readonly recent: (
       principal: EnvironmentSessionPrincipalShape,
       limit: number,
-    ) => Effect.Effect<typeof VoiceReviewRecentList.Type, VoiceReviewError>;
+    ) => Effect.Effect<VoiceReviewRecentList, VoiceReviewError>;
     readonly registrySnapshot: (
       principal: EnvironmentSessionPrincipalShape,
       cursor: string | undefined,
@@ -1050,16 +1131,16 @@ export class VoiceReview extends Context.Service<
     ) => Effect.Effect<ThreadRegistryEvents, VoiceReviewError>;
     readonly correctAssociation: (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryAssociationPayload.Type,
+      payload: ThreadRegistryAssociationPayload,
     ) => Effect.Effect<ThreadRegistryMutationReceipt, VoiceReviewError>;
     readonly correctLabel: (
       principal: EnvironmentSessionPrincipalShape,
-      payload: typeof ThreadRegistryLabelPayload.Type,
+      payload: ThreadRegistryLabelPayload,
     ) => Effect.Effect<ThreadRegistryMutationReceipt, VoiceReviewError>;
     readonly diagnostics: (
       principal: EnvironmentSessionPrincipalShape,
       id: string,
-    ) => Effect.Effect<typeof VoiceReviewDiagnostics.Type, VoiceReviewError>;
+    ) => Effect.Effect<VoiceReviewDiagnostics, VoiceReviewError>;
     readonly list: (
       principal: EnvironmentSessionPrincipalShape,
       scope: "pending" | "recent",
@@ -1084,6 +1165,13 @@ export class VoiceReview extends Context.Service<
       id: string,
       payload: VoiceReviewSendReviewedPayload,
     ) => Effect.Effect<VoiceReviewSendReviewedResult, VoiceReviewError>;
+    readonly holdSettings: (
+      principal: EnvironmentSessionPrincipalShape,
+    ) => Effect.Effect<VoiceReviewHoldSettings | null, VoiceReviewError>;
+    readonly updateHoldSettings: (
+      principal: EnvironmentSessionPrincipalShape,
+      payload: VoiceReviewHoldSettingsPayload,
+    ) => Effect.Effect<VoiceReviewHoldSettings, VoiceReviewError>;
   }
 >()("t3/voiceReview/bridge/VoiceReview") {}
 
@@ -1147,6 +1235,12 @@ const make = Effect.gen(function* () {
     ),
     sendReviewed: Effect.fn("VoiceReview.sendReviewed")((principal, id, payload) =>
       call(() => bridge.sendReviewed(principal, id, payload)),
+    ),
+    holdSettings: Effect.fn("VoiceReview.holdSettings")((principal) =>
+      call(() => bridge.holdSettings(principal)),
+    ),
+    updateHoldSettings: Effect.fn("VoiceReview.updateHoldSettings")((principal, payload) =>
+      call(() => bridge.updateHoldSettings(principal, payload)),
     ),
   });
 });

@@ -1,7 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -9,7 +7,8 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
@@ -19,7 +18,7 @@ import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/Provid
 
 const driver = ProviderDriverKind.make("codex");
 const currentCheck = (): Effect.Effect<void, ProviderEventOrigin.ProviderEventOriginStaleError> =>
-  Effect.sync(() => undefined);
+  Effect.undefined;
 const owner = () => ({
   binding: {
     threadId: ThreadId.make("app-thread"),

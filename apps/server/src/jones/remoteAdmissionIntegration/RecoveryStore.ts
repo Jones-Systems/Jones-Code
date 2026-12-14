@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synchronous receiver identity hashes and opaque IDs preserve retained command/fence bytes.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous receiver identity hashes and opaque IDs preserve retained command/fence bytes.
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

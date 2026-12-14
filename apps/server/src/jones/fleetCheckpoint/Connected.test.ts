@@ -1,6 +1,6 @@
 import * as InProcessMcp from "../../mcp/McpHttpServer.ts";
 // This acceptance fixture owns a Node child and its bounded shutdown outside the Effect service under test.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import * as NodeFSP from "node:fs/promises";
@@ -49,6 +49,7 @@ it.live.skipIf(!hostSource || !python)(
     Effect.gen(function* () {
       const root = yield* Effect.promise(() =>
         NodeFSP.mkdtemp(
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           NodePath.join(process.env.JONES_FLEET_TEST_SCRATCH ?? NodeOS.tmpdir(), "jfc-"),
         ),
       );

@@ -551,6 +551,7 @@ export default async function threadMonitorRequests(ctx) {
         status: "unresolved; outer harness owns namespace teardown",
       };
       evidence.status = "failed";
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- A persistence failure surfaces only when no primary failure is already propagating.
       if (!primaryError) throw error;
     } finally {
       await persist();

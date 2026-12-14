@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded synthetic Git fixtures with exact teardown; shared with the dependency-free Node runner.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded synthetic Git fixtures with exact teardown; shared with the dependency-free Node runner.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Effect from "effect/Effect";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Exit from "effect/Exit";

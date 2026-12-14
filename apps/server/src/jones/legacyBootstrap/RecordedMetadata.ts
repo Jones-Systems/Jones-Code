@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous canonical hashes bind persisted private identities, matching LegacyBootstrap and CheckoutProtocol.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous canonical hashes bind persisted private identities, matching LegacyBootstrap and CheckoutProtocol.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

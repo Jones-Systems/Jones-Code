@@ -1,7 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The private-file check needs lstat, owner metadata, and O_NOFOLLOW/O_EXCL creation at the Node filesystem boundary.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The private-file check needs lstat, owner metadata, and O_NOFOLLOW/O_EXCL creation at the Node filesystem boundary.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The synchronous Node adapter needs native path semantics outside an Effect runtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The synchronous Node adapter needs native path semantics outside an Effect runtime.
 import * as NodePath from "node:path";
 import { ConversationLibraryError } from "@t3tools/shared/conversationLibrary";
 import { ConversationLibraryStore, type LibraryDatabase } from "./Store.ts";

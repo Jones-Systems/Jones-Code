@@ -23,6 +23,7 @@ const source = Effect.fn("WorktreeHandlers.source")(function* (request: SourceRe
   return yield* policy.source(scope.thread.threadId, request).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         new OrchestratorMcpFailure({
           code: "invalid_request",
           message:

@@ -43,8 +43,7 @@ const make = Effect.gen(function* () {
     const scan = makeScheduleScanClock();
     const health = makeSourceHealth(name);
     const run = (trigger: ScanTrigger) =>
-      scan(trigger).pipe(
-        Effect.flatMap((value) => Effect.provideService(runDueWork, CurrentScheduleScan, value)),
+      Effect.provideServiceEffect(runDueWork, CurrentScheduleScan, scan(trigger)).pipe(
         withoutParentSpan,
         Effect.provideContext(context),
         Effect.catchCause((cause) =>

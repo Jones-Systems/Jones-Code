@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-global-process-runtime -- Standalone launcher boundary uses native host identity; platform qualification also accepts injected test adapters. */
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Detached launcher timing stays on Node built-ins.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Detached launcher timing stays on Node built-ins.
 // Imported by the detached launcher: keep this boundary on Node built-ins.
 import {
   makePrivateDirectory,
@@ -185,6 +185,7 @@ export interface StagedQualifiedRuntime {
   readonly privateStage?: true;
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class QualifiedRuntimeBlockedError extends Error {
   readonly reason:
     | "bootstrap-required"

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared metadata/path checks and ordinary-UID native file/command ports; no payload filesystem loader.
+// oxlint-disable effecttsgo/node-builtin-import -- Shared metadata/path checks and ordinary-UID native file/command ports; no payload filesystem loader.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -22,6 +22,7 @@ const AppInfo = Schema.Struct({
 });
 export const decodeAppInfo = Schema.decodeUnknownSync(AppInfo);
 export const decodeAppMetadata = Schema.decodeUnknownSync(AppMetadata);
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesCandidateStartupGateUnavailableError extends Error {
   readonly _tag = "JonesCandidateStartupGateUnavailableError";
   readonly requiredProtocol = 1;

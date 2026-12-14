@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- C4 SQLite adapter; lock order is common-store guard then the producer's publication.
+// oxlint-disable effecttsgo/node-builtin-import -- C4 SQLite adapter; lock order is common-store guard then the producer's publication.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

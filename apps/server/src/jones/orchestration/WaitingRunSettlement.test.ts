@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CheckpointScopeId, RunAttemptId, RunId } from "@t3tools/contracts";
+import { CheckpointScopeId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
 import { canSettleWaitingRun, type WaitingRunStopEvidence } from "./WaitingRunSettlement.ts";
 
 const runId = RunId.make("waiting-run");

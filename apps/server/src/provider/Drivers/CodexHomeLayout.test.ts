@@ -299,6 +299,48 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         }),
     );
 
+    it.effect.skipIf(!symlinksSupported)(
+      "keeps turn metadata databases and their sidecars local regardless of creation order",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+          const shadowHome = yield* makeTempDir("t3code-codex-shadow-");
+          const layout = yield* resolveCodexHomeLayout(
+            decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+          );
+          const entries = [
+            "turn_metadata_1.sqlite",
+            "turn_metadata_1.sqlite-wal",
+            "turn_metadata_1.sqlite-shm",
+            "turn_metadata_1.sqlite-journal",
+            "turn_metadata_12.sqlite",
+          ] as const;
+          const legacy = "turn_metadata_2.sqlite";
+          const target = path.join(sharedHome, legacy);
+          yield* writeTextFile(target, "legacy");
+          yield* fileSystem.symlink(target, path.join(shadowHome, legacy));
+          yield* writeTextFile(path.join(shadowHome, entries[0]), "local");
+          yield* materializeCodexShadowHome(layout);
+          for (const name of entries) {
+            yield* writeTextFile(path.join(sharedHome, name), "shared");
+          }
+          yield* materializeCodexShadowHome(layout);
+          expect(yield* fileSystem.readFileString(path.join(shadowHome, entries[0]))).toBe("local");
+          for (const name of entries.slice(1)) {
+            expect(yield* fileSystem.exists(path.join(shadowHome, name))).toBe(false);
+            yield* writeTextFile(path.join(shadowHome, name), "local");
+          }
+          yield* materializeCodexShadowHome(layout);
+          expect(yield* fileSystem.readLink(path.join(shadowHome, legacy))).toBe(target);
+          for (const name of entries) {
+            expect(yield* fileSystem.readFileString(path.join(shadowHome, name))).toBe("local");
+            expect(yield* fileSystem.readFileString(path.join(sharedHome, name))).toBe("shared");
+          }
+        }),
+    );
+
     it.effect("rejects shadow homes that point at the shared home", () =>
       Effect.gen(function* () {
         const sharedHome = yield* makeTempDir("t3code-codex-shared-");

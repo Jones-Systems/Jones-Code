@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- C4 readback observes both Git registration and the filesystem after removal.
+// oxlint-disable effecttsgo/node-builtin-import -- C4 readback observes both Git registration and the filesystem after removal.
 import { RESERVATION_DDL } from "./ParticipantGuard.ts";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeFSP from "node:fs/promises";

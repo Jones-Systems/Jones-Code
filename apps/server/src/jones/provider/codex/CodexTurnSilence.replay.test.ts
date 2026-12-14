@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -30,6 +32,11 @@ import {
   CODEX_TURN_SILENT,
   codexTurnSilenceMessage,
 } from "./CodexTurnSilence.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const SILENCE = `${Math.ceil(CODEX_TURN_SILENCE_BUDGET_MS / 60_000) + 1} minutes` as const;
 const LONG_QUIET = `${Math.ceil(CODEX_TURN_SILENCE_BUDGET_MS / 60_000) * 3} minutes` as const;
@@ -97,7 +104,7 @@ const runRecipe = (recipe: ReplayRecipe) =>
 const provideReplay = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.scoped,
-    Effect.provide(IdAllocator.layer),
+    Effect.provide(layerIdAllocatorWithRandom),
     provideDeterministicTestRuntime,
     Effect.provide(NodeServices.layer),
   );

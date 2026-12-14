@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A private temporary index file per preserve build; every Git command runs through the owning server's native adapter.
+// oxlint-disable effecttsgo/node-builtin-import -- A private temporary index file per preserve build; every Git command runs through the owning server's native adapter.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

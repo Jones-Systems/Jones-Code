@@ -244,14 +244,13 @@ const make = Effect.gen(function* () {
             Effect.provideService(Scope.Scope, entryScope),
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- SSH tunnel details are collapsed on purpose into the renderer-facing message.
                 new DesktopDeviceMediaTunnelError({
                   message: "Device media SSH tunnel could not be established.",
                 }),
             ),
           ),
-        ).pipe(
-          Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : close(id, rendererId))),
-        );
+        ).pipe(Effect.onError(() => close(id, rendererId)));
       }),
     );
   });

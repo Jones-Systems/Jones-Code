@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixed account coordinates are independent of application and environment overrides.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixed account coordinates are independent of application and environment overrides.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

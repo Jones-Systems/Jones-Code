@@ -52,9 +52,12 @@ export const makeVoiceReviewComposition = Effect.fn("voiceReview.makeComposition
       const currentEnvironment = yield* identity.getEnvironmentId;
       if (currentEnvironment !== environmentId || request.source_instance_id !== currentEnvironment)
         return yield* new VoiceReviewUnavailableError({});
-      const { assignment, workstream } = yield* personal
-        .readThread(ThreadId.make(request.native_thread_id))
-        .pipe(Effect.mapError(() => new VoiceReviewUnavailableError({})));
+      const { assignment, workstream } = yield* (
+        personal
+          .readThread(ThreadId.make(request.native_thread_id))
+          // oxlint-disable-next-line t3code/require-error-cause -- the review bridge reports only that the thread is unavailable
+          .pipe(Effect.mapError(() => new VoiceReviewUnavailableError({})))
+      );
       if (workstream === null) return null;
       return {
         workstream_ref: `native:${workstream.id}`,

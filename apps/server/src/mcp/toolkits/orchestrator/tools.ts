@@ -1,4 +1,5 @@
 import { DocumentSectionsTool } from "../../../jones/documentSections/tool.ts";
+import { LinkedSendReceiptTool } from "../../../jones/peerTransport/SendOriginTool.ts";
 import { GoalContinuityTool } from "../../../jones/goals/continuity/tool.ts";
 import { ThreadGoalTool } from "../../../jones/goals/tool.ts";
 import { TaskContinueTool } from "../../../jones/taskContinuation/tool.ts";
@@ -49,6 +50,8 @@ import {
   OrchestratorMcpTaskStatusInput,
   OrchestratorMcpDelegateTaskLookupInput,
   OrchestratorMcpDelegateTaskLookupResult,
+  OrchestrationV2ForceStopThreadResult,
+  OrchestratorMcpThreadForceStopInput,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
@@ -60,7 +63,7 @@ import {
   OrchestratorMcpThreadSettleInput,
   OrchestratorMcpThreadSettleResult,
   OrchestratorMcpThreadSendReceiptLookupInput,
-  OrchestratorMcpThreadSendReceiptLookupResult,
+  PeerSendReceiptResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
   ThreadMetadataMcpUpdateInput,
@@ -188,13 +191,14 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep thread Working for a background shell/Monitor: pass `taskIds` once started (not subagents, delegates, dev servers). `waiting=false` clears.",
+    "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(20),
     ),
     waiting: Schema.optional(Schema.Boolean),
+    needsUserAction: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),
@@ -328,9 +332,9 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 export const ThreadSendReceiptLookupTool = Tool.make("t3_thread_send_receipt_lookup", {
   description:
-    "Read the original authenticated SEND receipt by exact thread, command key and digest. Missing or pruned evidence is unknown. Never retries SEND.",
+    "Peer only. Read by exact thread, forwarded key and digest. Agents use t3_thread_send_receipt with the original clientRequestId.",
   parameters: OrchestratorMcpThreadSendReceiptLookupInput,
-  success: OrchestratorMcpThreadSendReceiptLookupResult,
+  success: PeerSendReceiptResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -341,7 +345,7 @@ export const ThreadSendReceiptLookupTool = Tool.make("t3_thread_send_receipt_loo
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send a message to any T3 thread in this environment, or in a linked one with environmentId. Use awaitResult=true only when you need an explicit answer and will end your turn. This thread stays Waiting and wakes once with the correlated answer or terminal outcome. A held admission carrying dependency is tracked; do not resend, poll, or also foreground-wait. Release unwanted dependencies with t3_thread_dependency_release. For ordinary messages, T3 automatically adds the sender’s current title linked to its exact thread reference and a Sent timestamp in Eastern Time at server acceptance; retries retain the original header. Write only the summary and body, without a manual sender/time header. Put the useful summary first, generally followed by 2-3 short bullets; prioritize the first roughly 300 visible characters and five physical preview lines, and put long IDs, references, and full detail below. Leading-slash commands pass through unchanged so command handling is preserved. If no sender thread is available, the header says unavailable. The target cannot have broader permission modes than the caller. Use delegate_task with the full review context and a new clientRequestId for independent review rounds. For a follow-up that must preserve a completed local Claude task's original native conversation, use t3_task_continue; it continues or refuses without starting fresh. Other follow-ups can send to childThreadId. After the original task completes, a requested follow-up creates a fresh task in that child thread and returns taskId; its completion notifies the parent, and the original result stays unchanged. mode='auto' starts an idle thread, steers a fully active turn, or queues behind a turn that is not yet steerable. Use queue to deliver at the next safe tool boundary when active steering is supported, or after the current turn otherwise. Use separate_turn when the message must wait for its own turn, steer for an immediate in-flight update, or restart to interrupt-and-restart the active turn. clientRequestId makes retries idempotent. Pass forwardedAttachments to copy images or files located by t3_thread_read into the same message.",
+    "Send a message to any T3 thread in this environment, or in a linked one with environmentId. Use awaitResult=true only when you need an explicit answer and will end your turn. This thread stays Waiting and wakes once with the correlated answer or terminal outcome. A held admission carrying dependency is tracked; do not resend, poll, or also foreground-wait. Release unwanted dependencies with t3_thread_dependency_release. For ordinary messages, T3 automatically adds the sender’s current title linked to its exact thread reference and a Sent timestamp in Eastern Time at server acceptance; retries retain the original header. Write only the summary and body, without a manual sender/time header. Put the useful summary first, generally followed by 2-3 short bullets; prioritize the first roughly 300 visible characters and five physical preview lines, and put long IDs, references, and full detail below. Leading-slash commands pass through unchanged so command handling is preserved. If no sender thread is available, the header says unavailable. The target cannot have broader permission modes than the caller. If the target is `readOnly`, message its parent. Use delegate_task with the full review context and a new clientRequestId for independent review rounds. For a follow-up that must preserve a completed local Claude task's original native conversation, use t3_task_continue; it continues or refuses without starting fresh. Other follow-ups can send to childThreadId. After the original task completes, a requested follow-up creates a fresh task in that child thread and returns taskId; its completion notifies the parent, and the original result stays unchanged. mode='auto' starts an idle thread, steers a fully active turn, or queues behind a turn that is not yet steerable. Use queue to deliver at the next safe tool boundary when active steering is supported, or after the current turn otherwise. Use separate_turn when the message must wait for its own turn, steer for an immediate in-flight update, or restart to interrupt-and-restart the active turn. clientRequestId makes retries idempotent. Pass forwardedAttachments to copy images or files located by t3_thread_read into the same message.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -377,6 +381,19 @@ const ThreadInterruptTool = Tool.make("t3_thread_interrupt", {
 })
   .annotate(Tool.Title, "Interrupt a T3 thread")
   .annotate(Tool.Destructive, true);
+
+const ThreadForceStopTool = Tool.make("t3_thread_force_stop", {
+  description:
+    "Force stop a thread's specified run after it ignores Stop. Can kill the thread's agent process. Use only when the user asks to force stop. For a delegate, use `task_cancel`.",
+  parameters: OrchestratorMcpThreadForceStopInput,
+  success: OrchestrationV2ForceStopThreadResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Force stop a T3 thread")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 
 const ThreadSettleTool = Tool.make("t3_thread_settle", {
   description:
@@ -481,9 +498,11 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadReadTool,
   ThreadUpdateTool,
   ThreadSendTool,
+  LinkedSendReceiptTool,
   ThreadSendReceiptLookupTool,
   ThreadWaitTool,
   ThreadInterruptTool,
+  ThreadForceStopTool,
   EnvironmentLinksTool,
   EnvironmentLinkTool,
   EnvironmentUnlinkTool,

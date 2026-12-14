@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded same-user native probes; argv is transient and never returned.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded same-user native probes; argv is transient and never returned.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Snapshot files are opened via the no-follow adapter.
+// oxlint-disable effecttsgo/node-builtin-import -- Snapshot files are opened via the no-follow adapter.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import {

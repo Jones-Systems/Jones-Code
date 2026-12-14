@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off - Vitest's virtual clock exercises the composer-owned scheduler.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   createProviderWorkspaceRefresh,

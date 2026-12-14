@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeFS from "node:fs";
 
 let publicationSequence = 0;
@@ -28,12 +28,14 @@ export function publishAcpReplayStatus(statusPath: string, status: unknown): voi
         NodeFS.rmSync(temporaryPath, { force: true });
       } catch (cleanupFailure) {
         if (failed) {
+          // oxlint-disable-next-line eslint/preserve-caught-error, eslint/no-unsafe-finally -- legacy Jones error keeps its context in the message; legacy Jones cleanup deliberately overrides the pending completion
           throw new AggregateError(
             [publicationFailure, cleanupFailure],
             "ACP replay status publication and cleanup failed.",
             { cause: publicationFailure },
           );
         }
+        // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
         throw cleanupFailure;
       }
     }

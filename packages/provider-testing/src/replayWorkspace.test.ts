@@ -87,10 +87,13 @@ it.live.each(["init", "repair"] as const)(
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const bin = yield* fs.makeTempDirectory({ prefix: "t3-replay-git-diagnostics-" });
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the fixture puts a failing git first on the real PATH its child processes inherit.
         const previousPath = process.env.PATH;
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- restores the PATH the fixture replaced.
             if (previousPath === undefined) delete process.env.PATH;
+            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- restores the PATH the fixture replaced.
             else process.env.PATH = previousPath;
             yield* fs.remove(bin, { recursive: true, force: true }).pipe(Effect.orDie);
           }),
@@ -112,6 +115,7 @@ exec /usr/bin/git "$@"
 `,
         );
         yield* fs.chmod(git, 0o700);
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the fixture puts a failing git first on the real PATH its child processes inherit.
         process.env.PATH = bin + ":" + previousPath;
         const result = yield* Effect.scoped(checkpointWorkspace("diagnostic-failure")).pipe(
           Effect.catchTags({ ReplayFixtureGitCommandError: (error) => Effect.succeed(error) }),

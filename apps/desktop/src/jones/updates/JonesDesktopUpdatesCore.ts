@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-rpc-permission-bypass -- The preserved controller client is a Jones Actions catalog client, never an environment RPC client. */
-// @effect-diagnostics nodeBuiltinImport:off - Native updater uses ordinary-UID filesystem and process operations.
+// oxlint-disable effecttsgo/node-builtin-import -- Native updater uses ordinary-UID filesystem and process operations.
 import type { JonesRecoveryPreflightInput } from "@t3tools/contracts/jones/jonesOperations";
 import {
   NativeRecoveryPreflights,
@@ -3153,7 +3153,11 @@ export class JonesDesktopUpdateController {
   async install(
     handle?: string,
     campaignId?: string,
-    plan?: { readonly operationId: string; readonly recovery?: RecoveryReview },
+    plan?: {
+      readonly operationId: string;
+      readonly recovery?: RecoveryReview;
+      readonly extendedMigration?: boolean;
+    },
   ): Promise<{
     accepted: boolean;
     completed: boolean;
@@ -3417,7 +3421,14 @@ export class JonesDesktopUpdateController {
       await new Promise<void>((resolve, reject) => {
         const child = NodeChildProcess.spawn(
           "/usr/bin/python3",
-          [helper, "--manifest", this.manifestPath, "--activate", intentPath],
+          [
+            helper,
+            "--manifest",
+            this.manifestPath,
+            "--activate",
+            intentPath,
+            ...(plan?.extendedMigration === true ? ["--extended-migration"] : []),
+          ],
           { detached: true, stdio: "ignore" },
         );
         child.once("error", () => reject(new Error("Native activation helper could not start.")));

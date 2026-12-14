@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { assert, it } from "@effect/vitest";
@@ -54,6 +56,11 @@ import * as RecoveryStartDenial from "../provider/RecoveryStartDenial.ts";
 import { questionAnswerCommandId } from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as RuntimeStop from "./RuntimeStop.ts";
 import * as StopStore from "./RuntimeStopSqlite.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer, AuthSessions.layer).pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
@@ -614,12 +621,15 @@ it.effect.each(startCases)(
         const claimCommitted = yield* Deferred.make<void>();
         const runningWorker =
           start === "before executor" || start === "settlement rollback"
-            ? yield* Effect.gen(function* () {
+            ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+              yield* Effect.gen(function* () {
                 const gated = yield* Layer.build(
                   EffectWorker.layerWithOptions({ workerId: "gated-worker" }).pipe(
                     Layer.provide(
                       RecoveryStartDenial.layer.pipe(
-                        Layer.provide(Layer.merge(CommandReceipts.layer, IdAllocator.layer)),
+                        Layer.provide(
+                          Layer.merge(CommandReceipts.layer, layerIdAllocatorWithRandom),
+                        ),
                       ),
                     ),
                     Layer.provide(

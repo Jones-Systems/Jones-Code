@@ -187,10 +187,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const busyRef = useRef(false);
   const queuedRuns = workflow?.queuedRuns ?? [];
   // A fresh message starts its own turn. It can skip compaction, but cannot steer into a turn.
-  const canPromote = ({ run, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
+  const canPromote = ({ startsOwnTurn, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
     workflow?.canPromoteToSteer === true &&
     !stopBlocksPromotion &&
-    (run.freshContext !== true || workflow.promoteSkipsCompaction === true);
+    (!startsOwnTurn || workflow.promoteSkipsCompaction === true);
   const batch = useMobileQueuedSteerBatch({
     ...target,
     projection,
@@ -329,13 +329,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       className="flex-1"
       // UIKit must inset content beneath the floating translucent iOS header.
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerClassName="px-5 pb-6"
+      contentContainerClassName="pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
       <ContinuationChoiceNotice environmentId={target.environmentId} threadId={target.threadId} />
       <MobileQueuedSteerBatchAction batch={batch} />
       {workflow?.isHeld && queuedRuns.length > 0 ? (
-        <View className="gap-2 py-3">
+        <View className="gap-2 px-5 py-3">
           <Text className="text-sm text-foreground-muted">
             <T>Queue paused</T>
           </Text>
@@ -365,10 +365,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         </View>
       ) : null}
       {editBlockedReason !== null && queuedRuns.length > 0 ? (
-        <Text className="py-3 text-sm text-foreground-muted">{editBlockedReason}</Text>
+        <Text className="px-5 py-3 text-sm text-foreground-muted">{editBlockedReason}</Text>
       ) : null}
       {queuedRuns.length === 0 ? (
-        <Text className="pt-6 text-center text-sm text-foreground-muted">
+        <Text className="px-5 pt-6 text-center text-sm text-foreground-muted">
           <T>No messages waiting in this queue.</T>
         </Text>
       ) : null}
@@ -377,7 +377,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         const controls = resolveThreadQueueRowControls({
           busy: busyRunId !== null,
           canPromoteToSteer: !workspaceMissing && canPromote(entry),
-          canSendNow: !workspaceMissing && (workflow?.canSendNow ?? false),
+          canSendNow: !workspaceMissing && workflow?.canSendNow === true,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,
           isGuestMessage: context?.guest !== undefined,
@@ -386,13 +386,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         const title =
           controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
         return (
-          <View key={run.id} className="flex-row items-center border-b border-border bg-sheet">
+          <View key={run.id} className="flex-row items-center bg-sheet">
             <QueueRowSwipeable
               enabled={busyRunId === null && controls.canDismiss}
               background={theme["--color-sheet"]}
               onRemove={() => void act(run.id, "remove")}
             >
-              <View className="flex-row items-center">
+              <View className="mx-5 flex-row items-center border-b border-border">
                 <Menu
                   accessibilityLabel={gt`Actions for queued message ${{ number: index + 1 }}`}
                   shouldOpenOnLongPress
@@ -534,6 +534,7 @@ function QueueRowSwipeable(props: {
       containerStyle={{ backgroundColor: props.background, flex: 1 }}
       childrenContainerStyle={{ backgroundColor: props.background }}
       onSwipeableOpen={(direction) => {
+        // oxlint-disable-next-line typescript/no-unsafe-enum-comparison -- SwipeDirection.RIGHT is the string "right" at runtime, and comparing the literal avoids a runtime import of the enum from the library's internal props module
         if (direction !== "right") return;
         swipeableRef.current?.close();
         props.onRemove();

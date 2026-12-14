@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - synchronous pre-exec boundary for a future standalone launcher.
+// oxlint-disable effecttsgo/node-builtin-import -- synchronous pre-exec boundary for a future standalone launcher.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -29,6 +29,7 @@ export type ProcessPlacementBinding = ProcessPlacementIdentity &
     | { readonly version: 2; readonly workloadMode: "systemd-descendant" }
   );
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ProcessPlacementError extends Error {
   constructor(message: string) {
     super(`Process placement required: ${message}`);

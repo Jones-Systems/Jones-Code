@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - The scheduler runs in web and native clients, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- The scheduler runs in web and native clients, outside an Effect runtime.
 import type { JonesInstallPlanDevice } from "@t3tools/contracts/jones/installPlan";
 import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { operationOutstanding } from "./model.ts";

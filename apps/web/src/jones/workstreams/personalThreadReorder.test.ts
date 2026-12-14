@@ -52,7 +52,7 @@ describe("planWorkstreamThreadReorder", () => {
             ]
           : [],
       );
-      const assignments = planWorkstreamThreadReorder({
+      const { assignments } = planWorkstreamThreadReorder({
         ...input,
         movedId: "moved",
         neighborId: "a3",
@@ -103,7 +103,7 @@ describe("planWorkstreamThreadReorder", () => {
       ["a3", "a1"],
       ["a2", "a3"],
     ] as const) {
-      const assignments = planWorkstreamThreadReorder({
+      const { assignments } = planWorkstreamThreadReorder({
         ...input,
         activeOrder: sortActiveThreadsByOrderKey(rows).map(({ id }) => id),
         keysById: new Map(rows.map(({ id, activeOrderKey }) => [id, activeOrderKey])),
@@ -133,7 +133,7 @@ describe("planWorkstreamThreadReorder", () => {
         ["u3", undefined],
       ],
     );
-    const assignments = planWorkstreamThreadReorder({
+    const { assignments } = planWorkstreamThreadReorder({
       ...input,
       movedId: "u3",
       neighborId: "u1",
@@ -165,7 +165,10 @@ describe("planWorkstreamThreadReorder", () => {
         ["a2", "a"],
       ],
     );
-    expect(planWorkstreamThreadReorder({ ...input, ...move })).toEqual([]);
+    expect(planWorkstreamThreadReorder({ ...input, ...move })).toEqual({
+      branch: "unchanged",
+      assignments: [],
+    });
   });
 
   it.each([
@@ -180,7 +183,11 @@ describe("planWorkstreamThreadReorder", () => {
         ["b1", "b"],
       ],
     );
-    expect(planWorkstreamThreadReorder({ ...input, movedId, neighborId, after: false })).toBeNull();
+    expect(planWorkstreamThreadReorder({ ...input, movedId, neighborId, after: false })).toEqual({
+      branch: "validation",
+      assignments: null,
+      reason: "group-mismatch",
+    });
   });
 
   it.each([
@@ -198,7 +205,7 @@ describe("planWorkstreamThreadReorder", () => {
         after: false,
         writableKeys: new Set(move.writable),
       }),
-    ).toBeNull();
+    ).toEqual({ branch: "validation", assignments: null, reason: "invalid-endpoints" });
   });
 
   it.each(["keyed", "keyless"] as const)(
@@ -222,12 +229,13 @@ describe("planWorkstreamThreadReorder", () => {
           ["b1", otherKey],
         ],
       );
-      const assignments = planWorkstreamThreadReorder({
+      const { assignments, branch } = planWorkstreamThreadReorder({
         ...input,
         movedId: "a2",
         neighborId: "a1",
         after: false,
       });
+      expect(branch).toBe("leading-slot");
       expect(assignments).not.toBeNull();
       expect(assignments!.length).toBeGreaterThan(0);
       for (const { id, orderKey } of assignments!) {
@@ -245,7 +253,7 @@ describe("planWorkstreamThreadReorder", () => {
 
   it("places a row after its neighbor within the same group", () => {
     const input = fixture(["a1", "a2", "a3"], []);
-    const assignments = planWorkstreamThreadReorder({
+    const { assignments } = planWorkstreamThreadReorder({
       ...input,
       movedId: "a1",
       neighborId: "a3",
@@ -273,12 +281,13 @@ describe("planWorkstreamThreadReorder", () => {
     );
     input.writableKeys.delete("first");
     input.writableKeys.delete("last");
-    const assignments = planWorkstreamThreadReorder({
+    const { assignments, branch } = planWorkstreamThreadReorder({
       ...input,
       movedId: "moved",
       neighborId: "b2",
       after: true,
     });
+    expect(branch).toBe("keyed");
     expect(assignments?.map(({ id }) => id)).toEqual(["b1", "b2", "b4", "b3", "a2", "a1", "moved"]);
     let rows = input.rows;
     for (const { id, orderKey } of assignments!) {
@@ -314,7 +323,7 @@ describe("planWorkstreamThreadReorder", () => {
     );
     input.writableKeys.delete("lo");
     input.writableKeys.delete("b2");
-    const assignments = planWorkstreamThreadReorder({
+    const { assignments } = planWorkstreamThreadReorder({
       ...input,
       movedId: "u",
       neighborId: "b1",
@@ -345,11 +354,14 @@ describe("planWorkstreamThreadReorder", () => {
       ],
     );
     input.writableKeys.delete("frozen");
-    expect(
-      planWorkstreamThreadReorder({ ...input, movedId: "u", neighborId: "b1", after: true })?.map(
-        ({ id }) => id,
-      ),
-    ).toEqual(["b2", "u"]);
+    const plan = planWorkstreamThreadReorder({
+      ...input,
+      movedId: "u",
+      neighborId: "b1",
+      after: true,
+    });
+    expect(plan.branch).toBe("tied-window");
+    expect(plan.assignments?.map(({ id }) => id)).toEqual(["b2", "u"]);
   });
 
   it("refuses materialization ahead of a frozen keyless row in the same group", () => {
@@ -361,7 +373,7 @@ describe("planWorkstreamThreadReorder", () => {
         neighborId: "a1",
         after: false,
         writableKeys: new Set(["a1", "a2"]),
-      }),
+      }).assignments,
     ).not.toBeNull();
     const crossing = fixture(["a1", "frozen", "a2"], []);
     expect(
@@ -372,7 +384,7 @@ describe("planWorkstreamThreadReorder", () => {
         after: false,
         writableKeys: new Set(["a1", "a2"]),
       }),
-    ).toBeNull();
+    ).toEqual({ branch: "leading-slot", assignments: null, reason: "unwritable-sibling" });
   });
 });
 
@@ -401,7 +413,7 @@ describe("cross-group placement planning", () => {
         ["b1", "b"],
       ],
     );
-    const assignments = planWorkstreamThreadReorder({ ...input, ...scenario });
+    const { assignments } = planWorkstreamThreadReorder({ ...input, ...scenario });
     expect(assignments).not.toBeNull();
     const membership = new Map(input.groupIdByKey);
     membership.set(scenario.movedId, scenario.destinationGroupId);
@@ -422,7 +434,7 @@ describe("cross-group placement planning", () => {
         ["a2", "a"],
       ],
     );
-    const assignments = planWorkstreamThreadReorder({
+    const { assignments } = planWorkstreamThreadReorder({
       ...input,
       movedId: "pinned",
       neighborId: "a1",
@@ -455,6 +467,6 @@ describe("cross-group placement planning", () => {
         after: false,
         destinationGroupId: "a",
       }),
-    ).toBeNull();
+    ).toEqual({ branch: "validation", assignments: null, reason: "group-mismatch" });
   });
 });

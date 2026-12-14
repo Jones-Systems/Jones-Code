@@ -126,6 +126,7 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     yield* bootWorkerStarted("held-queue-expiry");
     const scheduler = yield* Scheduler.Scheduler;
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
     const expiryMs = heldQueueExpiryMs(process.env[HELD_QUEUE_EXPIRY_HOURS_ENV]);
     let lastSweepMs: number | undefined;
     const due = Effect.gen(function* () {

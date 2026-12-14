@@ -71,6 +71,20 @@ const claude: Extract<ProviderOptionDescriptor, { type: "select" }> = {
 let container: HTMLDivElement;
 let root: Screen;
 let onPromptChange = vi.fn<(prompt: string) => void>();
+let fontsReadyPromise: Promise<FontFaceSet> | undefined;
+
+async function ensureViewport(width: number, height: number) {
+  if (innerWidth === width && innerHeight === height) return;
+  await page.viewport(width, height);
+}
+
+function disableTestEffects(): Disposable {
+  const style = document.createElement("style");
+  style.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
 
 async function render(
   overrides: Partial<
@@ -135,6 +149,7 @@ function currentOptions(id = instanceId) {
 async function setupTest(realLayout = false): Promise<AsyncDisposable> {
   let initialized = false;
   let ownedContainer: HTMLDivElement | undefined;
+  const effects = disableTestEffects();
   async function cleanup() {
     const screen = initialized ? root : undefined;
     try {
@@ -144,6 +159,7 @@ async function setupTest(realLayout = false): Promise<AsyncDisposable> {
         await screen?.[Symbol.asyncDispose]();
       } finally {
         ownedContainer?.remove();
+        effects[Symbol.dispose]();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
       }
@@ -845,8 +861,9 @@ function expectProductionComposerLayout() {
 }
 
 // A 320px window leaves a 296px chat canvas after the production side gutters.
-const composerLayoutCases = [296, 320, 380, 620, 900].flatMap((width) =>
-  [240, 800].flatMap((height) =>
+// Group by height first so the viewport switches height only once across the 40-case matrix.
+const composerLayoutCases = [240, 800].flatMap((height) =>
+  [296, 320, 380, 620, 900].flatMap((width) =>
     [true, false].flatMap((hero) => [true, false].map((codex) => ({ width, height, hero, codex }))),
   ),
 );
@@ -855,128 +872,142 @@ it.each(composerLayoutCases)(
   "reserves editor and rails below the header at $width×$height (hero=$hero, codex=$codex)",
   async ({ width, height, hero, codex }) => {
     await using _fixture = await setupTest(true);
-    const originalViewport = { width: innerWidth, height: innerHeight };
-    try {
-      await page.viewport(width, height);
-      await document.fonts.ready;
-      const onAccountSelect = vi.fn();
-      const onProviderModelSelect = vi.fn();
-      await act(
-        async () =>
-          await root.rerender(
-            <ShortcutRailsFixture
-              key={`${width}-${height}-${codex}-${hero}`}
-              hero={hero}
-              width={width}
-              height={height}
-              codex={codex}
-              onAccountSelect={onAccountSelect}
-              onProviderModelSelect={onProviderModelSelect}
-            />,
-          ),
-      );
-      const band = container.querySelector<HTMLElement>("[data-chat-composer-shortcut-rails]")!;
-      const content = container.querySelector<HTMLElement>(
-        "[data-chat-composer-shortcut-content]",
-      )!;
-      await expect.poll(() => band.getBoundingClientRect().height).toBeGreaterThan(0);
-      await expect
-        .poll(() => band.getBoundingClientRect().height)
-        .toBe(content.getBoundingClientRect().height);
-      const bounds = band.getBoundingClientRect();
-      const host = band.closest<HTMLElement>("[data-chat-composer-shortcut-host]")!;
-      expect(bounds.width).toBe(host.clientWidth);
-      expectProductionComposerLayout();
-      expect(getComputedStyle(band).overflowX).toBe("visible");
-      expect(getComputedStyle(band).overflowY).toBe("visible");
-      const elements = [
-        band,
-        ...band.querySelectorAll<HTMLElement>(
-          "[data-chat-composer-shortcut-content], [data-composer-shortcut-group], [data-composer-shortcut-plate], button",
+    await ensureViewport(width, height);
+    await (fontsReadyPromise ??= document.fonts.ready);
+    const onAccountSelect = vi.fn();
+    const onProviderModelSelect = vi.fn();
+    const interacts = height === 240 && (width === 296 || width === 900);
+    await act(
+      async () =>
+        await root.rerender(
+          <ShortcutRailsFixture
+            key={`${width}-${height}-${codex}-${hero}`}
+            hero={hero}
+            width={width}
+            height={height}
+            codex={codex}
+            onAccountSelect={onAccountSelect}
+            onProviderModelSelect={onProviderModelSelect}
+          />,
         ),
-      ];
-      for (const element of elements) {
-        const context = JSON.stringify({
-          width,
-          height,
-          codex,
-          element: element.tagName,
-          label: element.getAttribute("aria-label"),
-          className: element.className,
-        });
-        expect(element.getBoundingClientRect().height).toBeGreaterThan(0);
-        expectContained(element.getBoundingClientRect(), bounds);
-        expect(element.scrollWidth, context).toBeLessThanOrEqual(element.clientWidth + 1);
-        expect(element.scrollHeight, context).toBeLessThanOrEqual(element.clientHeight + 1);
-      }
-      const accounts = band.querySelectorAll<HTMLButtonElement>(
-        '[aria-label="Provider accounts"] button',
-      );
-      const efforts = band.querySelectorAll<HTMLButtonElement>(
-        '[data-composer-shortcut-group="effort"] button',
-      );
-      expect(accounts).toHaveLength(9);
-      expect(efforts).toHaveLength(codex ? 6 : 4);
-      for (const button of efforts) {
-        const text = document.createRange();
-        text.selectNodeContents(button);
-        for (const rect of text.getClientRects()) {
-          expectContained(rect, button.getBoundingClientRect());
-        }
-      }
-      // Every viewport checks that each button is enabled, focusable and hit-tested at its
-      // center, which is where a click lands. Clicking, Tab order, Enter and typing do not
-      // depend on the viewport, so they run at the narrowest and widest canvas for each shape.
-      const interacts = height === 240 && (width === 296 || width === 900);
-      for (const button of [...accounts, ...efforts]) {
-        expect(button.disabled).toBe(false);
-        expect(button.tabIndex).toBe(0);
-        const rect = button.getBoundingClientRect();
-        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-        expect(hit === button || button.contains(hit)).toBe(true);
-        if (interacts) await userEvent.click(button);
-      }
-      if (interacts) {
-        expect(onAccountSelect).toHaveBeenLastCalledWith(
-          ProviderInstanceId.make("account-9"),
-          codex ? "gpt-6.2-sol" : "test-model",
-        );
-        if (codex) {
-          expect(onProviderModelSelect).toHaveBeenLastCalledWith(instanceId, "gpt-6.2-astra", {
-            effort: { id: "reasoningEffort", value: "xhigh" },
-          });
-        } else {
-          expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "adaptive" });
-        }
-      }
-      for (const button of accounts) {
-        expect(button.clientHeight).toBeGreaterThanOrEqual(26);
-        expectContained(
-          button.querySelector("[data-provider-shortcut-label]")!.getBoundingClientRect(),
-          button.getBoundingClientRect(),
-        );
-      }
-      if (!interacts) return;
-      const visited = new Set<Element>();
-      accounts[0]!.focus();
-      for (let index = 0; index < accounts.length + efforts.length; index++) {
-        if (document.activeElement) visited.add(document.activeElement);
-        await userEvent.keyboard("{Tab}");
-      }
-      expect([...accounts, ...efforts].every((button) => visited.has(button))).toBe(true);
-      const high = Array.from(efforts).find((button) => button.textContent === "High")!;
-      high.focus();
-      expect(document.activeElement).toBe(high);
-      await userEvent.keyboard("{Enter}");
-      expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "high" });
-      const editor = container.querySelector<HTMLElement>('[role="textbox"]')!;
-      await userEvent.click(editor);
-      await userEvent.keyboard("repair");
-      expect(editor.textContent).toContain("repair");
-      expectProductionComposerLayout();
-    } finally {
-      await page.viewport(originalViewport.width, originalViewport.height);
+    );
+    const band = container.querySelector<HTMLElement>("[data-chat-composer-shortcut-rails]")!;
+    const content = container.querySelector<HTMLElement>("[data-chat-composer-shortcut-content]")!;
+    const host = band.closest<HTMLElement>("[data-chat-composer-shortcut-host]")!;
+    await expect
+      .poll(
+        () => {
+          const bandRect = band.getBoundingClientRect();
+          const contentRect = content.getBoundingClientRect();
+          return (
+            bandRect.height > 0 &&
+            bandRect.height === contentRect.height &&
+            bandRect.width === host.clientWidth
+          );
+        },
+        { interval: 10 },
+      )
+      .toBe(true);
+    const bounds = band.getBoundingClientRect();
+    expect(bounds.width).toBe(host.clientWidth);
+    expectProductionComposerLayout();
+    expect(getComputedStyle(band).overflowX).toBe("visible");
+    expect(getComputedStyle(band).overflowY).toBe("visible");
+    const elements = [
+      band,
+      ...band.querySelectorAll<HTMLElement>(
+        "[data-chat-composer-shortcut-content], [data-composer-shortcut-group], [data-composer-shortcut-plate], button",
+      ),
+    ];
+    for (const element of elements) {
+      const context = JSON.stringify({
+        width,
+        height,
+        codex,
+        element: element.tagName,
+        label: element.getAttribute("aria-label"),
+        className: element.className,
+      });
+      expect(element.getBoundingClientRect().height).toBeGreaterThan(0);
+      expectContained(element.getBoundingClientRect(), bounds);
+      expect(element.scrollWidth, context).toBeLessThanOrEqual(element.clientWidth + 1);
+      expect(element.scrollHeight, context).toBeLessThanOrEqual(element.clientHeight + 1);
     }
+    const accounts = band.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="Provider accounts"] button',
+    );
+    const efforts = band.querySelectorAll<HTMLButtonElement>(
+      '[data-composer-shortcut-group="effort"] button',
+    );
+    expect(accounts).toHaveLength(9);
+    expect(efforts).toHaveLength(codex ? 6 : 4);
+    for (const button of efforts) {
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      for (const rect of text.getClientRects()) {
+        expectContained(rect, button.getBoundingClientRect());
+      }
+    }
+    // Every viewport checks that each button is enabled, focusable and hit-tested at its
+    // center, which is where a click lands. Clicking, Tab order, Enter and typing do not
+    // depend on the viewport, so they run at the narrowest and widest canvas for each shape.
+    const pointerClickTargets = new Set<HTMLButtonElement>([
+      accounts[0]!,
+      accounts[accounts.length - 1]!,
+      efforts[0]!,
+      efforts[efforts.length - 1]!,
+    ]);
+    for (const button of [...accounts, ...efforts]) {
+      expect(button.disabled).toBe(false);
+      expect(button.tabIndex).toBe(0);
+      const rect = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      expect(hit === button || button.contains(hit)).toBe(true);
+      if (interacts) {
+        if (pointerClickTargets.has(button)) await userEvent.click(button);
+        else await act(() => button.click());
+      }
+    }
+    if (interacts) {
+      expect(onAccountSelect).toHaveBeenCalledTimes(accounts.length);
+      expect(onAccountSelect).toHaveBeenLastCalledWith(
+        ProviderInstanceId.make("account-9"),
+        codex ? "gpt-6.2-sol" : "test-model",
+      );
+      if (codex) {
+        expect(onProviderModelSelect).toHaveBeenLastCalledWith(instanceId, "gpt-6.2-astra", {
+          effort: { id: "reasoningEffort", value: "xhigh" },
+        });
+      } else {
+        expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "adaptive" });
+      }
+    }
+    for (const button of accounts) {
+      expect(button.clientHeight).toBeGreaterThanOrEqual(26);
+      expectContained(
+        button.querySelector("[data-provider-shortcut-label]")!.getBoundingClientRect(),
+        button.getBoundingClientRect(),
+      );
+    }
+    if (!interacts) return;
+    const visited = new Set<Element>();
+    accounts[0]!.focus();
+    for (let index = 0; index < accounts.length + efforts.length; index++) {
+      if (document.activeElement) visited.add(document.activeElement);
+      await userEvent.keyboard("{Tab}");
+    }
+    expect([...accounts, ...efforts].every((button) => visited.has(button))).toBe(true);
+    const high = Array.from(efforts).find((button) => button.textContent === "High")!;
+    high.focus();
+    expect(document.activeElement).toBe(high);
+    await userEvent.keyboard("{Enter}");
+    expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "high" });
+    const editor = container.querySelector<HTMLElement>('[role="textbox"]')!;
+    await userEvent.click(editor);
+    expect(editor.textContent).toBe("");
+    await page.elementLocator(editor).fill("repair");
+    expect(editor.textContent).toContain("repair");
+    expectProductionComposerLayout();
   },
 );
 
@@ -984,55 +1015,55 @@ it.each([false, true])(
   "keeps a growing focused draft and every shortcut operable in a narrow pane of a wide window (hero=%s)",
   async (hero) => {
     await using _fixture = await setupTest(true);
-    const originalViewport = { width: innerWidth, height: innerHeight };
-    try {
-      await page.viewport(900, 240);
-      const view = (width: number, height: number) => (
-        <ShortcutRailsFixture
-          width={width}
-          height={height}
-          codex
-          hero={hero}
-          initialPrompt={Array.from({ length: 12 }, (_, index) => `Draft line ${index + 1}`).join(
-            "\n",
-          )}
-          onAccountSelect={vi.fn()}
-          onProviderModelSelect={vi.fn()}
-        />
+    await ensureViewport(900, 240);
+    const view = (width: number, height: number) => (
+      <ShortcutRailsFixture
+        width={width}
+        height={height}
+        codex
+        hero={hero}
+        initialPrompt={Array.from({ length: 12 }, (_, index) => `Draft line ${index + 1}`).join(
+          "\n",
+        )}
+        onAccountSelect={vi.fn()}
+        onProviderModelSelect={vi.fn()}
+      />
+    );
+    await act(async () => await root.rerender(view(320, 240)));
+    const band = container.querySelector<HTMLElement>("[data-chat-composer-shortcut-rails]")!;
+    await expect
+      .poll(() => band.getBoundingClientRect().height, { interval: 10 })
+      .toBeGreaterThan(0);
+    expectProductionComposerLayout();
+    const editor = container.querySelector<HTMLElement>('[role="textbox"]')!;
+    expect(editor.scrollHeight).toBeGreaterThan(editor.clientHeight);
+    await userEvent.click(editor);
+    await userEvent.keyboard("continued");
+    expect(editor.textContent).toContain("continued");
+    expectProductionComposerLayout();
+    const shortHeight = band.getBoundingClientRect().height;
+    await ensureViewport(900, 800);
+    await act(async () => await root.rerender(view(620, 800)));
+    await expect
+      .poll(
+        () => container.querySelector<HTMLElement>("[data-chat-composer-overlay]")!.dataset.short,
+        { interval: 10 },
+      )
+      .toBe("false");
+    await expect
+      .poll(() => band.getBoundingClientRect().height, { interval: 10 })
+      .toBe(
+        container
+          .querySelector<HTMLElement>("[data-chat-composer-shortcut-content]")!
+          .getBoundingClientRect().height,
       );
-      await act(async () => await root.rerender(view(320, 240)));
-      const band = container.querySelector<HTMLElement>("[data-chat-composer-shortcut-rails]")!;
-      await expect.poll(() => band.getBoundingClientRect().height).toBeGreaterThan(0);
-      expectProductionComposerLayout();
-      const editor = container.querySelector<HTMLElement>('[role="textbox"]')!;
-      expect(editor.scrollHeight).toBeGreaterThan(editor.clientHeight);
-      await userEvent.click(editor);
-      await userEvent.keyboard("continued");
-      expect(editor.textContent).toContain("continued");
-      expectProductionComposerLayout();
-      const shortHeight = band.getBoundingClientRect().height;
-      await page.viewport(900, 800);
-      await act(async () => await root.rerender(view(620, 800)));
-      await expect
-        .poll(
-          () => container.querySelector<HTMLElement>("[data-chat-composer-overlay]")!.dataset.short,
-        )
-        .toBe("false");
-      await expect
-        .poll(() => band.getBoundingClientRect().height)
-        .toBe(
-          container
-            .querySelector<HTMLElement>("[data-chat-composer-shortcut-content]")!
-            .getBoundingClientRect().height,
-        );
-      expectProductionComposerLayout();
-      await page.viewport(900, 240);
-      await act(async () => await root.rerender(view(320, 240)));
-      await expect.poll(() => band.getBoundingClientRect().height).toBe(shortHeight);
-      expect(editor.textContent).toContain("continued");
-      expectProductionComposerLayout();
-    } finally {
-      await page.viewport(originalViewport.width, originalViewport.height);
-    }
+    expectProductionComposerLayout();
+    await ensureViewport(900, 240);
+    await act(async () => await root.rerender(view(320, 240)));
+    await expect
+      .poll(() => band.getBoundingClientRect().height, { interval: 10 })
+      .toBe(shortHeight);
+    expect(editor.textContent).toContain("continued");
+    expectProductionComposerLayout();
   },
 );

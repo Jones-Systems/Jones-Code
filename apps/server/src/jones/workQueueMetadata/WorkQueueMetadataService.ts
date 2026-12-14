@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The native descriptor boundary requires O_NOFOLLOW, descriptor ownership and identity checks, and bounded reads from that same descriptor.
+// oxlint-disable effecttsgo/node-builtin-import -- The native descriptor boundary requires O_NOFOLLOW, descriptor ownership and identity checks, and bounded reads from that same descriptor.
 import {
   WorkQueueMetadata,
   WORK_QUEUE_METADATA_MAX_BYTES,

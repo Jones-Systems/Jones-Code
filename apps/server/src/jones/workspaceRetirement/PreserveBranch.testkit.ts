@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable repositories and a local bare remote exercise the preserve protocol through real Git processes.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable repositories and a local bare remote exercise the preserve protocol through real Git processes.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";

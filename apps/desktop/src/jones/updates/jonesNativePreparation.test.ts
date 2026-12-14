@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The fixture owns one loopback listener and closes it after the request.
+// oxlint-disable effecttsgo/node-builtin-import -- The fixture owns one loopback listener and closes it after the request.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { it } from "@effect/vitest";

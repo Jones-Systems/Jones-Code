@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { EnvironmentId, PeerLinkError } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -16,6 +17,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import * as PeerMonitor from "../remoteDelegation/PeerMonitor.ts";
+import { layerCallingEnvironment } from "./CallingEnvironment.testkit.ts";
 
 const input = {
   environmentId: EnvironmentId.make("session-test"),
@@ -59,6 +61,7 @@ const clientLayer = (http: HttpClient.HttpClient, linkLayer = links) =>
   PeerMcpClient.layer.pipe(
     Layer.provide(linkLayer),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+    Layer.provide(layerCallingEnvironment),
   );
 
 it.effect("reports an unreachable peer before opening a session", () =>
@@ -532,6 +535,7 @@ it.effect("a delayed old-session 404 cannot evict the new cached session", () =>
         PeerMcpClient.layer.pipe(
           Layer.provide(links),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          Layer.provide(layerCallingEnvironment),
         ),
       ),
     );
@@ -586,6 +590,7 @@ it.effect.each(["wrong initialize ID", "wrong protocol version", "notification r
         PeerMcpClient.layer.pipe(
           Layer.provide(links),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          Layer.provide(layerCallingEnvironment),
         ),
       ),
     );
@@ -625,6 +630,7 @@ it.effect("preserves typed refusals in JSON-RPC error.data", () => {
       PeerMcpClient.layer.pipe(
         Layer.provide(links),
         Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+        Layer.provide(layerCallingEnvironment),
       ),
     ),
   );
@@ -695,6 +701,7 @@ it.effect.each(["execute", "body"] as const)(
           PeerMcpClient.layer.pipe(
             Layer.provide(links),
             Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+            Layer.provide(layerCallingEnvironment),
           ),
         ),
       );
@@ -761,6 +768,7 @@ it.effect.each(["interrupt", "deadline"] as const)(
           PeerMcpClient.layer.pipe(
             Layer.provide(links),
             Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+            Layer.provide(layerCallingEnvironment),
           ),
         ),
       );
@@ -807,6 +815,7 @@ it.effect("allows a supported 50-second remote wait plus body-read margin", () =
         PeerMcpClient.layer.pipe(
           Layer.provide(links),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          Layer.provide(layerCallingEnvironment),
         ),
       ),
     );

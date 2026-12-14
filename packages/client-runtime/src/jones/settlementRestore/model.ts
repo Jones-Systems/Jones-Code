@@ -115,6 +115,7 @@ export function settlementRestoreMessage(
   }
 }
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 class SettlementRestoreNotAppliedError extends Data.TaggedError(
   "SettlementRestoreNotAppliedError",
 )<{

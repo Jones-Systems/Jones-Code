@@ -1,8 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import { assert, it } from "@effect/vitest";
-import { expect, vi } from "vite-plus/test";
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
+import { assert, it as serialIt } from "@effect/vitest";
+import { aroundAll, aroundEach, expect, vi } from "vite-plus/test";
+import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -77,10 +80,69 @@ const readMarker = (file: string) => {
   }
 };
 
+// Each scenario owns its home and children. Only production main changes the worker's environment.
+const it = serialIt.concurrent;
+const fixture = new NodeAsyncHooks.AsyncLocalStorage<{
+  stderr?: (line: string) => void;
+  handoff?: {
+    onMessage: (message: unknown) => void;
+    arm: (callback: () => void) => NodeJS.Timeout | undefined;
+    cancel: (timer: unknown) => void;
+  };
+}>();
+aroundEach((runTest) => fixture.run({}, runTest));
+
+// Install the process-wide hooks once. Only the launching test can consume its timers or logs.
+const schedule = globalThis.setTimeout;
+const cancel = globalThis.clearTimeout;
+aroundAll(async (runSuite) => {
+  const children = NodeDiagnosticsChannel.channel("child_process");
+  const observeChild = (event: unknown) => {
+    const scope = fixture.getStore();
+    if (!scope || !event || typeof event !== "object" || !("process" in event)) return;
+    const child = event.process;
+    if (!(child instanceof NodeChildProcess.ChildProcess)) return;
+    // IPC drives the launcher's promise queue. Re-enter the spawning test for every child event.
+    const emit = NodeAsyncHooks.AsyncLocalStorage.bind(child.emit.bind(child));
+    child.once("spawn", () => {
+      if (!child.connected) return;
+      child.emit = emit;
+      if (scope.handoff) child.on("message", scope.handoff.onMessage);
+    });
+  };
+  const write = process.stderr.write.bind(process.stderr);
+  using _stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
+    const capture = fixture.getStore()?.stderr;
+    if (!capture) return write(chunk, ...args);
+    capture(String(chunk));
+    return true;
+  });
+  using _schedule = vi
+    .spyOn(globalThis, "setTimeout")
+    .mockImplementation((callback, delay, ...args) => {
+      if (delay === 2_000) {
+        const timer = fixture.getStore()?.handoff?.arm(() => callback(...args));
+        if (timer !== undefined) return timer;
+      }
+      // oxlint-disable-next-line effecttsgo/global-timers -- Forward every other timeout to Node.
+      return schedule(callback, delay, ...args);
+    });
+  using _cancel = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+    fixture.getStore()?.handoff?.cancel(timer);
+    cancel(timer);
+  });
+  children.subscribe(observeChild);
+  try {
+    await runSuite();
+  } finally {
+    children.unsubscribe(observeChild);
+  }
+});
+
 const preparedClockReads = ["received", "validated", "before-pointer-write"] as const;
 
 /**
- * How each armed 2-second handoff may advance: after the active child's acceptance receipt,
+ * How each armed 2-second handoff may advance: after the active child's expected IPC reply,
  * or (for a child that ignores acceptance) as soon as the launcher yields after arming it.
  */
 type HandoffTrigger = "receipt" | "armed";
@@ -89,55 +151,55 @@ async function runWithAdvancedHandoff(
   base: string,
   run: () => Promise<void>,
   triggers: readonly HandoffTrigger[] = ["receipt"],
+  receipt = "observed-active-launcher.json",
 ) {
   const runtime = NodePath.join(base, "runtime");
-  const receipt = "observed-active-launcher.json";
   const receiptPath = NodePath.join(runtime, receipt);
-  const schedule = globalThis.setTimeout;
-  const cancel = globalThis.clearTimeout;
+  const scope = fixture.getStore()!;
   const pending = [...triggers];
   let handoff: { timer: NodeJS.Timeout; fire: () => void; trigger: HandoffTrigger } | undefined;
   let advanced = 0;
+  let published = false;
   const advanceIfReady = () => {
     if (handoff === undefined) return;
-    if (handoff.trigger === "receipt" && !NodeFS.existsSync(receiptPath)) return;
+    if (handoff.trigger === "receipt" && (!published || !NodeFS.existsSync(receiptPath))) return;
+    published = false;
     cancel(handoff.timer);
     advanced += 1;
     handoff.fire();
   };
-  const watcher = NodeFS.watch(runtime, (_event, filename) => {
-    if (filename === receipt || filename === null) advanceIfReady();
-  });
   try {
-    using scheduleSpy = vi
-      .spyOn(globalThis, "setTimeout")
-      .mockImplementation((callback, delay, ...args) => {
-        // In these serial fixtures each affirmative handoff is a 2-second timeout.
-        // @effect-diagnostics-next-line globalTimers:off -- Forward every other timeout to Node.
-        if (delay !== 2_000 || pending.length === 0) return schedule(callback, delay, ...args);
-        const trigger = pending.shift()!;
-        if (pending.length === 0) scheduleSpy.mockRestore();
+    scope.handoff = {
+      onMessage(message) {
+        if (message !== receiptPath) return;
+        published = true;
+        if (handoff?.trigger === "receipt") advanceIfReady();
+      },
+      arm(callback) {
+        const trigger = pending.shift();
+        if (trigger === undefined) return undefined;
         const fire = () => {
           handoff = undefined;
-          callback(...args);
+          callback();
         };
-        // @effect-diagnostics-next-line globalTimers:off -- Return a native handle the launcher can cancel.
-        const timer = schedule(fire, delay);
+        // A missing reply must let the launcher reap its child but never count as an advance.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Native cancellation handle and fixture watchdog.
+        const timer = schedule(fire, 10_000);
         handoff = { timer, fire, trigger };
         // The child may have published the receipt before this handle was assigned.
         if (trigger === "receipt") queueMicrotask(advanceIfReady);
         else setImmediate(advanceIfReady);
         return timer;
-      });
-    using _cancelSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
-      if (handoff !== undefined && timer === handoff.timer) handoff = undefined;
-      cancel(timer);
-    });
+      },
+      cancel(timer) {
+        if (handoff !== undefined && timer === handoff.timer) handoff = undefined;
+      },
+    };
     await run();
     assert.equal(advanced, triggers.length, "Expected to advance every armed handoff");
   } finally {
+    delete scope.handoff;
     if (handoff !== undefined) cancel(handoff.timer);
-    watcher.close();
   }
 }
 
@@ -238,6 +300,7 @@ async function runScenario(
       "synthetic-jones-environment",
     );
     await NodeFSP.writeFile(NodePath.join(userdata, "settings.json"), "before-settings");
+    // Load each role's TypeScript helpers only where used. Each preflight and restart is a new process.
     const child = `#!${process.execPath}
 import {
   readFileSync,
@@ -247,13 +310,13 @@ import {
   renameSync,
 } from "node:fs";
 
-import * as NodeNet from "node:net";
-import { currentQualifiedRuntimeBinding, stageQualifiedRuntime } from "${NodePath.join(import.meta.dirname, "qualifiedRuntime.ts")}";
-import { retainStagedSelection } from "${NodePath.join(import.meta.dirname, "../updates/stagedSelection.ts")}";
 import * as NodeSqlite from "node:sqlite";
-import { decodeServiceLauncherContext } from "${NodePath.join(import.meta.dirname, "../../cloud/serviceProtocol.ts")}";
-import { makeQualifiedTrialReceipt, reserveQualifiedResume, sameQualifiedTrialIdentity } from "${NodePath.join(import.meta.dirname, "qualifiedStartup.ts")}";
-import { readMigrationPlan } from "${NodePath.join(import.meta.dirname, "../updates/migrationPlan.ts")}";
+function publishReply(file, reply) {
+  writeFileSync(file + ".pending", JSON.stringify(reply));
+  renameSync(file + ".pending", file);
+  // Signal the exact published file over IPC. Directory notifications can be coalesced on macOS.
+  if (${JSON.stringify(options.advanceHandoff !== undefined)}) process.send(file);
+}
 if (process.argv.includes("__service-preflight")) {
   const isBaseline = process.argv[1] === ${JSON.stringify(NodePath.join(base, "runtime", "versions", baseline, "t3"))};
   const version = isBaseline ? ${JSON.stringify(baseline)} : ${JSON.stringify(target)};
@@ -262,10 +325,12 @@ if (process.argv.includes("__service-preflight")) {
     process.exit(1);
   }
   const databasePath = process.argv[process.argv.indexOf("--database-path") + 1];
-  const plan = isBaseline || ${options.applyTrialMigration !== undefined}
-    ? readMigrationPlan({databasePath,
-        upstream: !isBaseline && ${options.applyTrialMigration === true} ? [${JSON.stringify(trialMigration)}] : [], jones: []})
-    : undefined;
+  let plan;
+  if (isBaseline || ${options.applyTrialMigration !== undefined}) {
+    const { readMigrationPlan } = await import("${NodePath.join(import.meta.dirname, "../updates/migrationPlan.ts")}");
+    plan = readMigrationPlan({databasePath,
+      upstream: !isBaseline && ${options.applyTrialMigration === true} ? [${JSON.stringify(trialMigration)}] : [], jones: []});
+  }
   if (plan?.status === "blocked") {
     console.log(JSON.stringify({...plan,version}));
     process.exit(0);
@@ -280,7 +345,9 @@ const ownership = new NodeSqlite.DatabaseSync(${JSON.stringify(NodePath.join(use
 // A real server refuses a home another server owns with exit 78, before it touches any state.
 try { ownership.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;"); } catch { process.exit(78); }
 const rawContext = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
-const context = ${JSON.stringify(options.historicalReceipt !== undefined)} ? decodeServiceLauncherContext(process.env.T3_SERVICE_LAUNCHER_CONTEXT) : rawContext;
+const context = ${JSON.stringify(options.historicalReceipt !== undefined)}
+  ? (await import("${NodePath.join(import.meta.dirname, "../../cloud/serviceProtocol.ts")}")).decodeServiceLauncherContext(process.env.T3_SERVICE_LAUNCHER_CONTEXT)
+  : rawContext;
 if (context === undefined) throw new Error("Historical stage rejected by child context decoder");
 if (${JSON.stringify(options.settlementRequests !== undefined)}) {
   const requests = ${JSON.stringify(options.settlementRequests ?? [])};
@@ -335,7 +402,7 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
   let rejected = 0;
   process.on("message", m => {
     if (m.type === "update-retired") {
-      writeFileSync(${JSON.stringify(NodePath.join(base, "runtime", "retirement-result.json"))}, JSON.stringify(m));
+      publishReply(${JSON.stringify(NodePath.join(base, "runtime", "retirement-result.json"))}, m);
       if (${JSON.stringify(options.retirementRace)} === "retire-first") process.send(install);
     }
     if (m.type === "update-rejected") {
@@ -360,9 +427,11 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
   writeFileSync(${JSON.stringify(NodePath.join(userdata, "keybindings.json"))}, "created-by-trial");
   if (${JSON.stringify(mode)} === "rollback" || (${JSON.stringify(mode)} === "commit-then-rollback" && context.update.fromVersion !== ${JSON.stringify(baseline)})) process.exit(1);
   if (${JSON.stringify(mode)} === "timeout") { await new Promise(() => setInterval(() => {}, 1000)); }
+  const NodeNet = await import("node:net");
   const server = NodeNet.createServer();
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const socket = server.address();
+  const { makeQualifiedTrialReceipt, reserveQualifiedResume, sameQualifiedTrialIdentity } = await import("${NodePath.join(import.meta.dirname, "qualifiedStartup.ts")}");
   const receipt = await makeQualifiedTrialReceipt({
     updateId: context.update.id, qualified: context.update.qualified,
     witness: {
@@ -427,6 +496,8 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       NodeAssert.equal(committed.activeVersion, ${JSON.stringify(target)});
       NodeAssert.equal(committed.update?.targetVersion, ${JSON.stringify(target)});
       const { protocol, payloadSha256, ...artifact } = JSON.parse(readFileSync(${JSON.stringify(NodePath.join(base, "runtime", "versions", target, QUALIFIED_RUNTIME_RECEIPT))}, "utf8"));
+      const { currentQualifiedRuntimeBinding, stageQualifiedRuntime } = await import("${NodePath.join(import.meta.dirname, "qualifiedRuntime.ts")}");
+      const { retainStagedSelection } = await import("${NodePath.join(import.meta.dirname, "../updates/stagedSelection.ts")}");
       const staged = await stageQualifiedRuntime({
         artifact: {...artifact, version:${JSON.stringify(laterTarget)}, sourceSha:${JSON.stringify("e".repeat(40))}, installedSourceSha:artifact.sourceSha, runId:102, payloadDirectory:${JSON.stringify(NodePath.join(base, "later-payload"))}},
         binding: await currentQualifiedRuntimeBinding(process.env.T3CODE_HOME, context.childVersion),
@@ -458,7 +529,7 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
     if (m.type !== "update-outcome") return;
     outcomes.push(m);
     if (outcomes.length < 2) return;
-    writeFileSync(${JSON.stringify(NodePath.join(base, "runtime", "outcomes.json"))}, JSON.stringify({ context, outcomes, rejection }));
+    publishReply(${JSON.stringify(NodePath.join(base, "runtime", "outcomes.json"))}, { context, outcomes, rejection });
     if (rejection !== undefined) setImmediate(() => process.exit(0));
   });
   // Pipelined behind the request: IPC order puts both questions after its handler.
@@ -478,13 +549,9 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
   let rejections = 0;
   process.on("message", m => {if (m.type === "update-accepted") {
     const receiptPath = ${JSON.stringify(NodePath.join(base, "runtime", "observed-active-launcher.json"))};
-    const receipt = JSON.stringify({
+    publishReply(receiptPath, {
       receipt: JSON.parse(readFileSync(${JSON.stringify(NodePath.join(base, "runtime", "jones-launcher-capability.json"))}, "utf8")), childPid:process.pid,
     });
-    if (${JSON.stringify(options.advanceHandoff !== undefined)}) {
-      writeFileSync(receiptPath + ".pending", receipt);
-      renameSync(receiptPath + ".pending", receiptPath);
-    } else writeFileSync(receiptPath, receipt);
   } else if (m.type === "update-rejected") {
     rejections += 1;
     if (${JSON.stringify(options.retryWithDifferentOperation === true)} && rejections === 1) {
@@ -753,6 +820,11 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
           base,
           run,
           options.advanceHandoff === true ? undefined : options.advanceHandoff,
+          options.outcomeQueries
+            ? "outcomes.json"
+            : options.retirementRace
+              ? "retirement-result.json"
+              : undefined,
         );
       else await run();
     } finally {
@@ -1017,6 +1089,7 @@ it("answers a pipelined outcome question only after the slow Install it follows 
     },
     undefined,
     {
+      advanceHandoff: true,
       outcomeQueries: true,
       afterOperationReserve: async (baseDir) => {
         window = await observeSlowReservationDurability(baseDir, operationId);
@@ -1277,7 +1350,7 @@ it("rejects insufficient copy capacity before accepting Install or stopping the 
   );
 });
 
-it("binds the qualified startup gate through production main", async () => {
+serialIt("binds the qualified startup gate through production main", async () => {
   await runScenario(
     "commit",
     async (base, launcherFailure) => {
@@ -1478,11 +1551,11 @@ it("waits for a briefly held runtime lock before promoting an accepted private s
           lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
           const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
           // Release one second after the advanced handoff starts promotion.
-          // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+          // oxlint-disable-next-line effecttsgo/global-timers -- The fixture acts on the detached launcher's real clock.
           releaser = setInterval(() => {
             if (!NodeFS.existsSync(receipt)) return;
             clearInterval(releaser);
-            // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+            // oxlint-disable-next-line effecttsgo/global-timers -- The fixture acts on the detached launcher's real clock.
             releaser = setTimeout(() => {
               lock?.close();
               lock = undefined;
@@ -1524,7 +1597,7 @@ it("promotes a private stage when the active child exits during the handoff dela
         beforeLaunch: async (base) => {
           const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
           // The active child records acceptance; kill it well inside the 2-second delay.
-          // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+          // oxlint-disable-next-line effecttsgo/global-timers -- The fixture acts on the detached launcher's real clock.
           killer = setInterval(() => {
             let pid: number;
             try {
@@ -1846,7 +1919,7 @@ it.each(["accept-first", "retire-first"] as const)(
         );
       },
       undefined,
-      { retirementRace },
+      { retirementRace, ...(retirementRace === "accept-first" ? { advanceHandoff: true } : {}) },
     );
   },
 );
@@ -1904,11 +1977,7 @@ it("F2 restores the SQLite sentinel after a prepared timeout and removes the sna
 });
 
 it("keeps a durable commit and its resume guard when recovery payload cleanup fails", async () => {
-  const output: string[] = [];
-  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    output.push(String(chunk));
-    return true;
-  });
+  const { output, restore } = captureStderr();
   try {
     await runScenario(
       "commit",
@@ -1944,16 +2013,12 @@ it("keeps a durable commit and its resume guard when recovery payload cleanup fa
       { advanceHandoff: true, cleanupFailure: true },
     );
   } finally {
-    stderr.mockRestore();
+    restore();
   }
 });
 
 it("reports launcher drift when a qualified trial becomes active", async () => {
-  const output: string[] = [];
-  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    output.push(String(chunk));
-    return true;
-  });
+  const { output, restore } = captureStderr();
   try {
     await runScenario(
       "commit",
@@ -1973,7 +2038,7 @@ it("reports launcher drift when a qualified trial becomes active", async () => {
       { advanceHandoff: true },
     );
   } finally {
-    stderr.mockRestore();
+    restore();
   }
 });
 
@@ -2523,13 +2588,19 @@ async function seedInterruptedSnapshot(base: string, qualified: StagedQualifiedR
   await NodeFSP.symlink(qualified.binding.dbPath, NodePath.join(staging, "database-wal"));
 }
 
-const captureStderr = () => {
+const captureStderr = (onLine?: (line: string) => void) => {
+  const scope = fixture.getStore()!;
   const output: string[] = [];
-  const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    output.push(String(chunk));
-    return true;
-  });
-  return { output, restore: () => spy.mockRestore() };
+  scope.stderr = (line) => {
+    output.push(line);
+    onLine?.(line);
+  };
+  return {
+    output,
+    restore: () => {
+      delete scope.stderr;
+    },
+  };
 };
 
 /**
@@ -2537,16 +2608,13 @@ const captureStderr = () => {
  * launcher reports that it is waiting, so the scenario needs no timing and cannot leave it held.
  */
 function anotherServerOwnsHome() {
-  const logs: string[] = [];
   let owner: NodeSqlite.DatabaseSync | undefined;
   const release = () => {
     owner?.close();
     owner = undefined;
   };
-  const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    logs.push(String(chunk));
-    if (String(chunk).includes("owns this T3 home")) release();
-    return true;
+  const { output: logs, restore } = captureStderr((line) => {
+    if (line.includes("owns this T3 home")) release();
   });
   return {
     logs,
@@ -2557,7 +2625,7 @@ function anotherServerOwnsHome() {
     },
     restore: () => {
       release();
-      spy.mockRestore();
+      restore();
     },
   };
 }

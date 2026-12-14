@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Detached launcher boundary uses Node built-ins.
+// oxlint-disable effecttsgo/node-builtin-import -- Detached launcher boundary uses Node built-ins.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { it as effectIt } from "@effect/vitest";
 import { makePromisePorts } from "./promisePorts.testkit";
 import {
@@ -59,7 +60,9 @@ vi.mock("@t3tools/client-runtime/state/thread-undo", () => ({
 vi.mock("@t3tools/client-runtime/jones/settlement-restore", async (original) => ({
   ...(await original<typeof import("@t3tools/client-runtime/jones/settlement-restore")>()),
   inspectEnvironmentSettlementRestore: (environmentId: string, input: unknown) =>
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Test double mirrors the mocked module's untyped channels.
     Effect.suspend(() => state.inspect(environmentId, input)),
+  // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Test double mirrors the mocked module's untyped channels.
   dispatchSettlementRestore: (input: unknown) => Effect.suspend(() => state.dispatch(input)),
 }));
 vi.mock("@t3tools/client-runtime/state/runtime", async (original) => ({
@@ -80,6 +83,7 @@ vi.mock("@t3tools/client-runtime/state/runtime", async (original) => ({
   ) => {
     state.calls.push({ label: command.label, ...target, options });
     const exit = await state.run!(
+      // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Test double runs arbitrary command effects with untyped channels.
       Effect.exit(command.execute(target.input, _registry, target.environmentId)),
     );
     return Exit.isSuccess(exit) ? AsyncResult.success(exit.value) : AsyncResult.failure(exit.cause);
@@ -182,6 +186,7 @@ describe("mobile persistent Undo settle runtime", () => {
     "retains the exact unknown ID across new screen handlers and separates identical thread IDs by environment",
     () =>
       withRuntimeCommands(async () => {
+        // oxlint-disable-next-line effecttsgo/global-error-in-effect-failure -- Synthetic transport failure for the mocked dispatch.
         state.dispatch.mockImplementation(() => Effect.fail(new Error("response lost")));
         const mountScreen = () => ({ undo: () => undoSettleThread(thread) });
         expect(await mountScreen().undo()).toBe(false);
@@ -203,6 +208,7 @@ describe("mobile persistent Undo settle runtime", () => {
     "binds a new settle to a new ID while the earlier settle's outcome remains unknown",
     () =>
       withRuntimeCommands(async () => {
+        // oxlint-disable-next-line effecttsgo/global-error-in-effect-failure -- Synthetic transport failure for the mocked dispatch.
         state.dispatch.mockImplementation(() => Effect.fail(new Error("response lost")));
         expect(await undoSettleThread(thread)).toBe(false);
         const first = state.dispatch.mock.calls[0]![0];
@@ -239,6 +245,7 @@ describe("mobile persistent Undo settle runtime", () => {
     "reports unavailable inspection and rechecks permission inside the command before dispatch",
     () =>
       withRuntimeCommands(async () => {
+        // oxlint-disable-next-line effecttsgo/global-error-in-effect-failure -- Synthetic transport failure for the mocked inspection.
         state.inspect.mockImplementationOnce(() => Effect.fail(new Error("offline")));
         expect(await undoSettleThread(thread)).toBe(false);
         expect(state.alert.mock.calls[0]![1]).toContain("Couldn't check");

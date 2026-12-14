@@ -3,8 +3,9 @@ import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite resolves the fixed custody artifact synchronously outside an Effect runtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite resolves the fixed custody artifact synchronously outside an Effect runtime.
 import * as NodePath from "node:path";
+import type { DesktopBridge } from "@t3tools/contracts";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
 
@@ -12,8 +13,115 @@ import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-ex
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
 guardLaptopTests("vite");
+// Share V8 bytecode across test forks.
+if (process.env.VITEST === "true") {
+  process.env.NODE_COMPILE_CACHE ??= `${import.meta.dirname}/node_modules/.cache/node-compile-cache`;
+}
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
+const retentionTests = ["src/jones/updates/installRetention.test.ts"];
+const unitSetupFiles = [
+  "../../packages/shared/src/testing/longTempDir.ts",
+  "../../packages/shared/src/testing/providerEnv.ts",
+  "../../packages/shared/src/testing/gitEnv.ts",
+];
+
+// Opt in only suites with self-contained fixtures. New tests get fresh forks by
+// default so module mocks, process globals and timers cannot leak across files.
+const sharedForkTests = [
+  "src/app/DesktopAppActivationBroker.test.ts",
+  "src/app/DesktopAppIdentity.test.ts",
+  "src/app/DesktopCliCommand.test.ts",
+  "src/app/DesktopClockFormat.test.ts",
+  "src/app/DesktopConnectionCatalogStore.test.ts",
+  "src/app/DesktopCustomFrontend.test.ts",
+  "src/app/DesktopEarlyElectronStartup.test.ts",
+  "src/app/DesktopEnvironment.test.ts",
+  "src/app/DesktopPrimaryPaste.test.ts",
+  "src/app/DesktopStartupRecovery.test.ts",
+  "src/app/DesktopUserData.test.ts",
+  "src/app/DesktopUserDataOverride.test.ts",
+  "src/app/DesktopWebLinks.test.ts",
+  "src/app/stdioErrors.test.ts",
+  "src/backend/DesktopBackendConfiguration.test.ts",
+  "src/backend/DesktopLocalEnvironmentAuth.test.ts",
+  "src/backend/DesktopServerExposure.test.ts",
+  "src/backend/tailscaleEndpointProvider.test.ts",
+  "src/electron/LinuxColorScheme.test.ts",
+  "src/ipc/DesktopIpc.test.ts",
+  "src/ipc/methods/localEnvironment.test.ts",
+  "src/ipc/methods/snapShot.test.ts",
+  "src/ipc/methods/sshEnvironment.test.ts",
+  "src/ipc/methods/wsl.test.ts",
+  "src/jones/attentionPanel/policy.test.ts",
+  "src/jones/backendAppNap/backendAppNapGuard.test.ts",
+  "src/jones/backendSupervision/backendPort.test.ts",
+  "src/jones/backendSupervision/backendSupervision.test.ts",
+  "src/jones/deviceMedia/DesktopDeviceMediaTunnel.test.ts",
+  "src/jones/fleetUpdates/store.test.ts",
+  "src/jones/installPlan/store.test.ts",
+  "src/jones/jarvis/DesktopJarvisStatusService.test.ts",
+  "src/jones/previewCompanion/CompanionCdpPolicy.test.ts",
+  "src/jones/previewCompanion/CompanionConfig.test.ts",
+  "src/jones/previewCompanion/CompanionProduct.test.ts",
+  "src/jones/previewCompanion/CompanionProductUpdates.test.ts",
+  "src/jones/previewCompanion/CompanionUplink.test.ts",
+  "src/jones/previewCompanion/ipcMethods.test.ts",
+  "src/jones/remedies.test.ts",
+  "src/jones/sshRunner.test.ts",
+  "src/jones/superwhisper/DesktopSuperwhisperService.test.ts",
+  "src/jones/superwhisper/ipcMethods.test.ts",
+  "src/jones/superwhisper/metaParser.test.ts",
+  "src/jones/superwhisper/rootResolver.test.ts",
+  "src/jones/threadMonitor/broker.test.ts",
+  "src/jones/threadMonitor/policy.test.ts",
+  "src/jones/threadMonitor/transport.test.ts",
+  "src/jones/updates/backgroundPreparationPolicy.test.ts",
+  "src/jones/updates/installRetentionGc.test.ts",
+  "src/jones/updates/installStageTotality.test.ts",
+  "src/jones/updates/jonesColdDarwinLayout.test.ts",
+  "src/jones/updates/previewUpdateTarget.test.ts",
+  "src/jones/updates/recoveryPreflight.test.ts",
+  "src/jones/updates/stageSweep.test.ts",
+  "src/jones/updates/stagingAdmission.test.ts",
+  "src/jones/updates/updateChannels.test.ts",
+  "src/legacyLocalStorageMerge.test.ts",
+  "src/linuxSecretStorage.test.ts",
+  "src/preview/AnnotationKeyboard.test.ts",
+  "src/preview/AnnotationStroke.test.ts",
+  "src/preview/BrowserImport/ChromiumCookies.test.ts",
+  "src/preview/BrowserImport/CookieDatabase.test.ts",
+  "src/preview/BrowserImport/FirefoxCookies.test.ts",
+  "src/preview/BrowserImport/SafariCookies.test.ts",
+  "src/preview/BrowserImport/SafariPermission.test.ts",
+  "src/preview/BrowserImport/Sources.test.ts",
+  "src/preview/PickTarget.test.ts",
+  "src/preview/PickedElementPayload.test.ts",
+  "src/preview/PreviewAssetUrl.test.ts",
+  "src/preview/RecordingInput.test.ts",
+  "src/preview/WebviewPreferences.test.ts",
+  "src/preview/flattenOntoWhite.test.ts",
+  "src/settings/DesktopAppSettings.test.ts",
+  "src/settings/DesktopClientSettings.test.ts",
+  "src/settings/DesktopSavedEnvironments.test.ts",
+  "src/snapShot/captureConfigEdit.test.ts",
+  "src/snapShot/snapShot.test.ts",
+  "src/speech/AppleSpeech.test.ts",
+  "src/ssh/DesktopSshPasswordPrompts.test.ts",
+  "src/telemetry/DesktopTelemetryPublisher.test.ts",
+  "src/updates/DesktopRemoteUpdates.test.ts",
+  "src/updates/DesktopUpdates.test.ts",
+  "src/updates/githubUpdateFeed.test.ts",
+  "src/updates/releaseNotes.test.ts",
+  "src/updates/remoteUpdateFlow.test.ts",
+  "src/updates/updateMachine.test.ts",
+  "src/window/AltMenuTap.test.ts",
+  "src/window/RemoteRequestHeaders.test.ts",
+  "src/window/SpellCheckerLanguages.test.ts",
+  "src/wsl/DesktopWslBackend.test.ts",
+  "src/wsl/DesktopWslServerTree.test.ts",
+  "src/wsl/wslPathParsing.test.ts",
+];
 
 // Install only bundle externals; the server bundle already carries its dependency tree.
 const isMainProcessExternal = (id: string) =>
@@ -46,10 +154,16 @@ const devElectronCommand =
   NodeOS.platform() === "win32"
     ? "node scripts/dev-electron.mjs"
     : "exec node scripts/dev-electron.mjs";
+const clerkPublishableKey = repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim();
+const clerkJwtTemplate = repoEnv.T3CODE_CLERK_JWT_TEMPLATE?.trim();
+const relayUrl = repoEnv.T3CODE_RELAY_URL?.trim();
+const connectConfig: DesktopBridge["connectConfig"] =
+  clerkPublishableKey && clerkJwtTemplate && relayUrl
+    ? { clerkPublishableKey, clerkJwtTemplate, relayUrl }
+    : null;
 const publicConfigDefine = {
-  __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
-    repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
-  ),
+  __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(clerkPublishableKey ?? ""),
+  __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
 };
 
 const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
@@ -116,6 +230,18 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       define: publicConfigDefine,
+      // Main only uses a small set of schemas; avoid pulling unused client/RPC re-exports at boot.
+      inputOptions: {
+        treeshake: {
+          moduleSideEffects: [
+            { test: /[\\/]packages[\\/]contracts[\\/]src[\\/][^\\/]+\.ts$/, sideEffects: false },
+            {
+              test: /[\\/]packages[\\/]client-runtime[\\/]src[\\/][^\\/]+[\\/]index\.ts$/,
+              sideEffects: false,
+            },
+          ],
+        },
+      },
       outputOptions: { codeSplitting: false },
       entry: ["src/main.ts"],
       plugins: [coldCustodyExternal],
@@ -292,19 +418,41 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
+          isolate: true,
           include: [...defaultInclude, "../../native/kde-snap-shot/src/*.test.ts"],
           exclude: [
             "**/node_modules/**",
             ...domTests,
+            ...retentionTests,
+            ...sharedForkTests,
             // node:test files with their own runners; Vitest would count them as empty passes.
             "scripts/ui-evidence/**/*.test.mjs",
             "scripts/jones-thread-monitor-mac-smoke.test.mjs",
           ],
-          setupFiles: [
-            "../../packages/shared/src/testing/longTempDir.ts",
-            "../../packages/shared/src/testing/providerEnv.ts",
-            "../../packages/shared/src/testing/gitEnv.ts",
-          ],
+          setupFiles: unitSetupFiles,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "unit-shared",
+          include: sharedForkTests,
+          pool: "forks",
+          isolate: false,
+          sequence: { groupOrder: 1 },
+          setupFiles: unitSetupFiles,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "unit-retention",
+          include: retentionTests,
+          isolate: true,
+          // Run its five concurrent subprocess groups alongside the lighter
+          // shared suites. Competing with other subprocesses can cause timeouts.
+          sequence: { groupOrder: 1 },
+          setupFiles: unitSetupFiles,
         },
       },
       {

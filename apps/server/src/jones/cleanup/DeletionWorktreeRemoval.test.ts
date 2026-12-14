@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as RetirementGate from "../workspaceRetirement/RemovalGate.ts";
 import { beforeCleanupPath } from "../workspaceLifecycle/NativeBoundary.ts";
 import { assert, it } from "@effect/vitest";

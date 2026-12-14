@@ -69,6 +69,7 @@ it.effect("a restored database has the same content and logs as a migrated one",
     const template = makeMigrationTemplate();
     const migrated = yield* inFreshDatabase(
       collectLogs(runMigrations()).pipe(
+        // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
         Effect.flatMap(({ entries }) =>
           fingerprintDatabase().pipe(Effect.map((fingerprint) => ({ entries, fingerprint }))),
         ),
@@ -80,6 +81,7 @@ it.effect("a restored database has the same content and logs as a migrated one",
     assert.equal(template.status(), "verifying");
     const restored = yield* inFreshDatabase(
       collectLogs(template.wrap(runMigrations())).pipe(
+        // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
         Effect.flatMap(({ entries }) =>
           Effect.all({ fingerprint: fingerprintDatabase(), rows: seededRows }).pipe(
             Effect.map((result) => ({ ...result, entries })),

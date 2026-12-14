@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Headless closeout reads native install evidence and the private plan journal.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Headless closeout reads native install evidence and the private plan journal.
 // `t3 jones install closeout` reconciles the Laptop's plan journal against the verified running
 // build without the desktop app. It shares the desktop's journal lock, schema validation and
 // storage bounds, so it is safe while the desktop is closed, starting, or not answering its socket.
@@ -39,6 +39,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const GENERATION = /^[a-f0-9]{64}$/;
 const GiB = 1024 ** 3;
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 export class InstallCloseoutError extends Data.TaggedError("InstallCloseoutError")<{
   readonly detail: string;
 }> {

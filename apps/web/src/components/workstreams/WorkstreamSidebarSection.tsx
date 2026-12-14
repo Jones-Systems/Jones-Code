@@ -2,7 +2,7 @@ import { T, useGT } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import "../../jones/sidebarAppearance/sidebarAppearance.workstreams.css";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
-import { requestCustomSnooze } from "../CustomSnoozeDialog";
+import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import {
   useEffect,
   useEffectEvent,
@@ -860,10 +860,18 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     collapsedSchema,
   );
   const unassignedWindow = usePersonalThreadWindow(null);
-  const unassigned = projectPersonalThreadWindow(membersByGroup.get(null) ?? [], {
-    ...unassignedWindow,
-    collapsed: unassignedCollapsed,
-  });
+  const unassigned = projectPersonalThreadWindow(
+    membersByGroup.get(null) ?? [],
+    {
+      ...unassignedWindow,
+      collapsed: unassignedCollapsed,
+    },
+    {
+      state,
+      retainedThreadKey: null,
+      includeRoutedUnseen: false,
+    },
+  );
   const unassignedMenu = useHeaderContextMenu();
   // Hiding is separate from each group's own collapsed state so showing again restores it exactly.
   const [namedHidden, setNamedHidden] = useLocalStorage(
@@ -1216,14 +1224,16 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
               />
             </MenuPopup>
           </Menu>
-          {!unassignedCollapsed ? (
+          {!unassignedCollapsed || unassigned.visibleThreads.length > 0 ? (
             <>
-              {renderMembers(null, unassigned.visibleThreads, false)}
-              <ThreadWindowFooter
-                name="Unassigned"
-                showMoreCount={unassigned.showMoreCount}
-                threadWindow={unassignedWindow}
-              />
+              {renderMembers(null, unassigned.visibleThreads, unassignedCollapsed)}
+              {!unassignedCollapsed ? (
+                <ThreadWindowFooter
+                  name="Unassigned"
+                  showMoreCount={unassigned.showMoreCount}
+                  threadWindow={unassignedWindow}
+                />
+              ) : null}
             </>
           ) : null}
         </section>

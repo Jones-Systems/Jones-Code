@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The infrastructure adapter compares the actual SQLite main filename with the retained native directory using the existing context-free host-coordinate contract.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The infrastructure adapter compares the actual SQLite main filename with the retained native directory using the existing context-free host-coordinate contract.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -135,7 +135,7 @@ export const assertAdmission = Effect.fn("EnrollmentJournal.assertAdmission")(fu
     if (binding.scopes.some((candidate) => Physical.overlaps(candidate, scope)))
       return yield* failure("infrastructure_scope_conflict");
   }
-  let owningSlot: typeof SlotSchema.Type | null = null;
+  let owningSlot: SlotSchema | null = null;
   if (binding.slot !== null) {
     const slots = yield* sql<{
       record_json: string;

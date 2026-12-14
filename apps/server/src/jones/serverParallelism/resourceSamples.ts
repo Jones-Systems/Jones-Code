@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Qualification-only OS observations of task-captured processes.
+// oxlint-disable effecttsgo/node-builtin-import -- Qualification-only OS observations of task-captured processes.
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeChildProcess from "node:child_process";
@@ -303,7 +303,7 @@ export async function sampleNativePools(pid: number): Promise<NativePoolObservat
     const command = execute("/usr/bin/sample", [String(pid), "1", "10", "-file", output], {
       maxBuffer: 64 * 1024,
     });
-    // @effect-diagnostics-next-line globalTimers:off -- This Promise boundary owns the child process and clears its deadline when execFile settles.
+    // oxlint-disable-next-line effecttsgo/global-timers -- This Promise boundary owns the child process and clears its deadline when execFile settles.
     const deadline = NodeTimers.setTimeout(() => {
       deadlineExpired = true;
       command.child.stdout?.destroy();

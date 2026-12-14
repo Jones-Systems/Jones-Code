@@ -106,6 +106,7 @@ const decodeCachedTicket = Schema.decodeUnknownOption(CachedTicketJson);
 const encodeCachedTicket = Schema.encodeSync(CachedTicketJson);
 
 /** A replica operation failed; `corrupt` means the file was replaced and its cursor reset. */
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 export class ReplicaFailure extends Data.TaggedError("HistoryMirrorReplicaFailure")<{
   readonly corrupt: boolean;
   readonly cause: unknown;

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { personalMobileStorage } from "./personalStorage";
 

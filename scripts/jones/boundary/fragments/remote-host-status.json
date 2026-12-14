@@ -6,9 +6,13 @@
     "packages/client-runtime/src/jones/hostStatus/",
     "apps/web/src/components/chat/HostStatusIndicators.tsx"
   ],
-  "hookPaths": [],
+  "hookPaths": ["apps/web/src/components/SlowRpcRequestToastCoordinator.tsx"],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/SlowRpcRequestToastCoordinator.tsx",
+      "to": "apps/web/src/jones/hostStatus/slowRequestHosts.ts"
+    },
     {
       "from": "apps/web/src/components/chat/ChatHeader.tsx",
       "to": "apps/web/src/jones/hostStatus/GlobalHostStatusIndicators.tsx"

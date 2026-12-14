@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProviderDriverKind, type ProviderReplayEntry } from "@t3tools/contracts";
@@ -15,6 +17,11 @@ import {
   CODEX_MODEL_SELECTION,
   materializeFixtureInput,
 } from "../../orchestration-v2/testkit/fixtures/shared.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 it.effect("completes a recovered Codex capacity run and dispatches its queued followup", () =>
   Effect.gen(function* () {
@@ -138,7 +145,7 @@ it.effect("completes a recovered Codex capacity run and dispatches its queued fo
       fixtureInput: queuedTurnInput(),
       driver: ProviderDriverKind.make("codex"),
       modelSelection: CODEX_MODEL_SELECTION,
-    }).pipe(Effect.provide(IdAllocator.layer));
+    }).pipe(Effect.provide(layerIdAllocatorWithRandom));
     const threadId = materialized.projectionThreadIds[0]!;
     const ids = yield* IdAllocator.IdAllocatorV2;
     const firstRunId = ids.derive.run({ threadId, ordinal: 1 });
@@ -180,7 +187,7 @@ it.effect("completes a recovered Codex capacity run and dispatches its queued fo
     );
   }).pipe(
     Effect.scoped,
-    Effect.provide(IdAllocator.layer),
+    Effect.provide(layerIdAllocatorWithRandom),
     provideDeterministicTestRuntime,
     Effect.provide(NodeServices.layer),
   ),

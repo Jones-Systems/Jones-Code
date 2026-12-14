@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off preferSchemaOverJson:off globalConsole:off - A standalone CLI over a test-owned trace file.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A standalone CLI over a test-owned trace file.
 /**
  * Runs the headless fleet rehearsal serially in test-owned temporary homes and prints its trace.
  * Usage: node scripts/jones/updates/rehearse-fleet.ts [--json] [--scenario <id>] [--compare <baseline.json>] [--out <file>]

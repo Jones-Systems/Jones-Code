@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock
 // Private test entry. It measures one synthetic operation, not a loaded server or equal hash work.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -406,6 +406,7 @@ async function measureSourceParent(signal: AbortSignal): Promise<Frame> {
   };
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ResponsivenessSourceError extends Error {
   readonly scratch: string;
   readonly stderr: string;

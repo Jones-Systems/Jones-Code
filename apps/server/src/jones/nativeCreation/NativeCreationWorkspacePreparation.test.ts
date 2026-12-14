@@ -200,6 +200,7 @@ const scenario = Effect.fnUntraced(function* (setup = false, fetch = false, setu
           (yield* repository.readWorkspaceClaim!(input.claimId).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new Workspace.NativeWorkspaceError({
                   code: "conflict",
                   message: "Synthetic workspace claim read failed",

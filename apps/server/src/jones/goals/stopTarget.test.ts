@@ -1,11 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  ProviderDriverKind,
-  ProviderSessionId,
-  ProviderThreadId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ProviderThread, OrchestrationV2Run } from "@t3tools/contracts";
+import { ProviderSessionId, ProviderThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { hasRetainedGoalStopTarget } from "./stopTarget.ts";
 
 const id = ProviderThreadId.make("goal-owner");

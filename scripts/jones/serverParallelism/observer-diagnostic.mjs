@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 // Manual source diagnostic only. No result from this entry is qualification evidence.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

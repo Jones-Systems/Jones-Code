@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Forks the real worker entry and drives its timers outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import -- Forks the real worker entry and drives its timers outside Effect.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

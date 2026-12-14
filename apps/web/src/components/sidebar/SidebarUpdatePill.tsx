@@ -1,5 +1,9 @@
 import { classifiedCheckFeedback } from "../../jones/installStatus/checkFeedback";
 import {
+  JonesInstallChoices,
+  useJonesBulkReview,
+} from "../../jones/installStatus/BulkInstallChoices";
+import {
   canOpenInstallStatusPill,
   routeInstallStatusPill,
   targetForDesktop,
@@ -29,6 +33,7 @@ import {
   getArm64IntelBuildWarningDescription,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
+  getDesktopUpdateDisabledReason,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
@@ -299,15 +304,17 @@ export function JonesBuildReview({
   build,
   list,
   onSelect,
+  review,
 }: {
   readonly build: JonesUpdateProvenance;
   readonly list: JonesUpdateBuildList | undefined;
   readonly onSelect: (build: JonesUpdateProvenance) => void;
+  readonly review?: ReturnType<typeof useJonesBulkReview>;
 }) {
   const selectId = useId();
   const available = list?.builds ?? [];
   const choices = available.some((item) => item.artifactId === build.artifactId)
-    ? available
+    ? available.map((item) => (item.artifactId === build.artifactId ? build : item))
     : [build, ...available];
   return (
     <div className="flex flex-col gap-1.5 rounded-md border p-3">
@@ -326,6 +333,14 @@ export function JonesBuildReview({
         {choices.map((item) => (
           <option key={item.artifactId} value={item.artifactId}>
             {item.version ?? item.sourceSha} · {item.sourceSha.slice(0, 8)}
+            {choices.some(
+              (other) =>
+                other.artifactId !== item.artifactId &&
+                other.version === item.version &&
+                other.sourceSha === item.sourceSha,
+            )
+              ? ` · #${item.artifactId}`
+              : ""}
           </option>
         ))}
       </select>
@@ -337,8 +352,9 @@ export function JonesBuildReview({
             : choices.length === 1
               ? "No other qualified builds found."
               : "Recent qualified builds."}
-        {" Download prepares the Laptop. Installation is reviewed separately."}
+        {!review && <T> Download prepares the Laptop. Installation is reviewed separately.</T>}
       </p>
+      {review && <JonesInstallChoices review={review} />}
     </div>
   );
 }
@@ -396,6 +412,11 @@ function SidebarUpdateControl() {
     (isConfirmingEverything ? reviewedBuild?.sourceSha : undefined) ??
       desktopJonesTarget?.sourceSha,
     isConfirmingEverything,
+  );
+  const review = useJonesBulkReview(
+    isConfirmingEverything ? reviewedBuild : undefined,
+    installPlan,
+    everything.rows,
   );
   const checkProviderUpdates = useCheckProviderUpdates();
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
@@ -589,7 +610,7 @@ function SidebarUpdateControl() {
           throw new Error(
             "The reviewed build could not be reverified. Open Updates and review again.",
           );
-        await everything.run({ reviewedBuild });
+        await everything.run({ reviewedBuild, ...(review && { installOptions: review.options }) });
         return;
       }
       await everything.run({
@@ -642,20 +663,23 @@ function SidebarUpdateControl() {
       version={everything.version}
       serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
-      rows={everything.rows}
+      rows={review?.remainingRows ?? everything.rows}
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}
       onConfirm={() => void runEverything(false)}
       {...(reviewedBuild === undefined
         ? {}
         : {
-            title: "Review updates",
-            confirmLabel: "Download selected build",
+            title: gt`Review updates`,
+            confirmLabel: review?.options.autoInstall.size
+              ? gt`Download and auto-install`
+              : gt`Download selected build`,
             buildReview: (
               <JonesBuildReview
                 build={reviewedBuild}
                 list={buildList}
                 onSelect={setReviewedBuild}
+                review={review}
               />
             ),
           })}
@@ -665,8 +689,13 @@ function SidebarUpdateControl() {
     />
   );
 
+  const canShowIdleDesktopUpdate =
+    isElectron &&
+    state !== null &&
+    getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
+
   let control: ReactNode = null;
-  if (isElectron || runsEverything || isRunningEverything) {
+  if (canShowIdleDesktopUpdate || showUpdateDetails || showCheckIcon) {
     const statusIcon = (
       <DesktopUpdateStatusIcon
         key={showCheckIcon ? checkAnimationKey : iconStatus}

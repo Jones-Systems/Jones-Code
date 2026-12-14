@@ -1,10 +1,11 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import {
   readRuntimeUseTarget,
   revalidateRuntimeUseConversation,
 } from "../cleanup/RuntimeUseConversation.ts";
 import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off -- Small synthetic repositories and exact cleanup belong to this fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Small synthetic repositories and exact cleanup belong to this fixture.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

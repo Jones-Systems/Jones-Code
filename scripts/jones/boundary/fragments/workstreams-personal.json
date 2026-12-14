@@ -35,6 +35,8 @@
     "apps/server/src/jones/mcp/workstreams/personalForward.ts",
     "apps/server/src/jones/workstreams/nativeProvider/settlementProof.ts",
     "apps/server/src/jones/workstreams/personal/agentService.ts",
+    "apps/server/src/jones/workstreams/personal/alwaysShowEvents.test.ts",
+    "apps/server/src/jones/workstreams/personal/alwaysShowEvents.ts",
     "apps/server/src/jones/workstreams/personal/bearerHttp.test.ts",
     "apps/server/src/jones/workstreams/personal/bearerHttp.ts",
     "apps/server/src/jones/workstreams/personal/fleetPeerTools.ts",
@@ -120,7 +122,8 @@
     "apps/web/src/jones/workstreams/PersonalWorkstreamDisplayControls.tsx",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.ts",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
-    "apps/web/src/jones/workstreams/threadMenuBridge.ts"
+    "apps/web/src/jones/workstreams/threadMenuBridge.ts",
+    "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
   ],
   "hookPaths": [
     "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
@@ -1088,6 +1091,34 @@
     {
       "from": "packages/contracts/src/composerContext.ts",
       "to": "packages/contracts/src/jones/workstreamsPersonal.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/workstreams/personal/alwaysShowEvents.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/workstreams/personal/alwaysShowEvents.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useThreadActionMenu.ts",
+      "to": "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
     }
   ]
 }

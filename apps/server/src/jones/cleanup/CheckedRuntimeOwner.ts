@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This capability checks the retained native server-owner handle without opening a second lock descriptor.
+// oxlint-disable effecttsgo/node-builtin-import -- This capability checks the retained native server-owner handle without opening a second lock descriptor.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type * as NodeSqlite from "node:sqlite";

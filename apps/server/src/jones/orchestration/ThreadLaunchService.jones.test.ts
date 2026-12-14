@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -58,6 +60,11 @@ import { launchDeliveryEvidence } from "./deliveryEvidence.ts";
 import { acquireRepos, releaseRepos } from "../projectRootRecovery/Checkout.testkit.ts";
 import { command } from "../workspaceRetirement/Conformance.testkit.ts";
 import { exists } from "../workspaceRetirement/Filesystem.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -173,6 +180,7 @@ function makeHarness(options: HarnessOptions = {}) {
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
       delete: () => Effect.die("unused"),
+      finishClone: () => Effect.die("unused"),
       listPage: () => Effect.die("unused"),
       getById: (id) =>
         Effect.succeed(
@@ -187,6 +195,7 @@ function makeHarness(options: HarnessOptions = {}) {
       snapshot: Effect.die("unused"),
       getShell: () => Effect.die("unused"),
       listShells: () => Effect.die("unused"),
+      topologyRevision: Effect.succeed(0),
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
@@ -242,7 +251,7 @@ function makeHarness(options: HarnessOptions = {}) {
         externalServices,
         threadManagement,
         receipts,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         outbox,
         orchestrator,
         database,

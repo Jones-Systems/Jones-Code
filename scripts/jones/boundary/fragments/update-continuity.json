@@ -55,10 +55,6 @@
       "to": "apps/server/src/jones/updates/PlannedUpdateContinuityService.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/updates/PlannedUpdateContinuity.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
       "to": "apps/server/src/jones/updates/PlannedUpdateContinuity.ts"
     },
@@ -101,10 +97,6 @@
     {
       "from": "apps/desktop/src/backend/DesktopBackendManager.test.ts",
       "to": "packages/shared/src/jones/shutdownBudget.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/updates/PlannedUpdateContinuityService.ts"
     }
   ]
 }

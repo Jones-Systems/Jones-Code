@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - static source scan reads the checkout with Node built-ins.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- static source scan reads the checkout with Node built-ins.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - static source scan resolves checkout paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- static source scan resolves checkout paths.
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
@@ -24,10 +24,17 @@ const ALLOWED = new Map<string, string>([
   ],
 ]);
 
+/**
+ * Upstream's Story test harness: its builders and `*.story.ts` specs are imported only by
+ * tests, so its fixture repository names are not runtime pointers.
+ */
+const STORY_TEST_HARNESS = "apps/server/src/orchestration-v2/story/";
+
 const isRuntimeSource = (relativePath: string) =>
   /\.(?:ts|tsx|mts|cts)$/.test(relativePath) &&
   !/\.(?:test|integration|browser\.test|spec)\.[cm]?tsx?$/.test(relativePath) &&
-  !/(?:^|\/)(?:fixtures|testkit|__snapshots__)\//.test(relativePath);
+  !/(?:^|\/)(?:fixtures|testkit|__snapshots__)\//.test(relativePath) &&
+  !relativePath.startsWith(STORY_TEST_HARNESS);
 
 const collectRuntimeSources = (directory: string): ReadonlyArray<string> =>
   NodeFS.readdirSync(NodePath.join(REPOSITORY_ROOT, directory), { withFileTypes: true }).flatMap(

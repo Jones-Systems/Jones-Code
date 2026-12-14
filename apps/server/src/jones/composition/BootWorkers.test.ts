@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads Jones server sources for the static inventory.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Reads Jones server sources for the static inventory.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";

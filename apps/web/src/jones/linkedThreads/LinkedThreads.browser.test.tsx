@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type {
@@ -550,6 +551,45 @@ it("copies a portable handoff with the shared envelope", async () => {
   expect(copied).toContain("environment `receiver`");
   expect(copied).toContain("UI only");
   expect(copied).toContain("file: src/app.ts");
+});
+
+it("keeps a continuation on the same side chat row", () => {
+  const child = ref("origin", "side");
+  const continuation = {
+    endpoint: child,
+    label: "Continued in",
+    group: "continuations" as const,
+    link: link({ to: child }),
+  };
+  const entries = buildLinkedEntries({
+    subject: origin,
+    active: [],
+    previous: [],
+    related: [],
+    sideChats: [
+      {
+        fromThreadId: origin.threadId,
+        threadId: child.threadId,
+        depth: 1,
+        edge: {
+          kind: "fork",
+          sourceThreadId: origin.threadId,
+          targetThreadId: child.threadId,
+          status: "completed",
+        },
+      },
+    ],
+    relations: [continuation],
+    snapshots: new Map(),
+  });
+  expect(entries).toMatchObject([
+    {
+      group: "sideChats",
+      labels: ["Side chat", "Continued in"],
+      lineage: [{ kind: "local", status: "completed" }],
+      relations: [continuation],
+    },
+  ]);
 });
 
 it("retains a delegated row when a fork and continuation target the same endpoint", () => {

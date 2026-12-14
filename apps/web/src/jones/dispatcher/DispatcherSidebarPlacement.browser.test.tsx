@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
 import { Atom } from "effect/reactivity";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";

@@ -23,7 +23,7 @@ export function createWordOpenTrace(enabled: boolean, target?: WordOpenTraceTarg
   if (!enabled) return undefined;
   const sink = target ?? {
     now: () => performance.now(),
-    // @effect-diagnostics-next-line cryptoRandomUUID:off -- Diagnostic token only; not a production identity or authority.
+    // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Diagnostic token only; not a production identity or authority.
     uuid: () => crypto.randomUUID(),
     mark: (name: string) => {
       performance.mark(name);

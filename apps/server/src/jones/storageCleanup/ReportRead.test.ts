@@ -56,10 +56,7 @@ const report = (entries: StorageCleanupReport["entries"]): StorageCleanupReport 
   omittedCount: 10,
   bytesFreed: 12345,
 });
-const page = (
-  source: StorageCleanupReport | null,
-  input: typeof StorageCleanupReportReadInput.Type = {},
-) => {
+const page = (source: StorageCleanupReport | null, input: StorageCleanupReportReadInput = {}) => {
   const result = pageStorageCleanupReport(environmentId, source, input);
   if (isReportReadError(result)) throw result;
   return result;

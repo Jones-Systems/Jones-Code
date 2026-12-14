@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Real response encoding and credits use bounded synthetic pipes, without a native finder.
+// oxlint-disable effecttsgo/node-builtin-import -- Real response encoding and credits use bounded synthetic pipes, without a native finder.
 import * as NodeStream from "node:stream";
 import * as NodeOS from "node:os";
 import * as NodeFSP from "node:fs/promises";

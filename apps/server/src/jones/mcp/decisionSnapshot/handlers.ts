@@ -55,6 +55,7 @@ export const DecisionSnapshotNativeCountsLive = Layer.effect(
         (projectId) =>
           census
             .readOperatingCounts(projectId)
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             .pipe(Effect.mapError(() => new NativeCountReadError({ source: "threads" }))),
       ),
     });
@@ -180,6 +181,7 @@ export const DecisionSnapshotToolkitAccess = McpToolAccess.toLayer(
                 sources: { threads: threadEntry, workstreams: workstreamEntry },
               }),
             ),
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             Effect.mapError(() => new CollectorFailure("collector_failed")),
           );
           const output = yield* collector.collect(purpose, nativePacket, deadlineMonotonic).pipe(

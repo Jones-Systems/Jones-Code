@@ -5,7 +5,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Trace from "./SupersededTerminalTrace.ts";
 

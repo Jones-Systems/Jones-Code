@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Closed native adoption for one existing system unit that runs the exact
 // pre-publisher private setup build (D3) directly as its service user. The
 // unit keeps its owner, user, NoNewPrivileges, KillMode, slice and every

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Durable identities use SHA-256 of canonical, decoded JSON.
+// oxlint-disable effecttsgo/node-builtin-import -- Durable identities use SHA-256 of canonical, decoded JSON.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

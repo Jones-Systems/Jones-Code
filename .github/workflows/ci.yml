@@ -303,8 +303,12 @@ jobs:
       - name: Check generated Expo GraphQL operations
         run: vp run --filter t3 generate --check
 
+      # Format, lint and type errors in one pass, with the Effect rules. Only the
+      # Effect build of Oxlint knows the `effecttsgo` plugin the lint config names,
+      # so this runs through `effect-tsgo`. The Typecheck job runs marketing's
+      # `astro check` and the verified Effect TSRS typecheck.
       - name: Check
-        run: vp check
+        run: vp exec effect-tsgo vp check
 
       - name: Capture formatting repair patch
         if: failure()
@@ -841,15 +845,20 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # Run both projects once to avoid repeating setup and Chromium startup across shards.
+  # Two shards keep every hosted runner SKU inside the 15-minute limit while
+  # avoiding the six-shard setup and Chromium startup overhead.
   test_web:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_web != 'false' }}
-    name: Test Web
+    name: Test Web ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TEST_COMMAND: vp run --filter @t3tools/web test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
+      TEST_COMMAND: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - name: Checkout
         shell: bash
@@ -1110,9 +1119,9 @@ jobs:
             echo "JONES_RESULT_CACHE_PATH=$cache"
           } >> "$GITHUB_ENV"
 
-      # Never download a cache on main. Its ordinary test command runs fresh
-      # even on a hit. PRs prefer their own shard before trying the main sample.
-      - name: Restore PR results or check for a main seed
+      # An exact seed match can beat a PR prefix in a combined request.
+      # Ask for the PR shard alone. Main only looks up its seed and runs fresh.
+      - name: Restore PR shard or look up the main seed
         id: result_restore
         if: steps.result_cache.outcome == 'success'
         continue-on-error: true
@@ -1124,15 +1133,50 @@ jobs:
           path: ${{ env.JONES_RESULT_CACHE_PATH }}
           key: ${{ steps.result_cache.outputs.key }}
           lookup-only: ${{ github.event_name == 'push' }}
-          restore-keys: |
-            ${{ steps.result_cache.outputs.prefix }}
-            ${{ steps.result_cache.outputs.seed_key }}
+          restore-keys: ${{ steps.result_cache.outputs.prefix }}
+
+      # The action can report a miss after an extraction warning. Never
+      # overlay a partial archive or let it become the basis for a new save.
+      - name: Check the restored shard or main lookup
+        id: result_check
+        if: steps.result_restore.outcome == 'success'
+        continue-on-error: true
+        env:
+          EXPECTED_KEY: ${{ steps.result_cache.outputs.key }}
+          PR_PREFIX: ${{ steps.result_cache.outputs.prefix }}
+          PRIMARY_KEY: ${{ steps.result_restore.outputs.cache-primary-key }}
+          MATCHED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
+          CACHE_HIT: ${{ steps.result_restore.outputs.cache-hit }}
+        run: &check_result_restore |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+          import { validateArchive } from "./scripts/jones/ci/server-result-cache.mjs";
+          const { EXPECTED_KEY: expected, PR_PREFIX: prefix, PRIMARY_KEY: primary } = process.env;
+          const { MATCHED_KEY: matched, CACHE_HIT: hit, JONES_RESULT_CACHE_PATH: dir } = process.env;
+          if (!expected || primary !== expected || !lstatSync(dir).isDirectory())
+            throw new Error("Incomplete result cache lookup");
+          if (!matched) {
+            if (hit || readdirSync(dir).length) throw new Error("Unclean result cache miss");
+            appendFileSync(process.env.GITHUB_OUTPUT, "miss=true\n");
+          } else {
+            const exact = matched === expected;
+            const shard = prefix && matched.startsWith(prefix) &&
+              /^[1-9]\d*-[1-9]\d*$/.test(matched.slice(prefix.length));
+            if ((!exact && !shard) || hit !== String(exact))
+              throw new Error("Unexpected result cache key");
+            if (process.env.GITHUB_EVENT_NAME === "pull_request") {
+              const archive = JSON.parse(readFileSync(dir + "/server-result-receipt.json", "utf8"));
+              validateArchive(archive, matched, prefix, prefix ? undefined : expected);
+            }
+            appendFileSync(process.env.GITHUB_OUTPUT, `key=${matched}\n`);
+          }
+          NODE
 
       - name: Check result cache storage headroom
         id: result_budget
         if: >-
-          ${{ steps.result_restore.outcome == 'success' &&
-              (github.event_name == 'pull_request' || steps.result_restore.outputs.cache-matched-key == '') }}
+          ${{ steps.result_check.outcome == 'success' &&
+              (github.event_name == 'pull_request' || steps.result_check.outputs.miss == 'true') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1146,6 +1190,32 @@ jobs:
             echo "Result cache storage headroom is low or unknown. Skipping new archives."
           fi
 
+      - name: Restore the main sample after a PR shard miss
+        id: seed_restore
+        if: >-
+          ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
+              steps.result_check.outputs.miss == 'true' && steps.result_budget.outputs.allow_save == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ env.JONES_RESULT_CACHE_PATH }}
+          key: ${{ steps.result_cache.outputs.seed_key }}
+
+      - name: Check the restored main sample
+        id: seed_check
+        if: steps.seed_restore.outcome == 'success'
+        continue-on-error: true
+        env:
+          EXPECTED_KEY: ${{ steps.result_cache.outputs.seed_key }}
+          PR_PREFIX: ""
+          PRIMARY_KEY: ${{ steps.seed_restore.outputs.cache-primary-key }}
+          MATCHED_KEY: ${{ steps.seed_restore.outputs.cache-matched-key }}
+          CACHE_HIT: ${{ steps.seed_restore.outputs.cache-hit }}
+        run: *check_result_restore
+
       - name: Test
         id: tests
         env:
@@ -1153,10 +1223,9 @@ jobs:
           T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
           JONES_SERVER_SHARD_TIMINGS_PATH: ${{ runner.temp }}/server-timings.ndjson
           JONES_RESULT_CACHE_READY: >-
-            ${{ github.event_name == 'pull_request' && steps.result_restore.outcome == 'success' &&
-                (startsWith(steps.result_restore.outputs.cache-matched-key, steps.result_cache.outputs.prefix) ||
-                 steps.result_budget.outputs.allow_save == 'true') }}
-          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
+            ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
+                (steps.result_check.outputs.key != '' || steps.seed_check.outcome == 'success') }}
+          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_check.outputs.key || steps.seed_check.outputs.key }}
           # Private parent for the checkout-ownership SQLite and filesystem cases,
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
@@ -1191,7 +1260,7 @@ jobs:
         id: result_seed
         if: >-
           ${{ github.event_name == 'push' && steps.tests.outcome == 'success' &&
-              steps.result_restore.outcome == 'success' && steps.result_restore.outputs.cache-matched-key == '' &&
+              steps.result_check.outcome == 'success' && steps.result_check.outputs.miss == 'true' &&
               steps.result_budget.outputs.allow_save == 'true' }}
         continue-on-error: true
         timeout-minutes: 2

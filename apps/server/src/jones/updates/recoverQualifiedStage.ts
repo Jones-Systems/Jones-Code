@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone native recovery boundary shares the launcher's filesystem-only protocol.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone native recovery boundary shares the launcher's filesystem-only protocol.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

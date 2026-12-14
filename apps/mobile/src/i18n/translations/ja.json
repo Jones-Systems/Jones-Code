@@ -1,4 +1,6 @@
 {
+  "20bcb51b72f81d18": "そのまま読み込む",
+  "ff043b6f11a3c75e": "このファイルは大きすぎてプレビューできません。",
   "1cddd78588e82fc5": "チャット",
   "b6bcd5a674924f68": "プルリクエスト",
   "fa6d4078ba835d1f": "Issue",
@@ -74,6 +76,11 @@
   "d203713c8ff65b1e": "PR",
   "307416b42698c471": "Issue",
   "9549028c19657d3b": "ワークフロー",
+  "875130258f1dc96e": [
+    "「",
+    ["name"],
+    "」をアップロードできませんでした。接続を確認して、もう一度お試しください。"
+  ],
   "f080d6e3b4b5fd44": ["添付ファイルを ", ["max"], " 個以下になるまで削除してください。"],
   "35325225704f953e": "失敗した添付ファイルを再試行または削除してください",
   "3b7e9f240a52a34f": "このサーバーは画像のアップロードに対応していません。",
@@ -429,17 +436,11 @@
   "e415d3fa370ee1ca": "ブラウザーで開く",
   "67e986f069cdaa44": "Safari で開く",
   "6a46665bf291e113": "共有",
-  "803b8be95bc84f86": [["folder"], "に保存しました"],
-  "206e7ded56e57bd0": "写真に保存しました",
-  "adf5b34fa8c2558e": "動画を保存できませんでした",
-  "5d9ec13a4496fad2": "画像を保存できませんでした",
-  "3ddbe29369a0f958": "ファイルとして共有するには動画が大きすぎます",
-  "83eb023509d8d7e6": "50 MB を超える動画は直接共有できません。代わりに写真に保存するか、一時的なリンクを共有してください（受信者がこのサーバーにアクセスできる必要があります）。",
-  "9c628cb3fde9da73": "50 MB を超える動画は直接共有できません。代わりにデバイスに保存するか、一時的なリンクを共有してください（受信者がこのサーバーにアクセスできる必要があります）。",
-  "fac006738a9bb6b1": "リンクを共有",
-  "155b5572ac312150": "ファイルを共有できませんでした",
   "aaa8d2ef5b9ce1ab": "動画を保存",
   "e5d6452f7cc33d19": "画像を保存",
+  "803b8be95bc84f86": [["folder"], "に保存しました"],
+  "adf5b34fa8c2558e": "動画を保存できませんでした",
+  "5d9ec13a4496fad2": "画像を保存できませんでした",
   "02a856cd05be1a3a": "共有",
   "a2abf7c762846f68": "画像",
   "0b303b3ba7026e1f": "ファイル",
@@ -463,20 +464,15 @@
   "54b1dcb4f1e09e57": "PDF を読み込んでいます...",
   "78f92f77b25e0470": "PDF を読み込めませんでした",
   "64419c6b039ed4f0": "PDF を読み込めませんでした。",
-  "3d7f0127e2fee356": "保存しています…",
-  "c8e72948aaef7156": "保存済み",
-  "d7607321ec3bd1a8": "保存",
-  "4a9289e77a1b2b26": "共有シートを開いています…",
   "0510d67033913b3f": "この ZIP を閲覧できませんでした",
   "af8f2a96e9672196": [["error"], " 別のアプリで開くには ZIP を保存してください。"],
   "7fcd2323ff2d0db8": "不完全または破損している可能性があります。別のアプリで開くには ZIP を保存してください。",
-  "ff043b6f11a3c75e": "このファイルは大きすぎてプレビューできません。",
+  "c93f1b3dfbe58a92": "ここで閲覧するには大きすぎます",
   "b401dc3c2f7e61bb": "この ZIP をダウンロードできませんでした",
   "8c18fd07bd45995d": "この環境への接続を確認して、もう一度お試しください。",
   "da7046455e7d4ecb": "ZIP を開いています...",
   "ea130b171ebcb8cd": "ダウンロードをキャンセルしました",
   "bde787813659d239": "ZIP はダウンロードされませんでした。ファイルを一覧表示するにはもう一度お試しください。",
-  "20bcb51b72f81d18": "そのまま読み込む",
   "fecb660d5f347ef9": "ZIP を保存",
   "1b3dad9b33723237": [
     [
@@ -501,7 +497,6 @@
     ]
   ],
   "dacf5e91681c0bf1": "戻る",
-  "c93f1b3dfbe58a92": "ここで閲覧するには大きすぎます",
   "e484739922d1e141": [
     "プレビューは ",
     ["size"],
@@ -797,6 +792,7 @@
   "a08dc15d5a75f0af": "タイトル",
   "9c14882e16c9eef8": "Markdown で記述…",
   "08e6731c7e71f01a": "この Issue は編集できません。",
+  "3d7f0127e2fee356": "保存しています…",
   "f014b8c4f111a8d0": "ラベルを変更できませんでした",
   "ceb04aa7bec4922a": "ラベルの変更には、このトラッカーのトリアージのアクセス権が必要です。",
   "bc34dd4771eb7472": "担当者を変更できませんでした",
@@ -897,7 +893,9 @@
   "12f9d264060c664a": "In messages",
   "97d101d919c70e1e": "Searching messages…",
   "6e8122bde65de7f1": "コマンド、プロジェクト、スレッドを検索…",
+  "80cd3498537b75c5": "Command palette",
   "a480b18658a30b68": "リンクを開く",
+  "fac006738a9bb6b1": "リンクを共有",
   "1d6d1bc6b624d711": "Markdown としてコピー",
   "83d282f3430621a8": "画像URLをコピー",
   "63be85f17b77b3ff": "画像の URL をコピー",
@@ -2252,8 +2250,6 @@
     ["product"],
     " によって管理されています。トンネルの詳細は自動的に更新されます。"
   ],
-  "4511b9ef8154582f": "ラベル",
-  "85ef3a0deeaf2ece": "自分の MacBook",
   "cecfa113874fcc15": "利用可能 · リレーはオンライン",
   "f2435b5aff67d882": "リレーはオフラインです。",
   "8c90379238e33099": "利用可能 · リレーのステータスを確認しています...",
@@ -2314,8 +2310,6 @@
   "7649181bd2173f19": "自動",
   "1c3550ca6f3e631a": "エージェントが自ら遭遇した T3 Code の問題も報告します。",
   "7f4410b72f4ab572": ["ベータ: ", ["feature"]],
-  "1c1929d5704758d3": "リンクされた環境",
-  "c7bf5f50c9f01bd4": "マシン上のエージェントがあなたの他のマシンで作業し、他のマシンのエージェントがそのマシンで作業できるようにします。各マシンでオンにしてください。オフの間はリンク経由で新しい処理は開始されませんが、実行中のタスクは完了します。",
   "eaa192350a5a77de": "高速ワークツリーチェックアウト",
   "852caba091be79ab": "Mac では、すべてのファイルを書き込む代わりに、T3 ホームフォルダーにキャッシュしたチェックアウトから新しいワークツリーを複製します。できない場合は Git の通常のチェックアウトを使います。オフにするとキャッシュは削除されます。",
   "6bcab932555ed08c": "レポートは T3 チームに送信されます。依頼したレポートは、最近のターンの概要とともに、まずカードで表示されます。レポートの対象となるターンのメッセージ本文を加えるには、そこで「会話を含める」をオンにします。",
@@ -2375,6 +2369,7 @@
   ],
   "63b1d0d5fac389c6": "ライブアクティビティを利用できません",
   "afe11ecd36dac56f": "エージェントのアクティビティの更新を有効にできませんでした。",
+  "d54834c9ff78cc32": "エージェントのアクティビティの更新をオフにできませんでした。",
   "8550992440d452e9": "エージェントのライブアップデート",
   "6d63f6013a39f986": "進行中のエージェントのアクティビティ",
   "776b65760a83bf16": "ライブアクティビティの更新",
@@ -2409,7 +2404,6 @@
   "de336a36ed3702e1": "ハードウェアキーボードが接続されているときの入力欄に適用されます。",
   "6fd8b0f580e69288": "Shortcuts",
   "3dd3065dbcc29dd1": "Open command palette",
-  "80cd3498537b75c5": "Command palette",
   "3c5d787d0d7f483a": "Jump to thread",
   "20651692094c6a10": "Next machine",
   "e98b74aba820f414": "リポジトリでグループ化",
@@ -2738,6 +2732,8 @@
   "474db3fce8eb73f9": "更新",
   "09f80834666668e9": "プロバイダーの更新を確認",
   "a3835242b9d3f31e": "インストールされているプロバイダーの CLI に新しいバージョンがあるか確認し、モデルカタログの更新を取得します。オフにすると、新しいモデルが表示されない場合があります。",
+  "e1f81ff492c9b203": "Automatically install provider updates",
+  "b54d68db72bf9958": "Install supported updates in the background. Requires provider update checks and a compatible server.",
   "c215cdcdd8d10f69": "再起動後に続行",
   "cc219dda86f357ab": "更新や再起動の後、中断されたスレッドを再開します。",
   "ed2b58aa84b4ca1c": "エージェントの作業中はスリープしない",
@@ -3054,7 +3050,6 @@
   "a30f97d7f85ecb99": "Selected",
   "de8c535b20542f32": "削除",
   "c067130b3f0daf9d": [["title"], " を削除"],
-  "4c038f36c3acf7ca": [["environment"], " での方法"],
   "7fd64dbb5d3ef423": "クラウドプロバイダー",
   "bd9f90b23eb90dc2": "自分の API キーを使用",
   "f524249a7d244eac": "文字起こしの実行場所",
@@ -3072,7 +3067,18 @@
     " のマイクへのアクセスをオンにしてください。"
   ],
   "71ed2e273170fb9a": "マイクへのアクセスを許可",
-  "8826d571202a4a94": "優先順",
+  "caba0d2991f8a230": "詳細設定",
+  "9915f362476c5c3d": [["environment"], " で準備完了"],
+  "44393bcb4395f090": [["language"], " におすすめ · ", ["size"]],
+  "245c4473a9c5c88f": "モデル",
+  "bc80ec6e30170e5f": "デバイス上での文字起こし",
+  "5d91deb6e6c5cb88": "準備完了",
+  "b4239818d2052662": "このデバイスでは利用できません",
+  "e88db7d860006478": "モデル、クラウドプロバイダー、マイク",
+  "514df1d43762b1f4": "モデルとクラウドプロバイダーを管理するには、「文字起こしの実行場所」で環境を選んでください。",
+  "5e35e364facce359": "マイク",
+  "19263db00cd9f2e1": "モデル、クラウドプロバイダー、マイク、読み上げ",
+  "488fc9e2bd5323f0": [["model"], " をダウンロード"],
   "62f9788402a6a6eb": "Voice input uses the first connected microphone in this list. Tap a row to reorder it. A wired or Bluetooth microphone is added by name when detected or used; swipe left on a named microphone to forget it.",
   "4e85a11ace639888": "Detect connected microphones",
   "9eb02ae37e08e478": [
@@ -3358,6 +3364,7 @@
   "13f7bdd4cffdd47c": "モデルを利用できません。モデルの設定を開いてください。",
   "d718fdf33b5ef28a": "次のメッセージで新しいセッションを開始します。エージェントはこのスレッドの以前のメッセージを参照しません。",
   "4fd2650e76e97386": "文字起こし中",
+  "771962ef67527f6f": "スペースで使用",
   "59d08d0655f9c685": "この接続ではこのタスクを操作できません。下書きの編集は引き続きできます。",
   "0fd616f271df36e3": "オープン",
   "d373676784a91203": "クローズ",
@@ -3479,13 +3486,11 @@
   "46537f0d9f731ba8": "サインインページを開けませんでした。",
   "26b95e1b582381ed": "ブラウザーでアクセスを許可してください。その後、読み込まれない場合があるページが開きます。そのページのアドレスをコピーして、ここに貼り付けてください。",
   "08ace06c89b1257e": "サインインを完了",
-  "59663bc2895bd020": "スレッドが見つかりません",
-  "c7e754bdace59255": ["削除されたか、", ["environment"], " にない可能性があります。"],
-  "9950fe1527269349": "環境が追加されていません",
-  "1ff116090cdf42cb": "追加するとこのスレッドが開きます。",
-  "3751256d2cd6d469": "フルパスをコピー",
-  "a8d56811af708de0": "相対パスをコピー",
-  "dc739255cb39d311": "ファイルビューアーで開く",
+  "702686f194689cec": "今後表示しない",
+  "688280f8a1e75025": "オフにする",
+  "6a8ce5846e51d3bd": ["T3 Code のエージェントで ", ["server"], " をオフにする"],
+  "2f534072153fe558": "オフ",
+  "a10f79215faceff5": [["preview"], "、オフ"],
   "9fe86c1eda93d28b": ["画像を利用できません。", ["detail"]],
   "b0869ddd3f0cf8c2": "この接続ではホストのファイルを読み取れません。表示するには、新しいリンクでもう一度ペアリングしてください。",
   "bd07c6957afd1119": "サブエージェントの作業を読み込めませんでした。",
@@ -3558,7 +3563,6 @@
   "dbdf2bf688ab29ef": "停止",
   "82da957e7e4f0b27": "ワークフローを停止できませんでした",
   "00dc6c25d399e444": "エージェントを停止できませんでした",
-  "db457aeeb32629cc": "このターンにエージェントはいません。",
   "c0ba1ec68e4e3faf": "コマンド",
   "56a4f42d7088ad75": "モニター",
   "51501c6c2d5a471e": "バックグラウンドタスク",
@@ -3766,7 +3770,6 @@
   "2a114c4f5385d50d": "出力を読み込んでいます…",
   "6c7a46304d5a10a9": ["使用量の上限に達しました。", ["resetTime"], " 以降に再試行してください。"],
   "1879b8ed43369156": "使用量の上限に達しました。",
-  "8657b4fbc05cc08e": "Google アカウントを確認",
   "6000c9d9d237a5f1": "ワークスペースのパスを入力してください",
   "0cd7bc65f49511c7": "プランをワークスペースに保存しました",
   "63dd1b5421a581ed": "プランを保存できませんでした",
@@ -3862,7 +3865,6 @@
   "9740d4ee4eb5763d": "キャンセル済み",
   "efb476970bebe324": "中断",
   "9e54267112d61252": "その他",
-  "47405be6479f2642": "スレッド",
   "4c363d865e9f082e": "プロジェクトを選択",
   "5d3ec9d6b326fe06": "トリアージを開始できませんでした",
   "38f9abb166d8185b": [
@@ -6909,7 +6911,6 @@
   "9e0bfb0117e752dd": "環境の URL が無効です。",
   "78b74c9039fcde9a": "編集できるのは保存済みのベアラー環境のみです。",
   "3aebd53b885b54da": "保存済みのベアラー資格情報は利用できません。",
-  "91944040850cf263": "環境のラベルは空にできません。",
   "b621c5f18bf15dbe": [["host"], " の T3 Code は自動で更新できないため、手動で更新してください。"],
   "eb5348123c451d7e": [["host"], " は互換性のある T3 Code のバージョンで復帰しませんでした。"],
   "967e098b5f1cd486": "利用可能",
@@ -6930,7 +6931,6 @@
     " を名乗っています。代わりにその環境の設定からルートとして追加してください。"
   ],
   "dbd54874f8c4c135": "ルートの順序には、保存されたすべてのルートを 1 回ずつ含める必要があります。",
-  "29c315e16c5b92cc": "T3 Connect の環境はここでは名前を変更できません。",
   "35ae3cbd471897be": ["接続プロファイル ", ["connectionId"], " はベアラー接続ではありません。"],
   "da5aa1c1c5cb3638": ["接続プロファイル ", ["connectionId"], " は SSH 接続ではありません。"],
   "05d5d32d5a866e9e": "Tailscale HTTPS",
@@ -6951,6 +6951,7 @@
   "52b4d993806cfd39": ["このブラウザーは ", ["codec"], " をデコードできません。"],
   "76db937530aeb1a3": ["ビデオデコーダー: ", ["message"]],
   "9689a1f05388dacc": "このブラウザーはこのデバイスの WebRTC ストリームを再生できません。",
+  "fb333d76045b519b": "このデバイスは利用できなくなりました。続けるにはもう一度開いてください。",
   "a39d28427152ff07": "この Device Hub は固定の Duo ディスプレイフィードを提供していません。",
   "f87190afbed03e8a": "デバイスのストリームが映像を受信しなくなりました。再接続しています…",
   "734a300760368b8c": [
@@ -7667,7 +7668,6 @@
   "a1dbcb6bfbe48af8": ["OpenAI にフィードバックを送信できませんでした。\n\n", ["errorMessage"]],
   "7c3356f5c9b20257": "1分未満",
   "99176868269d7231": "その他",
-  "d45dc451f6f567a2": "並べ替え",
   "9d8419ae066f8832": "並べ替え",
   "912fa18b4e5bb780": "対応済みを解除",
   "1fd83569bffef27c": "スヌーズを解除",
@@ -7829,7 +7829,6 @@
   "89e943b7b71b1bef": "この接続には診断情報と使用量へのアクセス権がありません。",
   "9f57a1daf0a75a15": "セッション履歴とサインイン情報",
   "a8c1a1e41c6653b5": "使用状況データベースと Go キー",
-  "a3bf51268bc1a6eb": "会話履歴",
   "38d3b175ee996092": "Cursor から取得するアカウントの使用状況",
   "991b6ef93df44316": "セッション履歴",
   "ffe2543835965fb9": [["provider"], " を更新しています…"],
@@ -7885,6 +7884,7 @@
   "8863b8ff85b21afd": "音声の文字起こしを利用できません。",
   "2f7255bb3a8f19cc": "音声入力にはマイクへのアクセスが必要です。",
   "9f7fb2408b2b8d4c": "音声録音を開始できませんでした。",
+  "a5f87c8cf33a6fcb": "マイクが見つかりません。",
   "1772cf06f647b1bf": "音声録音が中断されました。",
   "5b8c82da953a2290": "アプリがバックグラウンドに移ったため、音声入力を停止しました。",
   "1d14864a4e15c953": "音声録音を完了できませんでした。",
@@ -7897,7 +7897,6 @@
   "8596c2ed86e11334": "音声ストリームのレスポンスが無効です。",
   "f821e2d5a7b9f13b": "音声接続が切断されました。もう一度録音してください。",
   "08a665e9d68c0120": "ライブ文字起こしに接続できませんでした。",
-  "83d4b58f3b272668": "音声の録音は 5 分までです。",
   "e5dd1bc7e06d05c5": "マイクの音声を送信できませんでした。",
   "2aa7bc5b038bc9b2": "ライブ文字起こしを完了できませんでした。",
   "35bce3e0c031e2f9": "コンテキストの圧縮に失敗しました",
@@ -9638,14 +9637,6 @@
   "baeb1c0595509188": "サポートされていない ZIP64 ディレクトリです。",
   "fd84b9005becf313": "この ZIP64 ディレクトリは大きすぎるか、破損しています。",
   "cc563f6e2a0129a4": "この ZIP ディレクトリは破損しています。",
-  "e7de4d2221b810ec": "モバイル",
-  "a0d235e2e38f9a13": "Manual",
-  "5aa2038596e4b3fe": ["Approve ", ["selected"], " of ", ["total"], " & Send"],
-  "80f2e36348f96b2e": ["Approve ", ["selected"], " of ", ["total"]],
-  "07a8cbcb7ec58ae5": "State changed elsewhere. Review the exact current binding before deciding.",
-  "46981c70179629b9": "Outcome unknown. Do not repeat this action; refresh its exact binding.",
-  "ee20e13aedce14c1": "Receiver result updates are unavailable. Refresh Requests for current evidence.",
-  "2b398263332c2e57": "This operation ID is already bound to another request.",
   "0bb31efa69b62247": "環境の表示",
   "f79fceddc0490be3": "スレッド、ステータス、チェックポイント、構成を読み取ります。",
   "d4d523fadb7d9297": "タスクの操作",
@@ -9699,6 +9690,7 @@
   "69643c4709fff61e": [["hours"], "時間", ["minutes"], "分", ["seconds"], "秒"],
   "49be54dbb30869ff": [["hours"], "時間", ["seconds"], "秒"],
   "a0617ef433010e57": "PR",
+  "c58b93a7d1fc5b54": "Issue",
   "bbb46141e6b2842e": "ID またはリンク",
   "b6696b946a92478c": [["name"], " (セットアップ、対応済み時)"],
   "28876a1af0f91aaf": [["name"], " (セットアップ)"],
@@ -9853,6 +9845,15 @@
   "7c987398bdf3c14d": "アセット",
   "06377b5d61f6e8ce": "デスクトップ",
   "b9581c6450f30308": "デバイスツール",
+  "e7de4d2221b810ec": "モバイル",
+  "a0d235e2e38f9a13": "Manual",
+  "5aa2038596e4b3fe": ["Approve ", ["selected"], " of ", ["total"], " & Send"],
+  "80f2e36348f96b2e": ["Approve ", ["selected"], " of ", ["total"]],
+  "7ebde8d13fb34676": "Irreversible",
+  "07a8cbcb7ec58ae5": "State changed elsewhere. Review the exact current binding before deciding.",
+  "46981c70179629b9": "Outcome unknown. Do not repeat this action; refresh its exact binding.",
+  "ee20e13aedce14c1": "Receiver result updates are unavailable. Refresh Requests for current evidence.",
+  "2b398263332c2e57": "This operation ID is already bound to another request.",
   "c147bd28217fd690": "サーバー",
   "b45f9c97ff41e89b": "Web",
   "754ba940c1d26125": "スレッドは利用できなくなりました",
@@ -9954,9 +9955,9 @@
   "cf063d4a1ffd5c6e": "このコメントを追加するとメッセージが長すぎて送信できません。短くしてから保存して閉じてください。",
   "359a378d204fef31": "Dev",
   "5d4dcc8a1fbee6bf": "プレビュー",
-  "11d80d67a8861a8c": "ベータ",
   "72204cfcf2944f48": "稼働中のコーディング環境を操作するモバイルコントロール",
   "861a8d5890aa9182": "J3 Code, Threads",
+  "4dff75c6cde64b6e": "T3 Code、スレッド",
   "fef8fba3d31d6e90": [["name"], " のアップロードを再試行"],
   "c487d01b5d9e8bf4": [["name"], " をアップロード中、", ["percent"], "%"],
   "b7fc3c8b11777d62": [["name"], " を開く"],
@@ -10063,6 +10064,7 @@
   "8d312dd412580772": "この環境に再接続して、もう一度お試しください。",
   "5cc512fd5cc02f57": "ローカルファイルを利用できません。",
   "42c2b330d1501e1d": "添付ファイルを利用できません。",
+  "155b5572ac312150": "ファイルを共有できませんでした",
   "6c987c36a20ce867": "もう一度お試しください。",
   "fd9d2ae3840573a0": "このデバイスではファイルの保存と共有を利用できません。",
   "5190febb53736f24": "共有シートを開けませんでした。もう一度お試しください。",
@@ -10173,17 +10175,21 @@
   ],
   "aa738d5fa6a52e05": "この接続では添付ファイルを変更できません。",
   "887ada5ce3e05577": "このメッセージを編集する前に、入力欄から添付ファイルを削除してください。",
+  "47405be6479f2642": "スレッド",
   "3326a14ee3ac5341": "チャットに追加",
+  "3751256d2cd6d469": "フルパスをコピー",
+  "a8d56811af708de0": "相対パスをコピー",
   "e3c66e03f487e479": "URL をコピー",
+  "dc739255cb39d311": "ファイルビューアーで開く",
   "bfea4e1c08096661": "動画を保存しています…",
   "185e40f146327a75": "画像を保存しています…",
+  "4a9289e77a1b2b26": "共有シートを開いています…",
   "e08b80d1dd34d864": "ref を読み込めませんでした。",
   "ee22957b5fbb641a": "この接続ではホストのファイルを検索できません。",
   "7ecfc36e54bf413d": "そのメッセージはすでに開始されています。編集内容は入力欄に戻しました。",
   "0bb45e49433354bd": "そのメッセージはすでに開始されているため、編集内容は破棄されました。",
   "463fcb12d9b63828": "モデルの選択を適用できませんでした",
   "7e29ccd5cb6fa639": ["このモデルの選択は保存されませんでした。", ["detail"]],
-  "a2727c6c78833ec4": "キュー内のメッセージを保持できませんでした。",
   "9d0c24b338fe5036": [
     [
       "term",
@@ -10429,15 +10435,13 @@
   "464f5bbba5191b93": "一部のキュー内のメッセージを読み込めませんでした",
   "b46a3ef705cfc770": "読み取れないレコードと添付ファイルは保存されたままです。他のメッセージは引き続き送信できます。",
   "ca5f984275170cd3": "Observe automatic account launch",
+  "a2727c6c78833ec4": "キュー内のメッセージを保持できませんでした。",
   "c10c63f28bc019af": "キュー内のメッセージを復元できませんでした。",
   "25ea9413fd563724": "環境とのペアリングに失敗しました。",
   "ba2b444c4aebc6ec": "この接続ではスレッドのブランチを更新できません。",
-  "a78c8455ab1af621": "承認の判断を送信できませんでした。",
   "9ca21d8f7622f31a": "添付ファイルの準備ができていません",
   "e8e508394f9ae7ab": "アップロードが完了するまで待つか、失敗したアップロードを再試行してください。",
   "cf08e690c050c0af": "Failed to submit user input.",
-  "42e35a6d1296e101": "添付ファイルが多すぎます",
-  "23461ee9ffbb6b52": "Failed to dismiss the question.",
   "7f900c33fec31cf9": [
     [
       "count",
@@ -10455,6 +10459,8 @@
   "ee73f305272c8fa9": "キュー内のメッセージを保存できませんでした",
   "023ea5007bca3f66": "下書きの変更が完了してから保存してください。",
   "452f59906fb9d03b": "メッセージを追加",
+  "42e35a6d1296e101": "添付ファイルが多すぎます",
+  "23461ee9ffbb6b52": "Failed to dismiss the question.",
   "84c79b5ed7054100": "キュー内のメッセージは更新されませんでした",
   "d73ffe0a484114e2": [
     "キュー内のメッセージはサイドチャットに移動できません。保存するには ",
@@ -10801,7 +10807,6 @@
       ]
     }
   ],
-  "4dff75c6cde64b6e": "T3 Code、スレッド",
   "da26d922c7e1895b": [["name"], " を強制停止"],
   "c4664e872a13bbbb": "環境でスレッドを絞り込む",
   "52df2c66071357de": "プロジェクトでスレッドを絞り込み",
@@ -11566,6 +11571,8 @@
   "0a70d902051d79b2": "モデルの検索をクリア",
   "e72fc91d7b66d8a9": "一致するモデルはありません",
   "855412abbed9880e": "文字起こしモデルはありません",
+  "45ec8af7ad5160ba": "文字起こしモデルを読み込めませんでした",
+  "7ee572efc5170f66": [["environment"], " からモデル一覧を取得できませんでした。"],
   "bdd86981622f76e5": "別の名前または言語を試してください。",
   "53a5d4ef64195bf9": [["environment"], " には一覧表示できるモデルがありません。"],
   "dc16fc958b82f0b8": [
@@ -11655,6 +11662,9 @@
   "5e1c8b8b6c8dc95c": "優先するマイク",
   "344f18b7e0c9de55": "マイクの順序",
   "854d61dc6458ad00": "bluetooth",
+  "4caa6ffee1092bb4": "読み上げ",
+  "546215171deda60b": "音声合成",
+  "2146c98fa97a90de": "音声プロバイダー",
   "dc845cca193227bc": "ピン留めしたプロジェクト",
   "4152826c1131416d": "翻訳",
   "ecda66e1e997fa4d": "英語",
@@ -11721,6 +11731,7 @@
   "bb5a5ea74c0d66a4": "この ChatGPT 接続では高速と超高速を利用できません。アカウントで利用できる速度オプションを使うには、既存の Codex CLI ログインを使用してください。",
   "5c0eb4217bb673bd": "ChatGPT プランを使用中",
   "6df4c22a9ae17336": "使用量を管理",
+  "a78c8455ab1af621": "承認の判断を送信できませんでした。",
   "9230d94c079eb365": [
     {
       "i": 1,
@@ -12032,7 +12043,6 @@
   "721cb639ea5ceb9c": "プロバイダーが管理するエージェントです。作業内容はトランスクリプトに表示されます。",
   "80c7d5ba3fa1bc47": "このエージェントのスレッドを開きます",
   "1d6d80b2f96bbc4e": ["このエージェントの ", ["label"], " 上のスレッドを読み取り専用で開きます"],
-  "4c0433f2ec281a32": "このターンにエージェントはいません。",
   "9f8dd2a1ed8088ef": [["title"], " を並べ替え"],
   "dc00611d101531f3": "「上へ移動」と「下へ移動」はこのセクション内で並べ替えます。その他の操作ではセクション間を移動します。",
   "667bf02685203ecc": "スレッドの並べ替えを閉じる",
@@ -12158,17 +12168,21 @@
   "5576fbfe6ee82d77": "スレッドを読み込んでいます…",
   "234faf7d865dd9e7": "スレッドのメッセージを検索できませんでした",
   "de4527462589ccca": [["project"], " にスレッドはありません"],
+  "660cc8dae49b790d": "キュー内のメッセージを送信できませんでした",
   "5d10a3131a8d5949": "自動化",
   "4fb2612d7b539d95": "キューを再開できませんでした",
   "88fd7892a67d9bac": "このメッセージを入力欄で開いて編集します",
   "b5e9dcc6e500bf20": ["今すぐ送信、キュー内のメッセージ ", ["number"]],
-  "660cc8dae49b790d": "キュー内のメッセージを送信できませんでした",
   "2ef0a0cae25e2ffd": "キューは一時停止中",
   "62180f6d3648fd2f": "このキューで待機中のメッセージはありません。",
   "d506b798402041ab": "今すぐ送信",
   "93588122692ad0be": "スレッドを開いています…",
+  "9950fe1527269349": "環境が追加されていません",
+  "1ff116090cdf42cb": "追加するとこのスレッドが開きます。",
   "8f8642c009bcb299": [["environment"], " はオフです"],
+  "59663bc2895bd020": "スレッドが見つかりません",
   "25d88defe97b83fd": "オンにするとこのスレッドが開きます。",
+  "c7e754bdace59255": ["削除されたか、", ["environment"], " にない可能性があります。"],
   "3736b4f57bef5d72": "オンにする",
   "867fcf71df86d4e0": [["environment"], " に接続しています"],
   "004a7c346792b455": [["environment"], " に接続できません"],
@@ -12371,6 +12385,7 @@
   "2dbe79234d049223": "スレッドを開きます。左にスワイプすると対応済みの解除とスヌーズの操作を表示します。",
   "612d4933262f05d8": "スレッドを開きます。左にスワイプすると対応済みにします。",
   "b24786c2d168ef2b": "スレッドを開きます。左にスワイプすると対応済みとスヌーズの操作を表示します。",
+  "2232ebc6cd181960": "Unread",
   "898d04352debc06e": "スレッドを開きます",
   "a94f4f487f873c7c": "下書き",
   "d9ba061908352e90": "Verifying delivery",
@@ -12381,6 +12396,7 @@
   "dcdf040dcbb09692": "ワークスペースの準備を再試行",
   "63023e9894d35df8": [["summary"], ": ", ["message"]],
   "7d74a624fd65f8a2": "長押しでコピーします。",
+  "8657b4fbc05cc08e": "Google アカウントを確認",
   "5bc8a1e94c73fec7": [["preview"], "、ツール呼び出しに失敗"],
   "8c619cae0c6c6a08": [["preview"], "、サインイン済み"],
   "366f45c9a43941f7": "このエージェントのスレッドを開きます。長押しでコピーします。",
@@ -12644,6 +12660,7 @@
   "e530f384a0d19632": "音声入力をキャンセル",
   "f03e8cc5b9869a42": "音声入力を終了",
   "27462e1470f4846e": "音声入力を準備しています",
+  "af3f008d527296eb": "音声入力を停止",
   "90a904efa41ed1d8": "マイクの設定を開く",
   "7b24d6356be51736": "音声入力を開始",
   "28e0e9951a3121ab": [["status"], "、", ["destination"], " に音声入力中"],
@@ -12718,13 +12735,20 @@
   "e2a615c2142cccf3": "Codex Auto",
   "8447cb4bf463c51f": "Claude Auto",
   "47d8e723048c35f1": "Automatic accounts",
+  "ad569bdb79b9655a": ["Connect ", ["environment"]],
+  "10b77771e57a79e9": ["Retry ", ["environment"]],
   "d97ab5c6242be41b": "The recovered request is too long to send.",
   "4528fadb5366e8e1": "Could not prepare the dispatcher retry.",
   "e027146eb18357c6": "The retry was not delivered. Check the dispatcher and try again.",
   "6f9b0d0b787ce7ef": "Failure details unavailable.",
+  "6c575893be40dbb1": "Open the dispatcher to respond to the pending request.",
+  "de1b082cce6d723c": "The run stopped. Check the dispatcher before retrying.",
+  "94e076c0735a456e": "Target host unreachable. Held before send.",
   "7b9c0856a8444367": "Dispatcher failed",
   "7c7f1c667d3e96e2": "Retry with selected dispatcher",
   "0bf9967667d5bc2e": "Change provider/model",
+  "66f3300fda18fea6": "Retry dispatcher change",
+  "5f8f4b174b77b50f": "Rotate Dispatcher",
   "158de95dafa8b1e3": "Change dispatcher",
   "c7454897c8410ebb": "Open dispatcher",
   "c49aa34ed68c3ecd": "Check routing",
@@ -12735,37 +12759,48 @@
   "08f1d8abeddfd572": "Could not save dispatcher recovery.",
   "b4f27f15f594e071": "Could not load the original routing history.",
   "ced88604234a41ec": "Routing is held for review.",
-  "ceba85b951e800f2": "The receiving environment declined the routing request.",
-  "844351405dde437b": "Routing requires an attached checkout.",
-  "1a676e9b1612d34b": "A routing operation is unconfirmed. Retry is paused.",
-  "bdaf34de38f9a208": "Dispatcher finished",
   "dc36c8820b30ea5c": "Cancelled before start",
   "c3c124da6720bd21": "Dispatcher cancelled",
   "98e84df61ad963db": "Dispatcher interrupted",
   "11a37182115159e2": "Dispatcher rolled back",
   "21b178652bb17131": "Dispatcher needs your input",
+  "9c4ebf3819c4c1b7": "Dispatcher routing blocked",
+  "db56546aa22a7687": "Dispatcher routing unconfirmed",
   "a13c2f58e294ef14": "Dispatcher is working",
   "6122e9ea28dfbff8": "Delivered to dispatcher",
-  "3d88db9d3c11a33f": "A routed destination was confirmed.",
   "0f6cb2337bfe57cb": "Destination unconfirmed. Open the dispatcher for details.",
+  "b72877828d3de1ee": ["Start on ", ["fallback"], " instead"],
   "0495b25bcf021dfe": "The receiving environment is holding this request for review.",
   "72b040ae33f48e2b": "The receiving environment declined this request.",
   "6f6b80bb68a76c97": "The dispatcher needs an attached checkout. Open the dispatcher to continue.",
   "2d55f4a11a570eac": "Destination delivery is unknown. Check the dispatcher before retrying.",
   "4f2696dc89bfc1c7": "Dispatcher sent",
+  "8af8d2e1eb470f67": ["Rerouted from ", ["host"]],
   "d063e3b164028b19": "Attachments without a message",
+  "c370879a654a7cb1": "Dispatcher failure",
+  "d83d41349ef0595f": "Dispatcher answer",
+  "3c536365e40603e2": "Dismiss sent notification",
+  "c1ea01edb763af31": "Dismiss failure notification",
+  "3fad7598b4cf490c": "Dismiss answer notification",
+  "92fae56b9480d001": "Open details",
   "c0ed9b4519176070": "Open the dispatcher receipt",
+  "56d68806ed04761f": "Use a thread on this phone",
+  "294ef44bcd56bcff": "This phone only",
+  "951333e11a27a742": "Manual thread override",
+  "124cf65cecc330ca": "Return to First-Party Dispatcher",
+  "8c56d23cceb39746": ["Change First-Party Dispatcher, currently ", ["thread"]],
+  "e6a1676de98b2b49": "Choose First-Party Dispatcher",
+  "3d070f360d824dda": "First-Party Dispatcher",
+  "4000864eec36dd69": [["ready"], " of ", ["total"], " fallbacks ready"],
+  "1090e77cf4a99ecc": "No fallback hosts",
   "68985729c287d7b0": "No finalized dispatcher reply is available for this request.",
-  "d7d04c04095c339d": ["Sent message: ", ["message"]],
-  "b1ab52d4f9f32f9b": "Collapses the message preview",
-  "141a60655b4d21c1": "Shows the full message",
   "4cd19b717ac17c34": ["Request ID ", ["id"]],
-  "3e35269539a51ba9": ["Dispatcher run #", ["ordinal"]],
-  "3f7a6fbd80d1a393": ["Original queued run #", ["ordinal"]],
-  "cc651779de7ac29d": "Open routed thread",
+  "a131c8d25ef6544f": ["Attachments: ", ["names"]],
+  "1c7492df0aa63e15": "Verified routing",
   "a52c25dcc96611b1": "Loading dispatcher…",
   "1fa7d125af159631": "Pair with the Jones Code environment that will route your requests.",
   "b3e37df1c66c3490": ["Set up a dispatcher on ", ["environment"], "."],
+  "e770aee83afb240d": ["First-Party Dispatcher is unavailable on ", ["host"], "."],
   "e8d2f943ac70eb48": "Choose your Jarvis chat or create a dedicated chat to dispatch requests.",
   "8a2bea1df682031d": "Usage limit",
   "eae67ee55f02ba4a": "Rolled back",
@@ -12790,17 +12825,29 @@
   "039bb335fa6bbbfe": ["Done ", ["count"]],
   "f5293dc1049d47c1": "Composer",
   "12a69ce47991d028": ["Input ", ["count"]],
+  "2ab02abbc85cff96": "Back to manual thread",
   "143804343cd1ead8": "Back to saved dispatcher",
-  "c2c8c6389d4162b3": "Choose dispatcher",
-  "bf7e5be7b3186408": "New Dispatcher",
   "e984d5360f73a1ad": "Failover order",
+  "47fc742d60c4be0e": "Retry thread creation",
   "05fd9a5443e9c61f": "Retry dispatcher creation",
   "3cc9c4a4dadb6f89": "Primary",
   "a02e254f7b5cd03e": ["Move ", ["environment"], " up"],
+  "05ca049054aeb614": "Routing",
+  "6ede9448a8421225": "Not connected on this device",
+  "e42fd25c651cf773": "Disabled",
+  "585b4a1bd3d27645": "Missing permissions",
+  "d882534a4bae8f80": "Needs setup",
+  "579c8d6999ed3776": "Needs checkout",
+  "16e7e4a96636ce70": "Needs reset",
+  "48cb733fb7be5d61": "Checking dispatcher",
+  "5aa20c68a0588ae4": "Subscription failed",
+  "c129bc64cf61a729": "Dispatcher slots unavailable",
   "1540ffbf659dfe1f": "No matching threads.",
   "ade37e8ae219fc31": "Choose an environment with send access and create a chat.",
   "51ef0580e685a45b": "No available projects.",
+  "005d3ed92306671b": "A model must be available before creating a thread.",
   "527aa67c4c9725b8": "A model must be available before creating a dispatcher.",
+  "dd75c523382449f9": "Create thread",
   "2a0a7f724adbc528": "Create dispatcher",
   "0c74d1bfbb308dbd": "Answer",
   "19cc3a468abc4401": "Dismiss answer",
@@ -12818,11 +12865,17 @@
   "9ea22a66dba7fb96": "This request needs to be handled in the dispatcher conversation.",
   "3e0b4147d0d462ac": "Could not save the current editor contents.",
   "7f77dbfe7b30d75c": "Could not save the message. Your draft is still here.",
+  "50000d8ae892f451": [
+    "Start a fresh thread on ",
+    ["fallback"],
+    " using the original request. Attachments stay with the original message."
+  ],
+  "a58ceee603c3c17e": "The fallback dispatcher is unavailable. Try again when it reconnects.",
+  "f7f06c4d8efb6b35": "Could not save the new request.",
   "12602c068fd90e58": "Recovering the saved request…",
   "3d4846c5d4f37958": "Waiting to reach the dispatcher.",
   "c0a79883de21685a": "Hide keyboard",
-  "32db6126f462e3c3": "Saved dispatcher",
-  "26a2cb1150b340df": ["Change dispatcher, currently ", ["thread"]],
+  "091687a355e14c33": "Change thread",
   "f157128303842bc4": "Finish dictation to send.",
   "077ec6c51e19b1a3": "This environment does not advertise Jones Code Workstreams. Thread routing depends on the dispatcher’s tools.",
   "75358f4cf814a388": "Create a chat",
@@ -12859,6 +12912,7 @@
   "a66aaf5a45548607": "Waiting for permission to send replies.",
   "9e9bed9ad45a163d": "Waiting for dispatcher configuration.",
   "b3662f3c76c281d1": ["Hidden (", ["count"], ")"],
+  "d324b09482ed9f0c": "Original request",
   "67bed5f2daee6327": "Open the clarification",
   "fb8572e0202f2b21": "Show or hide the full message",
   "38cff4f1fa314e4a": "Restore",
@@ -12867,12 +12921,31 @@
   "b852693338a22c42": "Previous thread",
   "b9064e54c3136ab4": "Next thread",
   "71f9bcd85cec726c": "Return to Orchestrator composer",
+  "0c5f3b6557bbc432": "Dispatcher needs checkout",
+  "caefd6bbfd4c0de2": "Dispatcher needs reset",
+  "7883c581a31c729f": "Dispatcher turn failed",
+  "f2d147a32d3bbb25": "Voice / Jarvis",
+  "c8d0e2b10bf45a20": "Desktop/Web",
+  "ed664ecdd895681c": "Submitting retry…",
+  "38ca549e4b93634b": "Could not prepare the Dispatcher retry. Check its latest state.",
+  "382b5efef50424c1": "Retry submitted.",
+  "4477b7bed3b085bf": "Retry delivery is unconfirmed. Check the Dispatcher before sending again.",
+  "af86e4883e423b6f": "The workspace or worktree is unavailable.",
+  "d7272d6e7999733a": "The backing thread is unavailable.",
+  "38c3986e35bcb763": "Retry prompt",
+  "e94dd733e81a81cc": "Switch model / provider",
+  "799f35f80102e28a": "Routing was attempted. Check the turn before retrying.",
+  "84041b30b35338f4": "Start new thread",
+  "d928ba9005405eb5": "Start new Dispatcher thread",
+  "b9a1db749d5f34ea": "Bind thread to Primary slot",
   "18a949d3343aa675": "The saved dispatcher conversation is unavailable.",
   "07fa36e47047b81b": "The dispatcher has thread messages blocked. Open it or choose another dispatcher.",
   "c342b41021d63669": "Open the dispatcher and switch it to Build mode to route requests.",
   "942fbb2aa20f1937": "This externally hosted OpenCode instance cannot load Jones Code routing tools. Choose another dispatcher.",
   "1cc092e3d8b1b4b8": "Waiting for permission to send messages.",
   "93240e0fbe7ce35c": "Waiting for an available dispatcher model.",
+  "b2bd31ac5c337f6e": "Attachments without a message.",
+  "26ab4d628f1f03aa": "Original request unavailable.",
   "102beca7cffab370": "These clarification choices are no longer available. Open the dispatcher to check the request.",
   "841421cd42372b64": "Could not confirm the clarification was sent.",
   "ac7a578d56954c7c": "Could not save the dispatcher preference.",
@@ -12883,9 +12956,14 @@
   "3fa18d5286154775": "The dispatcher change is unconfirmed. Retry on the same environment.",
   "b54777dfb6bec522": "The dispatcher changed. Open the picker to check the slot.",
   "9ea4c91353250da6": "Retry the pending dispatcher change first.",
+  "04138fa43f66b43e": "This environment’s dispatcher subscription failed. Retry its connection, then try again.",
   "d4a2fb7e391e3d0c": "This environment’s dispatcher is still connecting.",
   "2e0ed63ca665ee4b": "Dispatcher",
   "bb27ca1ed5e93328": "Could not save the dispatcher failover order.",
+  "202bfacf2967a1c9": "Could not save the manual thread preference. Try again.",
+  "ad1ace5d3621a45e": "Could not save the current draft. Try again.",
+  "860306286755ebff": "This environment cannot create a thread right now.",
+  "b58ed03738de58b4": "Could not confirm thread creation. Retry to check the same thread.",
   "d1d1a52cef61e4ec": "Standard",
   "713e62905a105d79": "Fast",
   "c9090565457ffa97": ["More ", ["option"], " options"],
@@ -13097,5 +13175,552 @@
   "a39dccbbe3f1ce38": "Host applies setup",
   "bc60e9bd81147c00": "The device will never apply this setup.",
   "fbee9b7ccd9aed63": "The host confirmed a later setup replaced this one.",
-  "d137c1b1260adbae": "The device has not confirmed this setup and its request has expired."
+  "d137c1b1260adbae": "The device has not confirmed this setup and its request has expired.",
+  "206e7ded56e57bd0": "写真に保存しました",
+  "3ddbe29369a0f958": "ファイルとして共有するには動画が大きすぎます",
+  "83eb023509d8d7e6": "50 MB を超える動画は直接共有できません。代わりに写真に保存するか、一時的なリンクを共有してください（受信者がこのサーバーにアクセスできる必要があります）。",
+  "9c628cb3fde9da73": "50 MB を超える動画は直接共有できません。代わりにデバイスに保存するか、一時的なリンクを共有してください（受信者がこのサーバーにアクセスできる必要があります）。",
+  "c8e72948aaef7156": "保存済み",
+  "d7607321ec3bd1a8": "保存",
+  "5963543c7c6a2c47": "フィードバック",
+  "b5db608b982cf547": "ストリーミング時の触覚フィードバック",
+  "83b0225b2d79b155": "返信のストリーミング中に振動します。",
+  "d10ff70f121a7296": "触覚",
+  "b81bb062c27f461b": "ストリーミング時の触覚フィードバック",
+  "a1c25237e923958d": "バイブレーション",
+  "0a118e17be80ac33": "振動",
+  "f86e7e678621647e": "マシンを追加できませんでした",
+  "8b883c038d6b98a6": "マシンを拒否できませんでした",
+  "c8b8bfa02ce2575d": "参加を待っているマシン",
+  "9a4c4e1a10272353": ["申告: ", ["platform"], " ", ["arch"], "、", ["product"], " ", ["version"]],
+  "e126665a344fb619": ["接続元: ", ["observed"]],
+  "ae12614ead202764": ["リクエスト ", ["time"]],
+  "7edc09b5a4d33940": "マシンにこのコードが表示されている場合のみ追加してください。",
+  "e302302d2510a1fc": "マシンの接続を待っています",
+  "b62ac288a6997417": "このリクエストのキーが一致しません。拒否してください。",
+  "f574e91662aef3a8": "拒否",
+  "01a419e11bbdf6df": "マシンを追加",
+  "60b223a4ed49fb07": "このマシンのキーが変わりました。更新してコードをもう一度照合してください。",
+  "93cd1976850fed52": ["リレーがマシンリクエストを拒否しました (", ["reason"], ")。"],
+  "2bd26446508bc312": "このマシンリクエストはもう存在しません。",
+  "c68e969fff89a16e": "このマシンリクエストはすでに処理されています。",
+  "6fc38d4f0413a5d5": "このアドレスで待機中のマシンが多すぎます。",
+  "ee5ae0984a30bebf": "マシンリクエストの読み込みがタイムアウトしました。",
+  "d9496b9763a7f3b3": "マシンの追加がタイムアウトしました。",
+  "54466884913fc9fd": "マシンの拒否がタイムアウトしました。",
+  "3fee85a44fb6e14e": "マシンリクエストを読み込めませんでした。",
+  "56aab9a5adf8bd92": "マシンリクエストを読み込めませんでした:",
+  "64d07c90396d11ae": "マシンを追加できませんでした。",
+  "d94081fe7365f85b": "マシンを追加できませんでした:",
+  "a91876ba6f77c9da": "マシンを拒否できませんでした。",
+  "9d4f6d521e23b390": "マシンを拒否できませんでした:",
+  "92ec6fee3f2afee1": "マシンを追加または拒否する前に T3 Connect にサインインしてください。",
+  "53d86c6c1d6bd54c": "マシンにこのコードが表示されている場合のみ追加してください。",
+  "ed5a32eddd489a9d": "マシンの接続を待っています",
+  "60886391b6fa0380": "このリクエストのキーが一致しません。拒否してください。",
+  "305873990baf4738": "サイドバーのスレッドをプロジェクトフォルダーにまとめます。ピン留めしたスレッドは上部に残り、スヌーズ中と対応済みはフォルダーの下に表示されます。",
+  "ccc1e5c173b087a2": "シンプルなサイドバー(プロジェクトでグループ化)",
+  "d8869422c5aa73ba": "シンプルなサイドバー",
+  "389e6062b31e2e28": "プロジェクトでグループ化",
+  "d9de4536f5f3e2f0": "プロジェクトフォルダー",
+  "84efc629c189806a": [["project"], "、対応が必要"],
+  "0b27c2ea7684e0ce": [["project"], "、失敗"],
+  "14f5d6a341385b4b": [["project"], "、完了"],
+  "330909a8f9f827e3": [["project"], "、作業中"],
+  "ef49c6f22f633457": "ピン留め済み",
+  "aeb972e11dbabcdc": "その他の環境",
+  "58781dc210c29b9b": "ピン留め",
+  "7e5ae6b7615b70f6": "ピン留めした環境は、環境の選択メニューで先頭に表示されます。",
+  "5ad6230195833b32": [["environment"], " のピン留めを解除"],
+  "d386d27d93fd803a": [["environment"], " をピン留め"],
+  "3f48a92617b7e6ce": "ピン留め済み",
+  "f505b62311ba6476": "その他の環境",
+  "3b4b7b3a42fdd919": [["title"], " のピン留めを解除"],
+  "d026e4c5624bd14c": [["title"], " をピン留め"],
+  "4b3c32488aeb6888": ["このデバイスの ", ["host"], " でのセッションが期限切れになりました"],
+  "4f999b756625e3c9": ["このデバイスの ", ["host"], " へのアクセスが取り消されました"],
+  "2c0262f6931c8c4d": [["host"], " の T3 Code がこのデバイスのサインインを受け取れませんでした"],
+  "96b19540d3b0d48b": "T3 Connect がこのデバイスのサインイン証明を拒否しました",
+  "133b5b6c6db541b9": [["host"], " の T3 Code がこのデバイスのサインイン証明を拒否しました"],
+  "99764ff16fb386f2": ["このデバイスには ", ["host"], " にアクセスする権限がありません"],
+  "f121312ffb55e385": [
+    "このデバイスの ",
+    ["host"],
+    " でのセッションが期限切れになりました。再試行するか、T3 Connect からサインアウトして再度サインインしてください。"
+  ],
+  "296de0abdaad2844": [
+    "このデバイスの ",
+    ["host"],
+    " でのセッションが期限切れになりました。",
+    ["host"],
+    " の新しいペアリングリンクでもう一度ペアリングしてください。"
+  ],
+  "055014fc8f5555d6": [
+    "このデバイスの ",
+    ["host"],
+    " へのアクセスが取り消されました。再試行するか、",
+    ["host"],
+    " でこのデバイスをもう一度承認してください。"
+  ],
+  "f74bda2f439dc17e": [
+    "このデバイスの ",
+    ["host"],
+    " へのアクセスが取り消されました。",
+    ["host"],
+    " の新しいペアリングリンクでもう一度ペアリングしてください。"
+  ],
+  "16c7db717f07a9cc": [
+    ["host"],
+    " の前にあるリバースプロキシが Authorization ヘッダーを削除していないか確認するか、",
+    ["host"],
+    " の新しいペアリングリンクでこのデバイスをもう一度ペアリングしてください。"
+  ],
+  "2e7dc4607c528a79": "再試行してください。失敗が続く場合は、T3 Connect からサインアウトして再度サインインしてください。",
+  "f6b8265f592c9ff9": [
+    "再試行してください。失敗が続く場合は、このデバイスと ",
+    ["host"],
+    " の間にあるプロキシを確認するか、このデバイスをもう一度ペアリングしてください。"
+  ],
+  "cfce15ec99663778": [
+    "このデバイスの ",
+    ["host"],
+    " へのサインインに必要なアクセス権がありません。再試行するか、T3 Connect からサインアウトして再度サインインしてください。"
+  ],
+  "be9c037310085460": [
+    "このデバイスの ",
+    ["host"],
+    " へのサインインに必要なアクセス権がありません。必要な権限を含む ",
+    ["host"],
+    " のペアリングリンクでもう一度ペアリングしてください。"
+  ],
+  "a424fe10a4cfed9d": [
+    ["host"],
+    " の T3 Code がこのデバイスのサインインを受け付けませんでした。再試行するか、T3 Connect からサインアウトして再度サインインしてください。"
+  ],
+  "57b997ea239b01eb": "環境はこのリクエストの資格情報を受け取りませんでした。",
+  "4e35f20768655e8d": "環境のセッションが期限切れになりました。",
+  "3db2fe8775c0c11c": "環境のセッションが取り消されました。",
+  "dfed99393c514126": "この環境のセッションは期限切れになりました。ページを再読み込みするか、このデバイスをもう一度ペアリングしてください。",
+  "e86e515f1ecc08b7": "この環境のセッションは取り消されました。アクセスを復元するには、このデバイスをもう一度ペアリングしてください。",
+  "efe351f7ec99eea8": "この応答を読み上げられませんでした。",
+  "15dd6ee655517763": "読み上げを再開できませんでした。",
+  "a64fc1719e73c34e": "ここから読み上げ",
+  "96596a9c1cf43dcc": "読み上げできませんでした",
+  "728880184d08afe6": [["speed"], "×"],
+  "e8390228d598643b": "読み上げ",
+  "968670dbddfefcad": "音声を準備中",
+  "945aec5c9eb93728": "読み上げを一時停止",
+  "a5f0bcfda41e0b8c": "読み上げを再開",
+  "ee5965c6551e270b": "読み上げ中の位置へ",
+  "da71f3e542e592d1": "読み上げを準備中",
+  "93efe2d31392f93f": "一時停止中",
+  "1651b2b4470b3502": "読み上げ中",
+  "49c5e715b09877f2": ["再生速度: ", ["speed"], "×"],
+  "60170ec8d73e9796": "再生速度",
+  "88e63f144acff25e": "読み上げを停止",
+  "912fdb97fe4427d7": "音声の生成をキャンセル",
+  "09b131a81b2a523b": "OpenRouter へのサインインを開始できませんでした。もう一度お試しください。",
+  "02157f2744ed96c4": "OpenRouter がこのサインインを受け付けませんでした。もう一度サインインしてください。",
+  "293d38ac52586556": "OpenRouter に接続できませんでした。もう一度お試しください。",
+  "e395a22746810e5d": "この OpenRouter のサインインは期限切れです。もう一度サインインしてください。",
+  "f4abbd30baa9742f": "OpenRouter がこのコードを受け付けませんでした。もう一度サインインしてください。",
+  "3b93e2367d454a12": "OpenRouter のコード",
+  "f7fb3d2fbe739eec": "完了",
+  "efe494823426a7f9": "もう一度サインイン",
+  "fa06965dfd9ea0d0": "OpenRouter でサインイン",
+  "afbadb4e8f9cf280": "OpenRouter でサインインを完了してから、ここに戻ってください。",
+  "394673f8222519ae": "または API キーを貼り付ける",
+  "e26f668651d90a25": "音声モデルを読み込めませんでした。環境への接続と音声サーバーの設定を確認してください。",
+  "d36051f565e7adbe": "モデルをダウンロードできませんでした。環境の接続とディスク容量を確認してください。",
+  "0a75e07822f0a9dc": "モデルを変更できませんでした。もう一度お試しください。",
+  "60558c23fb38674e": [
+    ["environment"],
+    " には ",
+    ["company"],
+    " の API キーがありません。「音声 API キー」で追加してください。"
+  ],
+  "8bdac2b9db9ce1c8": [
+    ["environment"],
+    " には ",
+    ["company"],
+    " の API キーがありません。その環境の管理者に追加を依頼してください。"
+  ],
+  "06b1ecea7b15828d": [["name"], " で返信を読み上げますか？"],
+  "df21c22cb39ef294": [
+    "再生した返信は ",
+    ["environment"],
+    " を経由して ",
+    ["company"],
+    " に送信され、その API キーに課金されます。キーは音声入力と共有されます。"
+  ],
+  "2c4482a559531ded": "API キーを削除できませんでした。",
+  "086ef2384b10a2f5": "ホスト型プロバイダーは選択した環境を通じて応答テキストを受け取り、API で課金され、キーを音声入力と共有します。ローカルモデルはその環境で実行されます。スレッドを離れると再生は停止します。",
+  "261386581f512a13": "音声プロバイダー",
+  "38a217dd7e45602f": "利用できない環境",
+  "dae732e30148d98c": "オフ",
+  "16686b85fec51704": "システムの音声",
+  "1b2183fa95a0b204": [["environment"], " 経由の ", ["provider"]],
+  "53e6bb4bce806746": "利用できない環境",
+  "b4ce3aedbbaf7da7": "モデル",
+  "0bd010593ad7eac7": "モデルを選択",
+  "19e2a9ff13a49122": "音声",
+  "3a00471c7a24c9ca": "デフォルト",
+  "b971c34c2a6001c1": "速度",
+  "ba2f91d150210d07": "バックグラウンド再生",
+  "06159fe223ae0433": "コードブロックをスキップ",
+  "95be9183d2878d55": "プレビューを停止",
+  "92d17671e6a4dff8": "プレビューを再生",
+  "184c28e16922152d": "T3 Code です。エージェントの応答を読み上げる準備ができました。",
+  "8ed56457c94b3078": "選択した環境で実行されるため、返信は環境の外に出ずに読み上げられます。",
+  "635dac88b4f0e978": [["name"], " のダウンロードをキャンセル"],
+  "f3df412f1662e110": [["percent"], "% ダウンロード済み"],
+  "693ea2b78c273b2a": "インストール済み",
+  "71c234bec79ffadf": "単語のタイミング",
+  "3c7e71927fd34fac": "読み上げ中の単語を正確に追い、選んだ単語からそのまま読み上げを始めます。モデルがない場合、ハイライトの位置は推定になります。このモデルは非商用目的でのみ使用できます。",
+  "6824eba4ad58e35a": "単語タイミングのダウンロードをキャンセル",
+  "6914a3bab90407f8": "単語タイミングのモデルを削除",
+  "b505803356e13d70": "単語タイミングのモデルをダウンロード",
+  "c35628263e6e2ba7": "音声 API キー",
+  "c44bc64b55144f60": "空欄のままにすると、音声入力用に保存済みのキーを引き続き使います。",
+  "1aa522c85e766100": "読み上げ用 API キー",
+  "c15ce71d3ff93003": "API キーを保存できませんでした。",
+  "0f1e41a02b11074e": "共有 API キーを削除",
+  "822380c2ff0a8309": [["company"], " のキーを削除しますか？"],
+  "2f23198e53411826": [
+    ["environment"],
+    " で ",
+    ["company"],
+    " を音声入力または読み上げに使っているすべてのユーザーがアクセスできなくなります。"
+  ],
+  "3676d2dcea905d5c": "環境上",
+  "b41f90384de12038": [["environment"], " 経由のクラウド"],
+  "5022f68899d7f68b": "音声モデルを検索",
+  "191adbb054026bc0": "読み上げの音声",
+  "95392c8b9041ca83": "既定の音声",
+  "97f5396b2104de65": "音声を検索",
+  "419f24b0e03a8fc0": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 個の音声をすべて表示"]
+      }
+    ]
+  ],
+  "172bd168010e1783": "一致する音声モデルはありません。",
+  "15cf1e5f6faf65ee": "一致する音声はありません。",
+  "2a2fa55f8a6965af": "ゴールの目的",
+  "a49ef781dc54ea85": "ゴールをコピー",
+  "8a4854e7c82b6069": "ゴールの目的と使用量を表示します",
+  "48be2e3b88eaa9d1": "選択",
+  "eef86042b35e9374": "スレッドを選択",
+  "e881e0167d419c25": [["title"], "（選択済み）"],
+  "d94129ffe0e9924e": [["title"], "（未選択）"],
+  "4155b76a259950e4": ["対応済みにする (", ["count"], ")"],
+  "6b3182e820b112bf": ["対応済みを解除 (", ["count"], ")"],
+  "9880288bddc83b5a": ["アーカイブ (", ["count"], ")"],
+  "09c559484f1464e3": ["スヌーズ (", ["count"], ")"],
+  "28fac855eaafbc19": ["再開 (", ["count"], ")"],
+  "cf2eb95127c7b368": ["ピン留め (", ["count"], ")"],
+  "b94750dcbef2bb4d": ["ピン留めを解除 (", ["count"], ")"],
+  "d5c00487eb087c4c": ["タイトルを再生成 (", ["count"], ")"],
+  "d16419640330f989": "タイトルを再生成",
+  "0dd9c50df357f591": ["未読にする (", ["count"], ")"],
+  "fc5b2a4b55f5fcc0": ["削除 (", ["count"], ")"],
+  "8738fbeb3a1cf5db": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件選択中"]
+      }
+    ]
+  ],
+  "80573729671bc914": "選択をキャンセル",
+  "f47d10ffa0b3695e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドを対応済みにできませんでした"]
+      }
+    ]
+  ],
+  "039627a71a320b43": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドの対応済みを解除できませんでした"]
+      }
+    ]
+  ],
+  "0d201fedf15c35be": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドをスヌーズできませんでした"]
+      }
+    ]
+  ],
+  "767a48d6d8f93ee5": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドを再開できませんでした"]
+      }
+    ]
+  ],
+  "589c51f650ba0b4d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドをピン留めできませんでした"]
+      }
+    ]
+  ],
+  "0ed2ab439be022b6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドのピン留めを解除できませんでした"]
+      }
+    ]
+  ],
+  "a7d31a790bc73175": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタイトルを再生成できませんでした"]
+      }
+    ]
+  ],
+  "892bb98d33e1ccf2": "スレッドを未読にできませんでした。",
+  "4c0c891c91aca1dd": "スレッドを未読にできませんでした",
+  "a34a4a636f193311": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドを未読にできませんでした"]
+      }
+    ]
+  ],
+  "34967004640915a5": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドをアーカイブできませんでした"]
+      }
+    ]
+  ],
+  "67b15904fced4288": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドを削除しますか？"]
+      }
+    ]
+  ],
+  "46d17a7af9b7dd41": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["これら", ["count"], "件のスレッドは、ターミナル履歴を含めて完全に削除されます。"]
+      }
+    ]
+  ],
+  "5fb8231d1d42c797": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドを削除できませんでした"]
+      }
+    ]
+  ],
+  "2e7823c3a1ea0564": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドを対応済みにしました"]
+      }
+    ]
+  ],
+  "665b0fefb5dad10b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドをスヌーズしました"]
+      }
+    ]
+  ],
+  "30592e2c1fb19357": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッドのピン留めを解除しました"]
+      }
+    ]
+  ],
+  "aee6ee218f9a6d73": "このスレッドの選択を解除します。",
+  "7e2ae05570ad9a39": "このスレッドを選択します。",
+  "56ef974c72b05473": "写真を撮る",
+  "b3e9819921187846": "カメラを開けませんでした。",
+  "ee904ce2d9eb12e8": "この画像を読み込めませんでした。",
+  "3b4425712658dc07": "設定で T3 Code に写真の追加を許可してください。",
+  "9cbfb8fc9be6b579": ["プルリクエスト ", ["references"], " を監視中"],
+  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。",
+  "a00650204a67f954": "直接ペアリングできるのは T3 Connect が見つけたアドレスだけです。",
+  "3706b4712aa54731": "直接ペアリングする前に、この環境に接続してください。",
+  "19ec7f443ee94399": "直接ペアリングするには、この環境の T3 Code を更新してください。",
+  "2f27f3ecb9bf8c15": ["環境がペアリングコードを発行できませんでした: ", ["cause"]],
+  "fdf05ae83a79abfe": "この環境はもう保存されていません。",
+  "515cd49a93147b17": "このデバイスはペアリング要求に署名できませんでした。",
+  "e0714695efb14842": "自動検出",
+  "ef47854ab3206640": "ペアリング中…",
+  "38d7dab5d4d934bd": "直接ペアリング",
+  "4d46008614db6682": "直接ペアリングする前に、T3 Connect 経由でこの環境に接続してください。",
+  "392aee0f679754d8": "ペアリング中に T3 Connect からサインアウトしました。",
+  "7277ba8fdbec9bf4": "直接ペアリング済み",
+  "e5b172ccc7d67441": "直接ペアリング済み",
+  "58e50732a57c3e94": "T3 Connect からサインアウトするか、アカウントを切り替えると削除されます。",
+  "5a6ecd53c23f1ef1": [["address"], " · 直接ペアリング済み"],
+  "d26940b4c84bc412": "直接ペアリングできませんでした",
+  "cf60d69dc03bf548": "ペアリング中にこのルートが変更または削除されました。",
+  "20102b1884591f73": "エージェントはまだいません",
+  "c3a48b9bbe9004ae": "使用済みの割合を表示",
+  "9fb5b0ab2b41bf4d": "使用制限バーを残量に応じて減らす代わりに、使用量に応じて0%から100%まで増やします。",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "使用済み"
+  ],
+  "e888395725d21116": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% 使用済み"
+  ],
+  "38d68ba0b865e92e": ["セグメント ", ["index"], "、", ["account"], "、", ["used"], "% 使用済み"],
+  "97ae0f5d60afd341": [
+    "セグメント ",
+    ["index"],
+    "、",
+    ["account"],
+    "、",
+    ["used"],
+    "% 使用済み、期間の残り ",
+    ["timeLeft"],
+    "%"
+  ],
+  "9bf9b364249a5911": [
+    "セグメント ",
+    ["index"],
+    "、",
+    ["account"],
+    "、",
+    ["used"],
+    "% 使用済み、",
+    ["resetsIn"],
+    "、",
+    [
+      "credits",
+      "plural",
+      {
+        "other": ["リセットクレジット ", ["credits"], " 件を保有"]
+      }
+    ]
+  ],
+  "de9f2cc636afcbcc": [
+    "セグメント ",
+    ["index"],
+    "、",
+    ["account"],
+    "、",
+    ["used"],
+    "% 使用済み、",
+    ["resetsIn"]
+  ],
+  "e5335fa1b7001d1d": [
+    "セグメント ",
+    ["index"],
+    "、",
+    ["account"],
+    "、",
+    ["used"],
+    "% 使用済み、",
+    [
+      "credits",
+      "plural",
+      {
+        "other": ["リセットクレジット ", ["credits"], " 件を保有"]
+      }
+    ]
+  ],
+  "1eeeba74738311e6": "使用済みの割合を表示",
+  "772245fdd12318ab": "使用量バー",
+  "71c594e13438765f": "バーの方向",
+  "24c14f913d529100": "使用済み",
+  "5850f79d2878dffd": "残り",
+  "60c30249e2f08911": "クォータ",
+  "d3763974939986f2": "パーセント",
+  "0f31682a17c49180": [["used"], "% 使用済み"],
+  "c7f781342da64658": ["均等ペース: 現時点で ", ["elapsed"], "% 使用済み"],
+  "7a394a97cf7b831e": "使用済み",
+  "e38451cf750023a4": [
+    "均等なペース: 現時点で ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% 使用済み"
+  ],
+  "7a101aceb8045610": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 件実行中"],
+        "other": [["count"], " 件実行中"]
+      }
+    ]
+  ],
+  "ed38905fcb789a13": [["targetName"], " でのセッションではペアリングコードを作成できません。"],
+  "1ea17acfdb86b419": "代わりにペアリングコードを使う",
+  "0f383e3376d7de0b": [["target"], " へのアクセスを確認しています…"],
+  "375a5129f8602c27": [["target"], " はこのアプリでオフになっています。"],
+  "99cddd640ca89e9f": "オンにするとペアリングコードなしでリンクできます。",
+  "36f90da0385c22bf": [["target"], " に接続中…"],
+  "a225a064cdcfc41a": [["target"], " はまだこのデバイスを承認していません。"],
+  "9a0dec0467a9d35e": [["target"], " に接続できませんでした。"],
+  "308d0f4d21435be5": [["target"], " は T3 Code でオンラインではありません。"],
+  "8b02d3cdb4d6ac64": "そちらで T3 Code を起動して再接続すると、ペアリングコードなしでリンクできます。",
+  "c582e63ceef6b938": "ゲートスクリプト（任意）",
+  "88ce790ab2ad728f": "スケジュールされた各実行の前に実行されます。終了コードが 0 の場合のみエージェントが開始します。",
+  "b751a2090c6d9411": "スケジュールされた各実行の前に実行されます。終了コードが 0 の場合のみエージェントが開始します。",
+  "41c31c6ea26aba37": "整理",
+  "cdba86ce40c29852": "引き継ぐ"
 }

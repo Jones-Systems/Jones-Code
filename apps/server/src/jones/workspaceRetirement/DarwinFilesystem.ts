@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Node exposes no openat on Darwin. This optional adapter uses the system interpreter, never a shell or installed dependency.
+// oxlint-disable effecttsgo/node-builtin-import -- Node exposes no openat on Darwin. This optional adapter uses the system interpreter, never a shell or installed dependency.
 import * as NodeChildProcess from "node:child_process";
 
 // Keep the complete protection/hash/recheck operation in one descriptor-owning

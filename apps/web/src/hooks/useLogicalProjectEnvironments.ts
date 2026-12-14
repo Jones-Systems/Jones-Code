@@ -46,6 +46,7 @@ export function useLogicalProjectEnvironments(
       label: environment?.label ?? environmentId,
       displayLabel: environment?.displayLabel ?? environment?.label ?? environmentId,
       isPrimary: environmentId === primaryEnvironmentId,
+      pinned: environment?.pinned === true,
       machine: resolveEnvironmentMachineKind(environment?.serverConfig ?? null),
     });
   };

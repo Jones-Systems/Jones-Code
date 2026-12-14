@@ -382,6 +382,7 @@ export const enterOnce = <A, E, R>(
       yield* restore(revalidate(state));
       // No SQL handle is retained across the caller's physical effect.
       return yield* restore(effect).pipe(
+        // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
         Effect.onExit((exit) =>
           exit._tag === "Failure" ? state.journal.markUnknown(state.record) : Effect.void,
         ),

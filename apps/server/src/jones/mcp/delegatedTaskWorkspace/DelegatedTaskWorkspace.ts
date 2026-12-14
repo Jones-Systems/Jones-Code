@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Canonicalizes worktree paths like t3_thread_launch's existing-worktree check without adding a FileSystem requirement to OrchestratorMcpService's layer.
+// oxlint-disable effecttsgo/node-builtin-import -- Canonicalizes worktree paths like t3_thread_launch's existing-worktree check without adding a FileSystem requirement to OrchestratorMcpService's layer.
 import * as NodeFSP from "node:fs/promises";
 import {
   OrchestratorMcpFailure,
@@ -27,6 +27,7 @@ const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 const realPath = (path: string) =>
+  // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
   Effect.tryPromise(() => NodeFSP.realpath(path)).pipe(Effect.orElseSucceed(() => path));
 
 /** Return the registered canonical path so an alternate input spelling is never persisted. */

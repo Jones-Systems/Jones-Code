@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import { assert, it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";

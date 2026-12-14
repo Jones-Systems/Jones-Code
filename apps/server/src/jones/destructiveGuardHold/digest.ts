@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- a deterministic digest also serves synchronous comparison.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a deterministic digest also serves synchronous comparison.
 import * as NodeCrypto from "node:crypto";
 
 import { stableStringify } from "@t3tools/shared/relaySigning";

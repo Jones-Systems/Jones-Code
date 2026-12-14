@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-// @effect-diagnostics nodeBuiltinImport:off -- The native CLI resolves its owned supervisor outside the clean candidate tree without an Effect runtime.
-// @effect-diagnostics globalTimers:off -- The native CLI bounds stdin and its owned child with a deadline cleared in finally; an Effect timeout cannot preempt synchronous SQLite.
+// oxlint-disable effecttsgo/node-builtin-import -- The native CLI resolves its owned supervisor outside the clean candidate tree without an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- The native CLI bounds stdin and its owned child with a deadline cleared in finally; an Effect timeout cannot preempt synchronous SQLite.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

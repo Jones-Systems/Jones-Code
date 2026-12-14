@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -249,14 +250,14 @@ export function createCommandRunner({
   };
   const waitQuiet = async (group, ms, stopSignal) => {
     const end = now() + ms;
-    do {
+    for (;;) {
       if (!(await members(group)).length) {
         report(`apt group ${group}: quiescence proven`);
         return true;
       }
       if (stopSignal?.aborted || now() >= end) return false;
       await pause(pollMs);
-    } while (true);
+    }
   };
   return async (argv, { timeoutMs = 60_000, input = "", signal } = {}) => {
     if (signal?.aborted) throw fail("cancelled", "no command started");

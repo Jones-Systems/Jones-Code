@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fixtures build artifact zip archives in memory with Node's zlib.
 import * as NodeZlib from "node:zlib";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

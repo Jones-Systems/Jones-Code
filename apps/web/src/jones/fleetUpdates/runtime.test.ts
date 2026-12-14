@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId } from "@t3tools/contracts";
 import type { ConnectionCatalogEntry, NetworkStatus } from "@t3tools/client-runtime/connection";
 import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";

@@ -1,4 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { FetchHttpClient } from "effect/http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
@@ -41,6 +43,8 @@ import * as Fixture from "./OrphanedRunRecords.testkit.ts";
 const PlatformTestLayer = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
+  // Runtime text generators now take HttpClient from the entry point.
+  FetchHttpClient.layer,
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),

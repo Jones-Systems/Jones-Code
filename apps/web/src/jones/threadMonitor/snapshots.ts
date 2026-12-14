@@ -30,26 +30,35 @@ export function monitorSnapshot(input: {
     removed: [];
   }> = [];
   let part: (typeof chunks)[number] = { environments: [], upserts: [], removed: [] };
-  const fits = (candidate: typeof part) =>
-    candidate.environments.length <= 64 &&
-    candidate.upserts.length <= THREAD_MONITOR_LIMITS.rowUpserts &&
-    threadMonitorFrameByteLength({
-      schemaVersion: DESKTOP_THREAD_MONITOR_PROTOCOL,
-      payload: { ...base, ...candidate, chunkIndex: 999999, chunkCount: 999999, complete: false },
-    }) <= THREAD_MONITOR_LIMITS.frameBytes;
+  // Keep the six-digit chunk index and count reservation until the final count is known.
+  const emptyFrameBytes = threadMonitorFrameByteLength({
+    schemaVersion: DESKTOP_THREAD_MONITOR_PROTOCOL,
+    payload: { ...base, ...part, chunkIndex: 999999, chunkCount: 999999, complete: false },
+  });
+  let frameBytes = emptyFrameBytes;
+  const reserveSpace = (
+    item: ThreadMonitorEnvironment | ThreadMonitorRow,
+    count: number,
+    limit: number,
+  ) => {
+    const itemBytes = threadMonitorFrameByteLength(item);
+    // The brackets are already counted. Only entries in the same array need a comma.
+    const nextBytes = frameBytes + itemBytes + (count === 0 ? 0 : 1);
+    if (count < limit && nextBytes <= THREAD_MONITOR_LIMITS.frameBytes) {
+      frameBytes = nextBytes;
+      return;
+    }
+    chunks.push(part);
+    part = { environments: [], upserts: [], removed: [] };
+    frameBytes = emptyFrameBytes + itemBytes;
+  };
   for (const environment of input.environments) {
-    const next = { ...part, environments: [...part.environments, environment] };
-    if (!fits(next)) {
-      chunks.push(part);
-      part = { environments: [environment], upserts: [], removed: [] };
-    } else part = next;
+    reserveSpace(environment, part.environments.length, 64);
+    part.environments.push(environment);
   }
   for (const row of input.rows) {
-    const next = { ...part, upserts: [...part.upserts, row] };
-    if (!fits(next)) {
-      chunks.push(part);
-      part = { environments: [], upserts: [row], removed: [] };
-    } else part = next;
+    reserveSpace(row, part.upserts.length, THREAD_MONITOR_LIMITS.rowUpserts);
+    part.upserts.push(row);
   }
   chunks.push(part);
   return chunks.map((chunk, chunkIndex) => ({

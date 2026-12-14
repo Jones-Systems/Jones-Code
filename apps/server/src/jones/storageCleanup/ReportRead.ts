@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Hash the exact in-memory report and measure the serialized response without filesystem or cleanup effects.
+// oxlint-disable effecttsgo/node-builtin-import -- Hash the exact in-memory report and measure the serialized response without filesystem or cleanup effects.
 import * as NodeCrypto from "node:crypto";
 import type {
   EnvironmentId,

@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -47,6 +49,11 @@ import {
   makeTerminalPublisher,
   recoverAcceptedTerminal,
 } from "./AcceptedTerminalRecovery.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const driver = ProviderDriverKind.make("codex");
 const threadId = ThreadId.make("thread:accepted-terminal");
@@ -180,7 +187,7 @@ it.effect.each([1, 3])(
       Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getCatalogSource: () => undefined,
       }),
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       ThreadCommandExecutor.layer,
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(EventSink.EventSinkV2)({
@@ -192,6 +199,8 @@ it.effect.each([1, 3])(
           }),
       }),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        // A terminal compares itself with the stored turn first; none is stored here.
+        getThreadRecords: () => Effect.succeed({ providerTurns: [] }) as never,
         getPendingNativeUserInputs: () =>
           Effect.suspend(() =>
             ++reads <= failures
@@ -228,7 +237,7 @@ it.effect("a model read after subagent publication retries only the read and wri
     Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
       getCatalogSource: () => undefined,
     }),
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     ThreadCommandExecutor.layer,
     Layer.mock(GitVcsDriver.GitVcsDriver)({}),
     Layer.mock(EventSink.EventSinkV2)({
@@ -426,11 +435,13 @@ it.effect(
       Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getCatalogSource: () => undefined,
       }),
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       ThreadCommandExecutor.layer,
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       uncertainSink,
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        // The seed stores no provider turn, so the root turn's terminal has none to end.
+        getThreadRecords: () => Effect.succeed({ providerTurns: [] }) as never,
         getPendingNativeUserInputs: () =>
           Effect.sync(() => ({
             runtimeRequests: [],

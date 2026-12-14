@@ -162,6 +162,7 @@ export function selectWorkspaces(
   };
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Thrown from Promise code and matched with instanceof; it never enters an Effect failure channel.
 class Interrupted extends Error {
   readonly exitCode: number;
   constructor(signal: string) {
@@ -172,6 +173,7 @@ class Interrupted extends Error {
 }
 
 // Cleanup must not race a process whose exit could not be established.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Thrown from Promise code and matched with instanceof; it never enters an Effect failure channel.
 class UnconfirmedExit extends Error {}
 
 function checkCancellation(signal: AbortSignal): void {
@@ -219,7 +221,7 @@ export const runProcess: Runner = async (command) => {
     const kill = (signal: NodeJS.Signals) => {
       try {
         process.kill(
-          HostProcess.Platform.defaultValue() === "win32" ? child.pid : -child.pid,
+          HostProcess.Platform.defaultValue() === "win32" ? child.pid : -Number(child.pid),
           signal,
         );
       } catch (error) {

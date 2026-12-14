@@ -56,6 +56,7 @@ const make = Effect.gen(function* () {
           );
           const snapshot = yield* decodeMetadata(rows).pipe(
             Effect.mapError(
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               () => new NativeProviderEvidenceReadError({ reason: "invalid_snapshot" }),
             ),
           );

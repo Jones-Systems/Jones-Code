@@ -90,14 +90,6 @@
       "to": "apps/server/src/jones/startRefusal/Probe.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "packages/shared/src/jones/sqliteReaders/admissionFailure.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/startRefusal/Store.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
       "to": "apps/server/src/jones/startRefusal/Store.ts"
     },

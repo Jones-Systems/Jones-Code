@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import type { ContextMenuItem } from "@t3tools/contracts";
+
+import {
+  buildSidebarThreadMenuItems,
+  buildThreadActionMenuItems,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
   branch: null,
-  projectFilter: null,
   isPinned: false,
   isSettled: false,
   autoSettleEnabled: true,
@@ -178,5 +183,83 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+  });
+});
+
+describe("buildSidebarThreadMenuItems", () => {
+  it("keeps guest sharing, copying and triage open to read-only clients", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      grouped: false,
+      branch: "main",
+      canShareWithGuest: true,
+      canContinueElsewhere: true,
+      canMoveWorkspace: true,
+      confirmsDelete: true,
+    });
+    const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
+      list.flatMap((item) => [
+        ...(item.disabled ? [item.id] : []),
+        ...disabled(item.children ?? []),
+      ]);
+    expect(disabled(items)).toEqual([
+      "pin",
+      "regenerate-title",
+      "rename",
+      "organize",
+      "group",
+      "move-workspace",
+      "stop-thread",
+      "continue-elsewhere",
+      "archive",
+      "delete",
+    ]);
+  });
+
+  it("orders sidebar sections as Pin/Always show/Mark unread/Snooze/Settle, Assign/Regenerate/Rename/Filter/Move, Stop, Copy, Archive/Delete", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      isAlwaysShow: false,
+      supports: { ...baseState.supports, alwaysShow: true },
+      assignmentItems: [{ id: "assign-workstream:group:alpha", label: "Alpha" }],
+      projectFilter: { label: "Codex-V3", isActive: false },
+      canMoveWorkspace: true,
+      confirmsDelete: true,
+    });
+    expect(items.map((item) => [item.id, Boolean(item.separatorBefore)])).toEqual([
+      ["pin", false],
+      ["always-show", false],
+      ["mark-unread", false],
+      ["snooze", false],
+      ["settle", false],
+      ["assign-thread", true],
+      ["regenerate-title", false],
+      ["rename", false],
+      ["filter-by-project", false],
+      ["move-workspace", false],
+      ["stop-thread", true],
+      ["copy", true],
+      ["archive", true],
+      ["delete", false],
+    ]);
+
+    const activeItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      isPinned: true,
+      isAlwaysShow: true,
+      isSnoozed: true,
+      isSettled: true,
+      supports: { ...baseState.supports, alwaysShow: true },
+      confirmsDelete: false,
+    });
+    expect(activeItems.slice(0, 5).map((item) => [item.id, item.label])).toEqual([
+      ["unpin", "Unpin"],
+      ["stop-always-show", "Stop always showing"],
+      ["mark-unread", "Mark unread"],
+      ["unsnooze", "Wake"],
+      ["unsettle", "Un-settle"],
+    ]);
   });
 });

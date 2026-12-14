@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Controlled child/native and journal boundaries exercise the real supervisor, scheduler, protection and child allocation ledger.
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { LogicalFinderHandle, WorkspaceKey } from "../serverParallelism/computeContract.ts";
 import type { ComputeObservation } from "../serverParallelism/observations.ts";

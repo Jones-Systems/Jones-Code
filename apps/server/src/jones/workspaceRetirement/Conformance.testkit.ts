@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable repositories exercise the real adapters without provider or app state.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable repositories exercise the real adapters without provider or app state.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -107,12 +107,15 @@ export async function fixture<T>(run: (f: ConformanceFixture) => Promise<T>) {
   } finally {
     const current = await NodeFSP.lstat(f.base);
     if (current.isSymbolicLink() || current.dev !== owner.dev || current.ino !== owner.ino)
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error("fixture_owner_changed:" + f.base);
     await NodeFSP.rm(f.base, { recursive: true, force: true });
     try {
       await NodeFSP.lstat(f.base);
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error("fixture_cleanup_unproved:" + f.base);
     } catch (cause) {
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }
   }

@@ -23,7 +23,7 @@ export interface TurnItemPositionStoreV2Shape {
     readonly runId: RunId | null;
     readonly runOrdinal?: number;
     // `run_start` takes the run's unused first slot, ahead of its items, and appends once it is taken.
-    readonly placement?: "append" | "run_start";
+    readonly placement?: "append" | "run_start" | "thread_end";
     // Keep an existing position even when it lies outside the run's range.
     readonly keepExisting?: boolean;
     readonly moveToEnd?: boolean;
@@ -74,7 +74,13 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               `;
           const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
           const lowerBound = runOrdinal === null ? 0 : runOrdinal * 1_000_000;
-          const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
+          // A runless item normally precedes run history. A thread-end notice follows all runs.
+          const upperBound =
+            placement === "thread_end" ? Number.MAX_SAFE_INTEGER : lowerBound + 999_999;
+          const nextPosition =
+            placement === "run_start"
+              ? sql`CASE WHEN COALESCE(MIN(ordinal), ${upperBound}) > ${lowerBound} THEN ${lowerBound} ELSE MAX(ordinal) + 1 END`
+              : sql`COALESCE(MAX(ordinal), ${lowerBound}) + 1`;
           const current = existing[0]?.ordinal;
           if (current !== undefined) {
             // A steer that missed its turn starts the next run; it moves into that run's range.
@@ -91,7 +97,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             SET ordinal = (
               SELECT CASE
                 WHEN MAX(ordinal) = ${current} THEN ${current}
-                ELSE COALESCE(MAX(ordinal), ${lowerBound}) + 1
+                ELSE ${nextPosition}
               END
               FROM orchestration_v2_turn_item_positions
               WHERE thread_id = ${threadId}
@@ -106,11 +112,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             SELECT
               ${threadId},
               ${turnItemId},
-              ${
-                placement === "run_start"
-                  ? sql`CASE WHEN COALESCE(MIN(ordinal), ${upperBound}) > ${lowerBound} THEN ${lowerBound} ELSE MAX(ordinal) + 1 END`
-                  : sql`COALESCE(MAX(ordinal), ${lowerBound}) + 1`
-              }
+              ${nextPosition}
             FROM orchestration_v2_turn_item_positions
             WHERE thread_id = ${threadId}
               AND ordinal >= ${lowerBound}

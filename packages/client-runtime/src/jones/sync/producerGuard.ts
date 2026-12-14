@@ -27,6 +27,11 @@ export function makeProducerGuard(
         active = producer;
       }),
     isCurrent,
+    // Drops the active producer's remaining items until a resubscribe begins a successor.
+    retire: () =>
+      Effect.sync(() => {
+        active = undefined;
+      }),
     // The state semaphore may have waited after the caller acquired its apply lock.
     // Check here so a replacement during that wait cannot commit old data or freshness.
     commit: <A>(

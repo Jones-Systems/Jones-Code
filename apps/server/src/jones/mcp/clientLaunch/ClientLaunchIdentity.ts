@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure deterministic identity hashing has no runtime service dependency; golden vectors pin the wire IDs.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure deterministic identity hashing has no runtime service dependency; golden vectors pin the wire IDs.
 import * as NodeCrypto from "node:crypto";
 import {
   CommandId,

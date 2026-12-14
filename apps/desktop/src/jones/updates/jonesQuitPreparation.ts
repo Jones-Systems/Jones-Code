@@ -52,6 +52,7 @@ export const prepareLocalBackendsForQuit = Effect.fn("desktop.quit.prepareLocalB
               : yield* Effect.flatMap(
                   jonesNativeBootstrapCredential(config.value.bootstrap),
                   (bootstrapToken) =>
+                    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- The catchCause below absorbs every failure and logs preparation as unavailable.
                     Effect.tryPromise(() =>
                       jonesPreparationAccessToken({
                         listener: listener.href,
@@ -60,6 +61,7 @@ export const prepareLocalBackendsForQuit = Effect.fn("desktop.quit.prepareLocalB
                       }),
                     ),
                 );
+          // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- The catchCause below absorbs every failure and logs preparation as unavailable.
           const result = yield* Effect.tryPromise(() =>
             prepareJonesQuit({ listener: listener.href, accessToken, timeoutMs: 1500 }),
           );

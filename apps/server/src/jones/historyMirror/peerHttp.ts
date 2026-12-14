@@ -22,6 +22,7 @@ export type PeerPostOutcome<A> =
 
 const decodeRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(HistoryMirrorRefusal));
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class ResponseTooLarge extends Data.TaggedError("HistoryMirrorResponseTooLarge")<{}> {}
 
 const readBody = <E>(stream: Stream.Stream<Uint8Array, E>, limit: number) =>

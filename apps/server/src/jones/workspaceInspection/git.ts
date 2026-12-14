@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A bounded Git child with an isolated environment.
+// oxlint-disable effecttsgo/node-builtin-import -- A bounded Git child with an isolated environment.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

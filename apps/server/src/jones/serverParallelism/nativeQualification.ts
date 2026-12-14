@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Qualified synthetic harness owns every workspace, journal and captured child.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Qualified synthetic harness owns every workspace, journal and captured child.
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as NodeServices from "@effect/platform-node/NodeServices";

@@ -30,6 +30,10 @@
     {
       "from": "packages/client-runtime/src/state/threadSort.ts",
       "to": "packages/shared/src/jones/pinOrder.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.logic.ts",
+      "to": "packages/shared/src/jones/pinOrder.ts"
     }
   ]
 }

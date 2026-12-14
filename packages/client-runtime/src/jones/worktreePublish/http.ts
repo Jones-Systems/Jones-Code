@@ -19,6 +19,7 @@ import { RemoteEnvironmentAuthorization } from "../../authorization/service.ts";
 import type { PreparedConnection, PreparedHttpAuthorization } from "../../connection/model.ts";
 import { ManagedRelayDpopSigner } from "../../relay/managedRelay.ts";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
 export class WorktreePublishHttpError extends Data.TaggedError("WorktreePublishHttpError")<{
   readonly status: number;
   readonly code: string;
@@ -78,6 +79,7 @@ const executeOwnerJson = Effect.fn("WorktreePublishHttp.executeOwnerJson")(funct
           .pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- Authorization failures are collapsed on purpose so credential details never reach the caller.
                 new WorktreePublishHttpError({
                   status: 401,
                   code: "unauthorized",
@@ -94,6 +96,7 @@ const executeOwnerJson = Effect.fn("WorktreePublishHttp.executeOwnerJson")(funct
           .pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- Authorization failures are collapsed on purpose so credential details never reach the caller.
                 new WorktreePublishHttpError({
                   status: 401,
                   code: "unauthorized",
@@ -121,6 +124,7 @@ const executeOwnerJson = Effect.fn("WorktreePublishHttp.executeOwnerJson")(funct
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- Authorization failures are collapsed on purpose so credential details never reach the caller.
               new WorktreePublishHttpError({
                 status: 401,
                 code: "unauthorized",
@@ -184,6 +188,7 @@ const executeOwnerJson = Effect.fn("WorktreePublishHttp.executeOwnerJson")(funct
     return yield* input.decode(parsed).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- Decode issues are collapsed on purpose; payload details stay out of the caller-facing error.
           new WorktreePublishHttpError({
             status: 500,
             code: "decode_error",

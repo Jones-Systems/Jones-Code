@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the upstream entry source to pin its Jones hook.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the upstream entry source to pin its Jones hook.
 import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 

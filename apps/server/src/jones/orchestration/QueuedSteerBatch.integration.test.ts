@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -26,6 +27,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import { useReplayWorkspaceCopies } from "./replayWorkspace.testkit.ts";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -33,6 +35,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { copyReplayDatabase } from "./replayDatabase.testkit.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -54,6 +57,15 @@ import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBound
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+
+useReplayWorkspaceCopies();
+
+const database = copyReplayDatabase(SqlitePersistence.layerMemory, SqlitePersistence.layerFromPath);
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const makeQueuedProviderFixture = ({
   driver,
@@ -297,7 +309,7 @@ it.effect("replay start requires the original worker claim and accepted command 
               ProviderReplayHarness.layerWithRegistryAndServices(
                 { name: "queued-start-admission" },
                 ProviderAdapterRegistry.layerFromAdapters([adapter]),
-                { runEffectWorker: false },
+                { runEffectWorker: false, databaseLayer: database },
               ),
             ),
           ),
@@ -744,7 +756,7 @@ it.effect.each([
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: "queue-action-stop" },
             ProviderAdapterRegistry.layerFromAdapters([adapter]),
-            { runEffectWorker: false, databaseLayer: SqlitePersistence.layerMemory },
+            { runEffectWorker: false, databaseLayer: database },
           ),
         ),
       );
@@ -846,7 +858,6 @@ it.effect.each(batchScenarios)(
         });
         let commitTimeStop: Effect.Effect<void> | undefined;
         let recordLateRefusal: Effect.Effect<void> | undefined;
-        const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -1013,7 +1024,7 @@ it.effect.each(batchScenarios)(
               targetRunId: started[0]!.runId,
               queuedRunIds: nextMembers.map(({ run }) => run.id),
             });
-            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            const recovery = yield* Recovery.make.pipe(Effect.provide(layerIdAllocatorWithRandom));
             yield* recovery.reconcile("startup");
             yield* orchestrator.recoverDelegatedTasks;
             const again = yield* orchestrator.getThreadProjection(threadId);
@@ -1091,7 +1102,7 @@ it.effect.each(batchScenarios)(
               })
               .pipe(withOwnerSelectionIngress);
             yield* TestClock.adjust("1 millis");
-            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            const recovery = yield* Recovery.make.pipe(Effect.provide(layerIdAllocatorWithRandom));
             yield* recovery.reconcile("startup");
             yield* orchestrator.recoverDelegatedTasks;
             const restored = yield* orchestrator.getThreadProjection(threadId);
@@ -1671,7 +1682,9 @@ it.effect.each(batchScenarios)(
                   yield* sql`DROP TRIGGER refuse_middle_batch_message`;
                 }
                 if (lateRefusal === "start") {
-                  const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                  const recovery = yield* Recovery.make.pipe(
+                    Effect.provide(layerIdAllocatorWithRandom),
+                  );
                   yield* recovery.reconcile("startup");
                   yield* orchestrator.recoverDelegatedTasks;
                   const replay = yield* resume();
@@ -1706,7 +1719,9 @@ it.effect.each(batchScenarios)(
               assert.isEmpty(afterFailure.runs.filter((row) => row.status === "queued"));
               assert.equal(started.length, 1);
               if (restartAfterDecline) {
-                const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                const recovery = yield* Recovery.make.pipe(
+                  Effect.provide(layerIdAllocatorWithRandom),
+                );
                 const readRestore = sql<{
                   status: string;
                   attempt_count: number;
@@ -1782,7 +1797,9 @@ it.effect.each(batchScenarios)(
               }
               if (missingRestoration)
                 yield* sql`DELETE FROM orchestration_events WHERE command_id = ${steerBatchRestoreReceiptId(prior)}`;
-              const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+              const recovery = yield* Recovery.make.pipe(
+                Effect.provide(layerIdAllocatorWithRandom),
+              );
               yield* recovery.reconcile("startup");
               yield* orchestrator.recoverDelegatedTasks;
               const again = yield* orchestrator.getThreadProjection(threadId);
@@ -1924,7 +1941,6 @@ it.effect.each(["codex", "cursor"] as const)(
         const modelSelection = { instanceId, model: "test-model" };
         const { adapter, emitForThread, started, steered, interrupted } =
           yield* makeQueuedProviderFixture({ driver, modelSelection });
-        const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;

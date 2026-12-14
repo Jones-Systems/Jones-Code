@@ -18,6 +18,9 @@ import { runProcess } from "../incremental-typecheck/incrementalTypecheck.ts";
 import { configurationInputs } from "./config-inputs.ts";
 
 const repository = NodePath.resolve(import.meta.dirname, "../../..");
+// The repository base keeps Effect diagnostics off for `vp run check`; these contracts use
+// the diagnostics-on reference configuration.
+const EFFECT_REFERENCE_CONFIG = "tsconfig.jones-effect-reference.json";
 const scratch = NodePath.join(repository, "node_modules/.cache/jones/tsrs-build-info-tests");
 const owned = new Set();
 const jobs = new Set();
@@ -318,7 +321,7 @@ async function nativeFixture(t) {
     "dir",
   );
   const baseFile = NodePath.join(f.root, "tsconfig.base.json");
-  const base = await NodeFSP.readFile(NodePath.join(repository, "tsconfig.base.json"), "utf8");
+  const base = await NodeFSP.readFile(NodePath.join(repository, EFFECT_REFERENCE_CONFIG), "utf8");
   await NodeFSP.writeFile(baseFile, base);
   await NodeFSP.writeFile(
     f.config,

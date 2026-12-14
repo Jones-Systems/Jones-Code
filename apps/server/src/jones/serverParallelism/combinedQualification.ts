@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic qualification entry; timings use a monotonic clock.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic qualification entry; timings use a monotonic clock.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";

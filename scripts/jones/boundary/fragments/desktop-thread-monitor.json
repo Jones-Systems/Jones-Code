@@ -110,6 +110,10 @@
     {
       "from": "apps/web/src/connection/platform.test.ts",
       "to": "apps/web/src/jones/threadMonitor/store.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/backgroundThrottling.ts",
+      "to": "apps/desktop/src/jones/threadMonitor/throttle.ts"
     }
   ]
 }

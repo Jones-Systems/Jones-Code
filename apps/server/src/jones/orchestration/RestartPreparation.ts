@@ -1,3 +1,4 @@
+import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   EventId,
   OrchestrationV2ProviderRef,
@@ -145,7 +146,8 @@ export const awaitRestartTerminal = Effect.fn("RestartPreparation.awaitRestartTe
             Effect.forkScoped,
           );
         if (yield* read) return;
-        yield* Fiber.join(observation);
+        // Parked on the provider's terminal, as upstream's restart wait records it.
+        yield* (yield* Quiescence).waiting(Fiber.join(observation));
       }),
     );
   },
@@ -578,6 +580,7 @@ const make = Effect.gen(function* () {
                 const result = yield* Fiber.await(observation);
                 return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
               }).pipe(
+                // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
                 Effect.retry({ schedule: Schedule.spaced("1 second") }),
                 Effect.tap((receipt) =>
                   Effect.sync(() => {

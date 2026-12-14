@@ -7,6 +7,7 @@ import type {
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { PromptDestination, PromptItem, PromptTextState } from "./promptItems";
+import { formatCountdown } from "./reviewTime";
 
 /**
  * Plain-language labels for Prompts. Every function is total: an unrecognized value returns a
@@ -59,7 +60,7 @@ export function draftStateLabel(state: string | null | undefined) {
 }
 
 export interface DraftLocalState {
-  /** Whole seconds left on the release countdown, or null when the source reports none. */
+  /** Whole seconds of review time left, or null when the source reports no countdown. */
   readonly seconds: number | null;
   readonly busy: boolean;
   readonly uncertain: boolean;
@@ -68,6 +69,13 @@ export interface DraftLocalState {
   readonly ownsEdit: boolean;
   /** The server is disconnected or the source failed its last read. */
   readonly unavailable: boolean;
+  /**
+   * The source is known to keep prompts until someone sends them, because it serves review time.
+   * Otherwise (an older source, or review time loading, failed or refused) whether a prompt
+   * sends by itself when its countdown ends is unknown, so the copy neither promises nor rules
+   * out an automatic release.
+   */
+  readonly manualSend: boolean;
 }
 
 /** Badge and explanation for a pending draft, in the precedence the page acts on. */
@@ -93,18 +101,49 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
     };
   switch (draft.state) {
     case "held":
-      return local.seconds === null
-        ? { label: "Held", tone: "info", explanation: "Waiting to release." }
-        : {
-            label: `Releasing in ${local.seconds}s`,
+      if (!local.manualSend)
+        return {
+          label:
+            local.seconds === null
+              ? m(msg("Held"))
+              : local.seconds === 0
+                ? m(msg("Review time over"))
+                : m(msg`${{ time: formatCountdown(local.seconds) }} left`),
+          tone: "info",
+          explanation: m(
+            msg(
+              "Whether this source sends a prompt by itself is unknown. Choose Send now when it's ready, or Pause to keep it here.",
+            ),
+          ),
+        };
+      // The countdown only shows review time. When it ends, or with review time off, the
+      // prompt stays here: nothing sends until someone chooses Send now.
+      return local.seconds === null || local.seconds === 0
+        ? {
+            label: m(msg("Waiting for you")),
             tone: "info",
-            explanation: "Releases to the queue when the countdown ends.",
+            explanation:
+              local.seconds === null
+                ? "No countdown. It sends only when you choose Send now."
+                : "Review time is over. It sends only when you choose Send now.",
+          }
+        : {
+            label: m(msg`${{ time: formatCountdown(local.seconds) }} to review`),
+            tone: "info",
+            explanation:
+              "Review time left. It won't send by itself; choose Send now when it's ready.",
           };
     case "paused":
       return {
-        label: local.seconds === null ? "Paused" : `Paused · ${local.seconds}s left`,
+        label: local.seconds
+          ? m(msg`Paused · ${{ time: formatCountdown(local.seconds) }} left`)
+          : m(msg("Paused")),
         tone: "neutral",
-        explanation: "Will not release until you resume or send.",
+        explanation: !local.manualSend
+          ? m(msg("It won't send by itself while paused. Choose Send now when it's ready."))
+          : local.seconds
+            ? "Countdown stopped. It sends only when you choose Send now."
+            : "It sends only when you choose Send now.",
       };
     case "editing":
       return local.ownsEdit
@@ -127,7 +166,9 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
       return {
         label: "Released",
         tone: "neutral",
-        explanation: "Released to the queue. Waiting for the next Queued read.",
+        explanation: m(
+          msg("Released. Delivery is not confirmed yet; the next Queued read shows its progress."),
+        ),
       };
     case "deleted":
       return { label: "Deleted", tone: "neutral", explanation: null };
@@ -396,10 +437,10 @@ export function voiceProbeMessage(
     case "not_configured":
       return resolve(msg`Prompt review is not set up on ${{ label }}.`);
     case "not_responding":
-      return resolve(msg`Prompt review on ${{ label }} is not responding. Retry sources.`);
+      return resolve(msg`Prompt review on ${{ label }} is not responding.`);
     default:
       return flagged
-        ? resolve(msg`Prompt review could not be checked on ${{ label }}. Retry sources.`)
+        ? resolve(msg`Prompt review could not be checked on ${{ label }}.`)
         : resolve(
             msg`Prompt review could not be reached on ${{ label }}. Its server may predate prompt review.`,
           );
@@ -429,9 +470,21 @@ export function destinationNeedsAttention(destination: PromptDestination) {
 export function itemStatus(item: PromptItem, resolve: MessageResolver = m): PromptStatus {
   const direct = item.entry?.direct_delivery_receipts ?? [];
   if (item.destinations.length === 0 && direct.length > 0) {
-    return direct.some((receipt) => receipt.failureCategory != null)
-      ? { label: resolve(msg("Dispatcher needs attention")), tone: "warning", explanation: null }
-      : { label: resolve(msg("Dispatcher accepted")), tone: "success", explanation: null };
+    if (direct.some((receipt) => receipt.failureCategory != null))
+      return {
+        label: resolve(msg("Dispatcher needs attention")),
+        tone: "warning",
+        explanation: null,
+      };
+    // Every receipt is an acceptance, but only Sent proves no other delivery is still pending
+    // or unknown, so a Queued item does not read as a success.
+    return item.stage === "sent"
+      ? { label: resolve(msg("Dispatcher accepted")), tone: "success", explanation: null }
+      : {
+          label: resolve(msg("Dispatcher accepted · other deliveries not confirmed")),
+          tone: "neutral",
+          explanation: null,
+        };
   }
   if (item.stage === "sent") {
     const turn = item.destinations.find((destination) =>

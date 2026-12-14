@@ -167,7 +167,7 @@ export function createAnswerDraftStore(
 ): AnswerDraftStore {
   // A per-window id that tells this window's broadcasts from another's; it is not a security token.
   const windowId =
-    // @effect-diagnostics-next-line globalDate:off globalRandom:off -- a browser store's window identity, outside any Effect runtime.
+    // oxlint-disable-next-line effecttsgo/global-date, effecttsgo/global-random -- a browser store's window identity, outside any Effect runtime.
     options.windowId ?? `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const entries = new Map<string, AnswerDraftEntry>();
   const listeners = new Set<() => void>();

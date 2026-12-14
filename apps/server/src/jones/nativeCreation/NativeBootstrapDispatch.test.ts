@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeBuffer from "node:buffer";
@@ -37,6 +39,11 @@ import {
   nativePreparationCommand,
   validateNativeCreationPreparation,
 } from "./NativeCreationPreparation.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 const database = SqlitePersistence.layerMemory;
 const ownerLayer = RepositorySqlite.layer.pipe(Layer.provideMerge(database));
 const actor = AuthSessionId.make("synthetic-bootstrap-actor");
@@ -118,7 +125,7 @@ const fixture = Effect.gen(function* () {
     },
   };
 });
-const base = Layer.mergeAll(ownerLayer, IdAllocator.layer, NodeServices.layer);
+const base = Layer.mergeAll(ownerLayer, layerIdAllocatorWithRandom, NodeServices.layer);
 const withPrincipal = <A, E, R>(
   effect: Effect.Effect<A, E, R | EnvironmentAuthenticatedPrincipal>,
 ) => effect.pipe(Effect.provideService(EnvironmentAuthenticatedPrincipal, principal));

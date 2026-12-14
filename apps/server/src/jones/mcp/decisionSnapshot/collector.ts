@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - This boundary owns an exact POSIX process group and absolute monotonic cleanup deadlines.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- This boundary owns an exact POSIX process group and absolute monotonic cleanup deadlines.
 import * as NodeChildProcess from "node:child_process";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -12,6 +12,7 @@ import {
   type VerifiedRelease,
 } from "./release.ts";
 export type { CollectorBinding } from "./release.ts";
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class CollectorFailure extends Error {
   readonly reason:
     | "runtime_unavailable"

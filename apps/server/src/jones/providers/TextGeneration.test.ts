@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ServerSettings from "../../serverSettings.ts";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

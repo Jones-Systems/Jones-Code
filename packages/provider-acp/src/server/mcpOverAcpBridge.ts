@@ -1,4 +1,5 @@
-// @effect-diagnostics preferSchemaOverJson:off
+// oxlint-disable effecttsgo/global-json-in-effect -- serializes an opaque MCP message for the HTTP body; no schema describes it
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -10,7 +11,6 @@ import {
   MCP_TOOL_EXPOSURE_HEADER,
   type McpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
-import * as Deferred from "effect/Deferred";
 import {
   boundActiveMcpCall,
   isReplyTo,

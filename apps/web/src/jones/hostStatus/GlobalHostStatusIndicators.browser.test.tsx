@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen, fakeTimers } from "../../../test/render";
 import { EnvironmentId, type HostStatusSnapshot } from "@t3tools/contracts";
 

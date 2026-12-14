@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Isolated synthetic Python transaction; signing commands are stubbed and never access a keychain.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated synthetic Python transaction; signing commands are stubbed and never access a keychain.
 import * as NodeChildProcess from "node:child_process";
 import { expect, it } from "vite-plus/test";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";

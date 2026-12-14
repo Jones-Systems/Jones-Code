@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Read-only listing in the main process; removal stays in the preparation process.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only listing in the main process; removal stays in the preparation process.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

@@ -2,6 +2,12 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { sha256 } from "./provenance.mjs";
+
+export function isWelcomeRoute(url) {
+  const pathname = url.hash.startsWith("#/") ? url.hash.slice(1).split(/[?#]/, 1)[0] : url.pathname;
+  return /^\/welcome\/?$/.test(pathname);
+}
+
 export function validateCaptureName(name) {
   if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(name))
     throw new Error("Capture name must be a short plain filename stem");
@@ -378,36 +384,32 @@ export function createScenarioContext({
       return capture;
     },
     async completeOnboarding(onStage) {
-      // First run is one Welcome page; finish it with no agent and no project import.
-      onStage?.("welcome-heading");
-      const heading = page.getByRole("heading", { level: 1, name: /^Welcome to / });
-      if (!(await heading.isVisible())) return false;
-      onStage?.("project-import-opt-out");
+      onStage?.("welcome-controls");
+      if (!isWelcomeRoute(new URL(page.url()))) return false;
+      const skipSignIn = page.getByRole("button", { name: "Skip for now", exact: true });
+      const start = page
+        .getByRole("button", { name: /^Start(?: without an agent)?$/ })
+        .and(page.locator("button:enabled"));
       const importProjects = page
-        .locator("label", { hasText: /^Import (\d+ )?projects? and their threads/ })
+        .locator("label", { hasText: /^Import (\d+ )?projects? and (?:its|their) threads/ })
         .getByRole("checkbox");
+      const setup = start.or(importProjects);
+      await skipSignIn.or(setup).first().waitFor({ state: "visible" });
+      if (await skipSignIn.isVisible()) {
+        onStage?.("skip-sign-in");
+        await skipSignIn.click();
+        onStage?.("welcome-controls");
+        await setup.first().waitFor({ state: "visible" });
+      }
+      onStage?.("project-import-opt-out");
       if ((await importProjects.count()) > 0 && (await importProjects.isChecked())) {
         await importProjects.click();
         ctx.assert(!(await importProjects.isChecked()), "First-run project import was declined");
       }
       onStage?.("start-action");
-      const withoutAgent = page.getByRole("button", {
-        name: "Start without an agent",
-        exact: true,
-      });
-      await (
-        (await withoutAgent.isVisible())
-          ? withoutAgent
-          : page.getByRole("button", { name: "Start", exact: true })
-      ).click();
-      onStage?.("welcome-dismissal");
-      await heading.waitFor({
-        state: "hidden",
-      });
+      await start.click();
       onStage?.("welcome-route-exit");
-      await page.waitForFunction(
-        () => location.pathname !== "/welcome" && !location.hash.includes("/welcome"),
-      );
+      await page.waitForURL((url) => !isWelcomeRoute(url), { waitUntil: "commit" });
       ctx.assert(true, "Provider-free first-run UI completed in isolated profile");
       return true;
     },

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic account files stay inside the caller's exact cleanup-owned root.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic account files stay inside the caller's exact cleanup-owned root.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";

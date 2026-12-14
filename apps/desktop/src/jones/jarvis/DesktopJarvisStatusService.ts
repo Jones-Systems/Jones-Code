@@ -92,7 +92,7 @@ export const makeDesktopJarvisStatusService = Effect.fn("DesktopJarvisStatusServ
         current.availability === "connected" ? connectedPollIntervalMs : offlinePollIntervalMs;
       if (delayMs <= 0) return;
       if (timer !== undefined) clearTimeout(timer);
-      // @effect-diagnostics-next-line globalTimers:off -- Unref'd timer polls local Jarvis state without keeping Electron alive.
+      // oxlint-disable-next-line effecttsgo/global-timers -- Unref'd timer polls local Jarvis state without keeping Electron alive.
       timer = setTimeout(() => {
         timer = undefined;
         void pollOnce();

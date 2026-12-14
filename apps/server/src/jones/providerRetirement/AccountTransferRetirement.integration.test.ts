@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { WriterRetirementPendingError } from "./admissionWait.ts";
 import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -49,6 +50,11 @@ import * as Evidence from "../codexFailover/CodexFailoverEvidence.ts";
 import * as Option from "effect/Option";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCryptoServices.layerSecureRandom),
+);
 
 const isWriterRetirementPending = Schema.is(WriterRetirementPendingError);
 
@@ -1140,7 +1146,7 @@ const scenario = (
       Layer.mergeAll(
         NodeServices.layer,
         NodeCryptoServices.layer,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         ControlAdmission.layer,
         ProcessAttribution.layer,
       ),

@@ -18,6 +18,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 // Codex emits this locally when admission fails before thread/start enqueue.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class UnappliedEnsureThread extends Error {
   readonly threadId: ThreadId;
 

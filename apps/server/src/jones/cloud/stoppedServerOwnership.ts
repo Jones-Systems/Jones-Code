@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // The standalone launcher shares the server's lifetime lock without loading Effect.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -9,6 +9,7 @@ const missing = (cause: unknown) => (cause as NodeJS.ErrnoException)?.code === "
  * Another server holds the state directory. Callers that can wait for it to leave match this class
  * instead of its message.
  */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class StateDirOwnedError extends Error {
   readonly code = "state-dir-owned";
   constructor() {

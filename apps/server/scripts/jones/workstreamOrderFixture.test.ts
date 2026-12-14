@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- These CLI tests create and remove their own fixture-path scratch.
+// oxlint-disable effecttsgo/node-builtin-import -- These CLI tests create and remove their own fixture-path scratch.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";

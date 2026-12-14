@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Mounted provider scans use wall-clock snapshot expiry.
 import { Atom } from "effect/reactivity";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { hasCompleteProviderWorkspaceSnapshot } from "@t3tools/client-runtime/providerSkills";

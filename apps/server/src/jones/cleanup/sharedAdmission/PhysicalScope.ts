@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This adapter observes physical directory identity outside all SQL transactions.
+// oxlint-disable effecttsgo/node-builtin-import -- This adapter observes physical directory identity outside all SQL transactions.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";

@@ -154,7 +154,7 @@ export function PromptToolbar({
           <span className="sr-only">Clear Workstream filter</span>
         </Button>
       ) : null}
-      <div className="w-full sm:w-56">
+      <div className="w-full sm:w-44 xl:w-56">
         <Input
           size="sm"
           type="search"

@@ -7,6 +7,7 @@ import type {
 import { useEffect, useEffectEvent } from "react";
 import { subscribeDocumentReturn } from "../../lib/documentActivity";
 import { usePendingTurn } from "../pendingSends/usePendingTurn";
+import { receiveSuperwhisperArm } from "./armSuperwhisperTarget";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
@@ -24,7 +25,7 @@ export function SuperwhisperCoordinator() {
       const store = useSuperwhisperStore.getState();
       switch (event.type) {
         case "arm-updated":
-          store.upsertArm(event.arm);
+          receiveSuperwhisperArm(event.arm);
           break;
         case "arm-ended":
           store.removeArm(event.arm.armId);

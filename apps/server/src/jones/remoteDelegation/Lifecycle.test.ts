@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "./LaunchLookup.ts";
 import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { Session } from "electron";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { monitorCsp, registerMonitorProtocol } from "./protocol.ts";

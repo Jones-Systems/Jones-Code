@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - native HTTP sockets use cleanup-owned wall-clock deadlines; validation captures Effect context at acquisition.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- native HTTP sockets use cleanup-owned wall-clock deadlines; validation captures Effect context at acquisition.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import * as Effect from "effect/Effect";

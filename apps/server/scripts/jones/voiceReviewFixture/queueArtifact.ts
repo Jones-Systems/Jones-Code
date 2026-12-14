@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- The fixture writes the exact bytes the descriptor-checked queue reader consumes: a 0600 file replaced atomically via temp file, fsync and rename.
+// oxlint-disable effecttsgo/node-builtin-import -- The fixture writes the exact bytes the descriptor-checked queue reader consumes: a 0600 file replaced atomically via temp file, fsync and rename.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import type { WorkQueueMetadataSource } from "@t3tools/contracts";

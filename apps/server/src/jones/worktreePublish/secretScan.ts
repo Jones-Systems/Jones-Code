@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- SHA-256 hashing of normalized Git remote URLs.
+// oxlint-disable effecttsgo/node-builtin-import -- SHA-256 hashing of normalized Git remote URLs.
 import * as NodeCrypto from "node:crypto";
 import type {
   WorktreePublishSecretWarning,

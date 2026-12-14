@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Hash original bytes with Node crypto; inspect original JSON key tokens before decoding. Markdown block positions come from the shared parse-only helper.
+// oxlint-disable effecttsgo/node-builtin-import -- Hash original bytes with Node crypto; inspect original JSON key tokens before decoding. Markdown block positions come from the shared parse-only helper.
 import * as NodeCrypto from "node:crypto";
 import { markdownHeadingPositions } from "@t3tools/shared/jones/documentMarkdownAst";
 import type {
@@ -24,6 +24,7 @@ const selectorKeys = [
   "sectionIds",
 ];
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class DocumentSectionRefusal extends Error {
   readonly code: DocumentSectionErrorCode;
   constructor(code: DocumentSectionErrorCode) {

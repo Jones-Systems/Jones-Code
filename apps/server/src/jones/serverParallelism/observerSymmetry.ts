@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic qualification observer; cadence uses the same timer as the candidate sampler.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic qualification observer; cadence uses the same timer as the candidate sampler.
 import * as NodeTimersPromises from "node:timers/promises";
 import type { ProcessResourceSample } from "./resourceSamples.ts";
 

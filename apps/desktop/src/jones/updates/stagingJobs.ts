@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Staging jobs run in the separate preparation process.
+// oxlint-disable effecttsgo/node-builtin-import -- Staging jobs run in the separate preparation process.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

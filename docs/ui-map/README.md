@@ -40,7 +40,11 @@ The [host-status companion entry](host-status.md) covers telemetry continuity
 across thread, draft, panel and Settings navigation, with focused runtime evidence.
 
 The desktop sidebar's [Install status](../user/updating.md#install-status)
-opens from the update pill and offers All and single-device views. Its expand
+opens from the update pill or **Install options** in Settings and offers All
+and single-device views. Before downloading, test all and individual auto-install
+choices in both the plan preview and **Review updates**. Check cancellation,
+replacement builds, the optional 30-minute Laptop wait and a manual hold after
+download. The plan's expand
 button opens the same plan at `/install-status`, a utility route that hides the
 sidebar panel and returns to the last thread. In the
 isolated [install renderer fixture](../../apps/web/jones-install-fixture.html),

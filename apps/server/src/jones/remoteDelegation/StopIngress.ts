@@ -112,6 +112,7 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
         (sent.attempt?.attemptOrdinal === 1 || sent.run.activeAttemptId === null)
       );
     },
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new TaskStopProofError({})),
   );
   const threads = yield* ThreadManagementService;

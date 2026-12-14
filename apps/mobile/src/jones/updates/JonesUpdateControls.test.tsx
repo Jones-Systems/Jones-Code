@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Synthetic receipts use fixed timestamps; no host or filesystem is accessed.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { JonesUpdateObservation } from "@t3tools/client-runtime/jones/updates";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The Vitest sequencer and CI scripts read weights synchronously, before any Effect runtime exists.
+// oxlint-disable effecttsgo/node-builtin-import -- The Vitest sequencer and CI scripts read weights synchronously, before any Effect runtime exists.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 

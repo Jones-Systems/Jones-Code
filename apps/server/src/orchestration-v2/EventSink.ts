@@ -79,6 +79,11 @@ import { makeDependencyStore } from "../jones/threadResultDependencies/Dependenc
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import { ChangedThreads } from "../jones/threadResultDependencies/ChangeTracking.ts";
 import { acceptEvents as acceptDependencyEvents } from "../jones/threadResultDependencies/TransactionHooks.ts";
+import {
+  AlwaysShowChanged,
+  clearAlwaysShowForEvents,
+} from "../jones/workstreams/personal/alwaysShowEvents.ts";
+import * as PersonalWorkstreams from "../jones/workstreams/personal/service.ts";
 import type {
   OpenRequest,
   WakeCommit,
@@ -86,6 +91,10 @@ import type {
 import type { ThreadTitleCommitContext } from "../jones/threadTitle/commitContext.ts";
 import type { CodexFailoverCommitContext } from "../jones/codexFailover/CodexFailover.ts";
 import { makeSettlementRestoreStore } from "../jones/settlementRestore/store.ts";
+import {
+  type PullRequestSettlement,
+  settlementNotice,
+} from "../jones/orchestration/PullRequestSettlement.ts";
 import {
   makeQueueHoldStore,
   acceptQueueHoldEvents,
@@ -145,6 +154,7 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
+  ProviderUserInputAnswers,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -519,6 +529,7 @@ export interface EventSinkV2Shape {
     };
     readonly usageLimitClaim?: UsageLimitClaim;
     readonly automaticSettlement?: true;
+    readonly pullRequestSettlement?: PullRequestSettlement;
     readonly usageLimitChoice?: true;
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
@@ -574,6 +585,7 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
   readonly commitRejectedCommand: (input: {
+    readonly remoteRejection?: RemoteSendReceipts.RejectionContext;
     readonly legacyGuardRejection?: {
       readonly rejection: DispatchGuardRejected;
       readonly events: readonly OrchestrationV2DomainEvent[];
@@ -785,6 +797,9 @@ const layerBase: Layer.Layer<
       Option.isSome(startRefusals) ? startRefusals.value.establish : undefined,
     );
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
+    const personalWorkstreams = yield* Effect.serviceOption(
+      PersonalWorkstreams.PersonalWorkstreams,
+    );
     const settlementRestores = makeSettlementRestoreStore(sql, tables);
     const queueHolds = makeQueueHoldStore(sql, tables);
     const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
@@ -854,6 +869,7 @@ const layerBase: Layer.Layer<
     ) =>
       Effect.uninterruptibleMask((restore) => {
         const changedThreadIds = new Set<ThreadId>();
+        const alwaysShowChanged = { cleared: false };
         let dependencySequence = 0;
         let holdsLane = false;
         const takeLane = publishLane.take(1).pipe(
@@ -870,6 +886,7 @@ const layerBase: Layer.Layer<
         const body = restore(transaction).pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.provideService(ChangedThreads, changedThreadIds),
+          Effect.provideService(AlwaysShowChanged, alwaysShowChanged),
           Effect.tap(() =>
             changedThreadIds.size === 0
               ? Effect.void
@@ -907,6 +924,11 @@ const layerBase: Layer.Layer<
                   threadIds: [...changedThreadIds],
                   sequence: dependencySequence,
                 })
+              : Effect.void,
+          ),
+          Effect.tap(() =>
+            alwaysShowChanged.cleared && Option.isSome(personalWorkstreams)
+              ? personalWorkstreams.value.notifyChanged()
               : Effect.void,
           ),
           Effect.ensuring(Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void))),
@@ -1194,6 +1216,53 @@ const layerBase: Layer.Layer<
       return changed;
     });
 
+    // Live adapters report a resolved question from their own pending copy, which
+    // never carries the user's answer. Keep the answer the orchestrator recorded.
+    const decodeStoredAnswers = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(ProviderUserInputAnswers),
+    );
+    // The enclosing write span already traces this projection bookkeeping.
+    const keepRecordedAnswer = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (
+        event.type === "runtime-request.updated" &&
+        event.payload.kind === "user_input" &&
+        event.payload.answers === undefined
+      ) {
+        const rows = yield* sql<{ readonly answers: string | null }>`
+          SELECT json_extract(payload_json, '$.answers') AS answers
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
+        `;
+        const stored = rows[0]?.answers;
+        if (stored != null) {
+          const answers = yield* decodeStoredAnswers(stored);
+          return { ...event, payload: { ...event.payload, answers } };
+        }
+      }
+      if (
+        event.type === "turn-item.updated" &&
+        event.payload.type === "user_input_request" &&
+        event.payload.questionAnswer === undefined
+      ) {
+        const current = yield* projectionStore.getTurnItem({
+          threadId: event.payload.threadId,
+          itemId: event.payload.id,
+        });
+        if (
+          current?.type === "user_input_request" &&
+          current.questionAnswer?.requestId === event.payload.requestId
+        ) {
+          return {
+            ...event,
+            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+          };
+        }
+      }
+      return event;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -1207,16 +1276,17 @@ const layerBase: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
-            ? turnItemPositions
-                .normalize(
-                  event.payload,
-                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-                  event.payload.id === moveTurnItemToEnd,
-                )
-                .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+        (input) =>
+          Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+            const event = yield* keepRecordedAnswer(input);
+            if (event.type !== "turn-item.updated") return event;
+            const payload = yield* turnItemPositions.normalize(
+              event.payload,
+              event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+              event.payload.id === moveTurnItemToEnd,
+            );
+            return { ...event, payload };
+          }),
         { concurrency: 1 },
       );
     };
@@ -1259,6 +1329,11 @@ const layerBase: Layer.Layer<
         }
         yield* RetirementEvents.events(
           sql,
+          storedEvents.map((stored) => stored.event),
+        );
+        yield* clearAlwaysShowForEvents(
+          sql,
+          tables,
           storedEvents.map((stored) => stored.event),
         );
         yield* settlementRestores.capture(storedEvents, projectionStore.getThread);
@@ -1829,6 +1904,12 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (commandId: CommandId) {
         const existing = yield* commandReceipts.getByCommandId(commandId);
         if (Option.isNone(existing)) {
+          const projectExisting = yield* commandReceipts.getProjectByCommandId(commandId);
+          if (Option.isSome(projectExisting)) {
+            return yield* Effect.fail(
+              `Command ${commandId} was already used by a project command.` as const,
+            );
+          }
           return yield* Effect.die(
             new Error(`Command receipt ${commandId} disappeared during its transaction.`),
           );
@@ -2202,7 +2283,21 @@ const layerBase: Layer.Layer<
                   (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
             );
           });
+          const prDecision =
+            input.automaticSettlement === true && input.commandType === "thread.auto-settle"
+              ? input.pullRequestSettlement
+              : undefined;
           if (input.automaticSettlement === true) {
+            if (
+              prDecision !== undefined &&
+              (yield* eventStore.latestSequence({ threadId: input.threadId })) !==
+                prDecision.sequence
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: input.events.length,
+                cause: "The thread changed before pull request settlement.",
+              });
             const hold = yield* usageRecovery.store.getOpenForThread(input.threadId);
             if (hold !== null)
               return yield* new EventSinkWriteError({
@@ -2322,6 +2417,21 @@ const layerBase: Layer.Layer<
               ? input.events
               : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
           );
+          if (prDecision?.verifiedState != null) {
+            // Keep the settlement itself at the stream head for restore and history pruning.
+            const index = normalized.findIndex(
+              (event) => event.type === "thread.settled" && event.threadId === input.threadId,
+            );
+            if (index >= 0) {
+              const notice = yield* settlementNotice(
+                input.commandId,
+                normalized[index]!,
+                prDecision.verifiedState,
+                turnItemPositions.allocate,
+              );
+              normalized.splice(index, 0, notice);
+            }
+          }
           if (ordinary !== undefined && Option.isSome(checkoutIntent)) {
             if (
               planDigests({ events: normalized, effects: input.effects }).authority !==
@@ -3015,6 +3125,8 @@ const layerBase: Layer.Layer<
               (yield* eventStore.latestSequence({ threadId: input.threadId })),
           };
           yield* commandReceipts.upsert(receipt);
+          if (input.remoteRejection !== undefined && legacy === undefined)
+            yield* remoteSendReceipts.recordRejection(input.remoteRejection, receipt);
           yield* captureSettlementProof(receipt, storedEvents);
           if (legacy !== undefined)
             yield* LegacyTransaction.record(legacyStorage, legacy.context, receipt, storedEvents);

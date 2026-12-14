@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -253,7 +254,8 @@ it.effect.each([
       const updates = yield* JonesUpdates.JonesUpdates;
       const result =
         scenario.gate === "pending"
-          ? yield* Effect.gen(function* () {
+          ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+            yield* Effect.gen(function* () {
               const fiber = yield* updates.prepareQuit.pipe(Effect.forkChild);
               yield* TestClock.adjust("250 millis");
               return yield* Fiber.join(fiber);

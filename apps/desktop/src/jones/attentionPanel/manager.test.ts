@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - In-memory Electron doubles; no windows are created.
 import * as NodeEvents from "node:events";
 import type { BrowserWindow, BrowserWindowConstructorOptions, IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vite-plus/test";

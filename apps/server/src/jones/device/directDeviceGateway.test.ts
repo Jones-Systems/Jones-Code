@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalDate:off preferSchemaOverJson:off - Native HTTP and clock exercise the generated Node gateway in a cleanup-owned protocol fixture.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Native HTTP and clock exercise the generated Node gateway in a cleanup-owned protocol fixture.
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import * as NodeHttp from "node:http";
 import * as NodeVM from "node:vm";

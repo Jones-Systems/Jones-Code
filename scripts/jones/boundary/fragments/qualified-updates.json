@@ -69,6 +69,8 @@
     "apps/server/src/jones/updates/http.ts",
     "apps/server/src/jones/updates/migrationPlan.test.ts",
     "apps/server/src/jones/updates/migrationPlan.ts",
+    "apps/server/src/jones/updates/nativeAuthorityTransition.test.ts",
+    "apps/server/src/jones/updates/nativeAuthorityTransition.ts",
     "apps/server/src/jones/updates/nativePreparation.ts",
     "apps/server/src/jones/updates/nativePreparation.test.ts",
     "apps/server/src/jones/updates/nativeWriterStartup.ts",
@@ -560,6 +562,10 @@
     {
       "from": "apps/server/src/cloud/selfUpdate.ts",
       "to": "apps/server/src/jones/updateContinuity/Runtime.ts"
+    },
+    {
+      "from": "apps/server/src/binMain.ts",
+      "to": "apps/server/src/jones/updates/nativeAuthorityTransition.ts"
     },
     {
       "from": "apps/server/src/bin.ts",

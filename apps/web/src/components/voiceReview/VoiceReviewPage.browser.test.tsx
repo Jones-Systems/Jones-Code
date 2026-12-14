@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, type VoiceReviewDraft } from "@t3tools/contracts";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import type { PersonalEnvironmentState } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -11,6 +12,7 @@ import {
   VoiceDispatcherDeliveries,
 } from "./VoiceReviewPage";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
+import { ReviewTimeContext, ReviewTimeStore } from "../../jones/workQueue/reviewTime";
 import type { VoiceReviewTransport } from "./voiceReviewActions";
 
 const voice = vi.hoisted(() => ({
@@ -161,7 +163,9 @@ describe("Pending inline composition", () => {
     expect(voice.mutate).not.toHaveBeenCalled();
     await act(() => promptField().focus());
     await act(() => vi.advanceTimersByTimeAsync(1_000));
-    expect(screen.container.textContent).toContain("Releasing in 179s");
+    // Without a review-time read, release behavior is unknown: no promise either way.
+    expect(screen.container.textContent).toContain("2:59 left");
+    expect(screen.container.textContent).not.toContain("Releasing in");
     expect(voice.mutate).not.toHaveBeenCalled();
 
     const originalField = promptField();
@@ -401,9 +405,7 @@ describe("Pending inline composition", () => {
     await using screen = await render(pending(), { router: false });
     const send = screen.getByRole("button", { name: "Send now", exact: true });
     const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
-    expect(screen.container.textContent).toContain(
-      "Automatic release is waiting for a destination.",
-    );
+    expect(screen.container.textContent).toContain("It can't send until it has a destination.");
     expect(send.element().hasAttribute("aria-disabled")).toBe(false);
     await act(() => input(textarea.element() as HTMLTextAreaElement, "Local follow-up"));
     await act(() => (send.element() as HTMLButtonElement).click());
@@ -474,7 +476,7 @@ describe("Pending inline composition", () => {
     const group = (label: string) =>
       screen.container.querySelector(`ul[aria-label="Pending prompts: ${label}"]`)?.textContent ??
       "";
-    expect(group("Releasing")).toContain("Review fixture");
+    expect(group("In review")).toContain("Review fixture");
     voice.list.mockReturnValue(new Promise(() => undefined));
     const pause = screen.getByRole("button", { name: "Pause prompt to Review fixture" });
     await act(() => (pause.element() as HTMLButtonElement).click());
@@ -484,8 +486,8 @@ describe("Pending inline composition", () => {
     // The narrow layout focuses the expanded row, which pins list order while focus stays there.
     await act(() => (document.activeElement as HTMLElement | null)?.blur());
     await vi.waitFor(() => expect(group("Paused")).toContain("Review fixture"));
-    expect(group("Releasing")).not.toContain("Review fixture");
-    expect(group("Releasing")).toContain("Other fixture");
+    expect(group("In review")).not.toContain("Review fixture");
+    expect(group("In review")).toContain("Other fixture");
   });
 
   it("reports a failed list read as a stale list, not an uncertain action", async () => {
@@ -525,13 +527,13 @@ describe("Pending inline composition", () => {
     expect(group("Paused")).toContain("Review fixture");
     await act(() => resolveList({ drafts: [draft, second] }));
     expect(group("Paused")).toContain("Review fixture");
-    expect(group("Releasing")).not.toContain("Review fixture");
+    expect(group("In review")).not.toContain("Review fixture");
     // A newer list sample wins over the controller's older observation.
     voice.list.mockResolvedValue({
       drafts: [{ ...draft, revision: draft.revision + 2, state: "held" }, second],
     });
     await act(() => vi.advanceTimersByTimeAsync(3_000));
-    expect(group("Releasing")).toContain("Review fixture");
+    expect(group("In review")).toContain("Review fixture");
     expect(group("Paused")).not.toContain("Review fixture");
   });
 
@@ -573,9 +575,12 @@ describe("Pending inline composition", () => {
     expect(onReleased).toHaveBeenCalledOnce();
     expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
     expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    // Release is not delivery, and a direct send never enters the queue.
     expect(screen.container.textContent).toContain(
-      "Released to the queue. Waiting for the next Queued read.",
+      "Released. Delivery is not confirmed yet; the next Queued read shows its progress.",
     );
+    expect(screen.container.textContent).not.toContain("Released to the queue");
+    expect(screen.container.textContent).not.toContain("Sent.");
     expect(screen.container.querySelector('button[aria-label^="Send now"]')).toBeNull();
     // An older list read and then one without the prompt keep it visible and uncounted.
     voice.list.mockResolvedValueOnce({ drafts: [draft, second] });
@@ -789,13 +794,66 @@ describe("Pending inline composition", () => {
     for (const _tag of ["VoiceReviewForbiddenError", "VoiceReviewNotConfiguredError"]) {
       using _fixture = setupVoiceFixture();
       using _timers = fakeTimers();
+      const editing: VoiceReviewDraft = {
+        ...draft,
+        state: "editing",
+        revision: draft.revision + 1,
+      };
+      voice.mutate.mockResolvedValueOnce({ draft: editing, edit_handle: "lease" });
       await using screen = await render(pending(), { router: false });
-      voice.list.mockRejectedValue({ _tag });
-      await act(() => vi.advanceTimersByTimeAsync(3_000));
       const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
-      expect((textarea.element() as HTMLTextAreaElement).readOnly).toBe(true);
-      expect(screen.container.textContent).toContain("Actions are unavailable");
+      const field = screen.getByRole("textbox", { name: /Additional instructions/ });
+      await act(() => input(field.element() as HTMLTextAreaElement, "Local instructions"));
+      const text = () => textarea.element() as HTMLTextAreaElement;
+      const remove = screen.getByRole("button", {
+        name: "Delete prompt to Review fixture before send",
+      });
+      expect(text().value).toBe(draft.text);
+      voice.list
+        .mockRejectedValueOnce({ _tag })
+        .mockRejectedValueOnce(new Error("timeout"))
+        .mockResolvedValue({ drafts: [editing] });
+      for (const delay of [3_000, 30_000]) {
+        await act(() => vi.advanceTimersByTimeAsync(delay));
+        expect(text().readOnly).toBe(true);
+        expect(text().value).toBe("");
+        expect(remove.element().getAttribute("aria-disabled")).toBe("true");
+        expect((field.element() as HTMLTextAreaElement).value).toBe("Local instructions");
+        expect(screen.container.textContent).toContain("Actions are unavailable");
+      }
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(text().readOnly).toBe(false);
+      expect(text().value).toBe(draft.text);
+      expect(remove.element().hasAttribute("aria-disabled")).toBe(false);
     }
+  });
+
+  it("does not promise manual sending after a detached source finishes saving", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockResolvedValue({ drafts: [] });
+    const store = new ReviewTimeStore();
+    const settings = { source_id: draft.source_id, hold_seconds: 30, revision: 1 };
+    const update = Promise.withResolvers<typeof settings>();
+    const detach = store.attach(environmentId, {
+      read: async () => settings,
+      update: () => update.promise,
+    });
+    await using screen = await render(
+      <ReviewTimeContext.Provider value={store}>{pending()}</ReviewTimeContext.Provider>,
+      { router: false },
+    );
+    expect(screen.container.textContent).toContain("Nothing sends until you choose Send now");
+    const saving = store.save(environmentId, 0, 1);
+    await act(async () => {
+      detach();
+      store.attach(environmentId, null);
+      update.resolve({ ...settings, hold_seconds: 0, revision: 2 });
+      await saving;
+    });
+    expect(store.getSnapshot().get(environmentId)).toEqual({ status: "unsupported" });
+    expect(screen.container.textContent).toContain("New voice prompts appear here for review");
+    expect(screen.container.textContent).not.toContain("Nothing sends until you choose Send now");
+    expect(screen.container.textContent).not.toContain("wait here until you send them");
   });
 
   it("shows a released row without prompt text and drops it after the wait", async () => {

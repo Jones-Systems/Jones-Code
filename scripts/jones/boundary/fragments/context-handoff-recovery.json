@@ -44,10 +44,6 @@
       "to": "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
       "to": "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.ts"
     },

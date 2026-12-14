@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous fixtures build real temporary homes and symlinks to exercise canonical path containment.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous fixtures build real temporary homes and symlinks to exercise canonical path containment.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

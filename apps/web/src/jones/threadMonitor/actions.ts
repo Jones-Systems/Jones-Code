@@ -130,6 +130,7 @@ export function monitorPlanUnavailableReason(
   return null;
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof contract; migrating it is outside this upstream sync.
 class MonitorPreflightUnavailable extends Error {}
 
 export class MonitorActionController {

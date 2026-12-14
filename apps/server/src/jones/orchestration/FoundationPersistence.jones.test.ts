@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -33,6 +34,11 @@ import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMainten
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { isPublicStoredOrchestrationEvent } from "../../orchestration-v2/WireProjection.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const databaseLayer = SqlitePersistence.layerMemory;
 const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(databaseLayer));
 const projectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(databaseLayer));
@@ -48,7 +54,7 @@ const TestLayer = Layer.mergeAll(
   eventSinkProvided,
   effectOutboxProvided,
   commandReceiptStoreProvided,
-  IdAllocator.layer,
+  layerIdAllocatorWithRandom,
   projectionMaintenanceProvided,
 );
 

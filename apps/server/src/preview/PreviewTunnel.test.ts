@@ -21,6 +21,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../jones/auth/SessionInvalidation.testkit.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as PreviewTunnel from "./PreviewTunnel.ts";
 
@@ -96,7 +97,7 @@ const serveTunnel = (
           Layer.mock(SessionStore.SessionStore, {
             cookieName: "t3_session",
             legacyCookieName: undefined,
-            awaitInvalidation: () => sessionInvalidated,
+            ...mockSessionInvalidation(() => sessionInvalidated),
           }),
         ),
         Layer.provide(

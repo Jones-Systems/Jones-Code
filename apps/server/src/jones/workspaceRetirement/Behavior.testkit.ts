@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Task-owned synthetic filesystem/SQLite fixtures; every fixture has exact finally cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-owned synthetic filesystem/SQLite fixtures; every fixture has exact finally cleanup.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

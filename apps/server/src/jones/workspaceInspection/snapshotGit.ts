@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Isolated Git object stores and bounded binary reads.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated Git object stores and bounded binary reads.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

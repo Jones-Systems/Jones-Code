@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Task-only real SQLite service connections; no native runtime or Git effect.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-only real SQLite service connections; no native runtime or Git effect.
 import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";

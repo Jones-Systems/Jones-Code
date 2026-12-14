@@ -8,6 +8,8 @@ import {
   groupAdmissions,
 } from "./presentation";
 import { admissionFixture, contextAdmissionFixture } from "./testFixtures";
+import type { Item } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import { requestTone } from "./requestTone";
 
 describe("owner remote request presentation", () => {
   it("groups service failures separately from risk and scopes identical labels by authenticated source", () => {
@@ -233,5 +235,61 @@ describe("sender context and receiver target boundaries", () => {
       threadState: null,
       projectState: null,
     });
+  });
+});
+
+const heldItem: Item = {
+  record: admissionFixture(),
+  attempt: "original",
+  blocked: false,
+  accessId: null,
+  grantEligible: false,
+  outcome: null,
+  availability: "unknown",
+  threadId: null,
+  messageStage: null,
+  reason: null,
+  canRetry: false,
+  canRecheck: false,
+};
+const dispatchedItem = { ...heldItem, record: admissionFixture({ status: "dispatched" }) };
+
+describe("request status tone", () => {
+  it("marks held work for the owner and keeps a removed row neutral", () => {
+    expect(requestTone(heldItem)).toBe("attention");
+    expect(requestTone({ ...heldItem, blocked: true })).toBe("warning");
+    expect(requestTone(heldItem, true)).toBe("neutral");
+  });
+
+  it("never colors an unconfirmed outcome as success", () => {
+    expect(requestTone({ ...dispatchedItem, outcome: "unknown" })).toBe("warning");
+    expect(requestTone({ ...dispatchedItem, outcome: "created", availability: "unknown" })).toBe(
+      "warning",
+    );
+    expect(requestTone({ ...dispatchedItem, outcome: "created", availability: "available" })).toBe(
+      "success",
+    );
+    expect(
+      requestTone({
+        ...dispatchedItem,
+        dispatchResult: { outcome: "unknown", reasonCode: "x", errorCode: null, message: null },
+      }),
+    ).toBe("warning");
+    expect(requestTone({ ...heldItem, record: admissionFixture({ status: "dispatching" }) })).toBe(
+      "warning",
+    );
+    expect(requestTone(dispatchedItem)).toBe("neutral");
+  });
+
+  it("separates failure from success", () => {
+    expect(requestTone({ ...dispatchedItem, outcome: "failed" })).toBe("error");
+    expect(requestTone({ ...dispatchedItem, outcome: "not_created" })).toBe("error");
+    expect(requestTone({ ...dispatchedItem, outcome: "succeeded" })).toBe("success");
+    expect(
+      requestTone({
+        ...dispatchedItem,
+        dispatchResult: { outcome: "failure", reasonCode: "x", errorCode: "x", message: null },
+      }),
+    ).toBe("error");
   });
 });

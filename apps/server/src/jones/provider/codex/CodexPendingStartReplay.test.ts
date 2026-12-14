@@ -36,6 +36,11 @@ import {
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../../runtimeIdentity/CodexReplayIdentity.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const layerNodeServicesWithCrypto = Layer.merge(NodeServices.layer, NodeCrypto.layer);
 
 const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
@@ -781,7 +786,7 @@ describe("Codex pre-ACK item reader progress", () => {
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
-          IdAllocator.layer,
+          layerIdAllocatorWithRandom,
           McpProviderSessions.layer,
           ControlAdmission.layer,
           layerNodeServicesWithCrypto,

@@ -108,6 +108,7 @@ export const makeRuntimeStopMethods = (
     if (rows.length !== 1)
       return yield* new RuntimeStopError({ reason: "ambiguous_stop_identity" });
     return yield* compiledDecodeEffect1(rows[0]!.identity_json).pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       Effect.mapError(() => new RuntimeStopError({ reason: "invalid_stop_identity" })),
     );
   });
@@ -228,7 +229,7 @@ export const makeRuntimeStopMethods = (
   });
   const start = Effect.fnUntraced(function* (
     commandId: CommandId,
-    target: typeof CurrentRuntimeStopTarget.Type,
+    target: CurrentRuntimeStopTarget,
     revalidate: Effect.Effect<void, RuntimeStopError>,
   ) {
     return yield* sql.withTransaction(

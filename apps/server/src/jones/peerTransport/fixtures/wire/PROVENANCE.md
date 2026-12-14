@@ -49,6 +49,11 @@ using the scenarios in `PeerWireScenarios.testkit.ts`:
 The first capture, from `main` at `c022065cf3`, differed only in the outcome of
 `remote-admission-observe-ack` call 2.
 
+Recaptured on 2026-12-12 from `sync/t3-53b686f2-restore-server-providers`, after
+the transport began sending upstream's `t3-link-label` header on tool calls. Each
+tool request gained only that header; the caller is named `Caller`. Every
+response and outcome is unchanged.
+
 ## Sanitization
 
 Every identifier, message and digest is synthetic. The link token is

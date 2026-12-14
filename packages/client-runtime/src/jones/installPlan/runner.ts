@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Promise driver supplies scheduling time; Date only parses native lease timestamps.
+// oxlint-disable effecttsgo/global-date -- Promise driver supplies scheduling time; Date only parses native lease timestamps.
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,

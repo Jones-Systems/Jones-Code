@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Scenario scaffolding over test-owned homes and loopback ports; receipt polling waits on a plain timer.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Scenario scaffolding over test-owned homes and loopback ports; receipt polling waits on a plain timer.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type {

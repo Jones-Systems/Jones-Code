@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture checks native absence before infrastructure admission and creates the exact directory only after that barrier.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture checks native absence before infrastructure admission and creates the exact directory only after that barrier.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

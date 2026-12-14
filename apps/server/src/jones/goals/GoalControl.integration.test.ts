@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -20,6 +21,7 @@ import type {
   ProviderAdapterV2SessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
+import { useReplayWorkspaceCopies } from "../orchestration/replayWorkspace.testkit.ts";
 import * as Deferred from "effect/Deferred";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -30,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
+import { copyReplayDatabase } from "../orchestration/replayDatabase.testkit.ts";
 import * as ServerConfig from "../../config.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -43,6 +46,8 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as GoalStart from "./GoalStartDispatch.ts";
 import * as GoalControl from "./GoalControl.ts";
 
+useReplayWorkspaceCopies();
+
 const instanceId = ProviderInstanceId.make("codex");
 const threadId = ThreadId.make("armed-goal-thread");
 const sessionId = ProviderSessionId.make("armed-goal-session");
@@ -54,7 +59,7 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("This fixture records starts without launching a provider"),
 } as ProviderAdapterV2Shape;
-const database = Sqlite.layerMemory;
+const database = copyReplayDatabase(Sqlite.layerMemory, Sqlite.layerFromPath);
 const ResumeSubscription = Context.Reference<boolean>("test/ResumeSubscription", {
   defaultValue: () => false,
 });

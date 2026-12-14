@@ -50,7 +50,8 @@ export const decodeEffect=s=>x=>attempt({try:()=>decodeSync(s)(x),catch:e=>e}),e
 export const TaggedError=()=>()=>class extends Error {constructor(v){super(v.reason);Object.assign(this,v)}*[Symbol.iterator](){return yield failEffect(this)}};export const is=c=>v=>typeof c==='function'?v instanceof c:c.check(v);`,
   "effect/sql/SqlError": `import {fail} from 'effect/Effect';export class UnknownError extends Error{constructor(v){super('unknown SQL error');Object.assign(this,v)}};export class SqlError extends Error{constructor(v){super('SQL error');Object.assign(this,v)}*[Symbol.iterator](){return yield fail(this)}};`,
   "effect/sql/SqlClient": `import {Service} from 'effect/Context';export class SqlClient extends Service()('SqlClient'){};`,
-  "effect/Semaphore": `export const makeUnsafe=()=>({withPermit:e=>e});`,
+  // Sequential fixtures never contend, so every permit count is granted immediately.
+  "effect/Semaphore": `export const makeUnsafe=()=>({withPermit:e=>e,withPermits:()=>e=>e});`,
 };
 export function installEffectSeam() {
   NodeModule.registerHooks({

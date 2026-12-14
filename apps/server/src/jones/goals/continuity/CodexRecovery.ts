@@ -55,6 +55,7 @@ export function makeCodexRecovery<E>(input: {
   let continuationHeld = false;
 
   const revalidate = input.boundary.producerOrigin.revalidateCurrent.pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new GoalContinuityError({ reason: "binding_mismatch" })),
     Effect.andThen(input.revalidate),
   );

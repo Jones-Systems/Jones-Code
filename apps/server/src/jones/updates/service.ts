@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import {
   admitStageReplacement,
   stageReplacementAuthority,
@@ -320,7 +320,8 @@ export const layer = Layer.effect(
     const currentBuildStartedAt = readCurrentJonesBuildStartedAt(packageJson, version);
     const receiptStarted = yield* Clock.currentTimeMillis;
     const runtimeReceipt = isPreviewRuntime(version)
-      ? yield* Effect.tryPromise(() =>
+      ? // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
+        yield* Effect.tryPromise(() =>
           readPreparedRuntimeReceipt(
             config.baseDir,
             version,
@@ -864,6 +865,7 @@ export const layer = Layer.effect(
     const guardAutomaticStageRetirementAuthority = Effect.fn(
       "JonesUpdates.guardAutomaticStageRetirementAuthority",
     )((priorEnrollmentId: string) =>
+      // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
       Effect.tryPromise(() =>
         stageRetirementAuthoritySettled(
           config.baseDir,
@@ -965,7 +967,8 @@ export const layer = Layer.effect(
     const recovery =
       terminal === undefined
         ? undefined
-        : yield* Effect.tryPromise(() =>
+        : // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
+          yield* Effect.tryPromise(() =>
             readQualifiedBackupReceipt(config.baseDir, terminal.id),
           ).pipe(Effect.orElseSucceed(() => undefined));
     let capabilityWrites = Promise.resolve();
@@ -1416,6 +1419,7 @@ export const layer = Layer.effect(
       },
     });
     progressRecorder.persist(updater.snapshot());
+    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
     const refreshPolicy = Effect.tryPromise(readPolicy).pipe(
       Effect.map((policy) => updater.setPolicy(policy).policy),
       // An unreadable enrollment may be a follower's, so the host holds until it can read it.
@@ -1506,6 +1510,7 @@ export const layer = Layer.effect(
         return Effect.promise((signal) =>
           updater.stageExact(input.targetSource, undefined, undefined, signal),
         );
+      // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
       return Effect.tryPromise(async (signal) => {
         if (
           !fleetOperationsSupported ||
@@ -1612,6 +1617,7 @@ export const layer = Layer.effect(
         : undefined;
     if (targetOperations !== undefined) {
       // Restore admission holds before any background checks or fleet pass can start.
+      // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
       yield* Effect.tryPromise(() => targetOperations.reconcile()).pipe(
         Effect.catch(() => Effect.sync(() => updater.setHeldJobs(["ledger-unreadable"]))),
       );
@@ -1637,12 +1643,14 @@ export const layer = Layer.effect(
     if (preparation !== undefined) {
       yield* Effect.sleep("60 seconds").pipe(
         // Reconcile every tick; only consumed cleanup demand may start a worker.
+        // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
         Effect.andThen(Effect.tryPromise(maintainPreparation)),
         Effect.catch(() => Effect.logWarning("Target operation sweep requires reconciliation.")),
         Effect.forever,
         Effect.forkScoped,
       );
       yield* Effect.sleep("10 seconds").pipe(
+        // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
         Effect.andThen(Effect.tryPromise(maintainPreparation)),
         Effect.ignore,
         Effect.forkScoped,

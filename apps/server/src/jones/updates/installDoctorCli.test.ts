@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixture helpers are hashed and checked for the system interpreter.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixture helpers are hashed and checked for the system interpreter.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

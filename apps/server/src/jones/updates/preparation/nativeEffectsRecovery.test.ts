@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -785,6 +786,7 @@ it("synthetic qualified cleanup inspects, guards consent, retains proof and admi
         expect(exit.reaped).toBe(true);
         const workerPid = exit.pid;
         if (workerPid === undefined || workerPid <= 1)
+          // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
           throw new Error("Restage worker identity is unproved.");
         for (const pid of [workerPid, -workerPid]) {
           let absent = false;
@@ -797,6 +799,7 @@ it("synthetic qualified cleanup inspects, guards consent, retains proof and admi
         }
       }
     } catch (cause) {
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error(`Restage cleanup unproved; retained ${home.root}`, { cause });
     }
     await home.remove();

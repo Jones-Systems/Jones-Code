@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
 import * as ServerSettings from "../../serverSettings.ts";
 import {
   EnvironmentId,
@@ -209,7 +211,7 @@ it.effect(
           }),
         );
         const server = McpHttpServer.layerMcpTransport(registration).pipe(
-          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
               resolve: (token) => Effect.succeed(token === "provider" ? providerScope : undefined),

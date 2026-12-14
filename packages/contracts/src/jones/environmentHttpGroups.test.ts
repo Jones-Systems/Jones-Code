@@ -99,6 +99,8 @@ describe("Jones environment HTTP registration", () => {
       ["sendNow", "POST", "/api/voice-review/drafts/:id/send-now"],
       ["sendOptions", "GET", "/api/voice-review/drafts/:id/send-options"],
       ["sendReviewed", "POST", "/api/voice-review/drafts/:id/send-reviewed"],
+      ["holdSettings", "GET", "/api/voice-review/settings"],
+      ["updateHoldSettings", "PUT", "/api/voice-review/settings"],
       ["delete", "POST", "/api/voice-review/drafts/:id/delete"],
       ["snapshot", "GET", "/api/host-status"],
       ["snapshot", "GET", "/api/work-queue/metadata"],

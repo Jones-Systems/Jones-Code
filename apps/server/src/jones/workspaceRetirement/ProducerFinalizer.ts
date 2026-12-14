@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Dependency-free native timestamps and producer-owned durable finalization records; this is not an assessment or retirement ledger.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Dependency-free native timestamps and producer-owned durable finalization records; this is not an assessment or retirement ledger.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -66,7 +66,7 @@ const queues = new Map<string, Promise<unknown>>();
 const keysWithin = (value: object, keys: readonly string[]) =>
   Object.keys(value).every((key) => keys.includes(key));
 const cursorName = (value: unknown): value is string =>
-  typeof value === "string" && Buffer.byteLength(value) <= 1024 && !/[\/\0]/.test(value);
+  typeof value === "string" && Buffer.byteLength(value) <= 1024 && !/[/\0]/.test(value);
 
 // Queue before SQLite's synchronous busy wait; retain exclusion through all I/O.
 function guarded<T>(bound: Binding, action: () => Promise<T>): Promise<T> {

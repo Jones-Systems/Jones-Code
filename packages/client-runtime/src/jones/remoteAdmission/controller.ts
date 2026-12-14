@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Review controller backoff runs in the client, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
 import { mFallback, msg } from "gt-i18n";
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
 import type {

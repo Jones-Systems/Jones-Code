@@ -34,6 +34,9 @@ import {
 } from "./incrementalTypecheck.ts";
 
 const repository = NodePath.resolve(import.meta.dirname, "../../..");
+// The repository base keeps Effect diagnostics off for `vp run check`; these contracts use
+// the diagnostics-on reference configuration.
+const EFFECT_REFERENCE_CONFIG = "tsconfig.jones-effect-reference.json";
 const scratchParent =
   process.env.JONES_INCREMENTAL_TEST_ROOT ??
   NodePath.join(NodeOS.homedir(), ".cache", "jones-code", "tests");
@@ -977,7 +980,10 @@ NodeTest.test(
     const project = f.projects[0];
     const source = NodePath.join(project.directory, "source.ts");
     const base = NodePath.join(f.root, "tsconfig.base.json");
-    const baseBytes = NodeFS.readFileSync(NodePath.join(repository, "tsconfig.base.json"), "utf8");
+    const baseBytes = NodeFS.readFileSync(
+      NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
+      "utf8",
+    );
     write(base, baseBytes);
     NodeFS.symlinkSync(
       NodeFS.realpathSync(NodePath.join(repository, "scripts", "node_modules", "effect")),

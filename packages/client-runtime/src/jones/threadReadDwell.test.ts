@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Vitest fake timers control the Date clock used by the view controller.
+// oxlint-disable effecttsgo/global-date -- Vitest fake timers control the Date clock used by the view controller.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   createThreadReadDwell,

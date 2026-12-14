@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Secure reads require O_NOFOLLOW, O_NONBLOCK, and descriptor identity checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Secure reads require O_NOFOLLOW, O_NONBLOCK, and descriptor identity checks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

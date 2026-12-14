@@ -214,6 +214,8 @@ it("delegates authenticated draft reads to the injected domain service", async (
       mutate: () => Effect.die("unexpected mutation"),
       sendOptions: () => Effect.die("unexpected sendOptions"),
       sendReviewed: () => Effect.die("unexpected sendReviewed"),
+      holdSettings: () => Effect.die("unexpected holdSettings"),
+      updateHoldSettings: () => Effect.die("unexpected updateHoldSettings"),
     }),
   );
   try {
@@ -225,6 +227,75 @@ it("delegates authenticated draft reads to the injected domain service", async (
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ server_now: "2026-10-02T00:00:00Z", drafts: [] });
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "owner" }), "recent", 7);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    await app.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("serves review time reads and strict updates through the domain service", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const view = { source_id: "fixture", hold_seconds: 30, revision: 1 };
+  const holdSettings = vi.fn(() => Effect.succeed(view));
+  const updateHoldSettings = vi.fn(
+    (_principal: unknown, payload: { hold_seconds: number; expected_revision: number }) =>
+      Effect.succeed({ ...view, hold_seconds: payload.hold_seconds, revision: 2 }),
+  );
+  const app = makeApp(
+    Layer.succeed(VoiceReview.VoiceReview, {
+      recent: () => Effect.die("unexpected recent"),
+      registrySnapshot: () => Effect.die("unexpected registrySnapshot"),
+      registryWorkstreams: () => Effect.die("unexpected registryWorkstreams"),
+      registryEvents: () => Effect.die("unexpected registryEvents"),
+      correctAssociation: () => Effect.die("unexpected correctAssociation"),
+      correctLabel: () => Effect.die("unexpected correctLabel"),
+      diagnostics: () => Effect.die("unexpected diagnostics"),
+      list: () => Effect.die("unexpected list"),
+      get: () => Effect.die("unexpected get"),
+      mutate: () => Effect.die("unexpected mutation"),
+      sendOptions: () => Effect.die("unexpected sendOptions"),
+      sendReviewed: () => Effect.die("unexpected sendReviewed"),
+      holdSettings,
+      updateHoldSettings,
+    }),
+  );
+  const put = (body: unknown) =>
+    app.handler(
+      new Request("http://local/api/voice-review/settings", {
+        method: "PUT",
+        headers: { authorization: "Bearer owner", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+  try {
+    const read = await app.handler(
+      new Request("http://local/api/voice-review/settings", {
+        headers: { authorization: "Bearer reader" },
+      }),
+    );
+    expect(read.status).toBe(200);
+    expect(read.headers.get("cache-control")).toBe("no-store");
+    expect(await read.json()).toEqual(view);
+    // A client never names the source, and values stay within 0–30 seconds.
+    for (const invalid of [
+      { hold_seconds: 31, expected_revision: 1 },
+      { hold_seconds: -1, expected_revision: 1 },
+      { hold_seconds: 1.5, expected_revision: 1 },
+      { hold_seconds: 10, expected_revision: 0 },
+      { hold_seconds: 10, expected_revision: 1, source_id: "other" },
+    ]) {
+      expect((await put(invalid)).status).toBe(400);
+    }
+    expect(updateHoldSettings).not.toHaveBeenCalled();
+    const saved = await put({ hold_seconds: 0, expected_revision: 1 });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ ...view, hold_seconds: 0, revision: 2 });
+    expect(updateHoldSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "owner" }),
+      { hold_seconds: 0, expected_revision: 1 },
+    );
     expect(fetcher).not.toHaveBeenCalled();
   } finally {
     await app.dispose();

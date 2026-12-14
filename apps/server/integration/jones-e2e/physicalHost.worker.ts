@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This opt-in test entry point owns its protocol, synthetic files, and process lifetime.
+// oxlint-disable effecttsgo/node-builtin-import -- This opt-in test entry point owns its protocol, synthetic files, and process lifetime.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -175,7 +175,7 @@ export const deadline = async <A>(promise: Promise<A>, ms: number, label: string
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        // @effect-diagnostics-next-line globalTimers:off -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
+        // oxlint-disable-next-line effecttsgo/global-timers -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
         timer = NodeTimers.setTimeout(() => reject(new Error(`Deadline: ${label}`)), ms);
       }),
     ]);
@@ -348,7 +348,7 @@ async function workerMain() {
   process.once("SIGTERM", cancel);
   process.once("SIGINT", cancel);
   process.stdin.once("end", cancel);
-  // @effect-diagnostics-next-line globalTimers:off -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
+  // oxlint-disable-next-line effecttsgo/global-timers -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
   const lifetime = NodeTimers.setTimeout(cancel, 180000);
   let owned: string | undefined;
   let evidence: string | undefined;

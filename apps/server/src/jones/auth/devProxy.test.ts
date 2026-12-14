@@ -1,5 +1,5 @@
 import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable HTTP fixtures exercise Vite's actual upgrade proxy.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable HTTP fixtures exercise Vite's actual upgrade proxy.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "node:crypto";
 import type * as NodeNet from "node:net";
@@ -74,7 +74,7 @@ it.live("preserves browser authority through API and RPC development proxies", (
             ? auth.authenticateWebSocketUpgrade(input, request.url === "/ws" ? "rpc" : "media")
             : auth.authenticateHttpRequest(input)
           ).pipe(
-            Effect.map(() => 200),
+            Effect.as(200),
             Effect.catchTags({
               ServerAuthInvalidCredentialError: () => Effect.succeed(401),
               ServerAuthMissingCredentialError: () => Effect.succeed(401),

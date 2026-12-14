@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Production harness/supervisor with controlled external child, filesystem, clock and journal boundaries; no native process or fixture files.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/global-timers -- Production harness/supervisor with controlled external child, filesystem, clock and journal boundaries; no native process or fixture files.
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ComputeChild, SlotResult } from "../serverCompute/processSlot.ts";
@@ -891,14 +892,17 @@ it("observes startup rejection before the replacement-pool milestone without adv
       combined = cause;
     }
     if (!(combined instanceof AggregateError))
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error("Expected joined startup and shutdown failures");
     expect(combined.errors).toContain(startupFailure);
     const terminal = await driver;
+    // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
     if (terminal.kind !== "rejected") throw new Error("Missing terminal startup failure");
     expect(combined.errors).toContain(terminal.cause);
     expect(terminal.cause).not.toBe(startupFailure);
     expect(owned.clock.pendingGates).toBe(0);
     expect(owned.clock.samplerAborted).toBe(true);
+    // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
     if (failure) throw combined;
   }
 });

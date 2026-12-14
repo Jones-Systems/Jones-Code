@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous fixtures verify source hashes and literal filesystem paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous fixtures verify source hashes and literal filesystem paths.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -670,7 +670,8 @@ describe("Jones boundary", () => {
         const server = NodePath.join(root, "apps/server");
         const selectedFiles = [...titleRecipes.map(([, file]) => file), parameterizedFile];
         // Runtime collection expands parameterized titles without executing test bodies.
-        // Collection runs no test bodies, so one shared module graph serves every file.
+        // These files need no Vite transforms for registration. Use native imports
+        // in one worker so listing titles doesn't transform the entire server graph.
         const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
           "vp",
           [
@@ -681,6 +682,7 @@ describe("Jones boundary", () => {
             "--no-file-parallelism",
             "--no-isolate",
             "--no-static-parse",
+            "--experimental.viteModuleRunner=false",
             "--json",
           ],
           { cwd: server, timeout: titleCollectionTimeout },

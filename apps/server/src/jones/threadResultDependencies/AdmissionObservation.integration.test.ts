@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -13,7 +15,6 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import * as Settings from "../../serverSettings.ts";
 import { ReceiverRecoveryEvidence } from "../remoteAdmissionIntegration/RecoveryStore.ts";
 import { makeCurrentAuthority } from "../remoteAdmissionIntegration/RuntimeAdapters.ts";
 import * as Providers from "../../provider/ProviderInstanceRegistry.ts";
@@ -88,8 +89,6 @@ it.effect.each(["passed", "approved"] as const)(
       const intake = yield* Intake.RemoteAdmissionIntake;
       const store = yield* Admissions.RemoteAdmission;
       const watch = yield* Watch.RequestWatch;
-      const settings = yield* Settings.ServerSettingsService;
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
       const clientRequestId = "stranded-send";
       const operationId = `stranded:${status}`;
       const readOnly = status === "passed";
@@ -172,8 +171,6 @@ it.effect.each([
       const f = yield* Fixture.seed;
       // Claim reads CURRENT durable session authority under the settings writer.
       // A listSessions stub is not a persisted, unexpired orchestration session.
-      const settings = yield* Settings.ServerSettingsService;
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
       yield* f.sql`INSERT INTO auth_sessions
         (session_id,subject,scopes,method,issued_at,expires_at)
         VALUES ('linked-session','mcp-client','["orchestration:operate"]',

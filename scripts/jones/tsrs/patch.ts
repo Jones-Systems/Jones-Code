@@ -198,6 +198,7 @@ export function cancellationExitCode(signal: AbortSignal): 130 | 143 {
   return signal.reason === "SIGINT" ? 130 : 143;
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Carries a process exit code through Promise callers that match it with instanceof.
 export class CommandCancelled extends Error {
   readonly exitCode: 130 | 143;
   readonly childState: "not-spawned" | "closed";

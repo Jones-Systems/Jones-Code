@@ -7,6 +7,7 @@ import type {
   FleetPlanDirectiveInput,
   FleetReleasePlanDirectiveInput,
 } from "@t3tools/contracts/jones/fleet-updates";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type { ConnectionCatalogEntry } from "../../connection/catalog.ts";
 import { ConnectionResolver } from "../../connection/resolver.ts";
@@ -90,9 +91,10 @@ export const requestFleetHost = Effect.fn("clientRuntime.fleetUpdates.requestFle
       headers,
     }) {
       if (beforeSend !== undefined) {
-        const permit = yield* Effect.tryPromise(async () => beforeSend()).pipe(
-          Effect.orElseSucceed(() => false),
-        );
+        const permit = yield* Effect.tryPromise({
+          try: async () => beforeSend(),
+          catch: (cause) => new Cause.UnknownError(cause),
+        }).pipe(Effect.orElseSucceed(() => false));
         if (permit !== true)
           return yield* Effect.fail("Fleet update request failed its local check.");
       }

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Source-run recovery CLI owns authenticated read-only GitHub API calls.
+// oxlint-disable effecttsgo/node-builtin-import -- Source-run recovery CLI owns authenticated read-only GitHub API calls.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeUtil from "node:util";

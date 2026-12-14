@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-global-process-runtime -- CI-native adapter verifies its own runtime before package execution. */
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalConsole:off - Bounded hosted artifact consumer, never application startup.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-console -- Bounded hosted artifact consumer, never application startup.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

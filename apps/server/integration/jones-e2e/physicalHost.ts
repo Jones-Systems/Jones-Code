@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Opt-in physical test driver owns only loopback sockets and disposable synthetic homes.
+// oxlint-disable effecttsgo/node-builtin-import -- Opt-in physical test driver owns only loopback sockets and disposable synthetic homes.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
@@ -282,7 +282,7 @@ async function qualifyingRun(
   const cancelLocal = () => localCancellation.abort();
   signal.addEventListener("abort", cancelLocal, { once: true });
   if (signal.aborted) cancelLocal();
-  // @effect-diagnostics-next-line globalTimers:off -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
+  // oxlint-disable-next-line effecttsgo/global-timers -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
   const runDeadline = NodeTimers.setTimeout(cancelLocal, 180000);
   const started = NodePerfHooks.performance.now();
   const phases: { name: string; elapsedMs: number }[] = [];
@@ -654,7 +654,7 @@ async function main() {
   const cancel = () => cancellation.abort();
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
-  // @effect-diagnostics-next-line globalTimers:off -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
+  // oxlint-disable-next-line effecttsgo/global-timers -- This native process boundary must enforce cancellation before the Effect runtime loads and after it closes.
   const lifetime = NodeTimers.setTimeout(cancel, request.stage === "qualify" ? 4 * 180000 : 240000);
   let passed = 0;
   try {

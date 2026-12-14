@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Test fixtures own a unique synthetic repository and its exact finally cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Test fixtures own a unique synthetic repository and its exact finally cleanup.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

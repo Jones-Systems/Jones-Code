@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - owned subprocess qualification at the test runner boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- owned subprocess qualification at the test runner boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";

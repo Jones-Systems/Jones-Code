@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic native SQLite fixtures own disk placement and worker lifetime.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native SQLite fixtures own disk placement and worker lifetime.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

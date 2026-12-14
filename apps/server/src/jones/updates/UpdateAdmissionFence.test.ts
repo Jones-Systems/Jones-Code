@@ -148,9 +148,7 @@ describe("UpdateAdmissionFence", () => {
       yield* fence.admit(detach);
       yield* fence.admit([]);
       for (const type of EffectOutbox.PROCESS_BOUND_EFFECT_TYPES) {
-        const refused = yield* fence
-          .admit([{ request: { type } }])
-          .pipe(Effect.match({ onSuccess: () => false, onFailure: () => true }));
+        const refused = yield* fence.admit([{ request: { type } }]).pipe(Effect.isFailure);
         assert.isTrue(refused, type);
       }
     }),

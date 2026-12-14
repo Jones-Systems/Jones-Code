@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- physical ownership requires lstat device/inode and symlink witnesses.
+// oxlint-disable effecttsgo/node-builtin-import -- physical ownership requires lstat device/inode and symlink witnesses.
 import * as NodeFSP from "node:fs/promises";
 
 import { GitCommandError, T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
@@ -295,14 +295,12 @@ export const makeObservedWorktreeCreation = Effect.fn("makeObservedWorktreeCreat
               parentInode: String(stat.ino),
             };
           } catch (error) {
-            if (
-              !(
-                typeof error === "object" &&
-                error !== null &&
-                "code" in error &&
-                error.code === "ENOENT"
-              )
-            )
+            if (!(
+              typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              error.code === "ENOENT"
+            ))
               throw error;
             const next = path.dirname(parentPath);
             if (next === parentPath) throw error;
@@ -411,9 +409,7 @@ export const makeObservedWorktreeCreation = Effect.fn("makeObservedWorktreeCreat
         .pipe(Effect.mapError(mapJournalError));
       if (Result.isFailure(material)) return yield* material.failure;
       ownedClaim = claim;
-      return yield* Result.isSuccess(result)
-        ? Effect.succeed(result.success)
-        : Effect.fail(result.failure);
+      return yield* Effect.fromResult(result);
     });
     const addArgs = [
       "-c",

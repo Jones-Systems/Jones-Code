@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";
@@ -397,6 +398,7 @@ it.effect(
       }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new TerminalManager.LegacyTerminalControlError({
               operation: "open",
               detail: "Synthetic owner refused spawn.",
@@ -425,6 +427,7 @@ it.effect(
       }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new TerminalManager.LegacyTerminalControlError({
               operation: "write",
               detail: "Synthetic owner refused write.",
@@ -635,6 +638,7 @@ it.effect(
               }).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new NativeSetup.NativeSetupControlError({
                       operation: "open",
                       message: "Synthetic native spawn owner refused",
@@ -657,6 +661,7 @@ it.effect(
               }).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new NativeSetup.NativeSetupControlError({
                       operation: "write",
                       message: "Synthetic native write owner refused",

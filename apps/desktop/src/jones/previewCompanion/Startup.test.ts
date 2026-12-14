@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
@@ -17,6 +18,7 @@ import * as DesktopApp from "../../app/DesktopApp.ts";
 import * as DesktopAppIdentity from "../../app/DesktopAppIdentity.ts";
 import * as DesktopAppActivation from "../../app/DesktopAppActivation.ts";
 import * as DesktopCliCommand from "../../app/DesktopCliCommand.ts";
+import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopLegacyLocalStorage from "../../app/DesktopLegacyLocalStorage.ts";
 import * as DesktopState from "../../app/DesktopState.ts";
@@ -46,7 +48,7 @@ import { afterEach, vi } from "vite-plus/test";
 // DesktopHomeOwner.test.ts. Every startup fixture supplies an explicit admission result.
 vi.mock("../../backend/DesktopHomeOwner.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/DesktopHomeOwner.ts")>()),
-  awaitHomeOwnershipRelease: vi.fn(),
+  awaitHomeAvailable: vi.fn(),
   readLiveHomeOwner: vi.fn(),
 }));
 vi.mock("../../backend/DesktopBackendRecoveryProcess.ts", () => ({ make: vi.fn() }));
@@ -106,7 +108,7 @@ function fixture(
     Effect.sync(() => {
       events.push(event);
     });
-  vi.mocked(DesktopHomeOwner.awaitHomeOwnershipRelease).mockImplementation(() =>
+  vi.mocked(DesktopHomeOwner.awaitHomeAvailable).mockImplementation(() =>
     count("homeOwner").pipe(Effect.as(options.homeAvailable !== false)),
   );
   vi.mocked(DesktopHomeOwner.readLiveHomeOwner).mockImplementation(() =>
@@ -159,6 +161,10 @@ function fixture(
     Layer.mock(ElectronApp.ElectronApp, { quit: count("quit") }),
     Layer.mock(ElectronDialog.ElectronDialog, { showErrorBox: () => count("dialog") }),
     Layer.mock(ElectronTheme.ElectronTheme, {}),
+    Layer.mock(DesktopCustomFrontend.DesktopCustomFrontend, {
+      current: () => undefined,
+      start: Effect.void,
+    }),
     settingsLayer,
     Layer.succeed(CompanionConfig.CompanionConfig, {
       get: Effect.succeed(companion),

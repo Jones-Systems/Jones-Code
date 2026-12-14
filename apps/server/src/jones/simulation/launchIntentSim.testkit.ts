@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - The harness hashes with node:crypto and observes through node:sqlite, so it adds no dependency.
+// oxlint-disable effecttsgo/node-builtin-import -- The harness hashes with node:crypto and observes through node:sqlite, so it adds no dependency.
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeWorkerThreads from "node:worker_threads";
 import * as C from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -15,7 +16,6 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Scheduler from "effect/Scheduler";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -50,6 +50,7 @@ export type Invariant =
   | "restart-durability"
   | "convergence";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class SimViolation extends Data.TaggedError("SimViolation")<{
   readonly seed: number;
   readonly step: number;
@@ -99,8 +100,8 @@ const LINKS = {
   get: () => Effect.succeedSome(LINK),
 };
 
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = (value: unknown) => JSON.stringify(value);
+const decodeJson = (text: string): unknown => JSON.parse(text);
 const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 
 type Task = C.OrchestrationV2Subagent;
@@ -138,11 +139,11 @@ const connect = (database: string, scope: Scope.Scope) =>
 
 let databases = 0;
 /**
- * One migrated shared-cache in-memory database for a run of histories. This scope keeps it
- * alive, so a simulated restart really closes the server's connection and opens a new one.
+ * One migrated shared-cache in-memory database for a run of histories, named per thread as shared
+ * cache spans the process. This scope keeps it alive, so a restart really reconnects.
  */
 export const makeDatabase = Effect.gen(function* () {
-  const database = `file:launch-intent-sim-${++databases}?mode=memory&cache=shared`;
+  const database = `file:launch-intent-sim-${NodeWorkerThreads.threadId}-${++databases}?mode=memory&cache=shared`;
   const keeper = yield* connect(database, yield* Effect.scope);
   yield* withTestMigrationTemplate(runMigrations()).pipe(
     Effect.provideService(SqlClient.SqlClient, keeper),

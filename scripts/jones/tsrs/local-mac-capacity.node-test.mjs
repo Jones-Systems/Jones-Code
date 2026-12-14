@@ -13,6 +13,7 @@ import {
   usesLocalMacCapacity,
   withLocalMacCapacity,
 } from "./local-mac-capacity.ts";
+import { typecheckTask } from "./task-cache.ts";
 function fixture() {
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-capacity-"));
   let now = 0;
@@ -40,6 +41,11 @@ function fixture() {
     close: () => NodeFS.rmSync(directory, { recursive: true }),
   };
 }
+NodeTest.test("cached typechecks forward GITHUB_ACTIONS without fingerprinting it", () => {
+  const { cache } = typecheckTask("node typecheck.ts --noEmit");
+  NodeAssert.ok(cache.untrackedEnv?.includes("GITHUB_ACTIONS"));
+  NodeAssert.ok(!cache.env?.includes("GITHUB_ACTIONS"));
+});
 NodeTest.test("adaptive budget uses both windows and rejects unknown requests/evidence", () => {
   NodeAssert.equal(usesLocalMacCapacity("darwin", { CI: "true" }), true);
   const hosted = {

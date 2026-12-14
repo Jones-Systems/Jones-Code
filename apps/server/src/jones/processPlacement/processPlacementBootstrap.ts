@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - explicitly bound external bootstrap artifacts.
+// oxlint-disable effecttsgo/node-builtin-import -- explicitly bound external bootstrap artifacts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

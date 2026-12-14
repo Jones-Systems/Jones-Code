@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Isolated private-journal fixtures; each captured root is removed in teardown.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated private-journal fixtures; each captured root is removed in teardown.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

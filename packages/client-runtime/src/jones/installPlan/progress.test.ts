@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Fixed timestamps exercise host-clock skew and step durations.
+// oxlint-disable effecttsgo/global-date -- Fixed timestamps exercise host-clock skew and step durations.
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";

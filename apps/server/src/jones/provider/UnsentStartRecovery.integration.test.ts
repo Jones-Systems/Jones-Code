@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import {
   type ChatAttachment,
@@ -98,8 +99,13 @@ import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const recoveryStores = Layer.mergeAll(
-  IdAllocator.layer,
+  layerIdAllocatorWithRandom,
   EventStore.layer,
   EffectOutbox.layer,
   ProjectionStore.layer,
@@ -174,7 +180,7 @@ const preparedRecovery = ProviderRuntimeRecovery.layer.pipe(
   Layer.provide(UnattendedStartAdmission.layer),
   Layer.provide(
     Layer.mergeAll(
-      IdAllocator.layer,
+      layerIdAllocatorWithRandom,
       Receipts.layer,
       Refusals.layer,
       Control.layer,
@@ -216,7 +222,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
   const local = Layer.mergeAll(
     Layer.succeed(GitVcsDriver.GitVcsDriver, git),
     NodeCrypto.layer,
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     Receipts.layer,
     Layer.succeed(ThreadManagement.ThreadManagementService, {
       ...threads,
@@ -364,6 +370,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     return response.result;
   });
   yield* startParent("parent-input");
+  // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
   const firstMcpStop = yield* Effect.gen(function* () {
     if (fixture.stop === undefined || fixture.stop === "after birth") return undefined;
     const prior = yield* invoke({
@@ -374,7 +381,8 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     const result =
       fixture.stop === "MCP retry"
         ? yield* mcpStopParent
-        : yield* Effect.gen(function* () {
+        : // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+          yield* Effect.gen(function* () {
             yield* orchestrator.dispatch({
               type: "thread.stop",
               commandId: CommandId.make("stop-previous-child"),
@@ -1193,7 +1201,7 @@ it.effect.each([
             EffectWorker.layerWithOptions({ workerId: "prepared-stale-reconciliation" }).pipe(
               Layer.provide(
                 RecoveryStartDenial.layer.pipe(
-                  Layer.provide(Layer.merge(IdAllocator.layer, Receipts.layer)),
+                  Layer.provide(Layer.merge(layerIdAllocatorWithRandom, Receipts.layer)),
                 ),
               ),
             ),

@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// Exercise the standalone native CLI in its actual Node process boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise the standalone native CLI in its actual Node process boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

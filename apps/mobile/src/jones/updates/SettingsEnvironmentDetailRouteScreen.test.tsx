@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import type { JonesUpdateObservation } from "@t3tools/client-runtime/jones/updates";
 import {
@@ -58,6 +59,9 @@ vi.mock("../../features/settings/OutdatedServerUpdateSection", () => ({
 vi.mock("../../features/settings/components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("../../features/settings/components/SettingsSection", () => ({
   SettingsSection: Children,
+}));
+vi.mock("../../features/settings/components/SettingsSwitchRow", () => ({
+  SettingsSwitchRow: () => null,
 }));
 vi.mock("../workMode/WorkModeSettings", () => ({ WorkModeSettings: () => null }));
 

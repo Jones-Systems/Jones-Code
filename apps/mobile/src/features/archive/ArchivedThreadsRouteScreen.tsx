@@ -1,3 +1,4 @@
+import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useMemo, useState } from "react";
@@ -21,10 +22,15 @@ export function ArchivedThreadsRouteScreen() {
   const [sortOrder, setSortOrder] = useState<ArchivedThreadSortOrder>("newest");
   const environments = useMemo<ReadonlyArray<ArchivedThreadsHeaderEnvironment>>(
     () =>
-      savedEnvironments.map((environment) => ({
-        environmentId: environment.environmentId,
-        label: environment.environmentLabel,
-      })),
+      // Pinned environments lead; each group keeps the order saved by dragging.
+      orderPinnedEnvironmentsFirst(
+        savedEnvironments.map((environment) => ({
+          environmentId: environment.environmentId,
+          label: environment.environmentLabel,
+          isPinned: environment.isPinned,
+        })),
+        (environment) => environment.isPinned,
+      ),
     [savedEnvironments],
   );
   const environmentIds = useMemo(

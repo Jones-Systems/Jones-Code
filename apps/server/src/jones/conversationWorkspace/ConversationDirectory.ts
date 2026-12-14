@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact Jones-owned directory lifecycle uses no-follow identities and rmdir, never recursive removal.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact Jones-owned directory lifecycle uses no-follow identities and rmdir, never recursive removal.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -27,6 +27,7 @@ export const placementRefusals = {
     "A project or thread workspace is inside the reserved conversation root",
 } as const;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ConversationPlacementError extends Error {
   readonly rule: keyof typeof placementRefusals;
 

@@ -456,6 +456,7 @@ const make = Effect.gen(function* () {
         const before = creation?.type === "thread.created" ? null : yield* readTarget(subject);
         const targetInput =
           before ??
+          // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
           (yield* Effect.gen(function* () {
             if (creation?.type !== "thread.created")
               return yield* new CheckoutError({ reason: "identity" });

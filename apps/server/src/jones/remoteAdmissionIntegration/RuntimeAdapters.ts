@@ -163,6 +163,7 @@ export function makeCurrentAuthority(
       }
       return true;
     },
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new RecoveryUnavailable({})),
   );
 }
@@ -216,6 +217,7 @@ export const runtimeAdaptersLayer = Layer.unwrap(
       Layer.succeed(ReceiverRecoveryEvidence, {
         read: makeLaunchEvidenceReader(sql, receipts, projections, tracker.has),
         root: Effect.fn("AdmissionRuntime.returnBinding")((record: RemoteAdmissionRecord) =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           root(record).pipe(Effect.mapError(() => new RecoveryUnavailable({}))),
         ),
         authorize,

@@ -2,6 +2,8 @@ import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import {
   type EnvironmentId,
+  type LinkedSendReceiptInput,
+  type LinkedSendReceiptResult,
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -60,6 +62,10 @@ export class PeerForwarding extends Context.Service<
         readonly handoffFingerprintInput?: string;
       },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
+    readonly lookupSendReceipt: (
+      scope: Scope,
+      input: LinkedSendReceiptInput,
+    ) => Effect.Effect<LinkedSendReceiptResult, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
@@ -87,11 +93,11 @@ export class PeerForwarding extends Context.Service<
   }
 >()("t3/peer/PeerForwarding") {}
 
-/** What an agent hears when it names another machine while the beta is off here. */
+/** What an agent hears when it names another machine while a managed policy turns links off. */
 export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
   code: "capability_denied",
   message:
-    "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs.",
+    "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
 
 /** The linked environment a call names, or nothing when it names this one. */
@@ -132,7 +138,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );
 
-  const forward = yield* JonesForwarding.make;
+  const { forward, lookupSendReceipt } = yield* JonesForwarding.make;
 
   const readThread: PeerForwarding["Service"]["readThread"] = (
     scope,
@@ -235,11 +241,10 @@ const make = Effect.gen(function* () {
     }
   });
 
-  // While the beta is off, agents start nothing over links. Tasks already running there keep
-  // following through readThread, waitForThread and interruptThread, so they still finish.
-  const requireEnabled = links.enabled.pipe(
-    Effect.flatMap((enabled) => (enabled ? Effect.void : Effect.fail(linkedEnvironmentsOff))),
-  );
+  // While a policy turns links off, agents start nothing over them. Tasks already running there
+  // keep following through readThread, waitForThread and interruptThread, so they still finish.
+  const requireEnabled =
+    links.disabled === undefined ? Effect.void : Effect.fail(linkedEnvironmentsOff);
 
   // Older peers page some cursorless reads forward; ask for the newest page, as a read here gets.
   const newestPage = (toolName: string, params: unknown) => {
@@ -350,6 +355,7 @@ const make = Effect.gen(function* () {
 
   return PeerForwarding.of({
     call,
+    lookupSendReceipt,
     readThread,
     interruptThread,
     waitForThread,

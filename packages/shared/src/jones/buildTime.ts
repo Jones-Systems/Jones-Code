@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Every date is derived from a validated build stamp; no ambient clock is read.
+// oxlint-disable effecttsgo/global-date -- Every date is derived from a validated build stamp; no ambient clock is read.
 import { readJonesBuildStartedAt } from "@t3tools/contracts/jones/fleet-updates";
 
 const JONES_BUILD_TIME_ZONE = "America/New_York";
