@@ -1301,6 +1301,7 @@
     "apps/server/src/jones/workspace/residentContentWrite.test.ts": "jones-owned",
     "apps/server/src/jones/workspace/searchWorkerProxy.test.ts": "jones-owned",
     "apps/server/src/jones/workspace/searchWorkerProxy.ts": "jones-owned",
+    "apps/server/src/jones/workspaceLifecycle/CheckoutObservationBatch.testkit.ts": "jones-owned",
     "apps/server/src/jones/workspaceLifecycle/Configuration.ts": "jones-owned",
     "apps/server/src/jones/workspaceLifecycle/ManagedCleanup.test.ts": "jones-owned",
     "apps/server/src/jones/workspaceLifecycle/ManagedConsumer.testkit.ts": "jones-owned",

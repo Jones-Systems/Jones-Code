@@ -20,6 +20,7 @@
     "apps/server/src/jones/workspaceLifecycle/ManagedConsumers.test.ts",
     "apps/server/src/jones/workspaceLifecycle/ManagedCleanup.test.ts",
     "apps/server/src/jones/workspaceLifecycle/ManagedConsumer.testkit.ts",
+    "apps/server/src/jones/workspaceLifecycle/CheckoutObservationBatch.testkit.ts",
     "apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts",
     "apps/server/src/jones/workspaceLifecycle/NativeStart.testkit.ts",
     "apps/server/src/jones/workspaceLifecycle/ActiveEffectClaim.ts",
