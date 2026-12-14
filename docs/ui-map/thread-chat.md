@@ -399,10 +399,10 @@ only overlays opened by the journey. Preserve state for inspection.
 | Chat to Settings                                              | Follow provider/model setup, scheduled-task or connection links described in [Settings entry paths](settings.md#entry-paths-and-journeys).                                                                                                                                                                                                      | Correct settings section and scope; use Escape/back navigation to return to the fixture thread.                                                                                                  |
 
 In a message with a top-level thread, a fork and delegated threads, check
-that only the delegated links show **sub** between the icon and title. Include
-an archived child and a child on a linked machine. Narrow the view until a
-long title truncates. The tag should remain visible. Copy the link and open
-it to verify the original title and destination. The composer and sent
+that only the delegated links show **SUB** after the title (icon, name, then
+tag). Include an archived child and a child on a linked machine. Narrow the view
+until a long title truncates. The tag should remain visible. Copy the link and
+open it to verify the original title and destination. The composer and sent
 thread references share the same chip. A title alone cannot establish
 delegation on older servers.
 
