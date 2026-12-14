@@ -63,7 +63,7 @@ const token = JSON.stringify({
   refresh_token: "synthetic-refresh",
 });
 
-const probeWith = Effect.fn("probeWith")(function* (input: {
+const makeProbe = Effect.fn("makeProbe")(function* (input: {
   readonly script: string | ((tokenPath: string) => string);
   readonly version?: string | null;
   readonly signedIn?: boolean;
@@ -91,11 +91,20 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
       version: input.version === undefined ? "1.5.22" : input.version,
     }),
   });
-  const limits = yield* usage.probe;
-  if (yield* fs.exists(path.join(profileDirectory, "usage-home"))) {
-    expect(yield* fs.readDirectory(path.join(profileDirectory, "usage-home"))).toEqual([]);
-  }
-  return limits;
+  const probe = usage.probe.pipe(
+    Effect.tap(() =>
+      Effect.gen(function* () {
+        if (yield* fs.exists(path.join(profileDirectory, "usage-home"))) {
+          expect(yield* fs.readDirectory(path.join(profileDirectory, "usage-home"))).toEqual([]);
+        }
+      }),
+    ),
+  );
+  return { ...usage, probe };
+});
+
+const probeWith = Effect.fn("probeWith")(function* (input: Parameters<typeof makeProbe>[0]) {
+  return yield* (yield* makeProbe(input)).probe;
 });
 
 // The fake agy is a POSIX shell script.
@@ -151,13 +160,19 @@ describe("Antigravity usage limits", () => {
     it.effect("reads the CLI's own sign-in from the user's home without a profile token", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
-        const limits = yield* probeWith({
+        const usage = yield* makeProbe({
           signedIn: false,
           script: [
             `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `if [ "$1 $2" = "login --status" ]; then echo 'Signed in as person@x.com (Google OAuth).'; exit 0; fi`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
+        const limits = yield* usage.probe;
+        // The CLI keeps this sign-in, so its verified status names the account.
+        expect(yield* usage.accountEmail).toBe("person@x.com");
+        yield* usage.clear;
+        expect(yield* usage.accountEmail).toBeUndefined();
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
       }).pipe(Effect.scoped),

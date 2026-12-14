@@ -6,7 +6,6 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import {
   CommandId,
   MessageId,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
@@ -43,6 +42,7 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   approveLayoutCommands,
   layerTaskFoldersWithGit,
+  taskFoldersTestProjectId,
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -54,7 +54,9 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
-const projectId = ProjectId.make("project:launch-test");
+// Jones: a created task folder must belong to the launching project, so launches use the
+// task folder testkit's project.
+const projectId = taskFoldersTestProjectId;
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
   model: "gpt-5.1-codex",

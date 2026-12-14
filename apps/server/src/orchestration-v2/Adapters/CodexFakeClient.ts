@@ -1,5 +1,6 @@
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexError from "effect-codex-app-server/errors";
+import * as CodexProtocol from "effect-codex-app-server/protocol";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -586,13 +587,18 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
     method: string,
     params: unknown,
   ): Effect.Effect<unknown, CodexError.CodexAppServerError> =>
-    Effect.suspend(() => {
-      recordedRequests.push({ method, params });
-      const fallback = () => defaultHandleRequest(method, params);
-      return options.onRequest
-        ? options.onRequest(method, params, controller, fallback)
-        : fallback();
-    });
+    // Jones: the adapter scopes request admission to the outgoing queue, which this in-memory
+    // client bypasses, so admit here before the request reaches the fake Codex.
+    CodexProtocol.admitRequest(
+      method,
+      Effect.suspend(() => {
+        recordedRequests.push({ method, params });
+        const fallback = () => defaultHandleRequest(method, params);
+        return options.onRequest
+          ? options.onRequest(method, params, controller, fallback)
+          : fallback();
+      }),
+    );
 
   const dispatchNotify = (
     method: string,
@@ -658,4 +664,15 @@ export const codexTransportError = (detail: string) =>
   new CodexError.CodexAppServerProcessExitedError({
     code: 1,
     stderr: detail,
+  });
+
+// Jones: a JSON-RPC error reply, as the real client reports one it received. Jones startup
+// treats only a received rejection as proof that Codex did not apply the request.
+export const codexRpcError = (method: string, code: number, message: string, data?: unknown) =>
+  new CodexError.CodexAppServerRequestError({
+    code,
+    errorMessage: message,
+    method,
+    operation: "receive-response",
+    ...(data === undefined ? {} : { data }),
   });

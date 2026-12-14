@@ -402,11 +402,29 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     yield* FiberHandle.run(
       usageRead,
       withUsageAccess(usageAccess, probeUsage).pipe(
-        Effect.flatMap(({ cliEmail: _cliEmail, ...probed }: AntigravityUsageResult) =>
+        Effect.flatMap((result: AntigravityUsageResult) =>
           SubscriptionRef.modifySome(metadata, (state) => {
             if (state.usageGeneration !== started.usageGeneration) return [false, Option.none()];
-            const usageLimits = resolveAntigravityUsageObservation(state.draft.usageLimits, probed);
-            return [true, Option.some({ ...state, draft: { ...state.draft, usageLimits } })];
+            const { cliEmail, ...probed } = result;
+            const { draft } = state;
+            // A CLI-managed read names the account its windows describe.
+            const cliRead = "cliEmail" in result && draft.auth.status !== "unauthenticated";
+            const usageLimits = cliRead
+              ? probed
+              : resolveAntigravityUsageObservation(draft.usageLimits, probed);
+            return [
+              true,
+              Option.some({
+                ...state,
+                // An older health check or session must not relabel these windows.
+                authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
+                draft: {
+                  ...draft,
+                  auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,
+                  usageLimits,
+                },
+              }),
+            ];
           }),
         ),
         // Enrichment cannot change published limits; a health check publishes them.

@@ -40,6 +40,7 @@ import {
   type DeletionPolicyRead,
   type DeletionLiveRead,
 } from "../jones/cleanup/DeletionAdmission.ts";
+import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type {
   DeletionWorktreeRemovalTargetV1,
   DeletionWorktreeRemovalStartV1,
@@ -774,6 +775,7 @@ const layerBase: Layer.Layer<
     const tables = makeJonesTablePresence(sql);
     const requestCancellations = makeCancellationStore(sql, tables);
     const usageRecovery = makeUsageLimitRecoveryTransaction(sql, projectionStore);
+    const deletionWriterFence = yield* DeletionWriterFence.make;
     const importedHistoryCommit = yield* ImportedHistoryCommit.make;
     const ownerSelections = makeOwnerSelectionStore(sql, tables);
     const autoAccountBindings = makeAccountBindingStore(sql, tables);
@@ -1484,6 +1486,21 @@ const layerBase: Layer.Layer<
       );
     });
 
+    // Jones: write options the progress path honours. Any other guard, hold or
+    // runtime-identity check needs the guarded transaction below.
+    const progressWriteOptions = new Set([
+      "events",
+      "effects",
+      "skipUnchangedProviderNodes",
+      "moveTurnItemToEnd",
+      "keepStoredContextUsage",
+    ]);
+    let deletionReservationSeen = false;
+    const isProgressWrite = (input: object) =>
+      Object.entries(input).every(
+        ([key, value]) => value === undefined || value === false || progressWriteOptions.has(key),
+      );
+
     interface ProgressWrite {
       readonly event: OrchestrationV2DomainEvent;
       readonly prefix: ReadonlyArray<Statement.Statement<unknown>>;
@@ -1508,8 +1525,15 @@ const layerBase: Layer.Layer<
             Effect.gen(function* () {
               if (waiting === group) waiting = undefined;
               const highWater = yield* ProjectionStore.finishProgress(sql);
+              // Jones: progress is prepared outside a transaction, so the deletion fence
+              // runs in each batch. Read presence on a reader: this fiber holds the writer.
+              const fenced = yield* tables("jones_deletion_worktree_admissions").pipe(
+                NodeSqliteClient.readOnly,
+              );
               const execute = (writes: ProgressWrite[]) => {
-                const statements: Statement.Statement<unknown>[] = [];
+                const statements: Statement.Statement<unknown>[] = fenced
+                  ? [DeletionWriterFence.reservationGuard(sql)]
+                  : [];
                 const rows: number[] = [];
                 for (const write of writes) {
                   statements.push(...write.prefix);
@@ -1564,8 +1588,7 @@ const layerBase: Layer.Layer<
 
     // Only join writes already waiting for SQLite. A large group wakes every
     // producer in the same event loop turn, delaying interactive commands.
-    // Jones keeps its progress path; upstream batching is unadopted (repair ledger).
-    const _writeProgress = Effect.fnUntraced(function* (write: ProgressWrite) {
+    const writeProgress = Effect.fnUntraced(function* (write: ProgressWrite) {
       let group = waiting;
       if (!group || group.writes.length >= 16 || group.length + write.payloadLength > 256 * 1024) {
         group = { writes: [], length: 0, done: Deferred.makeUnsafe() };
@@ -1612,8 +1635,79 @@ const layerBase: Layer.Layer<
           : undefined;
       const batch = yield* CurrentProviderBatch;
       if (batch !== undefined) batch.eventCount += input.events.length;
-      // Jones keeps every write on the guarded path below: upstream's single-event progress
-      // fast path would bypass runtime identity guards and Jones post-apply hooks.
+      const event = input.events[0];
+      const prepareInsert = eventStore.prepareProgressInsert;
+      const prepareProjection = projectionStore.prepareProgress;
+      if (
+        batch === undefined &&
+        event !== undefined &&
+        input.events.length === 1 &&
+        input.effects.length === 0 &&
+        isProgressWrite(input) &&
+        prepareInsert &&
+        prepareProjection &&
+        Option.isNone(yield* Effect.serviceOption(sql.transactionService))
+      ) {
+        const position =
+          event.type === "turn-item.updated" &&
+          (event.payload.type === "dynamic_tool" || event.payload.type === "command_execution") &&
+          input.moveTurnItemToEnd === undefined
+            ? TurnItemPositionStore.preparePosition(sql, {
+                threadId: event.payload.threadId,
+                turnItemId: event.payload.id,
+                runId: event.payload.runId,
+                keepExisting: event.payload.status === "pending",
+              })
+            : undefined;
+        // A complete snapshot has no dependent reads, answer merge or outbox work.
+        // Jones: token usage arms start refusals and result wakes, and a delegated
+        // completion message is admitted against start-refusal holds, so both stay guarded.
+        if (
+          position ||
+          event.type === "node.updated" ||
+          (event.type === "message.updated" && event.payload.delegatedCompletion === undefined) ||
+          event.type === "plan.updated"
+        ) {
+          // Jones: the deletion fence runs in the commit batch. An open reservation
+          // sends the write down the guarded path, which decides whether it applies.
+          // Until a batch meets one, preparation stays free of reads, as upstream's is.
+          const openReservation = deletionWriterFence.hasOpenReservation().pipe(
+            NodeSqliteClient.readOnly,
+            Effect.tap((open) => Effect.sync(() => (deletionReservationSeen = open))),
+          );
+          const progress = Effect.gen(function* () {
+            if (deletionReservationSeen && (yield* openReservation)) return undefined;
+            const insert = yield* prepareInsert(
+              event,
+              position?.ordinal,
+              input.skipUnchangedProviderNodes,
+            );
+            const projections = yield* prepareProjection(
+              event,
+              insert.payloadJson,
+              position?.ordinal,
+            );
+            return yield* coordinator.barrier(
+              writeProgress({
+                event,
+                prefix: position?.writes ?? [],
+                insert: insert.statement,
+                payloadLength: insert.payloadJson.length,
+                projections,
+              }),
+              [event.threadId],
+            );
+          }).pipe(
+            Effect.catchIf(SqlError.isSqlError, (error) =>
+              openReservation.pipe(
+                Effect.flatMap((open) => (open ? Effect.undefined : Effect.fail(error))),
+              ),
+            ),
+          );
+          const written = yield* progress;
+          if (written !== undefined) return written;
+        }
+      }
       const { committed } = yield* commitThenPublish(
         projectedThreadIds(input.events),
         Effect.gen(function* () {

@@ -4093,18 +4093,23 @@ export const layer = Layer.effect(
           }
           if (pending === undefined || writes.length >= 64) yield* sql.batch(writes.splice(0));
         },
-        (effect, event) =>
-          sql
-            .withTransaction(deletionWriterFence.assertEvent(event).pipe(Effect.andThen(effect)))
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectionStoreApplyEventError({
-                    eventType: event.type,
-                    cause,
-                  }),
-              ),
+        (effect, event, _pending, _ordinal, encoded) =>
+          // Jones: only prepareProgress passes `encoded`. It writes nothing here, and
+          // EventSink fences the prepared statements inside their commit batch.
+          (encoded !== undefined
+            ? effect
+            : sql.withTransaction(
+                deletionWriterFence.assertEvent(event).pipe(Effect.andThen(effect)),
+              )
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectionStoreApplyEventError({
+                  eventType: event.type,
+                  cause,
+                }),
             ),
+          ),
       );
 
     // The enclosing write traces the projection and its sequence update in the same transaction.

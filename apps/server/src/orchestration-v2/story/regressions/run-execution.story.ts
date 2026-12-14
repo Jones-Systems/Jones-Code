@@ -122,7 +122,9 @@ describe("Regressions: Run Execution", () => {
       Story.runs(t1, ["failed"]),
       Story.projection(t1, (p) => {
         assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
-        assert.equal(p.providerTurns[0]?.status, "interrupted");
+        // Jones: without a confirmed interrupt the turn keeps its stored status, as when a dead
+        // process cannot take the interrupt.
+        assert.equal(p.providerTurns[0]?.status, "running");
         assert.isTrue(
           p.providerThreads.every((providerThread) => providerThread.status === "idle"),
         );

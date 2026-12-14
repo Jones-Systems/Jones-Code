@@ -40,7 +40,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
+import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import * as SqlError from "effect/sql/SqlError";
 import * as Layer from "effect/Layer";
@@ -1434,6 +1434,8 @@ type ClaimFilter = Omit<
 
 type WorkerRunFilter = ClaimFilter & {
   readonly maxConcurrentWorkerStarts?: number;
+  // Runs once a claimed title generation is about to execute, so the daemon can free its slot.
+  readonly onTitleClaimed?: Effect.Effect<unknown>;
 };
 
 export interface OrchestrationEffectWorkerV2Shape {
@@ -1441,6 +1443,7 @@ export interface OrchestrationEffectWorkerV2Shape {
   readonly runOnce: (input?: {
     readonly maxRunningTitleGenerations?: number;
     readonly maxConcurrentWorkerStarts?: number;
+    readonly onTitleClaimed?: Effect.Effect<unknown>;
   }) => Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly runActionOnce: (
     input?: WorkerRunFilter,
@@ -1642,7 +1645,7 @@ export const layerWithOptions = (
       // The worker probes for work repeatedly, including when the outbox is empty.
       const runOnce = Effect.fnUntraced(
         function* (filter: WorkerRunFilter = {}) {
-          const { maxConcurrentWorkerStarts, ...claimFilter } = filter;
+          const { maxConcurrentWorkerStarts, onTitleClaimed, ...claimFilter } = filter;
           const claimExit = yield* Effect.exit(
             outbox.claimNext({
               workerId,
@@ -1765,6 +1768,9 @@ export const layerWithOptions = (
                   admissionRelease = Effect.void;
                   yield* outbox.clearCancellation(effect.id);
                   return true;
+                }
+                if (effect.request.type === "thread-title.generate" && onTitleClaimed) {
+                  yield* onTitleClaimed;
                 }
                 return false;
               }).pipe(
@@ -2130,16 +2136,24 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
                 ? admission.awaitActionWork
                 : admission.awaitMixedWork;
         while (true) {
-          const attempt = yield* runOnce(workerRunLimits).pipe(
+          // The outbox caps running titles by row, so a title releases its slot once claimed
+          // and keeps running while this worker claims other work.
+          const slot = yield* Deferred.make<"worked" | "idle" | "failed">();
+          yield* runOnce(
+            concurrency <= 1
+              ? workerRunLimits
+              : { ...workerRunLimits, onTitleClaimed: Deferred.succeed(slot, "worked") },
+          ).pipe(
             Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
             Effect.catchCause((cause) =>
               Effect.logWarning("Orchestration effect worker failed", cause).pipe(
                 Effect.as("failed" as const),
               ),
             ),
+            Deferred.into(slot),
             Effect.forkIn(scope),
           );
-          const outcome = yield* Fiber.join(attempt).pipe(
+          const outcome = yield* Deferred.await(slot).pipe(
             Effect.timeoutOption(EFFECT_WORKER_SLOT_WAIT),
             Effect.map(Option.getOrElse(() => "worked" as const)),
           );

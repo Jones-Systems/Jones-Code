@@ -614,8 +614,11 @@ it.effect("sql: settlement candidate sweep walks active shell index without temp
     const sweep = yield* store.getSettlementCandidates().pipe(Effect.withTracer(tracer));
     const single = yield* store.getSettlementCandidates(newer).pipe(Effect.withTracer(tracer));
 
-    const candidateQueries = statements.filter((statement) =>
-      statement.includes("FROM orchestration_v2_projection_threads t"),
+    // Jones: result-dependency reads also join the thread table; they are not the candidate sweep.
+    const candidateQueries = statements.filter(
+      (statement) =>
+        statement.includes("FROM orchestration_v2_projection_threads t") &&
+        !statement.includes("jones_thread_result_dependencies"),
     );
     assert.lengthOf(candidateQueries, 2);
 

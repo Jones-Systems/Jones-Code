@@ -42,6 +42,9 @@ describe("Spec: Steering & Completion Races", () => {
       Story.when(Thread.send(t1, "retry")),
       Story.turnStarts(t1, "retry"),
       Story.emit(Provider.turnCompleted(t1)),
+      // Jones: a send does not resume the user's held queue; the user resumes it.
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+      Story.when(Thread.resumeQueue(t1)),
       Story.turnStarts(t1, "follow-up"),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["failed", "completed", "completed"]),

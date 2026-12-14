@@ -2101,7 +2101,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           "sub-b",
         );
         yield* thread.git(`${sources}/a`, "commit", "-m", "add sub-b");
-        yield* thread.initRepository(root);
+        // Jones captures only linked checkouts, never Git's primary checkout.
+        yield* thread.initLinkedRepository(root);
         yield* thread.git(root, ...allowFile, "submodule", "add", `${sources}/a`, "sub-a");
         yield* thread.git(root, ...allowFile, "submodule", "update", "--init", "--recursive");
         yield* thread.git(root, "commit", "-m", "add sub-a");
