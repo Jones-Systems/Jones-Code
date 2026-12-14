@@ -89,6 +89,18 @@ verification used an isolated component harness with reused dependencies;
 full app navigation and packaged native clients remain unverified. No sidebar
 behavior, telemetry collection, or provider configuration changed.
 
+### Provider account shortcuts
+
+In a wide draft, use two synthetic accounts from the same provider. Pick a
+different model on each account. Hover over the other account's
+[shortcut](../../apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx)
+and click it. If both accounts offer the current model, the tooltip and
+selection should show that model. Repeat from the same starting draft with
+the current model missing on the target account. Expect its remembered model,
+then its picker default if neither model is available.
+The [browser test](../../apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx)
+checks the label and click without sending a turn.
+
 ### Thread controls in Focus Mode gutters
 
 Open a thread from its pop-out menu or the command palette, or drag a thread
