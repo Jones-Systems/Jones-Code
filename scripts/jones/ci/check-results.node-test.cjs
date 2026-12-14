@@ -161,7 +161,7 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     assert.ok(jobs[job].includes(`vp run --filter @t3tools/${packageName} test`));
   assert.match(jobs.test_web, /name: Test Web \$\{\{ matrix\.shard \}\}/);
   assert.match(jobs.test_web, /fail-fast: false/);
-  assert.match(jobs.test_web, /shard: \[1, 2\]/);
+  assert.match(jobs.test_web, /shard: \[1, 2, 3, 4\]/);
   assert.equal(
     jobs.test_web.match(/^ +TEST_COMMAND: (.+)$/m)?.[1],
     'vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"',
