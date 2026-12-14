@@ -17,6 +17,7 @@ import {
   requestOutcomeLabel,
   requestOutcomeReason,
   requestOutcomeReasonText,
+  resolvedOutcomeDetail,
   unresolvedExplanation,
 } from "./outcomePresentation";
 import { admissionFixture } from "./testFixtures";
@@ -379,4 +380,37 @@ describe("Recheck", () => {
     expect(result.item?.outcome).toBe("succeeded");
     expect(result.inconclusiveRecheck).toBeUndefined();
   });
+});
+
+it("keeps prior evaluator hold reasons out of resolved notification details while surfacing dispatch failures", async () => {
+  const heldReasonRecord = (status: "dispatched" | "denied") => ({
+    ...sendRecord(status),
+    category: "evaluation_unavailable" as const,
+    reason: "Evaluator service unavailable",
+  });
+  const succeeded = await sendClient({
+    record: heldReasonRecord("dispatched"),
+    extension: extension({ dispatch: dispatchFor("success") }),
+  }).client.lookup("synthetic-request");
+  expect(resolvedOutcomeDetail(succeeded)).toBeNull();
+
+  const denied = await sendClient({
+    record: heldReasonRecord("denied"),
+    extension: extension(),
+  }).client.lookup("synthetic-request");
+  expect(resolvedOutcomeDetail(denied)).toBeNull();
+
+  const failed = await sendClient({
+    record: heldReasonRecord("dispatched"),
+    extension: extension({ dispatch: dispatchFor("failure") }),
+  }).client.lookup("synthetic-request");
+  expect(resolvedOutcomeDetail(failed)).toBe("The target thread is archived.");
+
+  const unknownDefault = await sendClient({
+    record: heldReasonRecord("dispatched"),
+    extension: extension({
+      dispatch: dispatchFor("unknown", { reasonCode: "dispatch_outcome_unknown", message: null }),
+    }),
+  }).client.lookup("synthetic-request");
+  expect(resolvedOutcomeDetail(unknownDefault)).toBeNull();
 });

@@ -610,3 +610,93 @@ it("keeps pinned order but shows the latest value of every row still present", (
     { id: "gone", label: "Last seen" },
   ]);
 });
+
+it("tracks resolved non-launch outcomes across mutate and change batches without entering the thread-created feed", async () => {
+  const sendHold: Item = {
+    ...hold,
+    record: {
+      ...hold.record,
+      id: "send-held-1",
+      bindingDigest: "5".repeat(64),
+      envelope: { ...hold.record.envelope, operation: "t3_thread_send" },
+    },
+  };
+  const sendKey = bindingKey(sendHold.record);
+  const approved: Item = {
+    ...sendHold,
+    record: { ...sendHold.record, status: "approved", updatedAt: "2026-11-19T16:01:00.000Z" },
+    outcome: "awaiting",
+  };
+  const delivered: Item = {
+    ...approved,
+    record: { ...approved.record, status: "dispatched", updatedAt: "2026-11-19T16:02:00.000Z" },
+    outcome: "succeeded",
+    dispatchResult: {
+      outcome: "success",
+      reasonCode: "dispatched",
+      errorCode: null,
+      message: null,
+    },
+  };
+  const staleAwaiting: Item = {
+    ...approved,
+    record: { ...delivered.record },
+    outcome: "awaiting",
+    dispatchResult: null,
+  };
+  let deliverBatch!: (batch: ChangeBatch) => void;
+  const client: ReviewClient = {
+    capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2", "changeFeed"]) }),
+    page: vi.fn(async () => pageOf([])),
+    lookup: vi.fn(async () => sendHold),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(async () => ({ item: approved })),
+    head: vi.fn(async () => "head"),
+    changes: vi.fn(
+      (_cursor, signal) =>
+        new Promise<ChangeBatch>((resolve, reject) => {
+          deliverBatch = resolve;
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    ),
+  };
+  const controller = createReviewController(client);
+  vi.mocked(client.page).mockResolvedValueOnce(pageOf([sendHold]));
+  await controller.load();
+  await controller.lookup(sendHold.record.id, sendHold.record.bindingDigest);
+  await controller.mutate({
+    action: "decide",
+    input: {
+      id: sendHold.record.id,
+      bindingDigest: sendHold.record.bindingDigest,
+      decision: "approve",
+    },
+  });
+  expect(controller.getSnapshot().incoming).toEqual([]);
+  expect(controller.getSnapshot().resolvedItems[sendKey]).toEqual(approved);
+  expect(controller.getSnapshot().selectedItem).toEqual(approved);
+
+  const feed = controller.watchResults();
+  try {
+    await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(1));
+    deliverBatch({ cursor: "after-delivered", revision: "rev-2", results: [delivered] });
+    await vi.waitFor(() =>
+      expect(controller.getSnapshot().resolvedItems[sendKey]?.outcome).toBe("succeeded"),
+    );
+    expect(controller.getSnapshot().selectedItem).toEqual(delivered);
+    expect(controller.getSnapshot().results).toEqual([]);
+
+    // A stale awaiting snapshot at the same updatedAt never regresses a confirmed outcome.
+    await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(2));
+    deliverBatch({ cursor: "after-stale", revision: "rev-3", results: [staleAwaiting] });
+    await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(3));
+    expect(controller.getSnapshot().resolvedItems[sendKey]?.outcome).toBe("succeeded");
+    expect(controller.getSnapshot().selectedItem?.outcome).toBe("succeeded");
+  } finally {
+    controller.stopResults();
+    await feed;
+  }
+
+  controller.invalidateConnection();
+  expect(controller.getSnapshot().resolvedItems).toEqual({});
+});

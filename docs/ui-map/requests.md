@@ -43,7 +43,10 @@ exact binding. For multiple approvals, **Requests** opens the receiver's inbox
 and each row has its own **Request** link. When more than three are pending,
 the footer also opens the inbox. Hover or focus a row while another request
 arrives. The new layout waits until both pointer and focus leave. A resolved
-row stays in place with its actions disabled during that interval.
+row stays in place with its actions disabled during that interval, showing its
+observed outcome (such as Message delivered, Message not delivered, Delivery
+unknown · do not resend, or Denied) and clearing pre-decision evaluator warnings
+instead of hiding the outcome behind a generic resolved placeholder.
 
 Thread creation results have their own notification per receiver. Subscription
 starts at the current feed head. Select an available thread's title to open it.
