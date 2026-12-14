@@ -422,6 +422,7 @@ function usePaneAttention() {
   const [focusInside, setFocusInside] = useState(false);
   const [touchInside, setTouchInside] = useState(false);
   // A touch leaves the pane as soon as the finger lifts, so it counts until one lands elsewhere.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen on the document for a pointerdown outside the pane while a touch keeps it live, and remove the listener when it clears.
   useEffect(() => {
     if (!touchInside) return;
     const onPointerDown = (event: globalThis.PointerEvent) => {
@@ -437,10 +438,10 @@ function usePaneAttention() {
     ref: pane,
     handlers: {
       onPointerEnter: (event: PointerEvent<HTMLDivElement>) => {
-        if (event.pointerType === "mouse") setPointerInside(true);
+        if (event.pointerType !== "touch") setPointerInside(true);
       },
       onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
-        if (event.pointerType !== "mouse") setTouchInside(true);
+        if (event.pointerType === "touch") setTouchInside(true);
       },
       onPointerLeave: (event: PointerEvent<HTMLDivElement>) => {
         setPointerInside(false);
