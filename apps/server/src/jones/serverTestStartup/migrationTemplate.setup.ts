@@ -6,6 +6,9 @@ import { inject } from "vite-plus/test";
 import { publishStoreLocation, STORE_LOCATION_KEY } from "../persistence/migrationTemplateStore.ts";
 
 (globalThis as Record<symbol, unknown>)[Symbol.for("jones.server.testMigrationTemplate")] = true;
-// Untyped key: ProvidedContext cannot be augmented through vite-plus's re-export. The value is
-// validated before use.
-publishStoreLocation(inject(STORE_LOCATION_KEY as never));
+// Untyped key: ProvidedContext cannot be augmented through vite-plus's re-export, so the value is
+// validated before use. Simulation history threads import this file outside Vitest, where inject
+// throws; they keep a template of their own.
+try {
+  publishStoreLocation(inject(STORE_LOCATION_KEY as never));
+} catch {}
