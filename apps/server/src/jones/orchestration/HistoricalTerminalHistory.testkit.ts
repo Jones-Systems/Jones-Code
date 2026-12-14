@@ -883,6 +883,10 @@ export const historyScenario = ({
           driver,
           instanceId: providerInstanceId,
           providerSessionId,
+          // One provider thread per session: the run subscribes without a snapshot filter.
+          providerSession: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          },
           eventOriginMode: "captured",
           events: Stream.empty,
           subscribeEvents: () =>

@@ -186,7 +186,10 @@ export function mergeCodexRateLimits(
   };
 }
 
-function activeCodexUsageLimit(snapshot: CodexRateLimitSnapshot | undefined, now?: DateTime.Utc) {
+export function activeCodexUsageLimit(
+  snapshot: CodexRateLimitSnapshot | undefined,
+  now?: DateTime.Utc,
+) {
   if (!snapshot) return undefined;
   const nowMs = now === undefined ? undefined : DateTime.toEpochMillis(now);
   let resetAt: string | undefined;

@@ -42,7 +42,7 @@ export class TurnItemPositionStoreV2 extends Context.Service<
 
 // Standalone allocations and complete provider mutations use the same SQL.
 // Keep the range lookup inside SQLite so no writer waits on Node to choose an ordinal.
-function preparePosition(
+export function preparePosition(
   sql: SqlClient.SqlClient,
   {
     threadId,

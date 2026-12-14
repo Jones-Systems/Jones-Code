@@ -857,7 +857,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
-          const claimStatement = withDeletionWriterFence(sql`candidate.thread_id`, (allowed) => {
+          const chooseStatement = withDeletionWriterFence(sql`candidate.thread_id`, (allowed) => {
             const eligible = sql`
                 FROM orchestration_v2_effect_outbox AS candidate
                 WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations, maxRunningTitleGenerations, excludeTitleGeneration, urgentOnly)}
@@ -877,26 +877,36 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 )
               `;
             const first = sql`ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC LIMIT 1`;
-            return sql<ClaimRow>`
+            return sql<{ readonly effect_id: string }>`
             -- A deleted thread's cleanup yields to other threads' work. Only look past the first
             -- eligible job when it is deletion cleanup: sorting by this priority would scan the
             -- entire backlog on every claim.
             WITH oldest AS MATERIALIZED (
               SELECT candidate.effect_id, (${deletedThreadCleanup}) AS cleanup
               ${eligible} ${first}
-            ), chosen AS MATERIALIZED (
-              SELECT COALESCE((
-                SELECT candidate.effect_id ${eligible}
-                  AND (SELECT cleanup FROM oldest) AND NOT (${deletedThreadCleanup})
-                ${first}
-              ), oldest.effect_id) AS effect_id
-              FROM oldest
-            ), candidate AS MATERIALIZED (
-              SELECT effect.effect_id, effect.command_id, effect.thread_id,
-                effect.effect_type, effect.attempt_count, effect.payload_json,
-                effect.lease_owner, effect.completed_at, effect.last_error
-              FROM orchestration_v2_effect_outbox AS effect
-              JOIN chosen ON chosen.effect_id = effect.effect_id
+            )
+            SELECT COALESCE((
+              SELECT candidate.effect_id ${eligible}
+                AND oldest.cleanup AND NOT (${deletedThreadCleanup})
+              ${first}
+            ), oldest.effect_id) AS effect_id
+            FROM oldest
+          `;
+          });
+          // Jones: the claim transaction chooses first, then claims that effect. SQLite expands
+          // the CTEs again for each RETURNING subquery, so a second copy of the Jones eligibility
+          // fragment in one statement exceeds its nesting limit ("no such table: stop_root").
+          const claimChosen = (effectId: string) =>
+            withDeletionWriterFence(
+              sql`candidate.thread_id`,
+              (allowed) => sql<ClaimRow>`
+            WITH candidate AS MATERIALIZED (
+              SELECT candidate.effect_id, candidate.command_id, candidate.thread_id,
+                candidate.effect_type, candidate.attempt_count, candidate.payload_json,
+                candidate.lease_owner, candidate.completed_at, candidate.last_error
+              FROM orchestration_v2_effect_outbox AS candidate
+              WHERE candidate.effect_id = ${effectId} AND candidate.status = 'pending'
+                AND ${allowed}
             ), selected AS MATERIALIZED (
               SELECT candidate.effect_id, ${recoveryClaimAdmission} AS admitted FROM candidate
             )
@@ -925,9 +935,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 AND last_error IS ${pendingRecoveryStartSettlement}
               FROM candidate
             ) ELSE 0 END AS rejected_settlement_retry
-          `;
-          });
-          const claim = claimStatement.pipe(
+          `,
+            );
+          const claim = chooseStatement.pipe(
+            Effect.flatMap(([chosen]) =>
+              chosen === undefined
+                ? Effect.succeed<ReadonlyArray<ClaimRow>>([])
+                : claimChosen(chosen.effect_id),
+            ),
             Effect.map(([row]) => row),
             Effect.tap((row) =>
               row?.status === "running"

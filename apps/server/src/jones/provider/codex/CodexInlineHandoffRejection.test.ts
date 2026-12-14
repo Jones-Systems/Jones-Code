@@ -437,9 +437,9 @@ describe("Codex inline handoff rejection recovery", () => {
         attemptOrdinal: 1,
       });
       const codexDriver = ProviderDriverKind.make("codex");
-      const originalProviderThreadId = IdAllocator.derive.providerThread({
+      const originalProviderThreadId = IdAllocator.derive.pendingProviderThread({
         driver: codexDriver,
-        nativeThreadId: `pending:${originalRunId}`,
+        attemptId: originalAttemptId,
       });
       const userItemId = IdAllocator.derive.userTurnItem({
         messageId: MessageId.make("original-inline-prompt"),

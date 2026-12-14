@@ -1317,6 +1317,20 @@ it.effect.each([
       }
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       assert.isTrue(yield* worker.runOnce());
+      // A run that reached the adapter settles as failed, and every settled run captures its
+      // rollback checkpoint. The worker claims that capture, never a second start.
+      if (scenario === "at the adapter boundary") {
+        const captureId = `effect:checkpoint.capture:${prepared.run.id}`;
+        assert.deepInclude(Option.getOrUndefined(yield* outbox.get(captureId)), {
+          status: "pending",
+          attemptCount: 0,
+        });
+        assert.isTrue(yield* worker.runOnce());
+        assert.deepInclude(Option.getOrUndefined(yield* outbox.get(captureId)), {
+          status: "succeeded",
+          attemptCount: 1,
+        });
+      }
       assert.isFalse(yield* worker.runOnce());
       const settled = Option.getOrThrow(yield* outbox.get(pending!.id));
       assert.equal(settled.attemptCount, 1);
