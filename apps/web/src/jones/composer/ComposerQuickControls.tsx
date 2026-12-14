@@ -195,7 +195,22 @@ export function ComposerQuickControls(
                         if (!visible || disabled) return;
                         timedClick(
                           event,
-                          () => traits.changeSelect(descriptor, value),
+                          () => {
+                            // Keep the second click over the same shortcut while the label changes.
+                            // Outside that window the picker always fits its current content.
+                            if (supportedAlternate && event.detail > 0) {
+                              const picker = event.currentTarget
+                                .closest(
+                                  "[data-chat-composer-controls], [data-chat-composer-resting-controls]",
+                                )
+                                ?.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
+                              if (picker) {
+                                const width = `${picker.getBoundingClientRect().width}px`;
+                                picker.animate([{ width }, { width }], DOUBLE_CLICK_WINDOW_MS);
+                              }
+                            }
+                            traits.changeSelect(descriptor, value);
+                          },
                           supportedAlternate
                             ? () => traits.changeSelect(descriptor, supportedAlternate.value)
                             : undefined,

@@ -25,6 +25,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import {
   insertTestEvent,
   pruneEventLogLikeUpstream,
@@ -166,7 +167,7 @@ const provide = <A, E>(
     Effect.provide(testLayer),
   );
 const seed = Effect.gen(function* () {
-  yield* runMigrations();
+  yield* withTestMigrationTemplate(runMigrations());
   const sql = yield* SqlClient.SqlClient;
   const payload = {
     id: "thread",
@@ -177,20 +178,24 @@ const seed = Effect.gen(function* () {
     worktreePath: null,
     branch: "work",
   };
-  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
-    VALUES('project','synthetic','/repo','[]',${now},${now})`;
-  yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
-    VALUES('thread','project','synthetic','codex','local','default',${now},${now},${canonical(payload)})`;
-  for (const [sequence, id, type] of [
-    [1, "birth", "thread.created"],
-    [2, "basis", "thread.test"],
-  ] as const)
-    yield* sql`INSERT INTO orchestration_events(sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json,application_event_version)
-      VALUES(${sequence},${id},'thread','thread',${sequence},${type},${now},${sequence === 1 ? null : "command"},'client',${canonical(payload)},'{}',2)`;
-  yield* sql`INSERT INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status,error)
-    VALUES('command','thread','thread','thread.test',${now},2,'accepted',NULL)`;
-  yield* sql`INSERT INTO orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,lease_owner,created_at,updated_at)
-    VALUES('effect','command','thread','terminal.cleanup',${canonical(request)},'running',1,${now},'worker',${now},${now})`;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES('project','synthetic','/repo','[]',${now},${now})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES('thread','project','synthetic','codex','local','default',${now},${now},${canonical(payload)})`;
+      for (const [sequence, id, type] of [
+        [1, "birth", "thread.created"],
+        [2, "basis", "thread.test"],
+      ] as const)
+        yield* sql`INSERT INTO orchestration_events(sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json,application_event_version)
+          VALUES(${sequence},${id},'thread','thread',${sequence},${type},${now},${sequence === 1 ? null : "command"},'client',${canonical(payload)},'{}',2)`;
+      yield* sql`INSERT INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status,error)
+        VALUES('command','thread','thread','thread.test',${now},2,'accepted',NULL)`;
+      yield* sql`INSERT INTO orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,lease_owner,created_at,updated_at)
+        VALUES('effect','command','thread','terminal.cleanup',${canonical(request)},'running',1,${now},'worker',${now},${now})`;
+    }),
+  );
   return { sql, checkout: yield* OrdinaryCheckout, payload };
 });
 const reserved = Effect.gen(function* () {

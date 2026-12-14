@@ -335,9 +335,17 @@ installed-source and plan correlation. A relayed receipt must match that origina
 intent and the previous receipt's legal transition; it can establish that host's
 outcome, never Laptop health. Launcher handoff acceptance, target receipt
 completion and a fresh host observation are distinct evidence. Current capability
-and freshness govern dispatch even when an older receipt remains visible. Each
-Install reviews the exact current stage and revalidates it before dispatch;
-Download and the automatic runner never install.
+and freshness govern dispatch even when an older receipt remains visible.
+
+The review binds each auto-install choice to one plan, its selected environments
+and the exact build. The server runner still needs an open Laptop gate before
+requesting a host install. Laptop has its own capability, `laptopAutoInstall`.
+Only the native callback that completed a new plan download can initiate its
+automatic install. The coordinator requires the handle created by that operation,
+unchanged build and generation, and a fresh admissible clone-or-copy preflight.
+It consumes the choice when reserving the install, then checks the reservation
+and activation evidence before dispatch. Reopening a journal or finding an
+existing stage never starts a Laptop install. Ambiguous results stay held.
 
 An expired grant with no receipt is fenced with the full original start intent.
 If never accepted, its tombstone preserves the real action, source and correlation,
@@ -549,6 +557,21 @@ validated stage remains held even after worker exit. Recovery review is bound to
 native target-owned preflight and negotiated helper support before quiescing.
 A cold staged Laptop can obtain this bound preflight without creating a plan or
 reservation; only a later reviewed start authorizes installation.
+
+The running desktop supplies the warm activation helper. It gives the candidate
+up to 15 minutes to finish migrations and produce a trial receipt, checking for
+process exit throughout. Selecting extra migration time records `extendedMigration`
+on this install operation. The outgoing desktop passes `--extended-migration` to
+its detached activation helper for one 30-minute window. This leaves the recovery
+journal and receipt formats unchanged. A live process alone never authorizes
+commit. An older installed helper retains its original deadline for the update
+that replaces it.
+
+For paired rollback the helper invokes the candidate's packaged server with
+`__jones-native-authority-transition` before normal CLI startup. The candidate
+verifies its build and the local store identity, fences the store before database
+replacement, then advances its generation only with the matching guard. A lost
+reply holds recovery for reconciliation.
 
 A helper failure proved to precede state pairing and app swap can return
 `rolled-back` with `preEffect` evidence: the original app and state are unchanged.

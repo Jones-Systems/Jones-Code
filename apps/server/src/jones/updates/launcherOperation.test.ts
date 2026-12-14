@@ -1,6 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { aroundEach, describe, expect, it as serialIt, vi } from "vite-plus/test";
+import * as NodeAsyncHooks from "node:async_hooks";
+import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -31,25 +33,38 @@ import {
   type UpdateOperationSettlement,
 } from "./launcherOperation.ts";
 
+const it = serialIt.concurrent;
+const testFixture = new NodeAsyncHooks.AsyncLocalStorage<{
+  roots: string[];
+  opendir?: (path: unknown) => ReturnType<typeof NodeFSP.opendir> | undefined;
+  lstat?: (path: unknown) => Promise<NodeFS.Stats> | undefined;
+  open?: (path: unknown) => ReturnType<typeof NodeFSP.open> | undefined;
+}>();
+
+// The overrides and their counters belong to one test. The wrapper does not record
+// calls, which would retain handles and buffers across the large history traversals.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof NodeFSP>();
   return {
     ...original,
-    opendir: vi.fn(original.opendir),
-    lstat: vi.fn(original.lstat),
-    open: vi.fn(original.open),
+    opendir: (...args: Parameters<typeof original.opendir>) =>
+      testFixture.getStore()?.opendir?.(args[0]) ?? original.opendir(...args),
+    lstat: (...args: Parameters<typeof original.lstat>) =>
+      testFixture.getStore()?.lstat?.(args[0]) ?? original.lstat(...args),
+    open: (...args: Parameters<typeof original.open>) =>
+      testFixture.getStore()?.open?.(args[0]) ?? original.open(...args),
   };
 });
 
-const roots: string[] = [];
-afterEach(async () => {
-  const original = await vi.importActual<typeof NodeFSP>("node:fs/promises");
-  vi.mocked(NodeFSP.opendir).mockReset().mockImplementation(original.opendir);
-  vi.mocked(NodeFSP.lstat).mockReset().mockImplementation(original.lstat);
-  vi.mocked(NodeFSP.open).mockReset().mockImplementation(original.open);
-  for (const root of roots.splice(0)) {
-    await NodeFSP.rm(root, { recursive: true, force: true });
-    await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
+aroundEach(async (runTest) => {
+  const roots: string[] = [];
+  try {
+    await testFixture.run({ roots }, runTest);
+  } finally {
+    for (const root of roots) {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+      await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   }
 });
 
@@ -68,19 +83,24 @@ async function streamedHistory(
   count: number,
   damage?: "unknown" | "malformed" | "orphan" | "symlink" | "interrupted",
 ) {
-  const original = await vi.importActual<typeof NodeFSP>("node:fs/promises");
+  const scope = testFixture.getStore()!;
   const path = receipts(f.baseDir);
   await NodeFSP.mkdir(path, { recursive: true });
   const sample = NodePath.join(f.baseDir, "sample");
   await NodeFSP.writeFile(sample, "{}", { mode: 0o600 });
-  const stat = await original.lstat(sample);
+  const stat = await NodeFSP.lstat(sample);
   const counters = { opens: 0, active: 0, peak: 0, walks: 0, closed: 0, unread: 0, lead: 0 };
   const tail = historyId(count);
-  const virtual = (file: unknown) => typeof file === "string" && NodePath.dirname(file) === path;
-  vi.mocked(NodeFSP.opendir).mockImplementation(async (...args) => {
-    if (String(args[0]) !== path) return original.opendir(...args);
+  const prefix = path + NodePath.sep;
+  const virtual = (file: unknown): file is string =>
+    typeof file === "string" &&
+    file.startsWith(prefix) &&
+    !file.includes(NodePath.sep, prefix.length);
+  const binding = JSON.stringify(operationBinding(f.qualified));
+  scope.opendir = (directory) => {
+    if (directory !== path) return;
     counters.walks++;
-    return {
+    return Promise.resolve({
       async *[Symbol.asyncIterator]() {
         try {
           for (let i = 0; i < count; i++) {
@@ -100,37 +120,31 @@ async function streamedHistory(
           counters.closed++;
         }
       },
-    } as unknown as Awaited<ReturnType<typeof NodeFSP.opendir>>;
-  });
-  vi.mocked(NodeFSP.lstat).mockImplementation(async (...args) => {
-    vi.mocked(NodeFSP.lstat).mockClear();
-    if (!virtual(args[0])) return original.lstat(...args);
-    if (damage === "orphan" && String(args[0]) === NodePath.join(path, `${tail}.json`))
-      throw Object.assign(new Error("missing companion"), { code: "ENOENT" });
-    return stat;
-  });
-  vi.mocked(NodeFSP.open).mockImplementation(async (...args) => {
-    // Spy recordings must not themselves retain the synthetic history's buffers.
-    vi.mocked(NodeFSP.open).mockClear();
-    if (!virtual(args[0])) return original.open(...args);
+    } as unknown as Awaited<ReturnType<typeof NodeFSP.opendir>>);
+  };
+  const orphan = prefix + tail + ".json";
+  const fileStat = Promise.resolve(stat);
+  scope.lstat = (file) => {
+    if (!virtual(file)) return;
+    if (damage === "orphan" && file === orphan)
+      return Promise.reject(Object.assign(new Error("missing companion"), { code: "ENOENT" }));
+    return fileStat;
+  };
+  scope.open = (file) => {
+    if (!virtual(file)) return;
     counters.unread = 0;
-    const name = NodePath.basename(String(args[0]));
-    const id = name.slice(0, 36);
+    const id = file.slice(prefix.length, prefix.length + 36);
+    const status = file.endsWith(".outcome.json") ? ',"status":"committed"' : "";
     const bytes = Buffer.from(
       damage === "malformed" && id === tail
         ? "{"
-        : JSON.stringify({
-            schema: 1,
-            operationId: id,
-            binding: operationBinding(f.qualified),
-            ...(name.endsWith(".outcome.json") ? { status: "committed" } : {}),
-          }),
+        : `{"schema":1,"operationId":"${id}","binding":${binding}${status}}`,
     );
     counters.opens++;
     counters.active++;
     counters.peak = Math.max(counters.peak, counters.active);
-    return {
-      stat: async () => stat,
+    return Promise.resolve({
+      stat: () => fileStat,
       read: async (buffer: Buffer, offset: number, length: number, position: number) => ({
         bytesRead: bytes.copy(buffer, offset, position, position + length),
         buffer,
@@ -138,8 +152,8 @@ async function streamedHistory(
       close: async () => {
         counters.active--;
       },
-    } as unknown as Awaited<ReturnType<typeof NodeFSP.open>>;
-  });
+    } as unknown as Awaited<ReturnType<typeof NodeFSP.open>>);
+  };
   return counters;
 }
 
@@ -193,7 +207,7 @@ async function fixture() {
   const allocated = await NodeFSP.mkdtemp(
     NodePath.join(NodeOS.tmpdir(), "jones-update-operation-"),
   );
-  roots.push(allocated);
+  testFixture.getStore()!.roots.push(allocated);
   const baseDir = await NodeFSP.realpath(allocated);
   const qualified: StagedQualifiedRuntime = {
     protocol: 1,
@@ -953,13 +967,11 @@ describe("native update operation receipts", () => {
   it("requires a fresh complete traversal after publishing abandoned outcomes", async () => {
     const f = await fixture();
     await reserveUpdateOperation(f.baseDir, operationId, operationBinding(f.qualified));
-    const original = await vi.importActual<typeof NodeFSP>("node:fs/promises");
     let walks = 0;
-    vi.mocked(NodeFSP.opendir).mockImplementation(async (...args) => {
-      if (String(args[0]) === receipts(f.baseDir) && ++walks === 3)
-        throw new Error("injected fresh traversal failure");
-      return original.opendir(...args);
-    });
+    testFixture.getStore()!.opendir = (path) => {
+      if (path === receipts(f.baseDir) && ++walks === 3)
+        return Promise.reject(new Error("injected fresh traversal failure"));
+    };
     await expect(settleAbandonedUpdateOperations(f.baseDir, undefined)).rejects.toThrow(
       "fresh traversal failure",
     );

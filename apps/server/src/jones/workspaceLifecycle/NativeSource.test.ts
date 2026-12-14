@@ -11,6 +11,7 @@ import { canonical } from "../ordinaryCheckout/CheckoutProtocol.ts";
 import * as Targets from "../ordinaryCheckout/CheckoutTarget.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as Sources from "./CheckoutSource.ts";
+import * as Owner from "./NativeCheckoutOwner.ts";
 import * as Native from "./NativeSource.ts";
 import * as Lifecycle from "./WorkspaceLifecycle.ts";
 import * as Registry from "./RegistryCli.ts";
@@ -90,7 +91,7 @@ const fixture = (qualifiedOwner = true) => {
   const source = Native.layer.pipe(
     Layer.provide(
       qualifiedOwner
-        ? Layer.succeed(Native.NativeCheckoutOwner, {
+        ? Layer.succeed(Owner.NativeCheckoutOwner, {
             verify: () =>
               Effect.succeed({
                 id: "synthetic-existing-native-owner",

@@ -50,16 +50,13 @@ function card(overrides: Partial<Parameters<typeof DestructiveGuardHoldCard>[0]>
   );
 }
 
-it("names what it is and where the request came from, without a speaker verdict", async () => {
+it("identifies the voice request without a speaker verdict and hides its transcript until opened", async () => {
   await using screen = await render(card());
+  expect(screen.container.textContent).not.toContain("delete the old build caches");
   await expect.element(screen.getByText("DESTRUCTIVE")).toBeVisible();
   await expect.element(screen.getByText("Voice · MacBook")).toBeVisible();
   expect(screen.container.textContent).not.toContain("Speaker unverified");
-});
 
-it("keeps the transcript behind a toggle until it is opened", async () => {
-  await using screen = await render(card());
-  expect(screen.container.textContent).not.toContain("delete the old build caches");
   await screen.getByRole("button", { name: "Transcript snippet" }).click();
   await expect.element(screen.getByText(/delete the old build caches/)).toBeVisible();
 });
@@ -72,7 +69,7 @@ it("offers no transcript for a request that was not spoken", async () => {
   expect(screen.container.querySelector('[data-slot="destructive-transcript-toggle"]')).toBeNull();
 });
 
-it("numbers the items and tags each known size on the right, leaving unknown sizes out", async () => {
+it("numbers the items and shows sizes and detail controls only where available", async () => {
   await using screen = await render(card());
   const rows = [...screen.container.querySelectorAll('[data-slot="destructive-item"]')];
   expect(rows).toHaveLength(4);
@@ -81,11 +78,6 @@ it("numbers the items and tags each known size on the right, leaving unknown siz
   ).toEqual(["~1.20 GB", "~600 MB", undefined, "~20.0 MB"]);
   expect(screen.container.textContent).toContain("1.");
   expect(screen.container.textContent).toContain("4.");
-});
-
-it("shows an expand chevron only for items that have details", async () => {
-  await using screen = await render(card());
-  const rows = [...screen.container.querySelectorAll('[data-slot="destructive-item"]')];
   expect(
     rows.map((row) => row.querySelector('[data-slot="destructive-item-expand"]') !== null),
   ).toEqual([false, true, true, false]);

@@ -45,26 +45,44 @@ const base = {
 };
 
 describe("provider account model resolution", () => {
-  it("prefers the selectable model remembered for that exact account", () => {
+  it("keeps the current model ahead of the target account's remembered model", () => {
     expect(
       resolveProviderInstanceShortcut({
         ...base,
+        currentModel: "current-alias",
+        rememberedSelection: { instanceId, model: "remembered" },
+      }).model?.slug,
+    ).toBe("current");
+  });
+
+  it.each([
+    { currentModel: "unsupported" },
+    { currentDriver: ProviderDriverKind.make("claudeAgent") },
+    {
+      getModelDisabledReason: (_instanceId: ProviderInstanceId, model: string) =>
+        model === "current" ? "Blocked for this session." : null,
+    },
+  ])("falls back to the target account's remembered model: %j", (change) => {
+    expect(
+      resolveProviderInstanceShortcut({
+        ...base,
+        ...change,
         rememberedSelection: { instanceId, model: "remembered" },
       }).model?.slug,
     ).toBe("remembered");
   });
 
-  it("rejects memory belonging to a sibling account and uses a catalog-supported same-driver model", () => {
+  it("ignores a sibling account's memory when falling back to the target default", () => {
     expect(
       resolveProviderInstanceShortcut({
         ...base,
-        currentModel: "current-alias",
+        currentModel: "unsupported",
         rememberedSelection: {
           instanceId: ProviderInstanceId.make("codex_work"),
           model: "remembered",
         },
       }).model?.slug,
-    ).toBe("current");
+    ).toBe("default");
   });
 
   it.each([

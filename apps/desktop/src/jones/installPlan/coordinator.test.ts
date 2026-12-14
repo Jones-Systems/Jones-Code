@@ -112,7 +112,7 @@ function fixture(persistentStore?: InstallPlanStore) {
       return staged ? { handle: "stage", source, version: "new" } : undefined;
     },
     recoveryPreflight: vi.fn(
-      async (input: JonesRecoveryPreflight["binding"]) =>
+      async (input: JonesRecoveryPreflight["binding"]): Promise<JonesRecoveryPreflight> =>
         ({
           protocol: 1,
           preflightId: id(90),
@@ -146,6 +146,7 @@ function fixture(persistentStore?: InstallPlanStore) {
         _campaign?: string,
         _plan?: {
           readonly operationId: string;
+          readonly extendedMigration?: boolean;
           readonly recovery?: JonesInstallPlanReview["recovery"];
         },
       ) => ({ accepted: true, completed: false, failed: false }),
@@ -1831,6 +1832,424 @@ describe("ordinary recovery proof", () => {
     expect(result.state.current!.laptop.gateClosed?.reason).toBe("changed");
   });
 });
+describe("one-time automatic Laptop install", () => {
+  const start = {
+    type: "start",
+    origin: "update-button",
+    target: { ...target, laptopArtifactId: 1 },
+    select: [selection],
+    laptop: { action: "download", autoInstall: true, extendedMigration: true },
+  } as const;
+  const review = {
+    stagedHandle: "stage",
+    targetSource: source,
+    currentVersion: "old",
+    expectedInstalledSource: old,
+    reviewedAt: timestamp,
+  };
+  const full = (binding: JonesRecoveryPreflight["binding"]): JonesRecoveryPreflight => ({
+    protocol: 1,
+    preflightId: id(91),
+    measuredAt: timestamp,
+    expiresAt: new Date(Date.parse(timestamp) + 300_000).toISOString(),
+    binding,
+    firstInstall: false,
+    stateBytes: 500,
+    volumes: [
+      { role: "state", availableBytes: 1000, copyRequiredBytes: 900, cloneRequiredBytes: 400 },
+    ],
+    clone: { status: "unknown" },
+    policies: { cloneOrCopy: { admissible: true }, cloneRequired: { admissible: false } },
+  });
+  function setup() {
+    const f = fixture();
+    f.setEvidence({ activeSource: old, activeVersion: "old", committedTransactionId: undefined });
+    const native = f.controller.state.jones!;
+    f.controller.state = {
+      ...f.controller.state,
+      jones: {
+        ...native,
+        installedSource: { repository: target.repository, sha: old, tree },
+        capability: { ...native.capability, recoveryPolicy: 1 },
+      },
+    };
+    const release = Promise.withResolvers<void>();
+    const stage = () => {
+      f.setStaged();
+      f.controller.state = {
+        ...f.controller.state,
+        jones: { ...f.controller.state.jones!, phase: "staged", stagedHandle: "stage" },
+      };
+    };
+    f.controller.download.mockImplementation(async () => {
+      await release.promise;
+      stage();
+      return { accepted: true, completed: true, createdStagedHandle: "stage" };
+    });
+    f.controller.recoveryPreflight.mockImplementation(async (binding) => full(binding));
+    const held = Promise.withResolvers<void>();
+    const broadcast = f.options.broadcast;
+    f.options.broadcast = (state) => {
+      broadcast(state);
+      if (state.current?.laptop.autoInstallHold !== undefined) held.resolve();
+    };
+    return { ...f, stage, release, held, current: () => f.snapshot().document.current! };
+  }
+
+  it("leaves a newly created stage manual by default, even with extra migration time selected", async () => {
+    const f = setup();
+    const completed = Promise.withResolvers<void>();
+    const broadcast = f.options.broadcast;
+    f.options.broadcast = (state) => {
+      broadcast(state);
+      if (state.current?.laptop.operations.at(-1)?.result?.status === "completed")
+        completed.resolve();
+    };
+    await f.coordinator.request({
+      ...start,
+      laptop: { action: "download", extendedMigration: true },
+    });
+    f.release.resolve();
+    await completed.promise;
+    const plan = f.current();
+    expect(
+      (
+        await f.coordinator.request({
+          type: "laptop",
+          planId: plan.planId,
+          action: "install",
+          autoInstall: true,
+        })
+      ).refused?.code,
+    ).toBe("invalid-evidence");
+    expect(f.controller.recoveryPreflight).not.toHaveBeenCalled();
+    expect(f.controller.install).not.toHaveBeenCalled();
+    const result = await f.coordinator.request({
+      type: "laptop",
+      planId: plan.planId,
+      action: "install",
+      review,
+    });
+    expect(result.state.current?.laptop.operations.at(-1)?.extendedMigration).toBe(true);
+  });
+
+  it("reserves only after native full recovery review and never opens the host gate on dispatch", async () => {
+    const f = setup();
+    const dispatched = Promise.withResolvers<void>();
+    f.controller.install.mockImplementationOnce(async () => {
+      dispatched.resolve();
+      return { accepted: true, completed: false, failed: false };
+    });
+    const initial = await f.coordinator.request(start);
+    expect(initial.state.view.laptopAutoInstall).toBe(1);
+    const download = initial.state.current!.laptop.operations[0]!;
+    expect(f.controller.install).not.toHaveBeenCalled();
+    f.release.resolve();
+    await dispatched.promise;
+    const { laptop: saved, planId } = f.current();
+    const install = saved.operations[1]!;
+    expect(saved.operations).toHaveLength(2);
+    expect(saved.operations[0]).toMatchObject({
+      operationId: download.operationId,
+      createdStagedHandle: "stage",
+      result: { status: "completed" },
+    });
+    const recovery = { policy: "clone-or-copy", preflightId: id(91) };
+    expect(install).toMatchObject({
+      step: "install",
+      review: { ...review, recovery },
+      extendedMigration: true,
+      prebinding: {
+        fromSource: old,
+        fromTree: tree,
+        fromGeneration: transaction,
+        stagedHandle: "stage",
+      },
+    });
+    expect(saved.autoInstall).toBeUndefined();
+    expect(saved.extendedMigration).toBeUndefined();
+    expect(saved.gate).toBeUndefined();
+    expect(f.controller.validateRecoveryReview).toHaveBeenCalledExactlyOnceWith(
+      {
+        environmentId: laptop,
+        stagedHandle: "stage",
+        currentVersion: "old",
+        expectedInstalledSource: old,
+      },
+      recovery,
+    );
+    expect(f.controller.install).toHaveBeenCalledExactlyOnceWith("stage", undefined, {
+      operationId: install.operationId,
+      recovery,
+      extendedMigration: true,
+    });
+    expect((await f.claim(planId)).refused?.code).toBe("gate-closed");
+    await createInstallPlanCoordinator(f.options).request({ type: "read" });
+    expect(f.controller.install).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "reused",
+    "different-handle",
+    "artifact",
+    "version",
+    "tree",
+    "environment",
+    "generation",
+    "missing-artifact",
+    "missing-preflight",
+    "expired",
+    "first-install",
+    "clone-only",
+    "review-refused",
+  ] as const)("holds %s for manual review without retrying on read or restart", async (failure) => {
+    const f = setup();
+    if (failure === "reused" || failure === "different-handle")
+      f.controller.download.mockImplementationOnce(async () => {
+        f.stage();
+        return {
+          accepted: true,
+          completed: true,
+          ...(failure === "reused" ? {} : { createdStagedHandle: "other" }),
+        };
+      });
+    if (failure === "missing-preflight")
+      f.controller.recoveryPreflight.mockRejectedValueOnce(new Error("/private/path"));
+    if (failure === "review-refused")
+      f.controller.validateRecoveryReview.mockRejectedValueOnce(new Error("/private/path"));
+    if (failure === "first-install" || failure === "clone-only" || failure === "expired")
+      f.controller.recoveryPreflight.mockImplementationOnce(async (binding) => ({
+        ...full(binding),
+        ...(failure === "first-install"
+          ? { firstInstall: true }
+          : failure === "expired"
+            ? { expiresAt: timestamp }
+            : {
+                policies: {
+                  cloneOrCopy: { admissible: false },
+                  cloneRequired: { admissible: true },
+                },
+              }),
+      }));
+    await f.coordinator.request(failure === "missing-artifact" ? { ...start, target } : start);
+    if (failure === "generation") f.setEvidence({ activeGeneration: "changed" });
+    if (failure === "environment") f.setEvidence({ environmentId: remote });
+    if (failure === "artifact" || failure === "version" || failure === "tree") {
+      const native = f.controller.state.jones!;
+      f.controller.state = {
+        ...f.controller.state,
+        jones: {
+          ...native,
+          provenance: {
+            ...native.provenance!,
+            ...(failure === "artifact"
+              ? { artifactId: 2 }
+              : failure === "version"
+                ? { version: "other" }
+                : { sourceTree: old }),
+          },
+        },
+      };
+    }
+    f.release.resolve();
+    await f.held.promise;
+    expect(f.current().laptop.autoInstallHold).toMatch(/install manually/);
+    expect(f.current().laptop.autoInstallHold).not.toContain("/private/path");
+    expect(f.current().laptop.autoInstall).not.toBe(true);
+    const calls = f.controller.recoveryPreflight.mock.calls.length;
+    await f.coordinator.request({ type: "read" });
+    await createInstallPlanCoordinator(f.options).request({ type: "read" });
+    expect(f.current().laptop.operations).toHaveLength(1);
+    expect(f.controller.recoveryPreflight).toHaveBeenCalledTimes(calls);
+    expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
+  it("can opt in during download but never converts a recovered stage to an install", async () => {
+    const f = setup();
+    await f.coordinator.request({ ...start, laptop: { action: "download" } });
+    const plan = f.current();
+    const edit = {
+      type: "edit",
+      planId: plan.planId,
+      expectedRevision: plan.revision,
+      select: [],
+      deselect: [],
+      laptop: { autoInstall: true },
+    } as const;
+    const edited = await f.coordinator.request(edit);
+    expect(edited.state.current?.laptop.autoInstall).toBe(true);
+    expect((await f.coordinator.request(edit)).refused?.code).toBe("stale-revision");
+    f.coordinator.dispose();
+    f.stage();
+    const reopened = createInstallPlanCoordinator(f.options);
+    const read = await reopened.request({ type: "read" });
+    expect(read.state.current?.laptop.operations[0]?.result?.code).toBe("stage-confirmed");
+    expect(read.state.current?.laptop.autoInstallHold).toBeDefined();
+    f.release.resolve();
+    await reopened.request({ type: "read" });
+    expect(f.controller.recoveryPreflight).not.toHaveBeenCalled();
+    expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
+  it.each(["opt-out", "stop", "cancel", "generation", "blocked", "stage"] as const)(
+    "honors %s while the native preflight is in progress",
+    async (change) => {
+      const f = setup();
+      const entered = Promise.withResolvers<void>();
+      const inspected = Promise.withResolvers<void>();
+      f.controller.recoveryPreflight.mockImplementationOnce(async (binding) => {
+        entered.resolve();
+        await inspected.promise;
+        return full(binding);
+      });
+      await f.coordinator.request(start);
+      f.release.resolve();
+      await entered.promise;
+      const plan = f.current();
+      if (change === "opt-out")
+        expect(
+          (
+            await f.coordinator.request({
+              type: "edit",
+              planId: plan.planId,
+              expectedRevision: plan.revision,
+              select: [],
+              deselect: [],
+              laptop: { autoInstall: false },
+            })
+          ).refused,
+        ).toBeUndefined();
+      if (change === "stop")
+        expect(
+          (
+            await f.coordinator.request({
+              type: "laptop",
+              planId: plan.planId,
+              action: "stop",
+              operationId: plan.laptop.operations[0]!.operationId,
+            })
+          ).refused,
+        ).toBeUndefined();
+      if (change === "cancel")
+        expect((await f.coordinator.request(cancelRequest(plan))).refused).toBeUndefined();
+      if (change === "generation") f.setEvidence({ activeGeneration: "replacement" });
+      if (change === "blocked") f.setEvidence({ activationBlocked: true });
+      if (change === "stage") f.setStaged(false);
+      const checked = Promise.withResolvers<void>();
+      const broadcast = f.options.broadcast;
+      f.options.broadcast = (state) => {
+        broadcast(state);
+        checked.resolve();
+      };
+      inspected.resolve();
+      await checked.promise;
+      const { current, last } = f.snapshot().document;
+      expect((current ?? last)?.laptop.operations).toHaveLength(1);
+      expect(f.controller.install).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the committed reservation again when a tracked install runs late", async () => {
+    const f = setup();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const coordinator = createInstallPlanCoordinator({
+      ...f.options,
+      track: async (work) => {
+        if (f.current().laptop.operations.at(-1)?.step === "install") {
+          entered.resolve();
+          await release.promise;
+        }
+        return work();
+      },
+    });
+    await coordinator.request(start);
+    f.release.resolve();
+    await entered.promise;
+    f.setEvidence({ activeGeneration: "changed" });
+    release.resolve();
+    await f.held.promise;
+    expect(f.current().laptop.operations.at(-1)?.result?.status).toBe("refused");
+    expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed automatic reservation manual even if the same stage remains valid", async () => {
+    const f = setup();
+    f.controller.validateRecoveryReview.mockImplementationOnce(async () => {
+      f.interceptNextWrite(async () => {
+        throw new Error("Reservation unavailable");
+      });
+    });
+    await f.coordinator.request(start);
+    f.release.resolve();
+    await f.held.promise;
+    const read = await f.coordinator.request({ type: "read" });
+    expect(read.state.current?.laptop.operations).toHaveLength(1);
+    expect(f.controller.validateRecoveryReview).toHaveBeenCalledTimes(1);
+    expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh opt-in after a refused install and consumes the longer timeout", async () => {
+    const f = setup();
+    f.controller.install.mockResolvedValueOnce({
+      accepted: false,
+      completed: false,
+      failed: false,
+    });
+    await f.coordinator.request(start);
+    f.release.resolve();
+    await f.held.promise;
+    const plan = f.current();
+    expect(plan.laptop.operations.at(-1)?.result?.status).toBe("refused");
+    expect(
+      (
+        await f.coordinator.request({
+          type: "edit",
+          planId: plan.planId,
+          expectedRevision: plan.revision,
+          select: [],
+          deselect: [],
+          laptop: { autoInstall: true },
+        })
+      ).refused?.code,
+    ).toBe("not-selectable");
+    expect(f.controller.install).toHaveBeenCalledTimes(1);
+    const manual = await f.coordinator.request({
+      type: "laptop",
+      planId: plan.planId,
+      action: "install",
+      review,
+    });
+    expect(manual.refused).toBeUndefined();
+    expect(f.controller.install).toHaveBeenLastCalledWith("stage", undefined, {
+      operationId: manual.state.current!.laptop.operations.at(-1)!.operationId,
+    });
+  });
+
+  it("allows a reviewed manual install with an extended migration after an automatic hold", async () => {
+    const f = setup();
+    f.controller.recoveryPreflight.mockRejectedValueOnce(new Error("unavailable"));
+    await f.coordinator.request(start);
+    f.release.resolve();
+    await f.held.promise;
+    const manual = await f.coordinator.request({
+      type: "laptop",
+      planId: f.current().planId,
+      action: "install",
+      review,
+      extendedMigration: true,
+    });
+    expect(manual.refused).toBeUndefined();
+    const saved = manual.state.current!.laptop;
+    expect(saved.autoInstallHold).toBeUndefined();
+    expect(saved.extendedMigration).toBeUndefined();
+    expect(f.controller.install).toHaveBeenCalledExactlyOnceWith("stage", undefined, {
+      operationId: saved.operations.at(-1)!.operationId,
+      extendedMigration: true,
+    });
+  });
+});
+
 describe("Laptop install recovery", () => {
   const review: JonesInstallPlanReview = {
     stagedHandle: "stage",
@@ -2316,7 +2735,18 @@ describe("Laptop install recovery", () => {
         ok: true,
         result: { state: { current: { planId: plan.planId } } },
       });
-      const current = yield* Effect.promise(() => f.coordinator.request({ type: "read" }));
+      // The mock accepts without binding. Reconciliation advances the revision once the
+      // native call returns, so exercise both cancel requests against that settled revision.
+      const current = yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          const result = await f.coordinator.request({ type: "read" });
+          expect(result.state.current?.laptop.operations[0]?.result).toMatchObject({
+            status: "held",
+            code: "native-unconfirmed",
+          });
+          return result;
+        }),
+      );
       const cancel = {
         type: "cancel-plan",
         confirmed: true,

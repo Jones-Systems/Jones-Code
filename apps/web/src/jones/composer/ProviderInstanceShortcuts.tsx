@@ -84,10 +84,10 @@ export function resolveProviderInstanceShortcut(input: {
     return { model: defaultModel, disabledReason: "Start a new thread to use this provider." };
   }
   const candidates = [
+    input.currentDriver === entry.driverKind ? input.currentModel : null,
     input.rememberedSelection?.instanceId === entry.instanceId
       ? input.rememberedSelection.model
       : null,
-    input.currentDriver === entry.driverKind ? input.currentModel : null,
     defaultModel?.slug,
   ];
   for (const candidate of candidates) {

@@ -125,6 +125,12 @@ const pickerController = {
     ok: true,
     value: { ...workstream, id: `created:${name}`, name },
   })),
+  setAlwaysShow: vi.fn<NonNullable<PersonalWorkstreamsController["setAlwaysShow"]>>(
+    async (_thread, alwaysShow) => ({
+      ok: true,
+      value: alwaysShow,
+    }),
+  ),
 };
 
 function setAssignment(thread: PersonalThreadRef, workstreamId: string) {
@@ -146,6 +152,7 @@ function resetPickerState() {
   pickerController.canAssign.mockClear().mockReturnValue(true);
   pickerController.assign.mockClear();
   pickerController.create.mockClear();
+  pickerController.setAlwaysShow.mockClear();
 }
 
 function DraftPicker({
@@ -1040,4 +1047,38 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
   await page.getByRole("button", { name: "Create “Fresh Stream”" }).click();
   expect(pickerController.create).toHaveBeenCalledExactlyOnceWith({ name: "Fresh Stream" });
   expect(onChange).toHaveBeenCalledExactlyOnceWith("created:Fresh Stream");
+});
+
+it("renders the AS button beside the thread Workstream picker and toggles always-show", async () => {
+  resetPickerState();
+  pickerState = {
+    ...personalState,
+    environments: personalState.environments.map((entry) =>
+      entry.environmentId === environmentId ? { ...entry, supportsAlwaysShow: true } : entry,
+    ),
+    alwaysShowThreadKeys: new Set(),
+  };
+  setAssignment(mainThread, workstream.id);
+
+  const screen = await render(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  const button = page.getByRole("button", { name: "Always show thread: off" });
+  await expect.element(button).toBeVisible();
+  expect(button.element().textContent).toBe("AS");
+  expect(button.element().getAttribute("aria-pressed")).toBe("false");
+
+  await button.click();
+  expect(pickerController.setAlwaysShow).toHaveBeenCalledExactlyOnceWith(mainThread, true);
+
+  pickerState = {
+    ...pickerState,
+    alwaysShowThreadKeys: new Set([personalThreadKey(mainThread)]),
+  };
+  await screen.rerender(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  const activeButton = page.getByRole("button", { name: "Always show thread: on" });
+  expect(activeButton.element().getAttribute("aria-pressed")).toBe("true");
+  await activeButton.click();
+  expect(pickerController.setAlwaysShow).toHaveBeenLastCalledWith(mainThread, false);
+
+  await screen.rerender(<ThreadWorkstreamPicker thread={mainThread} canOperate={false} />);
+  await expect.element(page.getByRole("button", { name: "Always show thread: on" })).toBeDisabled();
 });

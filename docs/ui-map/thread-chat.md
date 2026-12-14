@@ -76,7 +76,9 @@ use a 15% black selection overlay, increasing to 20% on hover.
 In a wide draft or thread composer, choose a model offering persistent reasoning.
 The [quick controls](../../apps/web/src/jones/composer/ComposerQuickControls.tsx)
 show **P** after **E**. Select **P** for Persistent, then **E** to return to
-Extra High. The highlight should follow the selection. Switch to a model without
+Extra High. Choose **H** and check that the model button shrinks to fit High.
+Double-click **E** on a model offering Max and verify Max is selected.
+The highlight should follow the selection. Switch to a model without
 persistent reasoning and check that **P** disappears. The
 [browser test](../../apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx)
 exercises the control and saved selection without sending a turn.
@@ -86,6 +88,18 @@ moving controls outside its column, and restoring the original layout. Local
 verification used an isolated component harness with reused dependencies;
 full app navigation and packaged native clients remain unverified. No sidebar
 behavior, telemetry collection, or provider configuration changed.
+
+### Provider account shortcuts
+
+In a wide draft, use two synthetic accounts from the same provider. Pick a
+different model on each account. Hover over the other account's
+[shortcut](../../apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx)
+and click it. If both accounts offer the current model, the tooltip and
+selection should show that model. Repeat from the same starting draft with
+the current model missing on the target account. Expect its remembered model,
+then its picker default if neither model is available.
+The [browser test](../../apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx)
+checks the label and click without sending a turn.
 
 ### Thread controls in Focus Mode gutters
 
@@ -219,7 +233,8 @@ inherited items should return ordinary tool history only.
 
 On macOS desktop, open a draft or existing thread. The
 [waveform button](../../apps/web/src/jones/superwhisper/ComposerSuperwhisperButton.tsx)
-sits beside the separate voice input microphone. In the
+sits between the voice input microphone and the separate round Send button.
+The mic and waveform use the same idle styling, and Send uses the theme color. In the
 [synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
 click **Consume Superwhisper recording** with setup pending. Expect a red
 **Starting…** button, then **Waiting…** when the desktop announces the capture.
@@ -384,10 +399,10 @@ only overlays opened by the journey. Preserve state for inspection.
 | Chat to Settings                                              | Follow provider/model setup, scheduled-task or connection links described in [Settings entry paths](settings.md#entry-paths-and-journeys).                                                                                                                                                                                                      | Correct settings section and scope; use Escape/back navigation to return to the fixture thread.                                                                                                  |
 
 In a message with a top-level thread, a fork and delegated threads, check
-that only the delegated links show **sub** between the icon and title. Include
-an archived child and a child on a linked machine. Narrow the view until a
-long title truncates. The tag should remain visible. Copy the link and open
-it to verify the original title and destination. The composer and sent
+that only the delegated links show **SUB** after the title (icon, name, then
+tag). Include an archived child and a child on a linked machine. Narrow the view
+until a long title truncates. The tag should remain visible. Copy the link and
+open it to verify the original title and destination. The composer and sent
 thread references share the same chip. A title alone cannot establish
 delegation on older servers.
 
