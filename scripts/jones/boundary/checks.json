@@ -5336,6 +5336,19 @@
       ]
     },
     {
+      "id": "jones-ios-native-device-screenshots",
+      "tests": [
+        "apps/server/src/device/SimlockDeviceHost.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/device/SimlockDeviceHost.test.ts apps/server/src/mcp/McpDeviceToolkit.test.ts apps/server/src/mcp/toolkits/device/handlers.test.ts",
+        "vp exec effect-tsgo vp lint apps/server/src/device/SimlockDeviceHost.ts apps/server/src/device/SimlockDeviceHost.test.ts apps/server/src/mcp/McpDeviceToolkit.test.ts apps/server/src/mcp/toolkits/device/handlers.ts apps/server/src/mcp/toolkits/device/tools.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-xcode-device-readiness",
       "tests": [
         "apps/server/src/jones/device/xcodeReadiness.test.ts",
