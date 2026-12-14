@@ -22,11 +22,14 @@ applies to this build and plan only. Leave a machine unchecked to review its
 installation manually. Installing on Laptop restarts Jones Code and can
 interrupt active work.
 
-For a large history, select **Allow 30 minutes for Laptop migration** before
-starting. The installer normally allows 15 minutes for the new app to start,
-migrate and report readiness. The extra time applies to this attempt, even
-while the app is closed. A successful startup finishes immediately. The
-installer can still stop early if the new app exits.
+Set **Laptop migration limit (seconds)** before downloading or when reviewing
+a staged Laptop install. Enter 180 for three minutes. The default is 900
+seconds (15 minutes). You can choose any whole number from 1 to 1800.
+This covers the new app's entire startup, including migrations and readiness
+checks. Very short limits can trigger rollback even when migrations are fast.
+The installer finishes as soon as readiness is verified and can fail early
+if the new app exits. Estimates never increase the limit automatically.
+You can also [set the limit or add time from the CLI](#control-laptop-startup-time).
 
 Laptop installs automatically only when this download created the verified
 stage and a fresh recovery check allows a clone or a full copy. If the check
@@ -215,6 +218,71 @@ updated** even when that machine is already running a newer build.
 Closing ends the old plan's queue and leaves installed builds, staged downloads
 and follower settings in place. The next plan starts with **Laptop** only.
 Use **Edit** to include other machines.
+
+### Control Laptop startup time
+
+On Laptop, check for updates in the running app so it knows the target build.
+Before downloading, set a limit for the next attempt. This example allows
+three minutes. Add `--target-version "$version"` to require the exact version
+you expect. Check the returned build and seconds before proceeding.
+
+```sh
+t3 jones updates migration set --seconds 180 --json
+```
+
+This saves the choice without starting a download, install or restart. It
+applies only to this Laptop and build, including an existing eligible plan.
+An explicit edit in the app replaces it. Set a new value for a retry.
+The **currently running** app must support custom limits. A newer CLI alone
+cannot change a fixed timer in an older app. Older versions may still show
+the 30-minute checkbox or use a fixed startup window.
+
+While the new app is starting, you can contact the detached installer even
+when the desktop and server are unavailable. Use the same account and home
+throughout. For a custom home, pass `--base-dir "$home"` to each command.
+
+```sh
+t3 jones updates migration status --json
+```
+
+Check the target and use the returned `environmentId`, `transactionId` and
+`trialId` for that attempt. The 90-second checkpoint is informational.
+To add two minutes to the **same** attempt before its deadline, run
+
+```sh
+t3 jones updates migration extend --environment-id "$environmentId" \
+  --transaction-id "$transactionId" --trial-id "$trialId" \
+  --request-id more-time-1 --seconds 120 --json
+```
+
+The total can reach 1800 seconds. Use a fresh request ID for each action.
+Reusing an accepted extension's ID with identical arguments during that trial
+does not add time twice. To request a stop before commit, run
+
+```sh
+t3 jones updates migration stop --environment-id "$environmentId" \
+  --transaction-id "$transactionId" --trial-id "$trialId" \
+  --request-id stop-1 --confirm --json
+```
+
+An accepted stop prevents commit. Recovery still has to verify that it can
+safely restore the previous app and data. It may pause for manual review.
+A lost reply or unavailable installer leaves the outcome unknown. Check
+`t3 jones updates inspect --offline --json` and **Install status** before retrying.
+
+Read the most recent local migration forecasts and measurements offline with
+
+```sh
+t3 jones updates migration history --json
+```
+
+The incoming backend calculates its forecast at startup when it knows which
+migrations are pending. Each step includes its migration ID, source, confidence,
+prediction, outcome and measured time when available. A positive `errorMs`
+means the migration ran longer than predicted. Unknown-confidence values are
+rough placeholders. A planned run may still be running or may have been
+interrupted. These timings cover database work only. They cannot establish
+whether the update committed.
 
 ### Inspect or recover from the command line
 

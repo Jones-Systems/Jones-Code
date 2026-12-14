@@ -25,6 +25,7 @@ import {
   updateEverythingRowHasWork,
   type UpdateEverythingMachine,
 } from "../../components/sidebar/updateEverything.logic";
+import { migrationReview } from "./migrationLimit";
 import { describeJonesBulkTargets } from "./bulkUpdates";
 import {
   connectionsPlanDispatch,
@@ -147,92 +148,131 @@ describe("Connections Match laptop", () => {
     version: "0.1.9-preview.20261119.44567304533.1",
   };
 
-  it("limits the bulk handoff to the confirmed machines and their individual choices", async () => {
-    const state = {
-      ...native(null),
-      view: { complete: false, autoInstall: 1, laptopAutoInstall: 1 },
-    } as const;
-    const unselected = EnvironmentId.make("unselected");
-    const late = EnvironmentId.make("late");
-    const manual = EnvironmentId.make("manual");
-    const observed: EnvironmentId[] = [];
-    const unused = async () => {
-      throw new Error("Unexpected host dispatch");
-    };
-    const unbind = bindInstallPlanServices(
-      {
-        bridge: {
-          installPlan: async () => ({ state }),
-          getUpdateState: async () => desktop,
-          onUpdateState: () => () => {},
+  it.each(["legacy", "seconds", "CLI change"])(
+    "limits the bulk handoff to the confirmed machines and their individual choices (%s)",
+    async (scenario) => {
+      const state = {
+        ...native(null),
+        laptop: { ...native(null).laptop, activeGeneration: generation },
+        view: {
+          complete: false,
+          autoInstall: 1,
+          laptopAutoInstall: 1,
+          ...(scenario === "legacy" ? {} : { migrationLimit: 1 as const }),
         },
-        devices: () => [],
-        observe: async (id) => {
-          observed.push(id);
-          return {
-            environmentId: id,
-            label: id,
-            canOperate: true,
-            fleetStatus: null,
-            observation: {
-              freshness: "fresh",
-              state: {
-                ...desktop.jones!,
-                environmentId: id,
-                installedSource: installed,
-                capability: { ...desktop.jones!.capability, operations: 1, exactSource: true },
-              },
-            },
-          };
-        },
-        host: unused,
-        legacy: unused,
-        operation: unused,
-        stop: unused,
-        confirm: unused,
-        chooseRecovery: unused,
-        now: () => Date.parse(observedAt),
-      },
-      createInstallStatusStore(),
-    );
-    const dispatch = vi.fn(async (_req: JonesInstallPlanRequest) => ({ state }));
-    try {
-      const targets = [hostId, manual, unselected, late].map((id) => ({
-        environmentId: id,
-        label: id,
-      }));
-      const choices = {
-        laptopId: environmentId,
-        selected: new Set([environmentId, hostId, manual]),
-        autoInstall: new Set([environmentId, hostId]),
-        extendedMigration: true,
+      } as const;
+      const unselected = EnvironmentId.make("unselected");
+      const late = EnvironmentId.make("late");
+      const manual = EnvironmentId.make("manual");
+      const observed: EnvironmentId[] = [];
+      const unused = async () => {
+        throw new Error("Unexpected host dispatch");
       };
-      const handOff = (options: typeof choices) =>
-        handOffJonesTargets(targets, dispatch, desktop.jones!.provenance!, undefined, options);
-      await expect(handOff({ ...choices, laptopId: late })).rejects.toThrow(/Review/);
-      await expect(handOff({ ...choices, autoInstall: new Set([unselected]) })).rejects.toThrow(
-        /Review/,
-      );
-      expect(dispatch).not.toHaveBeenCalled();
-      await handOff(choices);
-      expect(observed).toEqual([hostId, manual]);
-      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      const unbind = bindInstallPlanServices(
         {
-          type: "start",
-          origin: "update-everything",
-          target: { ...target, laptopArtifactId: 99 },
-          select: [
-            { environmentId: hostId, label: hostId, route: "operations", autoInstall: true },
-            { environmentId: manual, label: manual, route: "operations" },
-          ],
-          laptop: { action: "download", autoInstall: true, extendedMigration: true },
+          bridge: {
+            installPlan: async () => ({
+              state:
+                scenario === "CLI change" && observed.length > 0
+                  ? {
+                      ...state,
+                      view: {
+                        ...state.view,
+                        pendingMigration: {
+                          target: { ...target, laptopArtifactId: 99 },
+                          generation,
+                          environmentId,
+                          migrationSeconds: 500,
+                        },
+                      },
+                    }
+                  : state,
+            }),
+            getUpdateState: async () => desktop,
+            onUpdateState: () => () => {},
+          },
+          devices: () => [],
+          observe: async (id) => {
+            observed.push(id);
+            return {
+              environmentId: id,
+              label: id,
+              canOperate: true,
+              fleetStatus: null,
+              observation: {
+                freshness: "fresh",
+                state: {
+                  ...desktop.jones!,
+                  environmentId: id,
+                  installedSource: installed,
+                  capability: { ...desktop.jones!.capability, operations: 1, exactSource: true },
+                },
+              },
+            };
+          },
+          host: unused,
+          legacy: unused,
+          operation: unused,
+          stop: unused,
+          confirm: unused,
+          chooseRecovery: unused,
+          now: () => Date.parse(observedAt),
         },
-        state,
+        createInstallStatusStore(),
       );
-    } finally {
-      unbind();
-    }
-  });
+      const dispatch = vi.fn(async (_req: JonesInstallPlanRequest) => ({ state }));
+      try {
+        const targets = [hostId, manual, unselected, late].map((id) => ({
+          environmentId: id,
+          label: id,
+        }));
+        const choices = {
+          laptopId: environmentId,
+          selected: new Set([environmentId, hostId, manual]),
+          autoInstall: new Set([environmentId, hostId]),
+          ...(scenario === "legacy"
+            ? { extendedMigration: true }
+            : {
+                migrationSeconds: 781,
+                migrationReviewKey: migrationReview(state, desktop.jones!.provenance)!.key,
+              }),
+        };
+        const handOff = (options: typeof choices) =>
+          handOffJonesTargets(targets, dispatch, desktop.jones!.provenance!, undefined, options);
+        await expect(handOff({ ...choices, laptopId: late })).rejects.toThrow(/Review/);
+        await expect(handOff({ ...choices, autoInstall: new Set([unselected]) })).rejects.toThrow(
+          /Review/,
+        );
+        expect(dispatch).not.toHaveBeenCalled();
+        if (scenario === "CLI change") {
+          await expect(handOff(choices)).rejects.toThrow(/migration options changed/);
+          expect(dispatch).not.toHaveBeenCalled();
+          return;
+        }
+        await handOff(choices);
+        expect(observed).toEqual([hostId, manual]);
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+          {
+            type: "start",
+            origin: "update-everything",
+            target: { ...target, laptopArtifactId: 99 },
+            select: [
+              { environmentId: hostId, label: hostId, route: "operations", autoInstall: true },
+              { environmentId: manual, label: manual, route: "operations" },
+            ],
+            laptop: {
+              action: "download",
+              autoInstall: true,
+              ...(scenario === "legacy" ? { extendedMigration: true } : { migrationSeconds: 781 }),
+            },
+          },
+          state,
+        );
+      } finally {
+        unbind();
+      }
+    },
+  );
 
   it.each(["ready", "matching-source", "stale", "different-plan"] as const)(
     "uses only verified running evidence for exact handoff (%s)",

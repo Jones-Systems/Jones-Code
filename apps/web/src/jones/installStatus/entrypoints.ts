@@ -1,3 +1,4 @@
+import { migrationRequest, migrationReview } from "./migrationLimit";
 import { msg, select } from "gt-react";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
@@ -239,7 +240,10 @@ async function routeLaptop(
       latest.previewSelection !== draft.previewSelection ||
       latest.previewLaptop !== draft.previewLaptop ||
       (previewSelection.some((entry) => entry.autoInstall) && read.state.view.autoInstall !== 1) ||
-      ((options?.autoInstall || options?.extendedMigration) &&
+      (options?.migrationSeconds !== undefined && read.state.view.migrationLimit !== 1) ||
+      ((options?.autoInstall ||
+        options?.extendedMigration ||
+        options?.migrationSeconds !== undefined) &&
         (read.state.view.laptopAutoInstall !== 1 || target.laptopArtifactId === undefined)) ||
       (options?.autoInstall && (action !== "download" || desktop.jones?.phase !== "available")))
   )
@@ -261,7 +265,7 @@ async function routeLaptop(
           laptop: {
             action,
             ...(options?.autoInstall ? { autoInstall: true } : {}),
-            ...(options?.extendedMigration ? { extendedMigration: true } : {}),
+            ...migrationRequest(options),
             ...(review === undefined ? {} : { review }),
           },
         };
@@ -402,7 +406,9 @@ export interface JonesBulkInstallOptions {
   readonly laptopId: EnvironmentId;
   readonly selected: ReadonlySet<EnvironmentId>;
   readonly autoInstall: ReadonlySet<EnvironmentId>;
-  readonly extendedMigration: boolean;
+  readonly extendedMigration?: boolean;
+  readonly migrationSeconds?: number;
+  readonly migrationReviewKey?: string;
 }
 
 interface JonesHandoffTarget {
@@ -501,6 +507,8 @@ export async function handOffJonesTargets(
       (options !== undefined &&
         (read.state.view.laptopAutoInstall !== 1 ||
           read.state.laptop.environmentId !== options.laptopId ||
+          options.migrationReviewKey !== migrationReview(read.state, reviewedBuild)?.key ||
+          (options.migrationSeconds !== undefined && read.state.view.migrationLimit !== 1) ||
           (read.state.view.autoInstall !== 1 &&
             [...options.autoInstall].some((id) => id !== options.laptopId)))) ||
       target?.sourceSha !== reviewedBuild.sourceSha ||
@@ -582,6 +590,17 @@ export async function handOffJonesTargets(
     }
   }
   if (selections.length === 0 && reviewedBuild === undefined) return results;
+  // Peer observations can outlive a CLI change on Laptop. Recheck before sending an override.
+  if (options?.migrationReviewKey !== undefined) {
+    const latest = await requestInstallPlan({ type: "read" }, binding);
+    requireWritablePlan(binding, latest);
+    if (
+      latest.state.current !== null ||
+      latest.state.laptop.environmentId !== options.laptopId ||
+      migrationReview(latest.state, reviewedBuild)?.key !== options.migrationReviewKey
+    )
+      throw new Error("Laptop migration options changed. Review Updates again.");
+  }
   requireWritablePlan(binding, read);
   if (current === null) {
     const overlap = retainedRecoveryIssue(read.state, read.state.laptop.environmentId);
@@ -610,7 +629,7 @@ export async function handOffJonesTargets(
                 laptop: {
                   action: "download" as const,
                   ...(options?.autoInstall.has(options.laptopId) ? { autoInstall: true } : {}),
-                  ...(options?.extendedMigration ? { extendedMigration: true } : {}),
+                  ...migrationRequest(options),
                 },
               }
             : {}),

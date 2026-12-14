@@ -4,6 +4,8 @@ import { EnvironmentId } from "@t3tools/contracts";
 import {
   JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES,
   JonesInstallPlanCliResponse,
+  JonesMigrationSeconds,
+  type JonesInstallPlanTarget,
   confirmsInstallPlanCancellation,
   findInstallPlanResultPlan,
   type JonesInstallPlanCliRequest,
@@ -28,6 +30,8 @@ import {
   runHostRecovery,
   runInstallInspect,
 } from "./installRecoveryClient.ts";
+import { migrationTrialCommands } from "./migrationTrialCli.ts";
+import { migrationTimingCommand } from "./migrationTimingCli.ts";
 
 const common = { ...projectLocationFlags, json: Flag.Boolean("json") };
 const environmentId = Flag.String("environment-id").pipe(Flag.withSchema(EnvironmentId));
@@ -167,7 +171,7 @@ const recoverCleanup = Command.make("recover-cleanup", {
 
 const isPlanResponse = Schema.is(JonesInstallPlanCliResponse);
 
-const runPlan = Effect.fn("InstallRecovery.runPlan")(function* (
+const requestPlan = Effect.fn("InstallRecovery.requestPlan")(function* (
   flags: { readonly baseDir: Option.Option<string>; readonly json: boolean },
   action: JonesInstallPlanCliRequest["action"],
 ) {
@@ -246,8 +250,96 @@ const runPlan = Effect.fn("InstallRecovery.runPlan")(function* (
           : "Cancellation from the requested revision is unconfirmed. Read plan status again.",
     });
   }
-  yield* print(flags.json, output);
+  return output;
 });
+
+const runPlan = Effect.fn("InstallRecovery.runPlan")(function* (
+  flags: { readonly baseDir: Option.Option<string>; readonly json: boolean },
+  action: JonesInstallPlanCliRequest["action"],
+) {
+  yield* print(flags.json, yield* requestPlan(flags, action));
+});
+
+// Read the outgoing desktop's qualified build before naming a target. A setup
+// request cannot grant consent to download or install, even if no plan exists.
+const migrationSet = Command.make("set", {
+  ...common,
+  seconds: Flag.Int("seconds").pipe(Flag.withSchema(JonesMigrationSeconds)),
+  targetVersion: Flag.String("target-version").pipe(Flag.optional),
+}).pipe(
+  Command.withDescription(
+    "Set the current Laptop candidate's startup limit (1–1800 seconds) for one attempt. Starts no work.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const { state } = yield* requestPlan(flags, { type: "read" });
+      const target = state.view.migrationTarget;
+      const { environmentId: laptop, activeGeneration: generation } = state.laptop;
+      if (state.view.migrationLimit !== 1 || state.readOnly !== undefined)
+        return yield* new InstallRecoveryError({
+          detail:
+            state.readOnly?.message ??
+            "The running Laptop app does not support custom startup limits. Its current installer keeps its original deadline.",
+        });
+      if (
+        !laptop ||
+        !generation ||
+        state.documentRevision === undefined ||
+        !target?.laptopArtifactId
+      )
+        return yield* new InstallRecoveryError({
+          detail: "Check for a qualified Laptop update first. No startup limit was saved.",
+        });
+      if (Option.isSome(flags.targetVersion) && flags.targetVersion.value !== target.version)
+        return yield* new InstallRecoveryError({
+          detail: "The selected Laptop update has a different version. Check the target again.",
+        });
+      const { state: saved } = yield* requestPlan(flags, {
+        type: "set-migration-limit",
+        environmentId: laptop,
+        expectedGeneration: generation,
+        expectedDocumentRevision: state.documentRevision,
+        target,
+        migrationSeconds: flags.seconds,
+      });
+      const matches = (other: JonesInstallPlanTarget) =>
+        other.repository === target.repository &&
+        other.sourceSha === target.sourceSha &&
+        other.sourceTree === target.sourceTree &&
+        other.version === target.version &&
+        other.laptopArtifactId === target.laptopArtifactId;
+      const pending = saved.view.pendingMigration;
+      const current = saved.current;
+      const pendingMatches =
+        pending !== undefined &&
+        pending.environmentId === laptop &&
+        pending.generation === generation &&
+        matches(pending.target) &&
+        pending.migrationSeconds === flags.seconds;
+      const planMatches =
+        current !== null &&
+        current.laptop.environmentId === laptop &&
+        matches(current.target) &&
+        current.laptop.migrationSeconds === flags.seconds;
+      if (
+        saved.laptop.environmentId !== laptop ||
+        saved.laptop.activeGeneration !== generation ||
+        saved.readOnly !== undefined ||
+        saved.view.migrationLimit !== 1 ||
+        (!pendingMatches && !planMatches)
+      )
+        return yield* new InstallRecoveryError({
+          detail: "Startup limit not confirmed. Read plan status before trying again.",
+        });
+      yield* print(flags.json, {
+        environmentId: laptop,
+        target,
+        migrationSeconds: flags.seconds,
+        ...(planMatches ? { planId: current.planId } : {}),
+      });
+    }),
+  ),
+);
 
 const planStatus = Command.make("status", {
   ...common,
@@ -298,6 +390,10 @@ export const installRecoveryCommand = Command.make("updates").pipe(
     ...operations,
     stop,
     recoverCleanup,
+    Command.make("migration").pipe(
+      Command.withDescription("Control a Laptop startup deadline and inspect migration estimates."),
+      Command.withSubcommands([migrationSet, ...migrationTrialCommands, migrationTimingCommand]),
+    ),
     Command.make("plan").pipe(
       Command.withDescription("Inspect the native Laptop rollout or cancel an exact revision."),
       Command.withSubcommands([planStatus, planCancel]),

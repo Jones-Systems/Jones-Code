@@ -147,6 +147,7 @@ function fixture(persistentStore?: InstallPlanStore) {
         _plan?: {
           readonly operationId: string;
           readonly extendedMigration?: boolean;
+          readonly migrationSeconds?: number;
           readonly recovery?: JonesInstallPlanReview["recovery"];
         },
       ) => ({ accepted: true, completed: false, failed: false }),
@@ -1895,6 +1896,273 @@ describe("one-time automatic Laptop install", () => {
     };
     return { ...f, stage, release, held, current: () => f.snapshot().document.current! };
   }
+
+  const limit = {
+    type: "set-migration-limit",
+    expectedGeneration: transaction,
+    expectedDocumentRevision: 0,
+    environmentId: laptop,
+    target: start.target,
+    migrationSeconds: 543,
+  } as const;
+
+  effectIt.effect(
+    "applies the CLI limit once even for a direct staged install without a renderer plan",
+    () =>
+      Effect.gen(function* () {
+        const f = setup();
+        f.stage();
+        const saved = yield* dispatchInstallPlanCli(
+          { version: 1, requestId: id(92), type: "jones-install-plan", action: limit },
+          (input) => Effect.promise(() => f.coordinator.request(input)),
+        );
+        expect(saved).toMatchObject({
+          ok: true,
+          result: { state: { view: { pendingMigration: { migrationSeconds: 543 } } } },
+        });
+        yield* Effect.promise(async () => {
+          await expect(f.coordinator.takeDirectMigrationLimit("stage", "other")).rejects.toThrow(
+            /review/,
+          );
+          expect(await f.coordinator.takeDirectMigrationLimit("stage", transaction)).toBe(543);
+          expect(
+            await f.coordinator.takeDirectMigrationLimit("stage", transaction),
+          ).toBeUndefined();
+        });
+        expect(f.snapshot().document.current).toBeNull();
+        expect(f.controller.install).not.toHaveBeenCalled();
+      }),
+  );
+
+  it("keeps a preselected limit across restart without granting work and consumes it once on automatic install", async () => {
+    const f = setup();
+    const saved = await f.coordinator.request(limit);
+    expect(saved.refused).toBeUndefined();
+    expect(saved.state).toMatchObject({
+      current: null,
+      documentRevision: 1,
+      view: {
+        migrationLimit: 1,
+        migrationTarget: start.target,
+        pendingMigration: {
+          environmentId: laptop,
+          generation: transaction,
+          target: start.target,
+          migrationSeconds: 543,
+        },
+      },
+    });
+    expect(f.snapshot().dispositions.targets).toEqual([]);
+    expect(f.controller.download).not.toHaveBeenCalled();
+    expect(f.controller.recoveryPreflight).not.toHaveBeenCalled();
+    expect(f.controller.install).not.toHaveBeenCalled();
+    f.coordinator.dispose();
+    const reopened = createInstallPlanCoordinator(f.options);
+    expect((await reopened.request({ type: "read" })).state.view.pendingMigration).toEqual(
+      saved.state.view.pendingMigration,
+    );
+    f.controller.install.mockResolvedValueOnce({
+      accepted: false,
+      completed: false,
+      failed: false,
+    });
+    const download = await reopened.request({
+      ...start,
+      laptop: { action: "download", autoInstall: true },
+    });
+    expect(download.state.current?.laptop.migrationSeconds).toBe(543);
+    expect(f.snapshot().document.pendingMigration).toBeUndefined();
+    f.release.resolve();
+    await f.held.promise;
+    const plan = f.current();
+    expect(plan.laptop.migrationSeconds).toBeUndefined();
+    expect(plan.laptop.operations.at(-1)).toMatchObject({ step: "install", migrationSeconds: 543 });
+    expect(f.controller.install).toHaveBeenCalledExactlyOnceWith(
+      "stage",
+      undefined,
+      expect.objectContaining({ migrationSeconds: 543 }),
+    );
+    const retry = await reopened.request({
+      type: "laptop",
+      action: "install",
+      planId: plan.planId,
+      review,
+    });
+    expect(retry.refused).toBeUndefined();
+    expect(f.controller.install).toHaveBeenLastCalledWith("stage", undefined, {
+      operationId: retry.state.current!.laptop.operations.at(-1)!.operationId,
+    });
+  });
+
+  it.each([undefined, 1, 1800] as const)(
+    "honors manual override %s and rejects changes after reservation",
+    async (migrationSeconds) => {
+      const f = setup();
+      f.stage();
+      await f.coordinator.request(limit);
+      const manual = await f.coordinator.request({
+        ...start,
+        laptop: {
+          action: "install",
+          review,
+          ...(migrationSeconds === undefined ? {} : { migrationSeconds }),
+        },
+      });
+      expect(manual.refused).toBeUndefined();
+      expect(f.snapshot().document.pendingMigration).toBeUndefined();
+      expect(f.controller.install).toHaveBeenCalledExactlyOnceWith("stage", undefined, {
+        operationId: manual.state.current!.laptop.operations.at(-1)!.operationId,
+        migrationSeconds: migrationSeconds ?? 543,
+      });
+      const late = await f.coordinator.request({
+        ...limit,
+        expectedDocumentRevision: manual.state.documentRevision!,
+      });
+      expect(late.refused).toBeDefined();
+      expect(late.state.view.migrationTarget).toBeUndefined();
+      expect(f.controller.install).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("rejects stale, mismatched and ambiguous choices without replacing the saved limit", async () => {
+    const f = setup();
+    await f.coordinator.request(limit);
+    expect((await f.coordinator.request({ ...limit, migrationSeconds: 80 })).refused?.code).toBe(
+      "stale-revision",
+    );
+    for (const change of [
+      { environmentId: remote },
+      { expectedGeneration: "another-generation" },
+      { target },
+      { target: { ...start.target, laptopArtifactId: 2 } },
+      { target: { ...start.target, version: "different" } },
+      { migrationSeconds: 0 },
+      { migrationSeconds: 1801 },
+      { migrationSeconds: 1.5 },
+    ]) {
+      const rejected = await f.coordinator.request({
+        ...limit,
+        expectedDocumentRevision: 1,
+        ...change,
+      });
+      expect(rejected.refused).toBeDefined();
+      expect(rejected.state.documentRevision).toBe(1);
+    }
+    const mixed = await f.coordinator.request({
+      ...start,
+      laptop: { ...start.laptop, migrationSeconds: 72 },
+    });
+    expect(mixed.refused?.code).toBe("invalid-evidence");
+    expect(mixed.state.current).toBeNull();
+    expect(mixed.state.view.pendingMigration?.migrationSeconds).toBe(543);
+    expect(f.controller.download).not.toHaveBeenCalled();
+  });
+
+  it.each(["generation", "artifact"])(
+    "retires the pending choice after a changed %s even if the original returns",
+    async (change) => {
+      const f = setup();
+      await f.coordinator.request(limit);
+      const original = f.controller.state;
+      const native = original.jones!;
+      if (change === "generation") f.setEvidence({ activeGeneration: "replacement" });
+      else
+        f.controller.state = {
+          ...original,
+          jones: { ...native, provenance: { ...native.provenance!, artifactId: 2 } },
+        };
+      expect(
+        (await f.coordinator.request({ type: "read" })).state.view.pendingMigration,
+      ).toBeUndefined();
+      f.controller.state = original;
+      f.setEvidence({ activeGeneration: transaction });
+      f.stage();
+      const manual = await f.coordinator.request({
+        ...start,
+        laptop: { action: "install", review },
+      });
+      expect(manual.refused).toBeUndefined();
+      expect(f.controller.install).toHaveBeenCalledExactlyOnceWith("stage", undefined, {
+        operationId: manual.state.current!.laptop.operations.at(-1)!.operationId,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "edits an active download without enabling install and lets legacy %s clear a numeric choice",
+    async (extendedMigration) => {
+      const f = setup();
+      const initial = await f.coordinator.request({
+        ...start,
+        laptop: { action: "download", extendedMigration: true },
+      });
+      const changed = await f.coordinator.request({
+        ...limit,
+        expectedDocumentRevision: initial.state.documentRevision!,
+      });
+      expect(changed.refused).toBeUndefined();
+      expect(changed.state.current?.laptop.migrationSeconds).toBe(543);
+      expect(changed.state.current?.laptop.extendedMigration).toBeUndefined();
+      expect(changed.state.current?.laptop.autoInstall).toBeUndefined();
+      const edit = {
+        type: "edit",
+        planId: f.current().planId,
+        expectedRevision: f.current().revision,
+        select: [],
+        deselect: [],
+      } as const;
+      const numeric = await f.coordinator.request({ ...edit, laptop: { migrationSeconds: 91 } });
+      expect(numeric.state.current?.laptop.migrationSeconds).toBe(91);
+      const legacy = await f.coordinator.request({
+        ...edit,
+        expectedRevision: f.current().revision,
+        laptop: { extendedMigration },
+      });
+      expect(legacy.refused).toBeUndefined();
+      expect(legacy.state.current?.laptop.migrationSeconds).toBeUndefined();
+      expect(legacy.state.current?.laptop.extendedMigration === true).toBe(extendedMigration);
+      expect(f.controller.download).toHaveBeenCalledTimes(1);
+      expect(f.controller.install).not.toHaveBeenCalled();
+      f.release.resolve();
+    },
+  );
+
+  it("refuses a pre-close revision without queuing a limit for the next plan", async () => {
+    const f = setup();
+    const started = await f.coordinator.request({ ...start, laptop: { action: "download" } });
+    const closed = await f.coordinator.request(cancelRequest(f.current()));
+    expect(closed.refused).toBeUndefined();
+    const late = await f.coordinator.request({
+      ...limit,
+      expectedDocumentRevision: started.state.documentRevision!,
+    });
+    expect(late.refused?.code).toBe("stale-revision");
+    expect(late.state.current).toBeNull();
+    expect(f.snapshot().document.pendingMigration).toBeUndefined();
+    expect(f.controller.install).not.toHaveBeenCalled();
+    f.release.resolve();
+  });
+
+  it("withholds the native migration choice when the journal is read-only", async () => {
+    const f = setup();
+    const coordinator = createInstallPlanCoordinator({
+      ...f.options,
+      store: {
+        transact: (work) =>
+          f.options.store.transact((snapshot) =>
+            work({
+              ...snapshot,
+              readOnly: { code: "newer-schema", message: "Upgrade required." },
+            }),
+          ),
+      },
+    });
+    const result = await coordinator.request(limit);
+    expect(result.refused?.code).toBe("newer-schema");
+    expect(result.state.view.migrationLimit).toBeUndefined();
+    expect(result.state.view.migrationTarget).toBeUndefined();
+    expect(f.snapshot().document.pendingMigration).toBeUndefined();
+  });
 
   it("leaves a newly created stage manual by default, even with extra migration time selected", async () => {
     const f = setup();

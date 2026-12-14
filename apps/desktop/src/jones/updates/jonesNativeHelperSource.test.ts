@@ -506,7 +506,45 @@ def synthetic_launch(active, descriptor=None):
     if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'): receipt['sourceSha'] = 'wrong-source'
     if fault.startswith('authority-'): receipt['sourceSha'] = 'wrong-source'
     if fault == 'resume-dispatched': durable(tx / 'resume-dispatched.json', {'uncertain': True}, True)
-    if fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+    if fault.startswith('control-'):
+        clock = [0]
+        time.monotonic = lambda: clock[0]
+        def advance_control(delay):
+            assert 0 < delay <= 0.1
+            if fault == 'control-stop-unknown':
+                clock[0] = 1
+                durable(tx / 'trial-receipt.json', dict(receipt, startupGateProtocol=False), True)
+            elif fault == 'control-stop-waiting':
+                raise AssertionError('Accepted stop did not interrupt waiting')
+            else:
+                clock[0] += 1
+                if clock[0] == 2: durable(tx / 'trial-receipt.json', receipt, True)
+        time.sleep = advance_control
+        native_poll = MigrationTrial.poll
+        def inject(trial):
+            assert trial.initial == 1
+            action = 'extend' if fault == 'control-extend' else 'stop'
+            if fault == 'control-expire-validating':
+                clock[0] = 1
+            elif (clock[0] == 0 and fault in ('control-extend', 'control-stop-waiting', 'control-stop-unknown')) or fault == 'control-stop-validated':
+                import socket
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(1)
+                    client.connect(str(trial.path))
+                    request = dict(trial.binding, protocol=1, action=action, requestId='owner')
+                    if action == 'extend': request.update(seconds=2)
+                    else: request.update(confirm=True)
+                    client.sendall(json.dumps(request).encode() + b'\n')
+                    native_poll(trial)
+                    response = json.loads(client.recv(16384))
+                    assert response['result'] == 'accepted' and response['stopAccepted'] == (action == 'stop')
+                    events.append('accepted-' + action)
+                    if fault == 'control-stop-unknown': advance_control(0.1)
+            else: native_poll(trial)
+        MigrationTrial.poll = inject
+        if fault in ('control-stop-validated', 'control-expire-validating'):
+            durable(tx / 'trial-receipt.json', receipt, True)
+    elif fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
         elapsed = 0
         def advance_trial(delay):
             nonlocal elapsed
@@ -583,9 +621,10 @@ if fault in ('stale-home', 'candidate-gate-missing', 'candidate-gate-wrong', 'ca
     if fault != 'stale-home': assert read(manifest_path) == expected
     print(json.dumps({'phase': 'refused', 'events': events}))
 else:
-    if extended_migration:
+    if extended_migration or fault.startswith('control-'):
         from types import SimpleNamespace
-        sys.argv = ['helper', '--manifest', str(manifest_path), '--activate', str(tx / 'intent.json'), '--extended-migration']
+        sys.argv = ['helper', '--manifest', str(manifest_path), '--activate', str(tx / 'intent.json')]
+        sys.argv += ['--extended-migration'] if extended_migration else ['--migration-seconds', '1']
         # Only the CLI sees Darwin and a stable bundle. State recovery uses the real fixture platform.
         cli = dict(globals(), sys=SimpleNamespace(platform='darwin'), bundle_identity=lambda active: None)
         exec(${JSON.stringify(jonesNativeHelperSource.slice(jonesNativeHelperSource.indexOf("\nparser = argparse.ArgumentParser()")))}, cli)
@@ -627,7 +666,21 @@ else:
             assert time.monotonic() == 120 and 'Candidate app stopped' in journal['message']
         else:
             assert time.monotonic() == (1800 if extended_migration else 900) and 'Candidate did not prove native readiness' in journal['message']
-    if fault in ('success', 'slow-migration'):
+    if fault.startswith('control-'):
+        if fault == 'control-extend':
+            assert 'accepted-extend' in events and time.monotonic() == 2
+        else:
+            assert read(manifest_path) == expected and 'manifest-commit' not in events
+            assert not (tx / 'commit-grant.json').exists()
+            if fault == 'control-expire-validating':
+                assert 'Candidate did not prove native readiness' in journal['message']
+            else:
+                assert 'accepted-stop' in events
+                if fault != 'control-stop-unknown': assert 'Owner requested migration stop' in journal['message']
+            if fault in ('control-stop-validated', 'control-expire-validating'):
+                assert 'stop:2' in events and journal['backendWriter']['pid'] == 654
+            if fault == 'control-stop-unknown': assert 'authority-fence' not in events and 'backendWriter' not in journal
+    if fault in ('success', 'slow-migration', 'control-extend'):
         activate(tx / 'intent.json')
         assert events.count('candidate-launch') == 1
         descriptor = read(tx / 'trial-descriptor.json')
@@ -4170,6 +4223,11 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
     ["extended-slow-migration", "resumed"],
     ["extended-trial-timeout", "rolled-back"],
     ["extended-trial-exit", "rolled-back"],
+    ["control-extend", "resumed"],
+    ["control-stop-waiting", "rolled-back"],
+    ["control-stop-validated", "rolled-back"],
+    ["control-stop-unknown", "blocked"],
+    ["control-expire-validating", "rolled-back"],
     ["trial-mismatch", "rolled-back"],
     ["restart-refused", "rolled-back"],
     ["snapshot-restart-refused", "rolled-back"],
@@ -4295,6 +4353,79 @@ assert 'restart-previous' not in events
       }
     },
   );
+  it("binds offline migration controls to a private live trial and caps exact replays", async () => {
+    const f = await fixture();
+    try {
+      const setup = activationScenario.split("\nevents = []")[0];
+      const scenario = String.raw`
+import socket
+clock = [0]
+time.monotonic = lambda: clock[0]
+trial = MigrationTrial(intent, migration_seconds('901'))
+assert migration_seconds('1800') == 1800
+def exchange(request, lost=False):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        client.connect(str(trial.path))
+        client.sendall((json.dumps(request) if isinstance(request, dict) else request).encode() + b'\n')
+        if lost: client.close()
+        trial.poll()
+        if lost: return
+        data = client.recv(16384)
+        return json.loads(data) if data else None
+try:
+    trial.bind()
+    trial.start()
+    assert stat.S_IMODE(trial.directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(trial.path.stat().st_mode) == 0o600
+    status = dict(protocol=1, requestId='inspect', action='status')
+    first = exchange(status)
+    assert not first['checkpointReached'] and first['remainingSeconds'] == 901
+    assert first['generation'] == expected['generation'] and first['profile'] == expected['profile']
+    assert first['sourceSha'] == staged['sourceSha'] and first['stagedHandle'] == staged['handle']
+    assert first['trialId'] != MigrationTrial(intent, 901).binding['trialId']
+    target = {key: first[key] for key in ('trialId', 'transactionId', 'environmentId')}
+    extend = dict(target, protocol=1, requestId='add', action='extend', seconds=899)
+    for key in target:
+        assert exchange(dict(extend, **{key:'other'}))['result'] == 'stale'
+    for value in (0, -1, True, 1.0, '1', 1801):
+        assert exchange(dict(extend, seconds=value))['result'] == 'invalid'
+    assert exchange(dict(extend, extra=True))['result'] == 'invalid'
+    assert exchange(dict(target, protocol=1, requestId='stop', action='stop', confirm=1))['result'] == 'invalid'
+    assert exchange(json.dumps(extend)[:-1] + ', "seconds": 1}') is None
+    assert exchange('not-json') is None
+    clock[0] = 90
+    checkpoint = exchange(status)
+    assert checkpoint['checkpointReached'] and checkpoint['elapsedSeconds'] == 90 and checkpoint['remainingSeconds'] == 811
+    exchange(extend, lost=True)
+    replay = exchange(extend)
+    assert replay['replayed'] and replay['budgetSeconds'] == 1800 and replay['remainingSeconds'] == 1710
+    assert exchange(dict(extend, seconds=1))['result'] == 'conflict'
+    assert exchange(dict(target, protocol=1, requestId='add', action='stop', confirm=True))['result'] == 'conflict'
+    assert exchange(dict(extend, requestId='over', seconds=1))['result'] == 'limit'
+    clock[0] = 1800
+    assert exchange(dict(extend, requestId='late', seconds=1))['result'] == 'closed'
+    assert exchange(dict(target, protocol=1, requestId='stop', action='stop', confirm=True))['result'] == 'closed'
+    assert not trial.stopped
+finally:
+    trial.close()
+assert not os.path.lexists(trial.path)
+trial.directory.mkdir(mode=0o700)
+try:
+    trial.directory.chmod(0o755)
+    try: MigrationTrial(intent, 901).bind()
+    except RuntimeError: pass
+    else: raise AssertionError('Unsafe socket directory was accepted')
+finally: trial.directory.rmdir()
+`;
+      await runPython(`${helperDefinitions}\n${setup}\n${scenario}`, [f.directory, "success"], {
+        encoding: "utf8",
+        timeout: 10000,
+      });
+    } finally {
+      await f.cleanup();
+    }
+  });
   it("pairs and restores without scanning database or profile contents", async () => {
     const f = await fixture();
     try {
@@ -5441,6 +5572,10 @@ print('kernel-errors-and-races')
       `${kernelCliHarness()}\n` +
         String.raw`
 for argv in [
+    ['--manifest','/unread','--launch','--migration-seconds','1'],
+    ['--manifest','/unread','--activate','plan','--migration-seconds','1','--extended-migration'],
+    ['--manifest','/unread','--activate','plan','--migration-seconds','1','--migration-seconds','2'],
+    *[['--manifest','/unread','--activate','plan','--migration-seconds',value] for value in ('0','-1','1801','1.5','+1','１２','1_0','')],
     ['--manifest','/unread','--launch','--extended-migration'],
     ['--manifest','/unread','--manual-install','plan','--extended-migration'],
     ['--manifest','/unread','--claim-activation','request','--extended-migration'],
