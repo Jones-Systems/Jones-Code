@@ -13,6 +13,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { antigravityPlannerStepHasToolCalls } from "./AntigravityChildWork.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
+import { isTransientAntigravityInvalidArgument } from "../../jones/provider/antigravityTransientInvalidArgument.ts";
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
@@ -325,14 +326,23 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  const trimmedMessage = message!.trim();
+  const transientInvalidArgument = isTransientAntigravityInvalidArgument({
+    httpStatus,
+    status,
+    message: trimmedMessage,
+    text,
+    reachedModel: step?.reachedModel === true,
+  });
+  const transientResume = transientNotFound || transientInvalidArgument;
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
-    message: message!.trim(),
+    message: trimmedMessage,
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable: rateLimited || transientResume || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
   });
-  return transientNotFound
+  return transientResume
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
     : reusable(failure);
 }
