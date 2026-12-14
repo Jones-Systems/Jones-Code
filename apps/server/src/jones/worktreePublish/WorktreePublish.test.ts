@@ -1004,6 +1004,12 @@ const enableAutoCleanPolicy = Effect.fn("test.enableAutoCleanPolicy")(function* 
 /** Every path that publishes a branch: an owner handover, an owner-approved push, and a policy push. */
 const BRANCH_PUBLISH_MODES = ["hand_over", "owner_push_branch", "auto_clean_push"] as const;
 type BranchPublishMode = (typeof BRANCH_PUBLISH_MODES)[number];
+// Owner decisions (hand_over, push_branch) share one preflight before branching on the decision,
+// so fence-state failures need only one owner decision beside the separate auto-publish path.
+const FENCE_FAILURE_MODES = [
+  "hand_over",
+  "auto_clean_push",
+] as const satisfies ReadonlyArray<BranchPublishMode>;
 
 /**
  * Attempts a branch publication in one mode. `injectFault` runs once the request is ready
@@ -1158,7 +1164,7 @@ describe.concurrent("WorktreePublishService branch publication fencing", () => {
     },
   );
 
-  it.effect.each(BRANCH_PUBLISH_MODES)(
+  it.effect.each(FENCE_FAILURE_MODES)(
     "%s: fails closed when the fence key cannot be computed",
     (mode) => {
       const branch = `feat/digest-${mode}`;
@@ -1182,7 +1188,7 @@ describe.concurrent("WorktreePublishService branch publication fencing", () => {
     },
   );
 
-  it.effect.each(BRANCH_PUBLISH_MODES)("%s: fails closed when the fence lookup fails", (mode) => {
+  it.effect.each(FENCE_FAILURE_MODES)("%s: fails closed when the fence lookup fails", (mode) => {
     const branch = `feat/sql-${mode}`;
     const fx = setupRepoFixture(branch);
 
