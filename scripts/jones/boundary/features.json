@@ -3489,6 +3489,7 @@
         "apps/web/src/jones/threadMonitor/cohort.test.ts",
         "apps/web/src/jones/threadMonitor/peerStore.test.ts",
         "apps/web/src/jones/threadMonitor/planFollowUp.test.ts",
+        "apps/web/src/jones/threadMonitor/snapshots.test.ts",
         "apps/web/src/jones/threadMonitor/store.test.ts",
         "apps/web/src/jones/threadMonitor/viewState.test.ts",
         "packages/client-runtime/src/jones/threadMonitor/guardedSettle.test.ts",
