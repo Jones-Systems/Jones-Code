@@ -16,7 +16,7 @@ export interface AlwaysShowChangedRef {
 }
 
 export class AlwaysShowChanged extends Context.Service<AlwaysShowChanged, AlwaysShowChangedRef>()(
-  "t3/jones/workstreams/personal/AlwaysShowChanged",
+  "t3/jones/workstreams/personal/alwaysShowEvents/AlwaysShowChanged",
 ) {}
 
 /**
@@ -61,13 +61,8 @@ export const clearAlwaysShowForEvents = Effect.fnUntraced(function* (
 export const setThreadAlwaysShow = Effect.fn("PersonalWorkstreams.setThreadAlwaysShow")(function* (
   input: SetPersonalWorkstreamAlwaysShowInput,
   deps: {
-    readonly getThreadSettledOverride: (
-      threadId: ThreadId,
-    ) => Effect.Effect<string | null, unknown>;
-    readonly unsettleThread: (
-      threadId: ThreadId,
-      commandId: CommandId,
-    ) => Effect.Effect<unknown, unknown>;
+    readonly getThreadSettledOverride: (threadId: ThreadId) => Effect.Effect<string | null>;
+    readonly unsettleThread: (threadId: ThreadId, commandId: CommandId) => Effect.Effect<boolean>;
     readonly makeCommandId: () => Effect.Effect<CommandId>;
     readonly setAlwaysShow: (
       input: SetPersonalWorkstreamAlwaysShowInput,
@@ -75,15 +70,13 @@ export const setThreadAlwaysShow = Effect.fn("PersonalWorkstreams.setThreadAlway
   },
 ) {
   if (input.alwaysShow) {
-    const settledOverride = yield* deps
-      .getThreadSettledOverride(input.threadId)
-      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const settledOverride = yield* deps.getThreadSettledOverride(input.threadId);
     if (settledOverride === "settled") {
       const commandId = yield* deps.makeCommandId();
-      yield* deps.unsettleThread(input.threadId, commandId).pipe(
-        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error carries domain code only
-        Effect.mapError(() => new WorkstreamsPersonalError({ code: "storage_unavailable" })),
-      );
+      const unsettled = yield* deps.unsettleThread(input.threadId, commandId);
+      if (!unsettled) {
+        return yield* new WorkstreamsPersonalError({ code: "storage_unavailable" });
+      }
     }
   }
   return yield* deps.setAlwaysShow(input);

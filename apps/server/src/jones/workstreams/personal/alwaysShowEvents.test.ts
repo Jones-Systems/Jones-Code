@@ -1,8 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import { CommandId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as NodeSqliteClient from "../../../persistence/NodeSqliteClient.ts";
 import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 import personalMigration from "../../persistence/Migrations/153_JonesPersonalWorkstreams.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
@@ -89,6 +89,7 @@ it.effect("setThreadAlwaysShow un-settles a settled thread before turning always
         unsettleThread: (id, commandId) =>
           Effect.sync(() => {
             calls.push(`unsettle:${id}:${commandId}`);
+            return true;
           }),
         makeCommandId: () => Effect.succeed(CommandId.make("cmd-unsettle")),
         setAlwaysShow: (input) =>
@@ -113,6 +114,7 @@ it.effect("setThreadAlwaysShow un-settles a settled thread before turning always
         unsettleThread: () =>
           Effect.sync(() => {
             calls.push("unexpected-unsettle");
+            return true;
           }),
         makeCommandId: () => Effect.succeed(CommandId.make("cmd-unused")),
         setAlwaysShow: (input) =>

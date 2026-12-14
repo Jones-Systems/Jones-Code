@@ -2880,18 +2880,24 @@ export const layerWsRpc = (
         "workstreamsPersonal.setAlwaysShow": (input) =>
           setThreadAlwaysShow(input, {
             getThreadSettledOverride: (threadId) =>
-              orchestrationEngine
-                .getThreadProjection(threadId)
-                .pipe(Effect.map((projection) => projection.thread.settledOverride)),
-            unsettleThread: (threadId, commandId) =>
-              startup.enqueueCommand(
-                orchestrationEngine.dispatch({
-                  type: "thread.unsettle",
-                  commandId,
-                  threadId,
-                  reason: "user",
-                }),
+              orchestrationEngine.getThreadProjection(threadId).pipe(
+                Effect.map((projection) => projection.thread.settledOverride),
+                Effect.orElseSucceed(() => null),
               ),
+            unsettleThread: (threadId, commandId) =>
+              startup
+                .enqueueCommand(
+                  orchestrationEngine.dispatch({
+                    type: "thread.unsettle",
+                    commandId,
+                    threadId,
+                    reason: "user",
+                  }),
+                )
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                ),
             makeCommandId: () => serverCommandId("workstreams-always-show-unsettle"),
             setAlwaysShow: personalWorkstreams.setAlwaysShow,
           }),
