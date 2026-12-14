@@ -33,7 +33,7 @@ function isSameDisplayInfo(a: FocusDisplayInfo | null, b: FocusDisplayInfo | nul
   return a.isLaptopDisplay === b.isLaptopDisplay && a.displayWidth === b.displayWidth;
 }
 
-export function readFocusDisplayBridge(): FocusDisplayBridge | null {
+function readFocusDisplayBridge(): FocusDisplayBridge | null {
   if (typeof window === "undefined") return null;
   const candidate = (window as unknown as Record<string, unknown>)[FOCUS_DISPLAY_BRIDGE_KEY];
   return typeof candidate === "object" && candidate !== null
