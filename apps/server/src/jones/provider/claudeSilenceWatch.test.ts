@@ -10,6 +10,7 @@ import {
   claudeSilenceFailureMessage,
   classifyClaudeSilenceFrame,
   nextClaudeSilenceDeadline,
+  retireSilentClaudeQuery,
   offerWithinClaudeBudget,
 } from "./claudeSilenceWatch.ts";
 
@@ -172,3 +173,19 @@ describe("offerWithinClaudeBudget", () => {
     }),
   );
 });
+
+it.effect("requires a clean query retirement with no user Stop or winning completion", () =>
+  Effect.gen(function* () {
+    const active = Effect.succeed(true);
+    const untouched = Effect.succeed(false);
+    const retire = (close: Effect.Effect<void, string>, still = active, stopped = untouched) =>
+      retireSilentClaudeQuery(close, 10_000, still, stopped);
+    assert.isTrue((yield* retire(Effect.void))?.confirmedSilence);
+    assert.isFalse((yield* retire(Effect.fail("exit unknown")))?.confirmedSilence);
+    assert.isFalse((yield* retire(Effect.void, active, active))?.confirmedSilence);
+    assert.isUndefined(yield* retire(Effect.void, untouched));
+    const waiting = yield* retire(Effect.never).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("10 seconds");
+    assert.isFalse((yield* Fiber.join(waiting))?.confirmedSilence);
+  }),
+);

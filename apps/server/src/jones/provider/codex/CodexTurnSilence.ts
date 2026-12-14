@@ -1,3 +1,5 @@
+import { sleepSilenceTick } from "../silenceSleepGuard.ts";
+import { itemFingerprint, type SilenceObservation } from "./CodexSilenceRecovery.ts";
 import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -13,13 +15,19 @@ export const CODEX_TURN_SILENT = "codex_turn_silent";
 /** Matches the budget the Claude adapter gives an unanswered request, so providers fail alike. */
 export const CODEX_TURN_SILENCE_BUDGET_MS = PROVIDER_RETRY_BUDGET_MS;
 
-export function codexTurnSilenceMessage(silentMs: number): string {
+export function codexTurnSilenceMessage(
+  silentMs: number,
+  progressed = false,
+  confirmed = false,
+): string {
   const minutes = Math.max(1, Math.floor(silentMs / 60_000));
-  return (
-    `Codex accepted this message and then sent nothing for ${minutes} minutes, so the turn was ` +
-    "stopped. The Codex app-server may be stuck. Send the message again, and restart Codex if " +
-    "it keeps happening."
-  );
+  const prefix = progressed
+    ? "Codex stopped sending updates"
+    : "Codex accepted this message and then sent nothing";
+  const message = `${prefix} for ${minutes} minutes.`;
+  return confirmed
+    ? `${message} Codex confirmed the turn has stopped.`
+    : `${message} The turn may still be running. Send the message again only after checking what finished and what is still running.`;
 }
 
 // Items the model produces stream deltas, and Codex's own stream watchdog reports a stalled one as
@@ -43,6 +51,10 @@ const MAX_TRACKED_THREADS = 1_024;
 
 interface ThreadActivity {
   lastActivityMs: number;
+  revision: number;
+  progressed: boolean;
+  readonly items: Map<string, string>;
+  readonly completed: Set<string>;
   readonly openWork: Map<string, string>;
 }
 
@@ -53,8 +65,10 @@ export interface CodexTurnSilenceWatch {
   readonly isCurrent: Effect.Effect<boolean>;
   /** True while another owner holds the turn's deadline, such as a provider retry or a stop. */
   readonly isSuppressed: Effect.Effect<boolean>;
-  /** Fails the turn. The watch ends afterwards whether or not the turn was still current. */
-  readonly onSilent: (silentMs: number) => Effect.Effect<void>;
+  readonly onSilent: (
+    silentMs: number,
+    observation: SilenceObservation,
+  ) => Effect.Effect<void | "rearm">;
 }
 
 export interface CodexTurnSilenceGuard {
@@ -96,7 +110,14 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
         const oldest = threads.keys().next();
         if (!oldest.done) threads.delete(oldest.value);
       }
-      activity = { lastActivityMs: nowMs(), openWork: new Map() };
+      activity = {
+        lastActivityMs: nowMs(),
+        openWork: new Map(),
+        revision: 0,
+        progressed: false,
+        items: new Map(),
+        completed: new Set(),
+      };
       threads.set(key, activity);
     }
     return activity;
@@ -114,17 +135,26 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
     }
     const activity = activityOf(key);
     activity.lastActivityMs = nowMs();
+    activity.revision++;
     const params = frame.params as Record<string, unknown>;
     if (frame.method === "turn/started" || frame.method === "turn/completed") {
       activity.openWork.clear();
+      activity.progressed = false;
+      activity.items.clear();
+      activity.completed.clear();
       return;
     }
+    if (frame.method.startsWith("item/") || frame.method.startsWith("turn/"))
+      activity.progressed = true;
     const item = params.item;
     if (!Predicate.isObject(item) || typeof item.id !== "string") return;
+    if (frame.method === "item/started" || frame.method === "item/completed")
+      activity.items.set(item.id, itemFingerprint(item));
     if (frame.method === "item/started") {
       if (typeof item.type === "string" && !MODEL_OUTPUT_ITEM_TYPES.has(item.type))
         activity.openWork.set(item.id, item.type);
     } else if (frame.method === "item/completed") {
+      activity.completed.add(item.id);
       activity.openWork.delete(item.id);
     }
   };
@@ -147,13 +177,18 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
             else pendingRequests.delete(key);
             const releasedAtMs = nowMs();
             if (nativeThreadId !== undefined) {
-              activityOf(keyOf(runtimeGeneration, nativeThreadId)).lastActivityMs = releasedAtMs;
+              const activity = activityOf(key);
+              activity.revision++;
+              activity.lastActivityMs = releasedAtMs;
               return;
             }
             // A request that named no thread held every thread of its generation.
             const prefix = `${runtimeGeneration}\n`;
             for (const [key, activity] of threads)
-              if (key.startsWith(prefix)) activity.lastActivityMs = releasedAtMs;
+              if (key.startsWith(prefix)) {
+                activity.revision++;
+                activity.lastActivityMs = releasedAtMs;
+              }
           }),
         ),
       );
@@ -170,6 +205,7 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
     const key = keyOf(turn.runtimeGeneration, turn.nativeThreadId);
     // The window starts at the acknowledgement, even when earlier frames ran ahead of it.
     activityOf(key).lastActivityMs = nowMs();
+    const wake = { used: false };
     while (yield* turn.isCurrent) {
       const suppressed = yield* turn.isSuppressed;
       const held = suppressed || isHeld(turn.runtimeGeneration, turn.nativeThreadId);
@@ -177,10 +213,25 @@ export const makeCodexTurnSilenceGuard = Effect.fnUntraced(function* (
       // A hold ends with a frame or a handler's release, either of which restarts the window.
       const remainingMs = held ? budgetMs : budgetMs - silentMs;
       if (remainingMs > 0) {
-        yield* Effect.sleep(remainingMs);
+        if (yield* sleepSilenceTick(remainingMs, wake)) activityOf(key).lastActivityMs = nowMs();
         continue;
       }
-      yield* turn.onSilent(silentMs);
+      const activity = activityOf(key);
+      const revision = activity.revision;
+      const outcome = yield* turn.onSilent(silentMs, {
+        progressed: activity.progressed,
+        items: activity.items,
+        completed: activity.completed,
+        unchanged: () =>
+          threads.get(key) === activity &&
+          revision === activity.revision &&
+          !isHeld(turn.runtimeGeneration, turn.nativeThreadId),
+      });
+      if (outcome === "rearm") {
+        activityOf(key).lastActivityMs = nowMs();
+        if (activity.items.size > 0) activity.progressed = true;
+        continue;
+      }
       return;
     }
   });

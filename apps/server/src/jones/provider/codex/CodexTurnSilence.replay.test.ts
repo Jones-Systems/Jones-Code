@@ -22,6 +22,7 @@ import { runOrchestratorV2ProviderReplayScenario } from "../../../orchestration-
 import { simpleInput } from "../../../orchestration-v2/testkit/fixtures/simple/input.ts";
 import { toolCallReadOnlyOnRequestInput } from "../../../orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/input.ts";
 import {
+  assertAssistantTextIncludes,
   CODEX_MODEL_SELECTION,
   materializeFixtureInput,
   READ_ONLY_ON_REQUEST_POLICY,
@@ -134,17 +135,30 @@ const endAtAcknowledgement = (
   );
   return [
     ...recorded.slice(0, ackIndex + 1),
-    // After the silence budget Jones Code asks Codex to stop the turn it never heard from again.
-    {
-      type: "expect_outbound",
-      label: "turn/interrupt",
-      frame: {
-        id: lastRequestId + 1,
-        method: "turn/interrupt",
-        params: { threadId, turnId },
-      },
-    },
-    { type: "emit_inbound", label: "turn/interrupt", frame: { id: lastRequestId + 1, result: {} } },
+    ...[1, 2, 3].flatMap((offset): ProviderReplayEntry[] => {
+      const id = lastRequestId + offset;
+      if (offset === 2)
+        return [
+          {
+            type: "expect_outbound",
+            label: "turn/interrupt",
+            frame: { id, method: "turn/interrupt", params: { threadId, turnId } },
+          },
+          { type: "emit_inbound", label: "turn/interrupt", frame: { id, result: {} } },
+        ];
+      return [
+        {
+          type: "expect_outbound",
+          label: "thread/read",
+          frame: { id, method: "thread/read", params: { threadId, includeTurns: true } },
+        },
+        {
+          type: "emit_inbound",
+          label: "thread/read",
+          frame: { id, error: { code: -32603, message: "unavailable" } },
+        },
+      ];
+    }),
   ];
 };
 
@@ -153,37 +167,71 @@ const failureOf = (projection: Effect.Success<ReturnType<typeof runRecipe>>) => 
   return item?.type === "error" ? item.failure : undefined;
 };
 
-it.effect("fails a turn that Codex acknowledged and then never spoke on again", () =>
-  Effect.gen(function* () {
-    const projection = yield* runRecipe({
-      name: "codex_turn_silent_after_ack",
-      fixture: "simple",
-      input: simpleInput(),
-      modelSelection: CODEX_MODEL_SELECTION,
-      entries: endAtAcknowledgement,
-      steps: (materialized, { threadId, runId }) => [
-        // The turn can only end when the clock moves, so the message cannot be awaited.
-        ...materialized
-          .filter((step) => step.type !== "await_thread_idle")
-          .map((step) =>
-            step.type === "dispatch" && step.command.type === "message.dispatch"
-              ? { ...step, await: false, key: "run:1" }
-              : step,
-          ),
-        { type: "await_run_steerable", threadId, runId: runId as never },
-        { type: "advance_clock", duration: SILENCE },
-        { type: "await_run_status", threadId, runId: runId as never, status: "failed" },
-      ],
-    });
+it.effect.each(["failed", "completed"] as const)(
+  "reconciles an acknowledged silent turn as %s",
+  (status) =>
+    Effect.gen(function* () {
+      const projection = yield* runRecipe({
+        name: `codex_turn_silent_after_ack_${status}`,
+        fixture: "simple",
+        input: simpleInput(),
+        modelSelection: CODEX_MODEL_SELECTION,
+        entries: (recorded) => {
+          const cut = endAtAcknowledgement(recorded);
+          if (status === "failed") return cut;
+          const requestIndex = cut.findIndex(
+            (entry) => entry.type === "expect_outbound" && entry.label === "thread/read",
+          );
+          const { id } = frameOf(cut[requestIndex]!) as { id: number };
+          const started = recorded.find(
+            (entry) => entry.type === "emit_inbound" && entry.label === "thread/start",
+          )!;
+          const completed = recorded.find(
+            (entry) => entry.type === "emit_inbound" && entry.label === "turn/completed",
+          )!;
+          const {
+            result: { thread },
+          } = frameOf(started) as { result: { thread: object } };
+          const {
+            params: { turn },
+          } = frameOf(completed) as { params: { turn: object } };
+          return [
+            ...cut.slice(0, requestIndex + 1),
+            {
+              type: "emit_inbound",
+              label: "thread/read",
+              frame: { id, result: { thread: { ...thread, turns: [turn] } } },
+            },
+          ];
+        },
+        steps: (materialized, { threadId, runId }) => [
+          // The turn can only end when the clock moves, so the message cannot be awaited.
+          ...materialized
+            .filter((step) => step.type !== "await_thread_idle")
+            .map((step) =>
+              step.type === "dispatch" && step.command.type === "message.dispatch"
+                ? { ...step, await: false, key: "run:1" }
+                : step,
+            ),
+          { type: "await_run_steerable", threadId, runId: runId as never },
+          { type: "advance_clock", duration: SILENCE },
+          { type: "await_run_status", threadId, runId: runId as never, status },
+        ],
+      });
 
-    assert.deepEqual(
-      projection.runs.map((run) => run.status),
-      ["failed"],
-    );
-    const failure = failureOf(projection);
-    assert.equal(failure?.code, CODEX_TURN_SILENT);
-    assert.equal(failure?.message, codexTurnSilenceMessage(CODEX_TURN_SILENCE_BUDGET_MS));
-  }).pipe(provideReplay),
+      assert.deepEqual(
+        projection.runs.map((run) => run.status),
+        [status],
+      );
+      if (status === "completed") {
+        assert.isUndefined(failureOf(projection));
+        assertAssistantTextIncludes(projection, "fixture simple ok");
+        return;
+      }
+      const failure = failureOf(projection);
+      assert.equal(failure?.code, CODEX_TURN_SILENT);
+      assert.equal(failure?.message, codexTurnSilenceMessage(CODEX_TURN_SILENCE_BUDGET_MS));
+    }).pipe(provideReplay),
 );
 
 it.effect("keeps a turn alive through a long quiet wait for the user's approval", () =>

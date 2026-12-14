@@ -16251,7 +16251,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         .terminalEvents()
         .filter(
           (event) =>
-            event.status === "failed" && event.failure.code === "claude_request_unanswered",
+            event.status === "failed" &&
+            (event.failure.code === "claude_silence_stop_confirmed" ||
+              event.failure.code === "claude_request_unanswered"),
         );
     let frameOrdinal = 0;
     const preStartFrame = (
@@ -16290,7 +16292,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const [terminal] = harness.terminalEvents();
         assert.equal(terminal?.status, "failed");
         if (terminal?.status !== "failed") return;
-        assert.equal(terminal.failure.code, "claude_request_unanswered");
+        assert.equal(terminal.failure.code, "claude_silence_stop_confirmed");
         assert.equal(terminal.failure.retryable, false);
         assert.include(terminal.failure.message, "not responding");
       }).pipe(Effect.provide(providers)),
@@ -16600,7 +16602,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
           yield* TestClock.adjust(1);
           const failure = yield* failedAfter(harness);
-          assert.equal(failure.code, "claude_request_unanswered");
+          assert.equal(failure.code, "claude_silence_stop_confirmed");
           assert.equal(failure.retryable, false);
           assert.equal(failure.message, CLAUDE_OFFER_UNANSWERED_MESSAGE);
           // The start itself returns once the hung offer is abandoned.
@@ -16662,7 +16664,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.lengthOf(harness.terminalEvents(), 0, "failed before the budget passed");
           yield* TestClock.adjust(1);
           const failure = yield* failedAfter(harness);
-          assert.equal(failure.code, "claude_request_unanswered");
+          assert.equal(failure.code, "claude_silence_stop_confirmed");
           assert.include(failure.message, "sent nothing for 10 minutes");
         }).pipe(Effect.provide(providers)),
       );
@@ -16686,7 +16688,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.lengthOf(harness.terminalEvents(), 0, "failed before the ceiling");
           yield* TestClock.adjust(1_000);
           const failure = yield* failedAfter(harness);
-          assert.equal(failure.code, "claude_request_unanswered");
+          assert.equal(failure.code, "claude_silence_stop_confirmed");
           assert.include(failure.message, "no progress for 30 minutes");
         }).pipe(Effect.provide(providers)),
       );

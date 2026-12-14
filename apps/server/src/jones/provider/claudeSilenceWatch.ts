@@ -1,3 +1,5 @@
+import * as Clock from "effect/Clock";
+import { sleepSilenceTick, type WakeBudget } from "./silenceSleepGuard.ts";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
@@ -124,3 +126,43 @@ export const offerWithinClaudeBudget = <E, R>(
   budgetMs: number = PROVIDER_RETRY_BUDGET_MS,
 ): Effect.Effect<boolean, E, R> =>
   offer.pipe(Effect.timeoutOption(budgetMs), Effect.map(Option.isNone));
+
+// Preserve the elapsed pre-progress phase on wake. A nearly exhausted ceiling
+// still gets one tick for the reader to deliver a buffered answer.
+export const waitForClaudeSilence = Effect.fn("ClaudeSilenceWatch.wait")(function* (
+  deadline: ClaudeSilenceDeadline,
+  wake: WakeBudget,
+  movePhase: (startedAt: number) => void,
+  sleep?: (ms: number) => Effect.Effect<void>,
+) {
+  let now = yield* Clock.currentTimeMillis;
+  let end = now + deadline.delayMs;
+  while (end > now) {
+    const woke = yield* sleepSilenceTick(end - now, wake, sleep);
+    const after = yield* Clock.currentTimeMillis;
+    if (woke) {
+      const startedAt = Math.max(
+        deadline.phaseStartedAtMs + after - now,
+        after - CLAUDE_PRE_PROGRESS_CEILING_MS + 30_000,
+      );
+      movePhase(startedAt);
+      end =
+        after + nextClaudeSilenceDeadline({ nowMs: after, phaseStartedAtMs: startedAt }).delayMs;
+    }
+    now = after;
+  }
+});
+
+// Query close includes SDK close, observed child exit, reader/terminal drain and
+// binding retirement. An abandoned join can never upgrade a local failure later.
+export const retireSilentClaudeQuery = Effect.fn("ClaudeSilenceWatch.retire")(function* <E>(
+  close: Effect.Effect<void, E>,
+  deadlineMs: number,
+  stillStalled: Effect.Effect<boolean>,
+  userStopped: Effect.Effect<boolean>,
+) {
+  const retired = yield* close.pipe(Effect.timeout(deadlineMs), Effect.isSuccess);
+  if (!(yield* stillStalled)) return;
+  const stopped = yield* userStopped;
+  return { stopped, retired, confirmedSilence: retired && !stopped };
+});

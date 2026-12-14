@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -45,6 +46,30 @@ const startWatch = Effect.fnUntraced(function* (
 });
 
 describe("CodexTurnSilence", () => {
+  it.effect("grants a full grace window on wake only once per turn", () =>
+    Effect.gen(function* () {
+      const base = yield* Clock.Clock;
+      let jump = 0;
+      const { fired, watcher } = yield* startWatch().pipe(
+        Effect.provideService(Clock.Clock, {
+          ...base,
+          currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe() + jump,
+          monotonicTimeNanosUnsafe: () =>
+            base.monotonicTimeNanosUnsafe() + BigInt(jump) * 1_000_000n,
+          sleep: (duration) => base.sleep(duration),
+        }),
+      );
+      yield* TestClock.adjust(BUDGET - 1);
+      jump += 3_600_000;
+      yield* TestClock.adjust(BUDGET);
+      assert.deepEqual(fired, []);
+      jump += 3_600_000;
+      yield* TestClock.adjust(1);
+      yield* Fiber.join(watcher);
+      assert.deepEqual(fired, [BUDGET + 3_600_000]);
+    }),
+  );
+
   it.effect("fails a turn that sends nothing for the whole budget, once", () =>
     Effect.gen(function* () {
       const { fired, watcher } = yield* startWatch();
@@ -265,6 +290,35 @@ describe("CodexTurnSilence", () => {
       yield* TestClock.adjust(1);
       assert.deepEqual(fired, [BUDGET]);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "reports stopped updates after a partial reply, including when the clock has not advanced",
+    () =>
+      Effect.gen(function* () {
+        const guard = yield* makeCodexTurnSilenceGuard();
+        const message = yield* Deferred.make<string>();
+        const watcher = yield* guard
+          .watch({
+            runtimeGeneration: GENERATION,
+            nativeThreadId: THREAD,
+            isCurrent: Effect.succeed(true),
+            isSuppressed: Effect.succeed(false),
+            onSilent: (ms, observation) =>
+              Deferred.succeed(message, codexTurnSilenceMessage(ms, observation.progressed)).pipe(
+                Effect.asVoid,
+              ),
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        guard.observeFrame(GENERATION, frame("turn/started"));
+        guard.observeFrame(GENERATION, itemFrame("item/started", "reply", "agentMessage"));
+        yield* TestClock.adjust(BUDGET);
+        yield* Fiber.join(watcher);
+        assert.include(
+          yield* Deferred.await(message),
+          "Codex stopped sending updates for 10 minutes",
+        );
+      }),
   );
 
   it("names the wait and the way out in the failure", () => {
