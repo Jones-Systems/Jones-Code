@@ -5,19 +5,23 @@ import * as NodePath from "node:path";
 
 import {
   EVIDENCE_COMMENT_MARKER_PREFIX,
+  VIDEO_CARRIER_MARKER_PREFIX,
   VISUALS_MARKER_END,
   computeFileSha256,
   computeManifestDigest,
   formatAttachAltKey,
+  formatVideoAltKey,
   renderEvidenceCommentMarkdown,
   renderPrVisualsMarkdown,
   validateManifest,
 } from "./manifest.mjs";
 import {
   extractImgTagsFromHtml,
+  findHostedUrls,
   findLocalPathLeaks,
   findMarkerStartIndexes,
   parseMarkerAttributes,
+  parseVideoReferences,
   parseVisualsMarker,
   verifyPublishedVisuals,
 } from "./verify.mjs";
@@ -31,6 +35,8 @@ const MARKDOWN_ALT_IMAGE =
 const SUPERSEDED_LINE = /^> \*\*Superseded\*\* by .*(?:\r?\n){1,2}/m;
 const DRY_RUN_ASSET_URL =
   "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000000";
+// GitHub rejects video uploads over 10 MiB; staying under 10 MB leaves a safety margin.
+const DEFAULT_MAX_VIDEO_BYTES = 10_000_000;
 
 export class PublishError extends Error {
   constructor(code, message, details = {}, options) {
@@ -314,13 +320,19 @@ export function createDefaultGhClient({ execFile = NodeChildProcess.execFile } =
     async postCommentWithAttachments(repo, prNumber, body, attachments) {
       const args = ["pr", "comment", String(prNumber), "--repo", repo, "--body-file", "-"];
       for (const attachment of attachments) {
-        if (attachment.absolutePath.includes("#")) {
+        const filePath = attachment.absolutePath ?? attachment.filePath;
+        if (typeof filePath !== "string" || filePath === "") {
+          throw new PublishError("unattachable_path", "An attachment needs a file path.");
+        }
+        if (filePath.includes("#")) {
           throw new PublishError(
             "unattachable_path",
             "gh --attach splits on '#'; rename the bundle path.",
           );
         }
-        args.push("--attach", `${attachment.absolutePath}#${attachment.altKey}`);
+        // A video carries no alt text, so a null altKey attaches the bare path.
+        const hasAltKey = typeof attachment.altKey === "string" && attachment.altKey !== "";
+        args.push("--attach", hasAltKey ? `${filePath}#${attachment.altKey}` : filePath);
       }
       const { stdout } = await run(args, body);
       return { url: stdout.trim() };
@@ -356,6 +368,22 @@ function collectAssets(manifest) {
         sha256: ref.sha256,
       });
     }
+  }
+  return Array.from(byPath.values());
+}
+
+function collectVideoAssets(manifest) {
+  const byPath = new Map();
+  for (const frame of manifest.frames) {
+    const video = frame.video;
+    if (!video || byPath.has(video.relativePath)) continue;
+    byPath.set(video.relativePath, {
+      altKey: formatVideoAltKey(manifest.bundleId, frame.frameId),
+      kind: "video",
+      frameId: frame.frameId,
+      relativePath: video.relativePath,
+      sha256: video.sha256,
+    });
   }
   return Array.from(byPath.values());
 }
@@ -474,6 +502,7 @@ function newJournal({ repo, prNumber, manifestDigest, bundleId, headSha }) {
     primaryCommentId: null,
     primaryCommentUrl: null,
     uploaded: {},
+    uploadedVideos: {},
     attempts: 0,
     lastError: null,
     status: "initialized",
@@ -538,6 +567,98 @@ function renderCarrierBody({ manifest, manifestDigest, runId, part }) {
   ].join("\n");
 }
 
+function renderVideoCarrierBody({ manifest, afterSha, videoKey }) {
+  return [
+    `${VIDEO_CARRIER_MARKER_PREFIX} head=${afterSha} bundle=${manifest.bundleId} asset=${videoKey} -->`,
+    "",
+    `PR visual evidence video ${videoKey}.`,
+    "",
+  ].join("\n");
+}
+
+function parseVideoCarrierMarker(body) {
+  const start = body.indexOf(VIDEO_CARRIER_MARKER_PREFIX);
+  if (start === -1) return null;
+  const close = body.indexOf("-->", start);
+  if (close === -1) return null;
+  return parseMarkerAttributes(body.slice(start + VIDEO_CARRIER_MARKER_PREFIX.length, close));
+}
+
+function videoCarrierComments(comments) {
+  return comments
+    .filter((comment) => comment.body.includes(VIDEO_CARRIER_MARKER_PREFIX))
+    .toSorted(commentOrder);
+}
+
+function standaloneHostedUrls(body) {
+  const urls = new Set();
+  for (const line of body.split(/\r?\n/)) {
+    const text = line.trim();
+    if (HOSTED_ASSET_URL.test(text)) urls.add(text);
+  }
+  return Array.from(urls);
+}
+
+/**
+ * A video upload has no alt text to key it by, so each video gets its own
+ * carrier comment whose marker names the asset. A carrier is trusted only when
+ * it holds exactly one hosted URL, and that URL is on a line of its own; a
+ * carrier with none (the upload failed) or several (it is ambiguous) is
+ * ignored and the video is posted again.
+ */
+function reconcileVideoUploads({ comments, journal, videoAssets, manifest, manifestDigest }) {
+  const wanted = new Map(videoAssets.map((asset) => [asset.altKey, asset]));
+  const uploaded = new Map();
+  const rejected = new Map();
+  for (const comment of videoCarrierComments(comments)) {
+    const marker = parseVideoCarrierMarker(comment.body);
+    if (marker === null || marker.bundle !== manifest.bundleId || !wanted.has(marker.asset)) {
+      continue;
+    }
+    if (uploaded.has(marker.asset)) continue;
+    const standalone = standaloneHostedUrls(comment.body);
+    const anywhere = findHostedUrls(comment.body);
+    if (standalone.length === 1 && anywhere.length === 1) {
+      uploaded.set(marker.asset, standalone[0]);
+      rejected.delete(marker.asset);
+    } else {
+      rejected.set(
+        marker.asset,
+        `Video carrier comment ${comment.id} for ${marker.asset} holds ${anywhere.length} hosted URL(s); exactly one is required.`,
+      );
+    }
+  }
+  // The finished evidence record keeps a keyed reference for each hosted video.
+  for (const comment of evidenceComments(comments)) {
+    if (parseEvidenceMarker(comment.body)?.digest !== manifestDigest) continue;
+    for (const [key, url] of parseVideoReferences(comment.body)) {
+      if (wanted.has(key) && !uploaded.has(key) && HOSTED_ASSET_URL.test(url)) {
+        uploaded.set(key, url);
+        rejected.delete(key);
+      }
+    }
+  }
+  for (const [key, url] of Object.entries(journal.uploadedVideos ?? {})) {
+    if (
+      wanted.has(key) &&
+      !uploaded.has(key) &&
+      HOSTED_ASSET_URL.test(url) &&
+      comments.some((comment) => comment.body.includes(url))
+    ) {
+      uploaded.set(key, url);
+      rejected.delete(key);
+    }
+  }
+  return { uploaded, rejected };
+}
+
+function foreignVideoCarriers(comments, manifest) {
+  return videoCarrierComments(comments).filter((comment) => {
+    const marker = parseVideoCarrierMarker(comment.body);
+    return marker !== null && marker.bundle !== manifest.bundleId;
+  });
+}
+
 function ensureEvidenceMarker(body, { manifest, manifestDigest, runId }) {
   const marker = parseEvidenceMarker(body);
   if (marker?.digest === manifestDigest && marker.bundle === manifest.bundleId) return body;
@@ -599,10 +720,12 @@ async function loadManifest(bundleDir) {
   return manifest;
 }
 
-async function runPreflight({ bundleDir, maxAssetBytes, gh }) {
+async function runPreflight({ bundleDir, maxAssetBytes, maxVideoBytes, gh }) {
   const manifest = await loadManifest(bundleDir);
   const assets = collectAssets(manifest);
   await verifyBundleAssets(bundleDir, assets, maxAssetBytes);
+  const videoAssets = collectVideoAssets(manifest);
+  await verifyBundleAssets(bundleDir, videoAssets, maxVideoBytes);
 
   const attach = await gh.checkAttachSupport();
   if (!attach.supported) {
@@ -620,7 +743,7 @@ async function runPreflight({ bundleDir, maxAssetBytes, gh }) {
         : "gh has no usable credentials. Run `gh auth login` as a user, then retry.",
     );
   }
-  return { manifest, assets, manifestDigest: computeManifestDigest(manifest) };
+  return { manifest, assets, videoAssets, manifestDigest: computeManifestDigest(manifest) };
 }
 
 export async function publishVisualBundle(options) {
@@ -631,6 +754,7 @@ export async function publishVisualBundle(options) {
     historical = false,
     dryRun = false,
     maxAssetBytes = 5 * 1024 * 1024,
+    maxVideoBytes = DEFAULT_MAX_VIDEO_BYTES,
     chunkSize = 40,
     maxUploadRetries = 2,
     fetchImpl,
@@ -639,7 +763,12 @@ export async function publishVisualBundle(options) {
   const gh = options.gh ?? createDefaultGhClient();
   const journalPath = options.journalPath ?? NodePath.join(bundleDir, "publish-journal.json");
 
-  const { manifest, assets, manifestDigest } = await runPreflight({ bundleDir, maxAssetBytes, gh });
+  const { manifest, assets, videoAssets, manifestDigest } = await runPreflight({
+    bundleDir,
+    maxAssetBytes,
+    maxVideoBytes,
+    gh,
+  });
   const afterSha = manifest.revisions.after.sha;
 
   const pr = await gh.getPullRequest(repo, prNumber);
@@ -677,7 +806,7 @@ export async function publishVisualBundle(options) {
       bundleId: manifest.bundleId,
       markerDigest: manifestDigest,
       uploadedAssets: [],
-      reusedAssets: assets.map((asset) => asset.altKey),
+      reusedAssets: [...assets, ...videoAssets].map((asset) => asset.altKey),
       supersededCommentIds: [],
       reused: true,
     };
@@ -688,9 +817,18 @@ export async function publishVisualBundle(options) {
 
   const comments = await gh.listIssueComments(repo, prNumber);
   const initial = reconcileUploads({ comments, journal, assets, manifestDigest });
+  const initialVideos = reconcileVideoUploads({
+    comments,
+    journal,
+    videoAssets,
+    manifest,
+    manifestDigest,
+  });
 
   if (dryRun) {
-    const placeholderUrls = new Map(assets.map((asset) => [asset.relativePath, DRY_RUN_ASSET_URL]));
+    const placeholderUrls = new Map(
+      [...assets, ...videoAssets].map((asset) => [asset.relativePath, DRY_RUN_ASSET_URL]),
+    );
     const placeholderComment = `https://github.com/${repo}/pull/${prNumber}#issuecomment-0`;
     const block = renderPrVisualsMarkdown({
       manifest,
@@ -706,24 +844,47 @@ export async function publishVisualBundle(options) {
       headSha: pr.headSha,
       bundleId: manifest.bundleId,
       markerDigest: manifestDigest,
-      plannedUploads: assets
-        .filter((asset) => !initial.uploaded.has(asset.altKey))
-        .map(({ altKey, relativePath, bytes, sha256 }) => ({
-          altKey,
-          relativePath,
-          bytes,
-          sha256,
-        })),
-      reusableAssets: Array.from(initial.uploaded.keys()),
+      plannedUploads: [
+        ...assets
+          .filter((asset) => !initial.uploaded.has(asset.altKey))
+          .map(({ altKey, relativePath, bytes, sha256 }) => ({
+            altKey,
+            relativePath,
+            bytes,
+            sha256,
+          })),
+        ...videoAssets
+          .filter((asset) => !initialVideos.uploaded.has(asset.altKey))
+          .map(({ altKey, relativePath, bytes, sha256 }) => ({
+            altKey,
+            kind: "video",
+            relativePath,
+            bytes,
+            sha256,
+          })),
+      ],
+      reusableAssets: [...initial.uploaded.keys(), ...initialVideos.uploaded.keys()],
       priorEvidenceCommentIds: initial.evidence.map((comment) => comment.id),
       nextBody: spliceVisualsSection(pr.body ?? "", block),
     };
   }
 
   await saveJournal({ status: "uploading", headSha: afterSha });
-  const reusedAssets = Array.from(initial.uploaded.keys());
+  const reusedAssets = [...initial.uploaded.keys(), ...initialVideos.uploaded.keys()];
   const missingFrom = (uploaded) => assets.filter((asset) => !uploaded.has(asset.altKey));
+  const missingVideosFrom = (uploaded) =>
+    videoAssets.filter((asset) => !uploaded.has(asset.altKey));
+  const failUploadIncomplete = async (missing) => {
+    await saveJournal({ status: "upload_incomplete" });
+    const missingIds = missing.map((asset) => asset.altKey);
+    throw new PublishError(
+      "upload_incomplete",
+      `Hosted URLs are still missing for ${missingIds.join(", ")}. Progress is saved in ${journalPath}; rerun to resume. Last gh error: ${journal.lastError ?? "none"}`,
+      { missing: missingIds, journalPath, lastError: journal.lastError },
+    );
+  };
   let state = initial;
+  let latestComments = comments;
   let part = state.carriers.length;
 
   for (let attempt = 0; attempt <= maxUploadRetries; attempt += 1) {
@@ -747,25 +908,62 @@ export async function publishVisualBundle(options) {
         if (error instanceof PublishError && error.code !== "gh_failed") throw error;
         await saveJournal({ lastError: describeError(error) });
       }
-      const latest = await gh.listIssueComments(repo, prNumber);
-      state = reconcileUploads({ comments: latest, journal, assets, manifestDigest });
+      latestComments = await gh.listIssueComments(repo, prNumber);
+      state = reconcileUploads({ comments: latestComments, journal, assets, manifestDigest });
       await saveJournal({ uploaded: Object.fromEntries(state.uploaded) });
     }
   }
 
   const stillMissing = missingFrom(state.uploaded);
-  if (stillMissing.length > 0) {
-    await saveJournal({ status: "upload_incomplete" });
-    const missingIds = stillMissing.map((asset) => asset.altKey);
-    throw new PublishError(
-      "upload_incomplete",
-      `Hosted URLs are still missing for ${missingIds.join(", ")}. Progress is saved in ${journalPath}; rerun to resume. Last gh error: ${journal.lastError ?? "none"}`,
-      { missing: missingIds, journalPath, lastError: journal.lastError },
-    );
+  if (stillMissing.length > 0) await failUploadIncomplete(stillMissing);
+
+  // Each video goes up in its own carrier comment, after the PNGs are safely hosted.
+  let videoState = initialVideos;
+  for (let attempt = 0; attempt <= maxUploadRetries; attempt += 1) {
+    const missingVideos = missingVideosFrom(videoState.uploaded);
+    if (missingVideos.length === 0) break;
+    await saveJournal({ attempts: journal.attempts + 1 });
+    for (const video of missingVideos) {
+      try {
+        await gh.postCommentWithAttachments(
+          repo,
+          prNumber,
+          renderVideoCarrierBody({ manifest, afterSha, videoKey: video.altKey }),
+          [
+            {
+              altKey: null,
+              absolutePath: video.absolutePath,
+              filePath: video.absolutePath,
+              relativePath: video.relativePath,
+            },
+          ],
+        );
+      } catch (error) {
+        if (error instanceof PublishError && error.code !== "gh_failed") throw error;
+        await saveJournal({ lastError: describeError(error) });
+      }
+      latestComments = await gh.listIssueComments(repo, prNumber);
+      videoState = reconcileVideoUploads({
+        comments: latestComments,
+        journal,
+        videoAssets,
+        manifest,
+        manifestDigest,
+      });
+      const problem = videoState.rejected.get(video.altKey);
+      if (!videoState.uploaded.has(video.altKey) && problem !== undefined) {
+        await saveJournal({ lastError: problem });
+      }
+      await saveJournal({ uploadedVideos: Object.fromEntries(videoState.uploaded) });
+    }
   }
-  const uploadedAssets = assets
-    .filter((asset) => !initial.uploaded.has(asset.altKey))
-    .map((asset) => asset.altKey);
+  const stillMissingVideos = missingVideosFrom(videoState.uploaded);
+  if (stillMissingVideos.length > 0) await failUploadIncomplete(stillMissingVideos);
+
+  const uploadedAssets = [
+    ...assets.filter((asset) => !initial.uploaded.has(asset.altKey)),
+    ...videoAssets.filter((asset) => !initialVideos.uploaded.has(asset.altKey)),
+  ].map((asset) => asset.altKey);
 
   const primary =
     state.evidence.find((comment) => String(comment.id) === String(journal.primaryCommentId)) ??
@@ -778,9 +976,10 @@ export async function publishVisualBundle(options) {
     );
   }
 
-  const hostedUrls = new Map(
-    assets.map((asset) => [asset.relativePath, state.uploaded.get(asset.altKey)]),
-  );
+  const hostedUrls = new Map([
+    ...assets.map((asset) => [asset.relativePath, state.uploaded.get(asset.altKey)]),
+    ...videoAssets.map((asset) => [asset.relativePath, videoState.uploaded.get(asset.altKey)]),
+  ]);
   const hostedUrlsByRelativePath = toHostedUrlRecord(hostedUrls);
   const finalBody = ensureEvidenceMarker(
     renderEvidenceCommentMarkdown({ manifest, hostedUrlsByRelativePath, supersededByUrl: null }),
@@ -803,6 +1002,11 @@ export async function publishVisualBundle(options) {
     const next = markSuperseded(prior.body, commentUrl);
     if (next !== prior.body) await gh.updateIssueComment(repo, prior.id, next);
     supersededCommentIds.push(prior.id);
+  }
+  for (const carrier of foreignVideoCarriers(latestComments, manifest)) {
+    const next = markSuperseded(carrier.body, commentUrl);
+    if (next !== carrier.body) await gh.updateIssueComment(repo, carrier.id, next);
+    supersededCommentIds.push(carrier.id);
   }
 
   const preimage1 = await gh.getPullRequest(repo, prNumber);

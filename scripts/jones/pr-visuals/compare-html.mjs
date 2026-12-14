@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import {
   ManifestValidationError,
   computeBufferSha256,
+  computeFileSha256,
   computeManifestDigest,
   formatDeltaPercent,
   validateManifest,
@@ -21,6 +22,7 @@ export const FORBIDDEN_VIEWPORT_HEIGHT_UNIT_REGEX =
 
 export const MAX_COMPARE_HTML_BYTES = 20 * 1024 * 1024;
 const DATA_URI_PREFIX = "data:image/png;base64,";
+const VIDEO_DATA_URI_PREFIX = "data:video/mp4;base64,";
 const DATA_URI_PATTERN = /data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi;
 const SHELL_HEADROOM_BYTES = 256 * 1024;
 
@@ -74,6 +76,16 @@ function escapeHtml(text) {
 
 function dataUriBytes(byteLength) {
   return DATA_URI_PREFIX.length + Math.ceil(byteLength / 3) * 4;
+}
+
+function videoDataUriBytes(byteLength) {
+  return VIDEO_DATA_URI_PREFIX.length + Math.ceil(byteLength / 3) * 4;
+}
+
+function formatSize(bytes) {
+  return bytes >= 1024 * 1024
+    ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KiB`;
 }
 
 function resolveInsideBundle(bundleDir, relativePath) {
@@ -151,6 +163,8 @@ body{margin:0}
 .pv-slider input{flex:1 1 auto;min-width:0}
 .pv-note{margin:0;padding:12px}
 .pv-metrics{display:flex;flex-wrap:wrap;gap:4px 16px}
+.pv-video{display:flex;flex-direction:column;gap:6px}
+.pv-video video{display:block;width:100%;height:auto;border:1px solid var(--border,rgba(127,127,127,.35));border-radius:var(--radius,10px);background:#000}
 .pv details{border:1px solid var(--border,rgba(127,127,127,.35));border-radius:8px;padding:6px 10px}
 .pv summary{cursor:pointer}
 .pv ul{margin:6px 0 0;padding-left:18px}
@@ -174,6 +188,7 @@ const PAGE_SCRIPT = String.raw`
     blinkPlaying: !reduceMotion
   };
   var blinkTimer = null;
+  var videoNodes = {};
 
   function el(tag, props, children) {
     var node = document.createElement(tag);
@@ -208,7 +223,7 @@ const PAGE_SCRIPT = String.raw`
 
   function modesFor(frame) {
     if (sheetsOnly) return [["sheet", "Composed sheet"]];
-    if (!frame.images.before) return [["single", "Head capture"]];
+    if (!frame.images.before) return [["single", provenance.singleRevision ? "Capture" : "Head capture"]];
     return [["swipe", "Swipe"], ["sbs", "Side-by-Side"], ["diff", "Pixel Diff"], ["blink", "Blink"]];
   }
 
@@ -227,7 +242,9 @@ const PAGE_SCRIPT = String.raw`
   function provenanceBar() {
     var env = provenance.environment;
     var chips = [
-      chip(provenance.before7 + " → " + provenance.after7),
+      provenance.singleRevision
+        ? chip("captured at", provenance.after7)
+        : chip(provenance.before7 + " → " + provenance.after7),
       chip("tier", provenance.tier),
       chip("camera", provenance.camera),
       chip("Chromium", env.chromiumVersion),
@@ -307,7 +324,7 @@ const PAGE_SCRIPT = String.raw`
 
   function buildStage(frame, mode, stage) {
     var beforeLabel = "Before (" + provenance.before7 + ")";
-    var afterLabel = "After (" + provenance.after7 + ")";
+    var afterLabel = (provenance.singleRevision ? "Captured (" : "After (") + provenance.after7 + ")";
     if (mode === "sheet") {
       if (frame.images.sheet) stage.appendChild(image(frame.images.sheet, "Composed comparison sheet"));
       else stage.appendChild(el("p", { class: "pv-note pv-muted", text: "No visible change was measured for this frame." }));
@@ -386,10 +403,37 @@ const PAGE_SCRIPT = String.raw`
       }
     }
     if (frame.outcome === "anchored") items.push(el("span", { text: "Not present on base; before is the anchored view. " + (frame.anchorLabel || "") }));
-    if (frame.outcome === "head-only") items.push(el("span", { text: "New on head; no base capture. " + (frame.anchorLabel || "") }));
+    if (frame.outcome === "head-only") {
+      items.push(el("span", {
+        text: provenance.singleRevision
+          ? (frame.anchorLabel || "Single revision capture; there is no base to compare.")
+          : "New on head; no base capture. " + (frame.anchorLabel || "")
+      }));
+    }
     if (frame.outcome === "unchanged") items.push(el("span", { text: "Measured no visible change." }));
     items.push(el("span", { class: "pv-muted pv-mono", text: frame.frameId }));
     return el("div", { class: "pv-metrics" }, items);
+  }
+
+  function videoBlock(frame) {
+    var video = frame.video;
+    var label = "Video (" + video.side + ", " + (video.durationMs / 1000).toFixed(1) + "s, " + video.width + "×" + video.height + ")";
+    var source = video.embedded && data.videos ? data.videos[video.sha256] : null;
+    if (!source) {
+      return el("div", { class: "pv-video" }, [
+        el("strong", { text: label }),
+        el("p", { class: "pv-note pv-muted", text: video.note })
+      ]);
+    }
+    return el("div", { class: "pv-video" }, [
+      el("strong", { text: label }),
+      el("video", { src: source, controls: true, preload: "metadata", playsinline: true, "aria-label": label })
+    ]);
+  }
+
+  function videoFor(frame, index) {
+    if (!videoNodes[index]) videoNodes[index] = videoBlock(frame);
+    return videoNodes[index];
   }
 
   function footer() {
@@ -418,6 +462,7 @@ const PAGE_SCRIPT = String.raw`
     var controls = buildStage(frame, mode, stage);
     root.appendChild(stage);
     if (controls) root.appendChild(controls);
+    if (frame.video) root.appendChild(videoFor(frame, state.frame));
     root.appendChild(metricsBlock(frame));
     root.appendChild(footer());
   }
@@ -426,10 +471,28 @@ const PAGE_SCRIPT = String.raw`
 })();
 `.trim();
 
-function frameForPage(frame, keys, mode, dpr) {
+function videoForPage(video, videos) {
+  const embedded = typeof videos[video.sha256] === "string";
+  const seconds = `${(video.durationMs / 1000).toFixed(1)}s`;
+  return {
+    relativePath: video.relativePath,
+    sha256: video.sha256,
+    bytes: video.bytes,
+    width: video.width,
+    height: video.height,
+    durationMs: video.durationMs,
+    side: video.side,
+    embedded,
+    note: embedded
+      ? null
+      : `The MP4 clip ships in the bundle directory, not in this page: ${video.relativePath} (${formatSize(video.bytes)}, ${seconds}).`,
+  };
+}
+
+function frameForPage(frame, keys, mode, dpr, videos) {
   const widthSource = mode === "frames" ? frame.after : (frame.sheet ?? frame.after);
   const cssWidth = mode === "frames" ? widthSource.width / (dpr || 1) : widthSource.width;
-  return {
+  const page = {
     frameId: frame.frameId,
     title: frame.title,
     theme: frame.theme,
@@ -446,16 +509,23 @@ function frameForPage(frame, keys, mode, dpr) {
       sheet: frame.sheet ? (keys.get(frame.sheet.sha256) ?? null) : null,
     },
   };
+  // Only a frame that has a clip gets a video entry, so pages without one are unchanged.
+  if (frame.video) page.video = videoForPage(frame.video, videos);
+  return page;
 }
 
 /**
  * Pure rendering step: manifest plus already-encoded images in, page out.
- * `images` maps an asset SHA-256 to its PNG data URI.
+ * `images` maps an asset SHA-256 to its PNG data URI. `videos` maps a clip's
+ * SHA-256 to its MP4 data URI for the clips small enough to embed; any other
+ * clip is described as shipping in the bundle directory.
  */
-export function renderCompareHtml({ manifest, images, mode, notes = [] }) {
+export function renderCompareHtml({ manifest, images, mode, notes = [], videos = {} }) {
   const keys = new Map(Object.keys(images).map((sha) => [sha, sha]));
   const camera = manifest.revisions.camera;
-  const before7 = manifest.revisions.before.sha.slice(0, 7);
+  // A single-revision capture has no base, so the page shows one capture, not a comparison.
+  const singleRevision = manifest.mode === "single-revision" || manifest.revisions.before == null;
+  const before7 = singleRevision ? null : manifest.revisions.before.sha.slice(0, 7);
   const after7 = manifest.revisions.after.sha.slice(0, 7);
   const cameraLabel = camera?.sha
     ? `${camera.sha.slice(0, 7)}${camera.dirty ? "+dirty" : ""}`
@@ -471,13 +541,18 @@ export function renderCompareHtml({ manifest, images, mode, notes = [] }) {
       camera: cameraLabel,
       digest: computeManifestDigest(manifest).slice(0, 12),
       environment: manifest.environment,
+      ...(singleRevision ? { singleRevision: true } : {}),
     },
     coverageLimits: manifest.coverageLimits,
     frames: manifest.frames.map((frame) =>
-      frameForPage(frame, keys, mode, manifest.environment.dpr),
+      frameForPage(frame, keys, mode, manifest.environment.dpr, videos),
     ),
   });
   pageData.images = images;
+  if (Object.keys(videos).length > 0) pageData.videos = videos;
+  const title = singleRevision
+    ? `PR visual capture ${after7}`
+    : `PR visual comparison ${before7} to ${after7}`;
 
   return [
     "<!doctype html>",
@@ -485,7 +560,7 @@ export function renderCompareHtml({ manifest, images, mode, notes = [] }) {
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${escapeHtml(`PR visual comparison ${before7} to ${after7}`)}</title>`,
+    `<title>${escapeHtml(title)}</title>`,
     `<style>${PAGE_STYLE}</style>`,
     "</head>",
     "<body>",
@@ -531,7 +606,36 @@ export async function buildCompareHtml({ manifest, bundleDir, outPath }) {
     images[asset.sha256] = `${DATA_URI_PREFIX}${bytes.toString("base64")}`;
   }
 
-  const html = renderCompareHtml({ manifest, images, mode, notes });
+  // Clips are embedded only while they fit what the PNGs left of the budget.
+  const videos = {};
+  const videoSummaries = [];
+  let remaining = budget - estimateBytes(assets);
+  for (const frame of manifest.frames) {
+    const video = frame.video;
+    if (!video || videoSummaries.some((entry) => entry.sha256 === video.sha256)) continue;
+    const target = resolveInsideBundle(bundleDir, video.relativePath);
+    const { size } = await NodeFSP.stat(target);
+    const encoded = videoDataUriBytes(size);
+    if (encoded <= remaining) {
+      const bytes = await loadAsset(bundleDir, video);
+      videos[video.sha256] = `${VIDEO_DATA_URI_PREFIX}${bytes.toString("base64")}`;
+      remaining -= encoded;
+    } else {
+      const sha256 = await computeFileSha256(target);
+      if (sha256 !== video.sha256) {
+        throw new Error(
+          `${video.relativePath} does not match its manifest SHA-256 (${sha256} vs ${video.sha256}).`,
+        );
+      }
+    }
+    videoSummaries.push({
+      relativePath: video.relativePath,
+      sha256: video.sha256,
+      embedded: videos[video.sha256] !== undefined,
+    });
+  }
+
+  const html = renderCompareHtml({ manifest, images, mode, notes, videos });
   assertNoViewportHeightUnits(html);
   const bytes = Buffer.byteLength(html, "utf8");
   if (bytes > MAX_COMPARE_HTML_BYTES) {
@@ -541,5 +645,5 @@ export async function buildCompareHtml({ manifest, bundleDir, outPath }) {
   }
   await NodeFSP.mkdir(NodePath.dirname(outPath), { recursive: true });
   await NodeFSP.writeFile(outPath, html, "utf8");
-  return { path: outPath, bytes, mode, notes };
+  return { path: outPath, bytes, mode, notes, videos: videoSummaries };
 }

@@ -316,7 +316,8 @@ Do not request per-task reconfirmation for covered testing.
 Use [test-t3-app](../../.agents/skills/test-t3-app/SKILL.md) and T3's Browser panel
 for live inspection and interaction with the shared web/desktop renderer. Use
 [Tier 1 PR screenshots](#tier-1-pr-screenshots) for automated comparisons of
-exact source revisions.
+exact source revisions and [full-app and imported PR visuals](#full-app-and-imported-pr-visuals)
+when the flow needs the running app or another client.
 
 Renderer checks do not establish desktop-shell or packaged-build behavior.
 When those are affected, record the native platform and packaging coverage
@@ -468,24 +469,46 @@ unmapped UI warnings before drawing conclusions from the selected scenes.
   on a linked remote host. A laptop restriction alone does not make the PR
   visuals **Blocked**.
 - Use `vp run visuals:pull --run <run-id>` to fetch and validate a CI bundle
-  for inspection. `vp run visuals:compare-html --bundle <dir>` regenerates
-  the viewer. Use `html_preview` and then `html_render` for in-thread review of
-  the real captured PNGs in `compare.html`. The viewer never substitutes for
-  rendered PR screenshots or counts toward **Visuals: Captured**.
+  for inspection.
 - Publish from the laptop with `vp run visuals:publish --from-run <run-id> --pr <N>`.
   For a bundle transferred from a linked host, use `--bundle <dir>` in place
   of `--from-run <run-id>`. CI captures and uploads the artifact only.
 
-Publish in two phases. First, upload PNGs to an evidence comment with
+### Full-app and imported PR visuals
+
+- **Tier 2 full-app web E2E.** On a linked host, run
+  `vp run visuals:capture-e2e --scenario <path> --mode diff --before <SHA> --after <SHA> --out <dir>`.
+  In `diff`, both revisions pass the same scenario and produce matching
+  screenshot labels. For `bug-proof`, supply `--expected-assertion <text>` and
+  `--proof-labels <csv>` to check for the expected assertion failure on the base
+  and a pass on the candidate. Add `--video` for an optional H.264 MP4 clip.
+  `vp run visuals:doctor` reports whether FFmpeg and FFprobe are available.
+- **Tiers 3 and 4.** Normalize existing captures with `vp run visuals:import`.
+  Pass `--source` with `preview`, `electron`, `mobile-showcase`, `mobile-audit`,
+  `agent-device` or `scenario-proof` and supply `--out <dir>`. Use
+  `--mode source-diff` with paired inputs from separately captured revisions,
+  or `--mode single-revision` to show states from one build. Record coverage
+  limits and supply the full source SHAs when capture metadata omits them.
+
+Each route writes a bundle with `compare.html` for inspection. Regenerate it
+with `vp run visuals:compare-html --bundle <dir>`. Use `html_preview` and then
+`html_render` for in-thread review. **Visuals: Captured** is a claim about the
+published PR evidence.
+
+### Publish and verify PR visuals
+
+Use `vp run visuals:publish --bundle <dir> --pr <N>` for any local or transferred
+bundle. Publish in two phases. First, upload the PNGs and any MP4 clips with
 `gh pr comment --attach` under existing user authentication and read back the
-hosted links. GitHub rejects the Actions `GITHUB_TOKEN` for `--attach`.
+hosted links from the evidence comments. GitHub rejects the Actions
+`GITHUB_TOKEN` for `--attach`.
 Second, update the current PR description using those hosted URLs after
-rechecking the PR head and body. Show the composed side-by-side sheet PNG
-first, with the raw before, after and diff images in a collapsed `<details>`
-table. Link the evidence comment from the description. Run
-`vp run visuals:verify --pr <N>` to check the live PR head, rendered images and
-asset responses. Open the published images in the reader's view before calling
-the evidence **Captured**.
+rechecking the PR head and body. Put the composed sheet PNG first, show the
+raw captures in a collapsed `<details>` table, and link the evidence comment.
+Run `vp run visuals:verify --pr <N> --bundle <dir>` to check the live PR head,
+rendered media and hosted asset responses, including the MP4s. Open every
+published image and play every clip in the reader's view before calling the
+evidence **Captured**.
 
 ### Editing a published description
 

@@ -7742,8 +7742,10 @@
       "tests": [
         "scripts/jones/pr-visuals/compare-html.node-test.mjs",
         "scripts/jones/pr-visuals/diff-and-sheet.node-test.mjs",
+        "scripts/jones/pr-visuals/import.node-test.mjs",
         "scripts/jones/pr-visuals/manifest.node-test.mjs",
         "scripts/jones/pr-visuals/publish-and-verify.node-test.mjs",
+        "scripts/jones/pr-visuals/runner-tier2.node-test.mjs",
         "scripts/jones/pr-visuals/select.node-test.mjs"
       ],
       "commands": [

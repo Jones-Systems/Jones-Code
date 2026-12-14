@@ -19,6 +19,8 @@ import {
   ManifestValidationError,
   SCHEMA_VERSION,
   SIDE_RESULT_SCHEMA,
+  VIDEO_CARRIER_MARKER_PREFIX,
+  VIDEO_KEY_MARKER_PREFIX,
   VISUALS_MARKER_END,
   VISUALS_MARKER_START_PREFIX,
   buildManifest,
@@ -29,12 +31,18 @@ import {
   computeManifestDigest,
   formatAttachAltKey,
   formatDeltaPercent,
+  formatVideoAltKey,
   renderEvidenceCommentMarkdown,
   renderPrVisualsMarkdown,
   serializeManifest,
   validateManifest,
 } from "./manifest.mjs";
-import { findHostedUrls, findLocalPathLeaks, parseVisualsMarker } from "./verify.mjs";
+import {
+  findHostedUrls,
+  findLocalPathLeaks,
+  parseVideoReferences,
+  parseVisualsMarker,
+} from "./verify.mjs";
 
 const BEFORE_SHA = "a".repeat(40);
 const AFTER_SHA = "b".repeat(40);
@@ -764,6 +772,589 @@ NodeTest.test("rendering refuses a manifest it cannot mark safely", () => {
   NodeAssert.throws(
     () => renderEvidenceCommentMarkdown({ manifest, hostedUrlsByRelativePath: {} }),
     /40-character revisions\.after\.sha/,
+  );
+});
+
+const VIDEO_URL = "https://github.com/user-attachments/assets/11111111-1111-4111-8111-111111111111";
+const SECOND_VIDEO_URL =
+  "https://github.com/user-attachments/assets/22222222-2222-4222-8222-222222222222";
+const SINGLE_FRAME_ID = "threadDetailsSideChat--side-chat-open--dark";
+
+function videoDescriptor(seed = "a", overrides = {}) {
+  return {
+    relativePath: `frames/${SINGLE_FRAME_ID}/clip.mp4`,
+    sha256: hex(seed),
+    bytes: 2_500_000,
+    width: 1280,
+    height: 720,
+    mediaType: "video/mp4",
+    codec: "h264",
+    durationMs: 4200,
+    side: "after",
+    ...overrides,
+  };
+}
+
+function singleFrame(overrides = {}) {
+  return { ...headOnlyFrame(), anchorLabel: null, ...overrides };
+}
+
+function makeSingleRevisionManifest(overrides = {}) {
+  return buildManifest(
+    manifestInput({
+      mode: "single-revision",
+      tier: "tier3-preview",
+      revisions: { after: { sha: AFTER_SHA } },
+      frames: [singleFrame({ video: videoDescriptor("a") })],
+      ...overrides,
+    }),
+  );
+}
+
+function singleRevisionReason(frame) {
+  try {
+    makeSingleRevisionManifest({ frames: [frame] });
+  } catch (error) {
+    NodeAssert.ok(error instanceof ManifestValidationError);
+    return error.errors.join("\n");
+  }
+  throw new Error("expected the single-revision manifest to be rejected");
+}
+
+function invalidVideoReason(mutate) {
+  const draft = structuredClone(makeManifest());
+  draft.frames[0].video = videoDescriptor("a", {
+    relativePath: `frames/${draft.frames[0].frameId}/clip.mp4`,
+  });
+  mutate(draft.frames[0]);
+  const result = validateManifest(draft);
+  NodeAssert.equal(result.ok, false);
+  return result.errors.join("\n");
+}
+
+function invalidMetadataReason(patch) {
+  const draft = structuredClone(makeSingleRevisionManifest());
+  Object.assign(draft, patch);
+  const result = validateManifest(draft);
+  NodeAssert.equal(result.ok, false);
+  return result.errors.join("\n");
+}
+
+function videoHostedUrls(manifest, extra = {}) {
+  return {
+    ...hostedUrls(manifest),
+    [manifest.frames[0].video.relativePath]: VIDEO_URL,
+    ...extra,
+  };
+}
+
+NodeTest.test("video constants and the video alt key keep the attach key format", () => {
+  NodeAssert.equal(
+    formatVideoAltKey("0123456789abcdef", "chatThreadLinks--dark"),
+    "pv:01234567:chatThreadLinks--dark:video",
+  );
+  NodeAssert.equal(formatVideoAltKey("abc", "frame"), formatAttachAltKey("abc", "frame", "video"));
+  NodeAssert.deepEqual([...ASSET_KINDS], ["sheet", "before", "after", "diff"]);
+  NodeAssert.equal(VIDEO_KEY_MARKER_PREFIX, "<!-- jones-visual-video");
+  NodeAssert.equal(VIDEO_CARRIER_MARKER_PREFIX, "<!-- jones-visual-evidence-video-carrier");
+});
+
+NodeTest.test("a single-revision manifest may omit the base revision and the camera", () => {
+  const omitted = makeSingleRevisionManifest({ frames: [singleFrame()] });
+  NodeAssert.deepEqual(validateManifest(omitted), { ok: true, errors: [] });
+  NodeAssert.equal(omitted.revisions.before, undefined);
+  NodeAssert.equal(omitted.revisions.camera, undefined);
+  NodeAssert.match(omitted.bundleId, /^[0-9a-f]{8}$/);
+
+  const nulled = makeSingleRevisionManifest({
+    revisions: { before: null, after: { sha: AFTER_SHA }, camera: null },
+    frames: [singleFrame()],
+  });
+  NodeAssert.deepEqual(validateManifest(nulled), { ok: true, errors: [] });
+  NodeAssert.equal(nulled.bundleId, omitted.bundleId);
+
+  const reloaded = JSON.parse(serializeManifest(omitted));
+  NodeAssert.deepEqual(validateManifest(reloaded), { ok: true, errors: [] });
+  NodeAssert.equal(computeManifestDigest(reloaded), computeManifestDigest(omitted));
+});
+
+NodeTest.test("a source-diff manifest still requires its base revision", () => {
+  const reason = (revisions) => {
+    try {
+      makeManifest({ revisions });
+    } catch (error) {
+      NodeAssert.ok(error instanceof ManifestValidationError);
+      return error.errors.join("\n");
+    }
+    throw new Error("expected the source-diff manifest to be rejected");
+  };
+  NodeAssert.match(
+    reason({ after: { sha: AFTER_SHA } }),
+    /revisions\.before\.sha must be a 40-character/,
+  );
+  NodeAssert.match(
+    reason({ before: null, after: { sha: AFTER_SHA } }),
+    /revisions\.before\.sha must be a 40-character/,
+  );
+});
+
+NodeTest.test("a single-revision manifest only accepts head-only after-and-sheet frames", () => {
+  NodeAssert.match(
+    singleRevisionReason(pairedFrame()),
+    /frames\[0\]\.outcome must be head-only in a single-revision manifest/,
+  );
+  NodeAssert.match(
+    singleRevisionReason(unchangedFrame()),
+    /frames\[0\]\.outcome must be head-only in a single-revision manifest/,
+  );
+  NodeAssert.match(
+    singleRevisionReason(singleFrame({ before: asset("frames/x/before.png", "1") })),
+    /frames\[0\]\.before is not allowed in a single-revision manifest/,
+  );
+  NodeAssert.match(
+    singleRevisionReason(singleFrame({ diff: asset("frames/x/diff.png", "3") })),
+    /frames\[0\]\.diff is not allowed in a single-revision manifest/,
+  );
+  const withoutSheet = singleFrame();
+  delete withoutSheet.sheet;
+  NodeAssert.match(
+    singleRevisionReason(withoutSheet),
+    /frames\[0\]\.sheet is required for a head-only frame/,
+  );
+  const withoutAfter = singleFrame();
+  delete withoutAfter.after;
+  NodeAssert.match(singleRevisionReason(withoutAfter), /frames\[0\]\.after is required/);
+});
+
+NodeTest.test("a frame video validates every descriptor field", () => {
+  const baseline = structuredClone(makeManifest());
+  baseline.frames[0].video = videoDescriptor("a", {
+    relativePath: `frames/${baseline.frames[0].frameId}/clip.mp4`,
+  });
+  NodeAssert.deepEqual(validateManifest(baseline), { ok: true, errors: [] });
+  baseline.frames[0].video = null;
+  NodeAssert.deepEqual(validateManifest(baseline), { ok: true, errors: [] });
+
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video = "clip.mp4")),
+    /frames\[0\]\.video must be a video descriptor object/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.relativePath = "../escape.mp4")),
+    /frames\[0\]\.video\.relativePath must be a safe relative POSIX path/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.sha256 = "abc")),
+    /frames\[0\]\.video\.sha256 must be 64 lowercase hex characters/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.bytes = 0)),
+    /frames\[0\]\.video\.bytes must be a positive integer/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.width = 1.5)),
+    /frames\[0\]\.video\.width must be a positive integer/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.height = -1)),
+    /frames\[0\]\.video\.height must be a positive integer/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.mediaType = "video/webm")),
+    /frames\[0\]\.video\.mediaType must be video\/mp4/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.codec = "vp9")),
+    /frames\[0\]\.video\.codec must be h264/,
+  );
+  NodeAssert.match(
+    invalidVideoReason((frame) => (frame.video.side = "middle")),
+    /frames\[0\]\.video\.side must be one of before, after/,
+  );
+  for (const durationMs of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "4200"]) {
+    NodeAssert.match(
+      invalidVideoReason((frame) => (frame.video.durationMs = durationMs)),
+      /frames\[0\]\.video\.durationMs must be a positive finite number/,
+    );
+  }
+});
+
+NodeTest.test("a frame video changes the bundle id but an absent or null video does not", () => {
+  const withVideoFrame = (seed, overrides) => ({
+    ...pairedFrame(),
+    video: videoDescriptor(seed, {
+      relativePath: `frames/${pairedFrame().frameId}/clip.mp4`,
+      side: "before",
+      ...overrides,
+    }),
+  });
+  const rest = [anchoredFrame(), headOnlyFrame(), unchangedFrame()];
+  const plain = makeManifest();
+  const withVideo = makeManifest({ frames: [withVideoFrame("a"), ...rest] });
+  NodeAssert.notEqual(withVideo.bundleId, plain.bundleId);
+  NodeAssert.equal(
+    makeManifest({ frames: [withVideoFrame("a"), ...rest] }).bundleId,
+    withVideo.bundleId,
+  );
+  NodeAssert.notEqual(
+    makeManifest({ frames: [withVideoFrame("b"), ...rest] }).bundleId,
+    withVideo.bundleId,
+  );
+  NodeAssert.equal(
+    makeManifest({ frames: [{ ...pairedFrame(), video: null }, ...rest] }).bundleId,
+    plain.bundleId,
+  );
+  NodeAssert.equal(
+    makeManifest({ frames: [{ ...pairedFrame(), video: undefined }, ...rest] }).bundleId,
+    plain.bundleId,
+  );
+});
+
+NodeTest.test("proofVerdict and importSource are validated, kept and covered by the digest", () => {
+  const proofVerdict = {
+    mode: "bug-proof",
+    passed: true,
+    scenario: "chat-link-chip",
+    failsOnBase: true,
+    passesOnHead: true,
+    expectedAssertion: "The link chip is visible",
+    detail: "Failed on base at step 3.",
+  };
+  const importSource = {
+    producer: "tier3-preview-import",
+    buildCorrespondence: "head build 1.2.3",
+    receiptSha256: hex("c"),
+    nativeFingerprint: { device: "iPhone 17" },
+  };
+  const manifest = makeSingleRevisionManifest({ proofVerdict, importSource });
+  NodeAssert.deepEqual(validateManifest(manifest), { ok: true, errors: [] });
+  NodeAssert.deepEqual(manifest.proofVerdict, proofVerdict);
+  NodeAssert.deepEqual(manifest.importSource, importSource);
+  const failedVerdict = { ...proofVerdict, passed: false };
+  NodeAssert.notEqual(
+    computeManifestDigest(makeSingleRevisionManifest({ proofVerdict: failedVerdict, importSource })),
+    computeManifestDigest(manifest),
+  );
+
+  NodeAssert.equal("proofVerdict" in makeManifest(), false);
+  NodeAssert.equal("importSource" in makeManifest(), false);
+  const nulled = makeManifest({ proofVerdict: null, importSource: null });
+  NodeAssert.equal("proofVerdict" in nulled, false);
+  NodeAssert.equal("importSource" in nulled, false);
+
+  const minimal = makeSingleRevisionManifest({
+    proofVerdict: { mode: "diff", passed: false, scenario: "chat" },
+    importSource: { producer: "tier4-native-import" },
+  });
+  NodeAssert.deepEqual(validateManifest(minimal), { ok: true, errors: [] });
+});
+
+NodeTest.test("validateManifest names each malformed proofVerdict and importSource field", () => {
+  const verdict = { mode: "bug-proof", passed: true, scenario: "chat" };
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: "yes" }),
+    /proofVerdict must be an object when present/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, mode: "other" } }),
+    /proofVerdict\.mode must be one of diff, bug-proof/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, passed: "yes" } }),
+    /proofVerdict\.passed must be a boolean/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, scenario: "" } }),
+    /proofVerdict\.scenario must be a non-empty string/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, failsOnBase: "yes" } }),
+    /proofVerdict\.failsOnBase must be a boolean when present/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, passesOnHead: 1 } }),
+    /proofVerdict\.passesOnHead must be a boolean when present/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, expectedAssertion: 5 } }),
+    /proofVerdict\.expectedAssertion must be a string when present/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ proofVerdict: { ...verdict, detail: {} } }),
+    /proofVerdict\.detail must be a string when present/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ importSource: [] }),
+    /importSource must be an object when present/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ importSource: { producer: "" } }),
+    /importSource\.producer must be a non-empty string/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ importSource: { producer: "p", buildCorrespondence: 5 } }),
+    /importSource\.buildCorrespondence must be a non-empty string or an object/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ importSource: { producer: "p", nativeFingerprint: "" } }),
+    /importSource\.nativeFingerprint must be a non-empty string or an object/,
+  );
+  NodeAssert.match(
+    invalidMetadataReason({ importSource: { producer: "p", receiptSha256: "xyz" } }),
+    /importSource\.receiptSha256 must be 64 lowercase hex characters/,
+  );
+});
+
+NodeTest.test("a single-revision PR block says where it was captured and shows no delta", () => {
+  const manifest = makeSingleRevisionManifest({ frames: [singleFrame()] });
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: hostedUrls(manifest),
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(
+    block.includes(
+      `**Captured at \`bbbbbbb\`** · \`tier3-preview\` · [Full evidence & manifest](${COMMENT_URL})`,
+    ),
+  );
+  NodeAssert.ok(!block.includes("→"));
+  NodeAssert.ok(!block.includes("Δ"));
+  NodeAssert.ok(!block.includes("`head-only`"));
+  NodeAssert.ok(!block.includes("New on head"));
+  NodeAssert.ok(!block.includes("Not present on base"));
+  NodeAssert.ok(!block.includes("aaaaaaa"));
+  NodeAssert.ok(block.includes("### Side Chat Open · dark · 1440×900\n"));
+  NodeAssert.ok(block.includes("<details><summary>Raw capture</summary>"));
+  NodeAssert.ok(block.includes("| Captured (bbbbbbb) |\n| --- |\n"));
+  const marker = parseVisualsMarker(block);
+  NodeAssert.equal(marker.closed, true);
+  NodeAssert.equal(marker.head, AFTER_SHA);
+  NodeAssert.equal(marker.digest, computeManifestDigest(manifest));
+});
+
+NodeTest.test("a legacy equal-SHA single-revision manifest renders as one capture too", () => {
+  const manifest = makeManifest({
+    mode: "single-revision",
+    revisions: { before: { sha: AFTER_SHA }, after: { sha: AFTER_SHA } },
+    frames: [headOnlyFrame()],
+  });
+  const urls = hostedUrls(manifest);
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: urls,
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(block.includes("**Captured at `bbbbbbb`** · `tier1-web-vitest` ·"));
+  NodeAssert.ok(!block.includes("→"));
+  NodeAssert.ok(!block.includes("New on head"));
+  NodeAssert.ok(block.includes("_Side chat does not exist on base_"));
+
+  const historical = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: urls,
+    commentUrl: COMMENT_URL,
+    historical: true,
+  });
+  NodeAssert.ok(historical.includes("**Captured at `bbbbbbb` (historical replay)**"));
+
+  const draft = structuredClone(makeManifest());
+  delete draft.revisions.before;
+  const noBase = renderPrVisualsMarkdown({
+    manifest: draft,
+    hostedUrlsByRelativePath: hostedUrls(draft),
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(noBase.includes("**Captured at `bbbbbbb`**"));
+  NodeAssert.ok(!noBase.includes("→"));
+});
+
+NodeTest.test("a hosted video is a bare URL line with a link, after the sheet", () => {
+  const manifest = makeSingleRevisionManifest();
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: videoHostedUrls(manifest),
+    commentUrl: COMMENT_URL,
+  });
+  const lines = block.split("\n");
+  const urlIndex = lines.indexOf(VIDEO_URL);
+  NodeAssert.ok(urlIndex > 0, "the bare video URL must be a line of its own");
+  NodeAssert.equal(lines[urlIndex - 1], "");
+  NodeAssert.equal(lines[urlIndex + 1], "");
+  NodeAssert.ok(lines.includes(`[Open the MP4 clip](${VIDEO_URL})`));
+  NodeAssert.ok(block.includes("**Video** · after · 4.2s · 1280×720 · MP4"));
+  NodeAssert.ok(!new RegExp(`!\\[[^\\]]*\\]\\(${VIDEO_URL}\\)`).test(block));
+
+  const sheetImage = `![${formatAttachAltKey(manifest.bundleId, SINGLE_FRAME_ID, "sheet")}]`;
+  NodeAssert.ok(block.indexOf(sheetImage) < block.indexOf(VIDEO_URL));
+  NodeAssert.ok(block.indexOf(VIDEO_URL) < block.indexOf("<details><summary>Raw capture"));
+  NodeAssert.ok(findHostedUrls(block).includes(VIDEO_URL));
+  NodeAssert.deepEqual(findLocalPathLeaks(block), []);
+  NodeAssert.equal(parseVisualsMarker(block).closed, true);
+});
+
+NodeTest.test("a video that is not hosted yet is left out of the PR block without failing", () => {
+  const manifest = makeSingleRevisionManifest();
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: hostedUrls(manifest),
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(!block.includes("**Video**"));
+  NodeAssert.ok(!block.includes("MP4"));
+});
+
+NodeTest.test("a video renders for changed and unchanged source-diff frames alike", () => {
+  const paired = {
+    ...pairedFrame(),
+    video: videoDescriptor("a", {
+      relativePath: `frames/${pairedFrame().frameId}/clip.mp4`,
+      side: "before",
+    }),
+  };
+  const unchanged = {
+    ...unchangedFrame(),
+    video: videoDescriptor("b", { relativePath: `frames/${unchangedFrame().frameId}/clip.mp4` }),
+  };
+  const manifest = makeManifest({ frames: [paired, unchanged] });
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: {
+      ...hostedUrls(manifest),
+      [paired.video.relativePath]: VIDEO_URL,
+      [unchanged.video.relativePath]: SECOND_VIDEO_URL,
+    },
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(block.includes("`paired` · Δ 0.12%"));
+  NodeAssert.ok(block.includes("**Video** · before · 4.2s · 1280×720 · MP4"));
+  NodeAssert.ok(block.split("\n").includes(VIDEO_URL));
+  NodeAssert.ok(block.includes(`\n  ${SECOND_VIDEO_URL}\n`));
+  NodeAssert.ok(block.indexOf(SECOND_VIDEO_URL) < block.indexOf("</details>\n<!-- jones-visual"));
+  NodeAssert.ok(block.includes("→"));
+});
+
+NodeTest.test("the evidence comment keeps a keyed video reference that can be recovered", () => {
+  const manifest = makeSingleRevisionManifest();
+  const key = formatVideoAltKey(manifest.bundleId, SINGLE_FRAME_ID);
+  const comment = renderEvidenceCommentMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: videoHostedUrls(manifest),
+  });
+  NodeAssert.ok(comment.includes(`<!-- jones-visual-video asset=${key} url=${VIDEO_URL} -->`));
+  NodeAssert.ok(
+    comment.includes(
+      `- Video: [after · 4.2s · 1280×720 · MP4](${VIDEO_URL}) <!-- jones-visual-video asset=${key}`,
+    ),
+  );
+  NodeAssert.ok(
+    !comment.split("\n").includes(VIDEO_URL),
+    "the record must not embed a second player",
+  );
+  NodeAssert.ok(comment.includes(`video \`${hex("a").slice(0, 16)}\``));
+  NodeAssert.equal(parseVideoReferences(comment).get(key), VIDEO_URL);
+
+  const unhosted = renderEvidenceCommentMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: hostedUrls(manifest),
+  });
+  NodeAssert.ok(unhosted.includes("- Video: after · 4.2s · 1280×720 · MP4 (not hosted)"));
+  NodeAssert.equal(parseVideoReferences(unhosted).size, 0);
+});
+
+NodeTest.test("a single-revision evidence record names its capture and any import source", () => {
+  const manifest = makeSingleRevisionManifest({
+    importSource: {
+      producer: "tier3-preview-import",
+      buildCorrespondence: "head build 1.2.3",
+      receiptSha256: hex("c"),
+      nativeFingerprint: { device: "iPhone 17" },
+    },
+  });
+  const comment = renderEvidenceCommentMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: videoHostedUrls(manifest),
+  });
+  NodeAssert.ok(comment.includes(`| Captured at | \`${AFTER_SHA}\` |`));
+  NodeAssert.ok(!comment.includes("| Before (base) |"));
+  NodeAssert.ok(!comment.includes("| After (head) |"));
+  NodeAssert.ok(comment.includes("| Camera | `not recorded` |"));
+  NodeAssert.ok(comment.includes("| Mode and tier | `single-revision` · `tier3-preview` |"));
+  NodeAssert.ok(
+    comment.includes(
+      `| Import source | producer \`tier3-preview-import\` · receipt \`${hex("c").slice(0, 16)}\` · build \`head build 1.2.3\` · native recorded |`,
+    ),
+  );
+  NodeAssert.ok(!comment.includes("Δ"));
+  NodeAssert.ok(!comment.includes("New on head"));
+  const embedded = /```json\n([\s\S]*?)\n```/.exec(comment);
+  NodeAssert.equal(computeManifestDigest(JSON.parse(embedded[1])), computeManifestDigest(manifest));
+});
+
+NodeTest.test("a proof verdict gets a one-line PR summary and a record section", () => {
+  const manifest = makeSingleRevisionManifest({
+    proofVerdict: {
+      mode: "bug-proof",
+      passed: true,
+      scenario: "chat-link-chip",
+      failsOnBase: true,
+      passesOnHead: true,
+      expectedAssertion: "The link chip is visible",
+      detail: "Failed on base at step 3.",
+    },
+  });
+  const urls = videoHostedUrls(manifest);
+  const block = renderPrVisualsMarkdown({
+    manifest,
+    hostedUrlsByRelativePath: urls,
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(
+    block.includes(
+      "**Bug proof verified: failed on base, passed on head** · scenario `chat-link-chip`",
+    ),
+  );
+  NodeAssert.ok(block.indexOf("Bug proof verified") < block.indexOf("> Coverage:"));
+
+  const comment = renderEvidenceCommentMarkdown({ manifest, hostedUrlsByRelativePath: urls });
+  NodeAssert.ok(comment.includes("### Proof verdict"));
+  NodeAssert.ok(comment.includes("- Expected assertion: The link chip is visible"));
+  NodeAssert.ok(comment.includes("- Detail: Failed on base at step 3."));
+  NodeAssert.ok(comment.indexOf("### Proof verdict") < comment.indexOf("### Frames"));
+
+  const failed = renderPrVisualsMarkdown({
+    manifest: makeSingleRevisionManifest({
+      proofVerdict: {
+        mode: "bug-proof",
+        passed: false,
+        scenario: "s",
+        failsOnBase: false,
+        passesOnHead: true,
+      },
+    }),
+    hostedUrlsByRelativePath: urls,
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(
+    failed.includes("**Bug proof not verified: did not fail on base, passed on head**"),
+  );
+  const diffMode = renderPrVisualsMarkdown({
+    manifest: makeSingleRevisionManifest({
+      proofVerdict: { mode: "diff", passed: true, scenario: "s" },
+    }),
+    hostedUrlsByRelativePath: urls,
+    commentUrl: COMMENT_URL,
+  });
+  NodeAssert.ok(diffMode.includes("**Diff proof verified** · scenario `s`"));
+
+  const plain = makeManifest();
+  NodeAssert.ok(
+    !/proof/i.test(
+      renderPrVisualsMarkdown({
+        manifest: plain,
+        hostedUrlsByRelativePath: hostedUrls(plain),
+        commentUrl: COMMENT_URL,
+      }),
+    ),
   );
 });
 
