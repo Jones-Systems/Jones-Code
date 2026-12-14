@@ -19,7 +19,7 @@ export function SubagentTag() {
   return (
     <span
       aria-hidden="true"
-      className="shrink-0 select-none rounded-sm bg-foreground/10 px-1 py-px text-2xs font-semibold leading-none text-foreground/70"
+      className="shrink-0 select-none rounded-sm bg-foreground/10 px-1 py-px text-2xs font-semibold uppercase leading-none tracking-wide text-foreground/70"
     >
       {gt`sub`}
     </span>

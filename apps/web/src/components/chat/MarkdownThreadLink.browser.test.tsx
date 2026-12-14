@@ -200,7 +200,7 @@ it.each([{ legacy: false, encoded: false }])(
   },
 );
 
-it("keeps the subagent tag between the project icon and title and out of the copied link", async () => {
+it("places the uppercase subagent tag after the title and out of the copied link", async () => {
   const { registry } = setup();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   state.cached = {
@@ -221,8 +221,11 @@ it("keeps the subagent tag between the project icon and title and out of the cop
   const link = screen.getByRole("link", { name: "Subagent, Review labels" });
   await expect.element(link).toBeVisible();
   const tag = link.getByText("sub", { exact: true }).element();
-  expect(tag.previousElementSibling).toBe(link.getByRole("img").element());
-  expect(tag.nextElementSibling?.textContent).toBe("Review labels");
+  expect(getComputedStyle(tag).textTransform).toBe("uppercase");
+  const label = tag.previousElementSibling;
+  expect(label?.textContent).toBe("Review labels");
+  expect(label?.previousElementSibling).toBe(link.getByRole("img").element());
+  expect(tag.nextElementSibling).toBeNull();
   expect(link.element().getAttribute("data-markdown-copy")).toContain("[Review labels]");
   await link.click();
   await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/saved-vm/review"));
@@ -251,6 +254,10 @@ it("only marks a peer link matching the sending thread's scoped delegated task",
   );
   const child = screen.getByRole("button", { name: "Subagent, Review" });
   await expect.element(child.getByText("sub", { exact: true })).toBeVisible();
+  const peerTag = child.getByText("sub", { exact: true }).element();
+  expect(getComputedStyle(peerTag).textTransform).toBe("uppercase");
+  expect(peerTag.previousElementSibling?.textContent).toBe("Review");
+  expect(peerTag.nextElementSibling).toBeNull();
   await expect.element(screen.getByRole("button", { name: "Thread, Review" })).toBeVisible();
   await child.click();
   expect(panel().surfaces).toMatchObject([{ environmentId: "first", threadId: "there" }]);
