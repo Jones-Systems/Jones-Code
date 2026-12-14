@@ -31,10 +31,7 @@ import {
   type CompletedProviderUpdate,
   type ProviderUpdateIssue,
 } from "./providerUpdateObservation";
-import {
-  providerUpdateNoticeUi,
-  useProviderUpdateNoticeUi,
-} from "./providerUpdateNoticeStore";
+import { providerUpdateNoticeUi, useProviderUpdateNoticeUi } from "./providerUpdateNoticeStore";
 import { buildProviderUpdateSidebarPillSnapshot } from "./providerUpdatePillView";
 import { useJonesProviderUpdates } from "./useProviderUpdates";
 

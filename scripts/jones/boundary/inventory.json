@@ -2209,7 +2209,6 @@
     "apps/web/src/jones/updates/providerUpdateController.test.ts": "jones-owned",
     "apps/web/src/jones/updates/providerUpdateController.ts": "jones-owned",
     "apps/web/src/jones/updates/providerUpdateNoticeStore.ts": "jones-owned",
-    "apps/web/src/jones/updates/providerUpdatePillView.test.ts": "jones-owned",
     "apps/web/src/jones/updates/providerUpdatePillView.ts": "jones-owned",
     "apps/web/src/jones/updates/systemComposerBanners.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/updates/updateDisplay.tsx": "jones-owned",

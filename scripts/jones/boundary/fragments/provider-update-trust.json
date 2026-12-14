@@ -15,7 +15,6 @@
     "apps/web/src/jones/updates/providerUpdateController.test.ts",
     "apps/web/src/jones/updates/providerUpdateController.ts",
     "apps/web/src/jones/updates/providerUpdateNoticeStore.ts",
-    "apps/web/src/jones/updates/providerUpdatePillView.test.ts",
     "apps/web/src/jones/updates/providerUpdatePillView.ts",
     "apps/web/src/jones/updates/useProviderUpdates.tsx",
     "apps/server/src/jones/provider/providerAutoUpdater.test.ts",
@@ -32,7 +31,6 @@
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts",
     "apps/server/src/provider/providerMaintenanceRunner.ts",
     "apps/server/src/provider/providerMaintenanceRunner.test.ts",
-    "apps/web/src/components/sidebar/SidebarChrome.tsx",
     "apps/web/src/components/sidebar/useUpdateEverything.ts"
   ],
   "tombstones": [

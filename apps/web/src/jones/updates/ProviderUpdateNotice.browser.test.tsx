@@ -396,7 +396,9 @@ describe("current provider update notice rows", () => {
       return noticeWithUpdates(useFleetUpdates());
     }
     await using _screen = await render(<Notice />);
-    await expect.element(page.getByText("Codex · external", { exact: true })).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("Codex · external", { exact: true }))
+      .not.toBeInTheDocument();
     await openNoticeDetailsFromPill();
     await expect.element(page.getByText("Codex · silent", { exact: true })).not.toBeInTheDocument();
     await expect.element(page.getByText("Codex · external", { exact: true })).toBeVisible();
@@ -464,7 +466,9 @@ describe("current provider update notice rows", () => {
     const successPill = page.getByRole("button", { name: "Codex updated: v2.0.0", exact: true });
     await expect.element(successPill).toBeVisible();
     expect(
-      document.querySelector('[data-slot="provider-update-sidebar-pill"]')?.getAttribute("data-tone"),
+      document
+        .querySelector('[data-slot="provider-update-sidebar-pill"]')
+        ?.getAttribute("data-tone"),
     ).toBe("success");
     expect(
       document.querySelector('[data-slot="provider-update-sidebar-pill-progress"]'),
@@ -561,7 +565,8 @@ describe("current provider update notice rows", () => {
         status: "unchanged",
         startedAt: "2026-12-14T20:00:00.000Z",
         finishedAt: "2026-12-14T20:01:00.000Z",
-        message: "Update command completed, but the provider cannot start: Claude Agent CLI is installed but failed to run.",
+        message:
+          "Update command completed, but the provider cannot start: Claude Agent CLI is installed but failed to run.",
         output: null,
       },
     };
@@ -581,7 +586,9 @@ describe("current provider update notice rows", () => {
     await pillButton.click();
 
     await expect
-      .element(page.getByText("Claude · claudeAgent · update could not be verified", { exact: true }))
+      .element(
+        page.getByText("Claude · claudeAgent · update could not be verified", { exact: true }),
+      )
       .toBeVisible();
     await expect.element(page.getByText("Codex · codex", { exact: true })).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Retry", exact: true }).click();

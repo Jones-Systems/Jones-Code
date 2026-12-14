@@ -66,10 +66,7 @@ export function useJonesProviderUpdates() {
   const machines = environmentGroupsWithUpdates(groups).filter((machine) =>
     permitted.has(machine.environmentId),
   );
-  const updateEnvironment = (
-    environmentId: EnvironmentId,
-    instanceIds?: ReadonlySet<string>,
-  ) => {
+  const updateEnvironment = (environmentId: EnvironmentId, instanceIds?: ReadonlySet<string>) => {
     const machine =
       machines.find((entry) => entry.environmentId === environmentId) ??
       attempts.get(environmentId)?.machine;

@@ -80,9 +80,7 @@ export function JonesSidebarProviderUpdatePill() {
       className={`group/provider-update relative mx-(--sidebar-row-content-inset) flex min-h-7 shrink-0 items-center overflow-hidden rounded-lg text-2xs leading-4 font-medium transform-gpu transition-all duration-180 ease-drawer will-change-transform ${
         PILL_STYLES[displayedView.tone]
       } ${
-        isExiting
-          ? "pointer-events-none translate-y-1.5 opacity-0"
-          : "translate-y-0 opacity-100"
+        isExiting ? "pointer-events-none translate-y-1.5 opacity-0" : "translate-y-0 opacity-100"
       }`}
     >
       {showDismissProgress ? (
@@ -111,7 +109,7 @@ export function JonesSidebarProviderUpdatePill() {
             onClick={() => providerUpdateNoticeUi.toggleDetails()}
           >
             {displayedView.tone === "loading" ? (
-              <Spinner size="sm" className="shrink-0" />
+              <Spinner size="sm" aria-hidden className="shrink-0" />
             ) : displayedView.tone === "success" ? (
               <CircleCheckIcon className="size-3.5 shrink-0 text-success" aria-hidden />
             ) : displayedView.tone === "error" || displayedView.tone === "warning" ? (

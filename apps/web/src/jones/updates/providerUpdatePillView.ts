@@ -69,15 +69,8 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
   readonly visibleIssues: ReadonlyArray<ProviderUpdateIssue>;
   readonly successDismissMs: number;
 }): ProviderUpdateSidebarPillSnapshot {
-  const {
-    phase,
-    key,
-    completed,
-    completedProviders,
-    groups,
-    visibleIssues,
-    successDismissMs,
-  } = input;
+  const { phase, key, completed, completedProviders, groups, visibleIssues, successDismissMs } =
+    input;
 
   if (phase === "installing") {
     const { drivers, labels } = collectActiveDriversAndLabels(groups);
@@ -184,9 +177,7 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
     groups.flatMap((group) => group.availableCandidates.map((candidate) => candidate.driver)),
   );
   const availableLabels = uniqueLabels(
-    groups
-      .filter((group) => group.availableCandidates.length > 0)
-      .map((group) => group.label),
+    groups.filter((group) => group.availableCandidates.length > 0).map((group) => group.label),
   );
   const title =
     availableDrivers.length === 1
