@@ -122,9 +122,13 @@
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.ts",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
     "apps/web/src/jones/workstreams/threadMenuBridge.ts",
-    "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
+    "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts",
+    "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx",
+    "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.test.ts",
+    "apps/web/src/jones/workstreams/workstreamCommandPalette.browser.test.tsx"
   ],
   "hookPaths": [
+    "apps/web/src/components/CommandPalette.logic.ts",
     "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
     "apps/desktop/src/shell/DesktopShellEnvironment.test.ts",
     "apps/desktop/src/shell/DesktopShellEnvironment.ts",
@@ -1118,6 +1122,10 @@
     {
       "from": "apps/web/src/hooks/useThreadActionMenu.ts",
       "to": "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
+    },
+    {
+      "from": "apps/web/src/components/CommandPalette.tsx",
+      "to": "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx"
     }
   ]
 }

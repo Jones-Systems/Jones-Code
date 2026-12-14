@@ -281,6 +281,7 @@ import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
 import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
 import { useFocusModeCommandPaletteItem } from "../jones/focusMode/useFocusModeCommandPaletteItem";
 import { usePopoutCommandPaletteItems } from "../jones/popoutThreads/usePopoutCommandPaletteItems";
+import { useWorkstreamCommandPalette } from "../jones/workstreams/useWorkstreamCommandPaletteGroups";
 import {
   PORT_FORWARD_GROUP_PREFIX,
   useCommandPalettePortForwardItem,
@@ -2239,6 +2240,11 @@ function OpenCommandPaletteDialog(props: {
 
   const isLinkedThreadSearch =
     linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
+  const workstreamPalette = useWorkstreamCommandPalette({
+    searching: deferredQuery.trim().length > 0 && !isLinkedThreadSearch,
+    paletteMode,
+    nowMs: searchNow,
+  });
   const searchedGroups = filterCommandPaletteGroups(
     {
       activeGroups,
@@ -2252,6 +2258,7 @@ function OpenCommandPaletteDialog(props: {
             },
           }
         : {}),
+      leadingSearchGroups: workstreamPalette.leadingSearchGroups,
       projectSearchItems: projectSearchItems,
       settingsSearchItems,
       threadSearchItems:
@@ -3087,6 +3094,7 @@ function OpenCommandPaletteDialog(props: {
       : newProjectFlow !== null
         ? gt`Project name`
         : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
+          workstreamPalette.placeholder ??
           getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
   const hasHighlightedBrowseItem = highlightedItemValue?.startsWith("browse:") ?? false;
