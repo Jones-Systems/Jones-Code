@@ -15,14 +15,7 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import {
-  useEffect,
-  useRef,
-  useState,
-  type FocusEvent,
-  type PointerEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useState, type FocusEvent, type PointerEvent, type ReactNode } from "react";
 
 import ChatView from "../../components/ChatView";
 import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
@@ -417,7 +410,7 @@ type PopoutThreadController = ReturnType<typeof usePopoutThreadController>;
  * live without a click.
  */
 function usePaneAttention() {
-  const pane = useRef<HTMLDivElement | null>(null);
+  const [pane, setPane] = useState<HTMLDivElement | null>(null);
   const [pointerInside, setPointerInside] = useState(false);
   const [focusInside, setFocusInside] = useState(false);
   const [touchInside, setTouchInside] = useState(false);
@@ -426,16 +419,16 @@ function usePaneAttention() {
   useEffect(() => {
     if (!touchInside) return;
     const onPointerDown = (event: globalThis.PointerEvent) => {
-      if (!(event.target instanceof Node) || !pane.current?.contains(event.target)) {
+      if (!(event.target instanceof Node) || !pane?.contains(event.target)) {
         setTouchInside(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [touchInside]);
+  }, [touchInside, pane]);
   return {
     active: pointerInside || focusInside || touchInside,
-    ref: pane,
+    ref: setPane,
     handlers: {
       onPointerEnter: (event: PointerEvent<HTMLDivElement>) => {
         if (event.pointerType !== "touch") setPointerInside(true);
