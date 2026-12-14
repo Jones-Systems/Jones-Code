@@ -413,6 +413,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
     confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
     routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+    alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
     selectedThreadKey: selectedThreadKey ?? null,
     searching: props.searchQuery.trim().length > 0,
   });

@@ -35,6 +35,7 @@ import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as Projects from "../../orchestration-v2/ProjectStore.ts";
 import * as Settings from "../../serverSettings.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as Repository from "../nativeCreation/NativeCreationRepository.ts";
 import * as RepositorySqlite from "../nativeCreation/NativeCreationRepositorySqlite.ts";
 import * as Physical from "../nativeCreation/NativeWorkspacePhysicalPorts.ts";
@@ -190,7 +191,7 @@ const physicalFixture = <A, E>(
       const persistence = Layer.effectDiscard(
         Effect.gen(function* () {
           yield* Incarnation.bindOpen(open);
-          yield* runMigrations();
+          yield* withTestMigrationTemplate(runMigrations());
           yield* Incarnation.revalidateOpen(open);
         }),
       ).pipe(

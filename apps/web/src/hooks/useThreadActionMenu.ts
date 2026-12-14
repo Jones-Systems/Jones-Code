@@ -1,4 +1,8 @@
 import { openOwnedThreadMenu } from "../jones/workstreams/threadMenuBridge";
+import {
+  readPersonalThreadAlwaysShowState,
+  togglePersonalThreadAlwaysShow,
+} from "../jones/workstreams/personalAlwaysShowAction";
 import { SETTLEMENT_RESTORE_MENU_ID } from "../jones/settlementRestore/menu";
 import {
   undoSettleFromMenu,
@@ -152,11 +156,13 @@ export function useThreadActionMenu(input: {
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
     const now = new Date();
+    const alwaysShowState = readPersonalThreadAlwaysShowState(thread);
     const supports = {
       settlement: readEnvironmentSupportsSettlement(threadRef.environmentId),
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: readEnvironmentSupportsSnooze(threadRef.environmentId),
       pinning: readEnvironmentSupportsPinning(threadRef.environmentId),
+      alwaysShow: alwaysShowState.supported,
       titleRegeneration: readEnvironmentSupportsTitleRegeneration(threadRef.environmentId),
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
@@ -170,6 +176,7 @@ export function useThreadActionMenu(input: {
       ...(groups ? { grouped: !!thread.group, groups } : {}),
       branch: thread.branch ?? null,
       isPinned: thread.pinnedAt != null,
+      isAlwaysShow: alwaysShowState.isAlwaysShow,
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -317,6 +324,14 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
+        case "always-show":
+        case "stop-always-show":
+          await togglePersonalThreadAlwaysShow({
+            thread,
+            alwaysShow: action === "always-show",
+            isSettled: thread.settledOverride === "settled",
+          });
+          return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>

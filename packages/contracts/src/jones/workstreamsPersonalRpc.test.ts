@@ -8,6 +8,7 @@ import {
   AcknowledgeRoutedPersonalWorkstreamRpc,
   AssignPersonalWorkstreamRpc,
   PutPersonalWorkstreamRpc,
+  SetPersonalWorkstreamAlwaysShowRpc,
   SubscribePersonalWorkstreamsRpc,
   WorkstreamsPersonalError,
 } from "./workstreamsPersonalRpc.ts";
@@ -76,6 +77,48 @@ describe("personal Workstream RPC compatibility", () => {
       sequence: 2,
     });
     expect(() => result({ acknowledgedCount: -1, sequence: 2 })).toThrow();
+  });
+
+  it("registers always-show RPC and keeps snapshot alwaysShow compatible across versions", () => {
+    const rpc = SetPersonalWorkstreamAlwaysShowRpc;
+    expect(WsRpcGroup.requests.get("workstreamsPersonal.setAlwaysShow")).toBeDefined();
+    const decodePayload = Schema.decodeUnknownSync(rpc.payloadSchema);
+    expect(decodePayload({ threadId: "thread-1", alwaysShow: true })).toEqual({
+      threadId: "thread-1",
+      alwaysShow: true,
+    });
+    expect(() => decodePayload({ threadId: "thread-1", alwaysShow: "yes" })).toThrow();
+    const decodeResult = Schema.decodeUnknownSync(rpc.successSchema);
+    expect(
+      decodeResult({
+        alwaysShow: true,
+        updatedAt: "2026-11-12T12:00:00.000Z",
+        sequence: 3,
+      }),
+    ).toEqual({
+      alwaysShow: true,
+      updatedAt: "2026-11-12T12:00:00.000Z",
+      sequence: 3,
+    });
+    expect(decodeResult({ alwaysShow: false, updatedAt: null, sequence: 4 })).toEqual({
+      alwaysShow: false,
+      updatedAt: null,
+      sequence: 4,
+    });
+    const entry = { threadId: "thread-1", updatedAt: "2026-11-12T12:00:00.000Z" };
+    const snapshot = {
+      environmentId: "env-1",
+      sequence: 1,
+      workstreams: [],
+      assignments: [],
+      importIssue: null,
+    };
+    const decodeSnapshot = Schema.decodeUnknownSync(PersonalWorkstreamsSnapshot);
+    expect(decodeSnapshot({ ...snapshot, alwaysShow: [entry] }).alwaysShow).toEqual([entry]);
+    const decodeLegacy = Schema.decodeUnknownSync(
+      PersonalWorkstreamsSnapshot.mapFields(({ alwaysShow: _alwaysShow, ...fields }) => fields),
+    );
+    expect(decodeLegacy({ ...snapshot, alwaysShow: [entry] })).toEqual(snapshot);
   });
 
   it("carries the current assignment on a precondition failure", () => {

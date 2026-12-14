@@ -127,6 +127,12 @@ export const PersonalWorkstreamRoutedArrival = Schema.Struct({
 });
 export type PersonalWorkstreamRoutedArrival = typeof PersonalWorkstreamRoutedArrival.Type;
 
+export const PersonalWorkstreamAlwaysShow = Schema.Struct({
+  threadId: ThreadId,
+  updatedAt: PersonalTimestamp,
+});
+export type PersonalWorkstreamAlwaysShow = typeof PersonalWorkstreamAlwaysShow.Type;
+
 export const PersonalWorkstreamOperationKind = Schema.Literals([
   "put",
   "close",
@@ -202,6 +208,7 @@ export const PersonalWorkstreamsSnapshot = Schema.Struct({
   // Optional: older servers omit it and older clients ignore it.
   autoAssignments: Schema.optionalKey(Schema.Array(PersonalWorkstreamAutoAssignment)),
   routedUnseen: Schema.optional(Schema.Array(PersonalWorkstreamRoutedArrival)),
+  alwaysShow: Schema.optional(Schema.Array(PersonalWorkstreamAlwaysShow)),
   fleet: Schema.optionalKey(PersonalWorkstreamFleet),
   fleetProposals: Schema.optionalKey(Schema.Array(PersonalWorkstreamFleetProposal)),
 });
@@ -283,6 +290,20 @@ export const AcknowledgeRoutedPersonalWorkstreamResult = Schema.Struct({
 });
 export type AcknowledgeRoutedPersonalWorkstreamResult =
   typeof AcknowledgeRoutedPersonalWorkstreamResult.Type;
+
+export const SetPersonalWorkstreamAlwaysShowInput = Schema.Struct({
+  threadId: ThreadId,
+  alwaysShow: Schema.Boolean,
+});
+export type SetPersonalWorkstreamAlwaysShowInput = typeof SetPersonalWorkstreamAlwaysShowInput.Type;
+
+export const SetPersonalWorkstreamAlwaysShowResult = Schema.Struct({
+  alwaysShow: Schema.Boolean,
+  updatedAt: Schema.NullOr(PersonalTimestamp),
+  sequence: NonNegativeInt,
+});
+export type SetPersonalWorkstreamAlwaysShowResult =
+  typeof SetPersonalWorkstreamAlwaysShowResult.Type;
 
 export type PutResult = PutPersonalWorkstreamResult;
 export type AssignResult = AssignPersonalWorkstreamResult;
