@@ -207,7 +207,7 @@ const assertSettlementHeld = Effect.fnUntraced(function* (label: string) {
     .pipe(Effect.flip);
   assert.match(userFacingDispatchErrorMessage(rejection) ?? "", /usage-limit recovery/i);
   assert.isEmpty(yield* outbox.listByCommandId(commandId));
-  assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledAt);
+  assert.isNull((yield* orchestrator.getThreadRecords(threadId, [])).thread.settledAt);
 });
 
 const startEffects = Effect.gen(function* () {
@@ -335,7 +335,10 @@ it.effect.each([
             dispatchMode: { type: "start_immediately" },
           });
         } else if (competitor === "native successor") {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const projection = yield* orchestrator.getThreadRecords(threadId, [
+            "attempts",
+            "providerTurns",
+          ]);
           const attempt = projection.attempts.find((entry) => entry.id === failed.activeAttemptId);
           const originalTurn = projection.providerTurns.find(
             (entry) => entry.id === attempt?.providerTurnId,
@@ -397,7 +400,7 @@ it.effect.each([
       yield* TestClock.adjust("5 seconds");
       yield* sweep;
 
-      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
       assert.equal(runs[0]?.status, "failed");
       if (competitor === "Stop" || competitor === "disarm" || competitor === "native successor") {
         assert.lengthOf(runs, 1);
