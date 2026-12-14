@@ -604,6 +604,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           ]);
           const output = JSON.parse(String((yield* TestConsole.logLines).at(-1))) as unknown;
           expect(output).toEqual({ environmentId, target, migrationSeconds: 180 });
+          yield* Command.runWith(installRecoveryCommand, { version: "0.0.0" })([
+            "migration",
+            "set",
+            "--seconds",
+            "180",
+            "--base-dir",
+            baseDir,
+          ]).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+          expect(String((yield* TestConsole.logLines).at(-1))).toBe(
+            JSON.stringify(output, null, 2),
+          );
           stale = true;
           expect(yield* Effect.flip(setLimit("270"))).toMatchObject({
             message: "Startup limit not confirmed. Read plan status before trying again.",

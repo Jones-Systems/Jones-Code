@@ -130,7 +130,12 @@ it.layer(
           ).toBe("Failure");
         }
         expect(requests).toEqual([]);
-        yield* run("status");
+        yield* Command.runWith(installRecoveryCommand, { version: "0.0.0" })([
+          "migration",
+          "status",
+          "--base-dir",
+          home,
+        ]);
         expect(yield* output).toMatchObject({
           ...target,
           elapsedSeconds: 91,

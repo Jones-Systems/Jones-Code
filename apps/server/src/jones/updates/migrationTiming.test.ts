@@ -77,6 +77,11 @@ it.layer(Layer.merge(NodeServices.layer, TestConsole.layer))("local migration ti
       ]);
       yield* cli;
       expect(yield* fs.readDirectory(home)).toEqual([]);
+      yield* Command.runWith(migrationTimingCommand, { version: "0.0.0" })(["--base-dir", home]);
+      expect(yield* decodeJson(String((yield* TestConsole.logLines).at(-1)))).toEqual({
+        schema: 1,
+        runs: [],
+      });
       const service = yield* Timing.MigrationTiming.pipe(Effect.provide(timing));
       const observer = yield* service.begin(plan);
       expect((yield* service.read)?.runs[0]).toMatchObject({

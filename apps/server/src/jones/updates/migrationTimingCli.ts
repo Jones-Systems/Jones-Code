@@ -19,7 +19,7 @@ class TimingHistoryUnavailable extends Schema.TaggedError<TimingHistoryUnavailab
 
 export const migrationTimingCommand = Command.make("history", {
   ...projectLocationFlags,
-  json: Flag.Boolean("json"),
+  json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
 }).pipe(
   Command.withDescription(
     "Read local migration forecasts and actual times offline. Error in ms is actual minus predicted.",

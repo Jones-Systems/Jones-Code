@@ -263,7 +263,8 @@ const runPlan = Effect.fn("InstallRecovery.runPlan")(function* (
 // Read the outgoing desktop's qualified build before naming a target. A setup
 // request cannot grant consent to download or install, even if no plan exists.
 const migrationSet = Command.make("set", {
-  ...common,
+  ...projectLocationFlags,
+  json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
   seconds: Flag.Int("seconds").pipe(Flag.withSchema(JonesMigrationSeconds)),
   targetVersion: Flag.String("target-version").pipe(Flag.optional),
 }).pipe(

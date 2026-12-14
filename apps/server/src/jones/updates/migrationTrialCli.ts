@@ -8,7 +8,10 @@ import { Command, Flag } from "effect/cli";
 import { projectLocationFlags } from "../../cli/config.ts";
 import { controlMigrationTrial, TrialDigest } from "./migrationTrialClient.ts";
 
-const common = { ...projectLocationFlags, json: Flag.Boolean("json") };
+const common = {
+  ...projectLocationFlags,
+  json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
+};
 const target = {
   ...common,
   environmentId: Flag.String("environment-id").pipe(Flag.withSchema(EnvironmentId)),
@@ -44,7 +47,10 @@ export const migrationTrialCommands = [
       ),
     ),
   ),
-  Command.make("stop", { ...target, confirm: Flag.Boolean("confirm") }).pipe(
+  Command.make("stop", {
+    ...target,
+    confirm: Flag.Boolean("confirm").pipe(Flag.withDefault(false)),
+  }).pipe(
     Command.withDescription(
       "Stop this trial before commit. Acceptance does not prove rollback or restart.",
     ),
