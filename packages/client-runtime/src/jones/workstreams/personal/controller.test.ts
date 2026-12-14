@@ -12,9 +12,11 @@ import {
 } from "@t3tools/contracts/jones/workstreamsPersonal";
 import {
   createPersonalWorkstreamsController,
+  environmentSupportsPersonalAlwaysShow,
   getPersonalThreadRoutedUnseen,
   getPersonalWorkstreamRoutedUnseenArrivals,
   groupPersonalThreads,
+  isPersonalThreadAlwaysShow,
   isPersonalThreadRoutedUnseen,
   personalThreadKey,
   type PersonalConnection,
@@ -197,6 +199,52 @@ describe("routed workstream arrivals", () => {
     superseded.resolve({ acknowledgedCount: 0, sequence: 3 });
     expect(await earlier).toEqual({ accepted: true });
     expect(getPersonalThreadRoutedUnseen(h.read(), thread)).toEqual(arrival(2));
+    h.close();
+  });
+
+  it("tracks always-show capability, applies optimistic toggles, reconciles snapshots, and rolls back failures", async () => {
+    const toggle = deferred<{ alwaysShow: boolean; updatedAt: string | null; sequence: number }>();
+    const failed = deferred<{ alwaysShow: boolean; updatedAt: string | null; sequence: number }>();
+    const setAlwaysShow = vi
+      .fn<NonNullable<PersonalWorkstreamsTransport["setAlwaysShow"]>>()
+      .mockReturnValueOnce(toggle.promise)
+      .mockReturnValueOnce(failed.promise);
+    const h = harness({ setAlwaysShow });
+    h.controller.setEnvironments([connection("a"), connection("legacy")]);
+    h.frames[0]!.emit({ ...snapshot("a", [workstream], 1), alwaysShow: [] });
+    h.frames[1]!.emit(snapshot("legacy", [workstream], 1));
+
+    expect(environmentSupportsPersonalAlwaysShow(h.read(), env("a"))).toBe(true);
+    expect(environmentSupportsPersonalAlwaysShow(h.read(), env("legacy"))).toBe(false);
+    expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(false);
+
+    const legacyThread = { environmentId: env("legacy"), id: ThreadId.make("t-legacy") };
+    expect(await h.controller.setAlwaysShow(legacyThread, true)).toMatchObject({
+      ok: false,
+      failure: { action: "alwaysShow", reason: "update_required" },
+    });
+
+    const pendingEnable = h.controller.setAlwaysShow(thread, true);
+    expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(true);
+    expect(h.read().pendingAlwaysShowThreadKeys?.has(personalThreadKey(thread))).toBe(true);
+
+    toggle.resolve({ alwaysShow: true, updatedAt: workstream.createdAt, sequence: 2 });
+    expect(await pendingEnable).toEqual({ ok: true, value: true });
+    expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(true);
+    expect(h.read().pendingAlwaysShowThreadKeys?.size).toBe(0);
+
+    // Server snapshot clearing always-show (for example after settling) clears local state.
+    h.frames[0]!.emit({ ...snapshot("a", [workstream], 3), alwaysShow: [] });
+    expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(false);
+
+    const pendingFail = h.controller.setAlwaysShow(thread, true);
+    expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(true);
+    failed.reject(new Error("disconnected"));
+    expect(await pendingFail).toMatchObject({
+      ok: false,
+      failure: { action: "alwaysShow", reason: "unconfirmed" },
+    });
+    expect(isPersonalThreadAlwaysShow(h.read(), thread)).toBe(false);
     h.close();
   });
 

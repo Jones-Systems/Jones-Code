@@ -75,11 +75,14 @@ import {
 import { readThreadDragKeys } from "../jones/workstreams/personalThreadDrag";
 import { WorkstreamPicker } from "../jones/workstreams/WorkstreamPicker";
 import {
+  environmentSupportsPersonalAlwaysShow,
   groupPersonalThreads,
+  isPersonalThreadAlwaysShow,
   personalThreadKey,
   isPersonalThreadRoutedUnseen,
   visiblePersonalWorkstreamId,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { togglePersonalThreadAlwaysShow } from "../jones/workstreams/personalAlwaysShowAction";
 import {
   showPersonalFailure,
   showPersonalPositionRejected,
@@ -3596,6 +3599,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         selectedThreads[0]!.environmentId,
       );
       const groups = joinableGroups(selectedThreads);
+      const supportsAlwaysShowSelection =
+        workstreamsEnabled &&
+        selectedThreads.every((thread) =>
+          environmentSupportsPersonalAlwaysShow(visibleWorkstreamState, thread.environmentId),
+        );
+      const allAlwaysShowSelected =
+        supportsAlwaysShowSelection &&
+        selectedThreads.every((thread) =>
+          isPersonalThreadAlwaysShow(visibleWorkstreamState, thread),
+        );
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
@@ -3603,6 +3616,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             [
               ...(unpinMenuItem
                 ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
+                : []),
+              ...(supportsAlwaysShowSelection
+                ? [
+                    {
+                      id: allAlwaysShowSelected ? "stop-always-show" : "always-show",
+                      label: allAlwaysShowSelected
+                        ? gt`Stop always showing (${{ count }})`
+                        : gt`Always show (${{ count }})`,
+                      disabled: !canOperateThreads(selectedThreads),
+                    },
+                  ]
+                : []),
+              ...(markUnreadThreads.length > 0
+                ? [
+                    {
+                      id: "mark-unread",
+                      label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
+                    },
+                  ]
                 : []),
               ...(canSnoozeSelection
                 ? [
@@ -3632,14 +3664,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 label: gt`Settle (${{ count: settlingThreads.length }})`,
                 disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
               },
-              ...(markUnreadThreads.length > 0
-                ? [
-                    {
-                      id: "mark-unread",
-                      label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
-                    },
-                  ]
-                : []),
             ],
             [
               ...(assignmentMenu
@@ -3735,6 +3759,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (preset) {
           await snoozeThreads(selectedThreads, preset);
         }
+        return;
+      }
+      if (clicked.value === "always-show" || clicked.value === "stop-always-show") {
+        const nextAlwaysShow = clicked.value === "always-show";
+        const targets = selectedThreads.filter(
+          (thread) =>
+            isPersonalThreadAlwaysShow(visibleWorkstreamState, thread) !== nextAlwaysShow,
+        );
+        clearSelection();
+        await Promise.all(
+          targets.map((thread) =>
+            togglePersonalThreadAlwaysShow({
+              controller: workstreamController.controller,
+              thread,
+              alwaysShow: nextAlwaysShow,
+              isSettled: thread.settledOverride === "settled",
+            }),
+          ),
+        );
         return;
       }
       if (clicked.value === "unpin") {
@@ -3935,6 +3978,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
         const isPinned = thread.pinnedAt != null;
+        const isAlwaysShow = isPersonalThreadAlwaysShow(visibleWorkstreamState, thread);
+        const supportsAlwaysShow =
+          workstreamsEnabled &&
+          environmentSupportsPersonalAlwaysShow(visibleWorkstreamState, thread.environmentId);
         const snoozePresets = resolveSnoozePresets(
           new Date(),
           timestampFormat,
@@ -3969,6 +4016,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 }
               : null,
           isPinned,
+          isAlwaysShow,
           isSettled,
           isSnoozed,
           canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
@@ -4006,6 +4054,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 autoSettleOptOut: capabilities?.threadAutoSettleOptOut === true,
                 snooze: capabilities?.threadSnooze === true,
                 pinning: capabilities?.threadPinning === true,
+                alwaysShow: supportsAlwaysShow,
                 titleRegeneration: capabilities?.threadTitleRegeneration === true,
               },
             })
@@ -4018,6 +4067,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settlement: configLoaded,
                 snooze: configLoaded,
                 pinning: configLoaded,
+                alwaysShow: supportsAlwaysShow,
                 titleRegeneration: configLoaded,
               },
               confirmsDelete: confirmThreadDelete,
@@ -4180,6 +4230,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "unpin":
             attemptUnpin(threadRef);
+            return;
+          case "always-show":
+          case "stop-always-show":
+            void togglePersonalThreadAlwaysShow({
+              controller: workstreamController.controller,
+              thread,
+              alwaysShow: clicked.value === "always-show",
+              isSettled,
+            });
             return;
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);

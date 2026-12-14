@@ -15,6 +15,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "always-show"
+  | "stop-always-show"
   | "stop-thread"
   | "settle"
   | "unsettle"
@@ -130,6 +132,8 @@ export interface ThreadActionMenuState {
     readonly isActive: boolean;
   } | null;
   readonly isPinned: boolean;
+  /** Jones Workstreams: keeps the thread visible even when its Workstream is collapsed or trimmed. */
+  readonly isAlwaysShow?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -144,6 +148,7 @@ export interface ThreadActionMenuState {
     readonly autoSettleOptOut: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
+    readonly alwaysShow?: boolean;
     readonly titleRegeneration: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
@@ -281,6 +286,28 @@ function environmentAccessItems(
         },
       ]
     : [];
+}
+
+/** Jones Workstreams: keeps a thread visible in the sidebar even when its Workstream is collapsed. */
+function alwaysShowItems(
+  state: Pick<ThreadActionMenuState, "isAlwaysShow" | "supports">,
+  resolve: MessageResolver,
+  icons?: { readonly on: string; readonly off: string },
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (!state.supports.alwaysShow) return [];
+  return [
+    state.isAlwaysShow
+      ? {
+          id: "stop-always-show" as const,
+          label: resolve(msg("Stop always showing")),
+          ...(icons ? { icon: icons.off } : {}),
+        }
+      : {
+          id: "always-show" as const,
+          label: resolve(msg("Always show")),
+          ...(icons ? { icon: icons.on } : {}),
+        },
+  ];
 }
 
 /** Jones: stops the thread's run and releases its result dependencies. */
@@ -469,6 +496,10 @@ export function buildSidebarThreadMenuItems(
             : { id: "pin" as const, label: resolve(msg({ context: "verb, pin the thread" })`Pin`) },
         ]
       : []),
+    ...alwaysShowItems(state, resolve),
+    ...(state.hasCompletedRun && !state.isRunning
+      ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")) }]
+      : []),
     ...(state.supports.snooze
       ? [
           state.isSnoozed
@@ -497,10 +528,6 @@ export function buildSidebarThreadMenuItems(
               },
         ]
       : []),
-    ...(state.hasCompletedRun && !state.isRunning
-      ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")) }]
-      : []),
-    stopThreadItem(state),
   ];
   const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.grouped !== undefined
@@ -552,11 +579,7 @@ export function buildSidebarThreadMenuItems(
     environmentAccessItems(state),
     status,
     [
-      {
-        id: "rename",
-        label: resolve(msg("Rename…")),
-        disabled: state.canRename === false,
-      },
+      ...assignThreadItems(state),
       ...(state.supports.titleRegeneration
         ? [
             {
@@ -568,8 +591,12 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      {
+        id: "rename",
+        label: resolve(msg("Rename…")),
+        disabled: state.canRename === false,
+      },
       ...projectFilterItems(state, resolve),
-      ...assignThreadItems(state),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -578,6 +605,7 @@ export function buildSidebarThreadMenuItems(
         organize,
       ),
     ],
+    [stopThreadItem(state)],
     [
       ...(state.canPopout
         ? [
@@ -648,6 +676,7 @@ export function buildThreadActionMenuItems(
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
         ]
       : []),
+    ...alwaysShowItems(state, resolve, { on: "eye", off: "eye-off" }),
     ...(state.supports.settlement
       ? [
           state.isSettled

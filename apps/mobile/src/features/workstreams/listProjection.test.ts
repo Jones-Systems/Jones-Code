@@ -108,6 +108,16 @@ describe("mobile Workstream Unassigned labeling", () => {
         .slice(1)
         .map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
     ).toEqual([selected.id]);
+
+    expect(
+      projectMobileWorkstreamList(input, {
+        ...collapsed,
+        routedUnseenThreadKeys: new Set(),
+        alwaysShowThreadKeys: new Set([key(grouped)]),
+      })
+        .slice(1)
+        .map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+    ).toEqual([grouped.id, selected.id]);
   });
 
   it("puts Working first, then pinned and workstream rows, and keeps the settled page last", () => {
