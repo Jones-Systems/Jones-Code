@@ -497,6 +497,131 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
         }),
     );
 
+    it.effect(
+      "sets one exact Laptop limit before download and requires the outgoing app's acknowledgement",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const userId = yield* HostProcess.UserId;
+          if (userId === undefined) return;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-limit-cli-" });
+          const endpoint = resolveDesktopAppControlAddress({
+            stateDir: path.join(baseDir, "userdata"),
+            platform: "darwin",
+            tempDir: NodeOS.tmpdir(),
+            userId,
+            joinPath: path.join,
+          });
+          yield* fs.makeDirectory(endpoint.directory!, { recursive: true, mode: 0o700 });
+          const target = {
+            repository: "Jones-Systems/Jones-Code",
+            sourceSha: "b".repeat(40),
+            sourceTree: "c".repeat(40),
+            version: "6",
+            laptopArtifactId: 44,
+          };
+          const actions: JonesInstallPlanCliRequest["action"][] = [];
+          let supportsLimit = false;
+          let stale = false;
+          yield* serve(
+            NodeNet.createServer((socket) => {
+              socket.setEncoding("utf8");
+              let text = "";
+              socket.on("data", (chunk) => {
+                text += chunk;
+                if (!text.includes("\n")) return;
+                const { requestId, action } = JSON.parse(text) as JonesInstallPlanCliRequest;
+                actions.push(action);
+                const saving = action.type === "set-migration-limit";
+                const saved = saving
+                  ? {
+                      environmentId,
+                      generation: "v5",
+                      target: stale ? { ...target, laptopArtifactId: 45 } : target,
+                      migrationSeconds: action.migrationSeconds,
+                    }
+                  : undefined;
+                socket.end(
+                  JSON.stringify({
+                    version: 1,
+                    requestId,
+                    ok: true,
+                    result: {
+                      state: {
+                        schema: 1,
+                        current: null,
+                        last: null,
+                        documentRevision: saving ? 8 : 7,
+                        laptop: {
+                          observedAt,
+                          environmentId,
+                          activeGeneration: "v5",
+                          activeVersion: "5",
+                          activationBlocked: false,
+                        },
+                        view: {
+                          complete: false,
+                          ...(supportsLimit
+                            ? {
+                                migrationLimit: 1,
+                                migrationTarget: target,
+                                pendingMigration: saved,
+                              }
+                            : {}),
+                        },
+                      },
+                    },
+                  }) + "\n",
+                );
+              });
+            }),
+            endpoint.address,
+          );
+          const setLimit = (seconds: string, version = "6") =>
+            Effect.provideService(
+              run(baseDir, "migration", "set", "--seconds", seconds, "--target-version", version),
+              HostProcess.Platform,
+              "darwin",
+            );
+          expect((yield* Effect.exit(setLimit("1801")))._tag).toBe("Failure");
+          expect(actions).toEqual([]);
+          expect((yield* Effect.exit(setLimit("180")))._tag).toBe("Failure");
+          supportsLimit = true;
+          expect((yield* Effect.exit(setLimit("180", "7")))._tag).toBe("Failure");
+          expect(actions).toEqual([{ type: "read" }, { type: "read" }]);
+          yield* setLimit("180");
+          expect(actions.slice(2)).toEqual([
+            { type: "read" },
+            {
+              type: "set-migration-limit",
+              target,
+              environmentId,
+              expectedGeneration: "v5",
+              expectedDocumentRevision: 7,
+              migrationSeconds: 180,
+            },
+          ]);
+          const output = JSON.parse(String((yield* TestConsole.logLines).at(-1))) as unknown;
+          expect(output).toEqual({ environmentId, target, migrationSeconds: 180 });
+          yield* Command.runWith(installRecoveryCommand, { version: "0.0.0" })([
+            "migration",
+            "set",
+            "--seconds",
+            "180",
+            "--base-dir",
+            baseDir,
+          ]).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+          expect(String((yield* TestConsole.logLines).at(-1))).toBe(
+            JSON.stringify(output, null, 2),
+          );
+          stale = true;
+          expect(yield* Effect.flip(setLimit("270"))).toMatchObject({
+            message: "Startup limit not confirmed. Read plan status before trying again.",
+          });
+        }),
+    );
+
     it.effect("reads the native desktop status from the selected private socket", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;

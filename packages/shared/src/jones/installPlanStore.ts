@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import {
   JonesInstallPlan,
   JonesInstallPlanCommandReceipt,
+  JonesPendingMigration,
   JONES_INSTALL_PLAN_HISTORY_LIMIT,
   JONES_INSTALL_PLAN_COMMAND_LIMIT,
   type JonesInstallPlanState,
@@ -32,6 +33,7 @@ export const MAX_PLAN_DISPOSITIONS = 2048;
 const slots = {
   current: Schema.NullOr(JonesInstallPlan),
   last: Schema.NullOr(JonesInstallPlan),
+  pendingMigration: Schema.optionalKey(JonesPendingMigration),
 };
 const Commands = Schema.Array(
   Schema.Struct({

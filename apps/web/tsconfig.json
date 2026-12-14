@@ -18,6 +18,7 @@
     "src",
     "vite",
     "vite.config.ts",
+    "vite.visuals.config.ts",
     "vercel.ts",
     "gt.config.json",
     "test",

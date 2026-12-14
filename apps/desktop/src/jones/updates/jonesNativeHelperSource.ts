@@ -218,6 +218,148 @@ QUIESCENCE_SETTLE_SECONDS = 5
 TRIAL_READINESS_SECONDS = 15 * 60
 EXTENDED_TRIAL_READINESS_SECONDS = 30 * 60
 
+def migration_seconds(value):
+    if not value.isascii() or not value.isdecimal() or value.startswith('0') or len(value) > 4 or int(value) > EXTENDED_TRIAL_READINESS_SECONDS:
+        raise argparse.ArgumentTypeError('Expected 1 to 1800 whole seconds.')
+    return int(value)
+
+def unique_trial_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs): raise ValueError('Duplicate migration control field.')
+    return fields
+
+class MigrationTrial:
+    # The activation thread alone admits requests, measures time and publishes
+    # the manifest. Neither a queued message nor a client timeout is a decision.
+    def __init__(self, intent, seconds):
+        expected, staged = intent['expected'], intent['staged']
+        home = pathlib.Path(expected['home']).resolve(strict=True)
+        if home.stat().st_uid != os.getuid() or home / 'runtime' != manifest_path.parent:
+            raise RuntimeError('Migration control requires the native home owner.')
+        # Short, canonical, per-home address even on Darwin's 104-byte sun_path.
+        key = hashlib.sha256(str(home).encode()).hexdigest()[:32]
+        self.directory = pathlib.Path('/tmp') / ('jones-trial-' + str(os.getuid()) + '-' + key)
+        self.path = self.directory / 'control.sock'
+        self.listener = self.bound = None
+        self.initial = self.budget = seconds
+        self.stopped = False
+        self.accepted = {}
+        # Bind a fresh trial to the entire immutable intent, including the old
+        # generation, profile, home, environment and exact staged artifact.
+        trial = hashlib.sha256(uuid.uuid4().bytes + json.dumps(intent, sort_keys=True).encode()).hexdigest()
+        self.binding = dict(trialId=trial, transactionId=intent['transactionId'], environmentId=expected['environmentId'])
+        self.details = dict(self.binding, generation=expected['generation'], profile=expected['profile'],
+                            stagedHandle=staged['handle'], version=staged['version'],
+                            sourceSha=staged['sourceSha'], sourceTree=staged['sourceTree'])
+
+    def private_directory(self):
+        info = self.directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise RuntimeError('Migration control directory is not private.')
+
+    def bind(self):
+        import socket
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        self.private_directory()
+        # Only this home's activation lock holder can own a helper here.
+        if os.path.lexists(self.path):
+            old = self.path.lstat()
+            if not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.getuid() or old.st_nlink != 1:
+                raise RuntimeError('Unexpected migration control endpoint.')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.1)
+                try: probe.connect(str(self.path))
+                except ConnectionRefusedError: pass
+                else: raise RuntimeError('Migration control endpoint already active.')
+            if not os.path.samestat(old, self.path.lstat()): raise RuntimeError('Migration control changed.')
+            self.path.unlink()
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(self.path))
+        self.bound = self.path.lstat()
+        self.path.chmod(0o600)
+        self.listener.setblocking(False)
+
+    def start(self, started):
+        self.started = started
+        self.listener.listen(8)
+
+    def close(self):
+        if self.listener is None: return
+        try:
+            self.listener.close()
+            if self.bound is not None and os.path.samestat(self.bound, self.path.lstat()):
+                self.path.unlink()
+                self.directory.rmdir()
+        except OSError: pass  # Never change activation or recovery on cleanup failure.
+        finally: self.listener = None
+
+    def decide(self, request):
+        import re
+        if not isinstance(request, dict): raise ValueError()
+        action, rid = request.get('action'), request.get('requestId')
+        if (type(request.get('protocol')) is not int or request['protocol'] != 1 or
+            not isinstance(rid, str) or not re.fullmatch('[a-zA-Z0-9_-]{1,128}', rid) or
+            action not in ('status', 'extend', 'stop')): raise ValueError()
+        reply = dict(protocol=1, requestId=rid, action=action)
+        fields = set(reply)
+        seconds = request.get('seconds')
+        if action != 'status':
+            fields.update(self.binding)
+            fields.add('seconds' if action == 'extend' else 'confirm')
+            if any(request.get(k) != v for k, v in self.binding.items()):
+                return dict(reply, result='stale')
+        if (set(request) != fields or (action == 'stop' and request['confirm'] is not True) or
+            (action == 'extend' and (type(seconds) is not int or not 1 <= seconds <= EXTENDED_TRIAL_READINESS_SECONDS))):
+            return dict(reply, result='invalid')
+        prior = self.accepted.get(rid)
+        if prior is not None and prior != (action, seconds):
+            return dict(reply, result='conflict')
+        elapsed = time.monotonic() - self.started
+        if self.stopped or elapsed >= self.budget: return dict(reply, result='closed')
+        if action != 'status' and prior is None:
+            if action == 'extend':
+                if self.budget + seconds > EXTENDED_TRIAL_READINESS_SECONDS:
+                    return dict(reply, result='limit')
+                self.budget += seconds
+            else: self.stopped = True
+            # Positive increments bound this map to at most 1800 entries.
+            self.accepted[rid] = (action, seconds)
+        return dict(reply, **self.details, result='status' if action == 'status' else 'accepted',
+                    replayed=prior is not None, seconds=seconds, stopAccepted=self.stopped,
+                    initialSeconds=self.initial, budgetSeconds=self.budget, maxSeconds=EXTENDED_TRIAL_READINESS_SECONDS,
+                    elapsedSeconds=int(elapsed), remainingSeconds=self.budget - int(elapsed),
+                    checkpointSeconds=90, checkpointReached=elapsed >= 90)
+
+    def poll(self):
+        # Bound both batch size and time per frame. The private 0700 directory
+        # protects the socket even where socket permissions are ignored.
+        for _ in range(8):
+            if self.stopped: return
+            try: client, _ = self.listener.accept()
+            except BlockingIOError: return
+            with client:
+                self.private_directory()
+                if not os.path.samestat(self.bound, self.path.lstat()):
+                    raise RuntimeError('Migration control changed.')
+                try:
+                    end = time.monotonic() + 0.05
+                    data = b''
+                    while b'\n' not in data:
+                        remaining = end - time.monotonic()
+                        if remaining <= 0 or len(data) >= 4096: raise ValueError()
+                        client.settimeout(remaining)
+                        chunk = client.recv(4096 - len(data))
+                        if not chunk: raise ValueError()
+                        data += chunk
+                    if data.index(b'\n') != len(data) - 1: raise ValueError()
+                    reply = self.decide(json.loads(data.decode(), object_pairs_hook=unique_trial_fields))
+                    client.sendall(json.dumps(reply).encode() + b'\n')
+                except (OSError, ValueError, RecursionError): pass  # A lost reply cannot undo acceptance.
+
+    def require_open(self):
+        if self.stopped: raise RuntimeError('Owner requested migration stop before commit.')
+        if time.monotonic() >= self.started + self.budget: raise RuntimeError('Candidate did not prove native readiness.')
+
 def kernel_child_pids(pid):
     import ctypes
     if type(pid) is not int or not 0 < pid <= 2147483647: raise KernelProcessError('process-inspection-failed', 'validate-pid')
@@ -1916,7 +2058,7 @@ def inspect_recovery(active, handle, selection_path, selection_sha256):
     finally:
         for descriptor in descriptors: os.close(descriptor)
 
-def activate(intent_file, *, extended_migration=False):
+def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
     intent = read(intent_file)
     if 'stateRecovery' in intent and intent['stateRecovery'] != 'clone-required':
         raise RuntimeError('Unknown recovery policy; activation refused before effects.')
@@ -1964,6 +2106,7 @@ def activate(intent_file, *, extended_migration=False):
             except Exception: pass
         else:
             if 'preEffect' in journal: record('rolled-back', preEffect=dict(journal['preEffect'], relaunch='started'))
+    trial = MigrationTrial(intent, migration_seconds)
     record('intent')
     candidate = None
     backend_process = None
@@ -1975,6 +2118,7 @@ def activate(intent_file, *, extended_migration=False):
     preparation_step = 'stop-processes'
     captured_processes = None
     try:
+        trial.bind()
         captured_processes = capture_activation_processes(intent, original_activation_proofs(intent, tx, claim))
         preparation_step = 'storage'
         storage = storage_preflight(expected, staged, tx, clone_required)
@@ -2018,16 +2162,24 @@ def activate(intent_file, *, extended_migration=False):
                            executablePath=str(pathlib.Path(expected['appPath']) / pathlib.Path(staged['executablePath']).relative_to(staged['appPath'])))
         record('trial')
         release_writer_exclusion(exclusive_writers)
+        # LaunchServices and the candidate-writer journal sync consume the
+        # owner's startup budget too. Neither begins a fresh waiting window.
+        trial_started = time.monotonic()
         candidate = launch(next_active, tx / 'trial-descriptor.json')
         record('trial', candidateWriter=candidate)
-        deadline = time.monotonic() + (EXTENDED_TRIAL_READINESS_SECONDS if extended_migration else TRIAL_READINESS_SECONDS)
-        while not (tx / 'trial-receipt.json').exists():
+        trial.start(trial_started)
+        receipt_path = tx / 'trial-receipt.json'
+        while not os.path.lexists(receipt_path):
+            trial.poll()
+            # A concurrent receipt still needs the startup-gate and writer
+            # checks, even when the owner stopped the trial or time ran out.
+            if os.path.lexists(receipt_path): break
+            trial.require_open()
             if not alive(candidate): raise RuntimeError('Candidate app stopped; native OS consent may be required.')
-            if time.monotonic() >= deadline: raise RuntimeError('Candidate did not prove native readiness.')
-            time.sleep(0.1)
+            time.sleep(max(0, min(0.1, trial.started + trial.budget - time.monotonic())))
         startup_unknown = True
-        receipt = read(tx / 'trial-receipt.json')
-        receipt_written_ns = (tx / 'trial-receipt.json').stat().st_mtime_ns
+        receipt, _, receipt_info = bounded_native_json(receipt_path)
+        receipt_written_ns = receipt_info.st_mtime_ns
         if not isinstance(receipt, dict) or type(receipt.get('startupGateProtocol')) is not int or receipt['startupGateProtocol'] != STARTUP_GATE_PROTOCOL:
             raise RuntimeError('Candidate startup dispatch has unknown effects; the required gate was not proved.')
         startup_unknown = False
@@ -2050,12 +2202,17 @@ def activate(intent_file, *, extended_migration=False):
         candidate_started_ns = candidate['startSec'] * 1000000000 + candidate['startUsec'] * 1000
         if parent != candidate['pid'] or not candidate_started_ns <= backend_started_ns <= receipt_written_ns:
             raise RuntimeError('Candidate did not prove the exact backend process.')
+        trial.poll()
         if not alive(candidate): raise RuntimeError('Candidate app stopped.')
         backend_process = backend
         record('validated', backendWriter=backend_process)
         if not alive(backend_process): raise RuntimeError('Candidate backend stopped before commit.')
         if not same_binding(read(manifest_path), expected): raise RuntimeError('Active manifest changed before commit.')
+        # No further request can be accepted past this decision. Include
+        # receipt validation, writer checks and manifest read in the budget.
+        trial.require_open()
         durable(manifest_path, next_active)
+        trial.close()
         record('committed')
         # Resume intent is durable before dispatch; a second helper cannot replay it.
         record('resume-intent')
@@ -2064,6 +2221,7 @@ def activate(intent_file, *, extended_migration=False):
         record('resumed')
         propose_install_retention()
     except Exception as failure:
+        trial.close()
         if isinstance(failure, (KernelProcessError, QuiescenceError)):
             journal['diagnostics'] = {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}
         try:
@@ -2115,6 +2273,12 @@ def activate(intent_file, *, extended_migration=False):
             preserve_restart_tunnel(expected, intent['transactionId'])
             stop_exact(proofs)
             prove_quiescence(expected)
+            if os.path.lexists(tx / 'resume-dispatched.json'):
+                raise RuntimeError('Candidate resume effects are unknown.')
+            if candidate and 'trialReceipt' not in journal and os.path.lexists(tx / 'trial-receipt.json'):
+                late, _, _ = bounded_native_json(tx / 'trial-receipt.json')
+                if not isinstance(late, dict) or type(late.get('startupGateProtocol')) is not int or late['startupGateProtocol'] != STARTUP_GATE_PROTOCOL:
+                    raise RuntimeError('Late candidate startup effects are unknown.')
             if not exclusive_writers: exclusive_writers = acquire_writer_exclusion(expected)
             if rollback_digest is None: raise RuntimeError('Original bundle generation is unproved.')
             swap_back = prove_bundle_rollback(expected, rollback_digest, staged, incoming, previous)
@@ -2137,6 +2301,7 @@ def activate(intent_file, *, extended_migration=False):
         except Exception:
             record('resumed', recoveryReserveCleanup='held', message='Update resumed; recovery reserve cleanup is held for reconciliation.')
     finally:
+        trial.close()
         release_writer_exclusion(exclusive_writers)
 
 def retention_identity(path):
@@ -3862,11 +4027,15 @@ parser.add_argument('--manual-plan')
 parser.add_argument('--snapshot', action='append')
 parser.add_argument('--automatic-install-retention', action='store_true')
 parser.add_argument('--require-clone', action='store_true')
-parser.add_argument('--extended-migration', action='store_true')
+migration = parser.add_mutually_exclusive_group()
+migration.add_argument('--extended-migration', action='store_true')
+migration.add_argument('--migration-seconds', type=migration_seconds, action='append')
 parser.add_argument('--fix', action='store_true')
 parser.add_argument('arguments', nargs=argparse.REMAINDER)
 args = parser.parse_args()
 if args.extended_migration and not args.activate: parser.error('--extended-migration requires --activate')
+if args.migration_seconds is not None and (not args.activate or len(args.migration_seconds) != 1 or args.arguments):
+    parser.error('--migration-seconds requires --activate and a single duration')
 if args.process_identity is not None:
     if any(value not in (None, False, []) for name, value in vars(args).items() if name != 'process_identity'):
         parser.error('--process-identity cannot be combined with manifest, other flags or arguments')
@@ -4047,7 +4216,9 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         print(json.dumps(preparation_command(preparation_operation, active, args.inspect_preparation or args.retire_preparation, args.plan_sha256, args.quiescent)))
     elif operation:
         print(json.dumps(selection_command(operation, active, handle, args.selection, args.selection_sha256, args.claim_activation, transaction_id, args.withdrawable)))
-    elif args.activate: activate(args.activate, extended_migration=args.extended_migration)
+    elif args.activate:
+        seconds = EXTENDED_TRIAL_READINESS_SECONDS if args.extended_migration else TRIAL_READINESS_SECONDS
+        activate(args.activate, migration_seconds=args.migration_seconds[0] if args.migration_seconds else seconds)
     elif args.launch:
         transactions = manifest_path.parent / 'jones-updates' / 'transactions'
         if transactions.exists():

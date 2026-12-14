@@ -154,7 +154,7 @@
         },
         {
           "path": "scripts/package.json",
-          "sha256": "fae7efa0610e1c7dc450a27414c3f8b811320bf5f111cac6d20e2bf5de2d4b28"
+          "sha256": "3904b4a0600c185b22485cfedc81d48a1d621c4b22d274d12d354531ce309e17"
         }
       ],
       "targets": []
