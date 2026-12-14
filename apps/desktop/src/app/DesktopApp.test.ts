@@ -68,6 +68,7 @@ import * as CompanionUplink from "../jones/previewCompanion/CompanionUplink.ts";
 import * as DesktopDeviceMediaTunnel from "../jones/deviceMedia/DesktopDeviceMediaTunnel.ts";
 import * as DesktopSuperwhisperService from "../jones/superwhisper/DesktopSuperwhisperService.ts";
 import * as DesktopJarvisStatusService from "../jones/jarvis/DesktopJarvisStatusService.ts";
+import * as DesktopUiVariationsService from "../jones/uiVariations/DesktopUiVariationsService.ts";
 
 import * as BrowserImport from "../preview/BrowserImport/BrowserImport.ts";
 import * as DesktopBackendConfiguration from "../backend/DesktopBackendConfiguration.ts";
@@ -256,6 +257,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopDeviceMediaTunnel.DesktopDeviceMediaTunnel, {}),
           Layer.mock(DesktopSuperwhisperService.DesktopSuperwhisperService, {}),
           Layer.mock(DesktopJarvisStatusService.DesktopJarvisStatusService, {}),
+          Layer.mock(DesktopUiVariationsService.DesktopUiVariationsService, {
+            onChange: () => Effect.void,
+          }),
           Layer.mock(DesktopIpc.DesktopIpc, {}),
           Layer.mock(DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth, {
             getBearerToken: stub

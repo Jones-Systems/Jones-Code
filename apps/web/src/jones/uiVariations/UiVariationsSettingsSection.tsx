@@ -1,0 +1,251 @@
+import {
+  CheckIcon,
+  FolderOpenIcon,
+  LayersIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+} from "lucide-react";
+import {
+  SettingsSection,
+  useSettingsSearchTarget,
+} from "../../components/settings/settingsLayout";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { cn } from "../../lib/utils";
+import { useUiVariations } from "./useUiVariations";
+
+const UI_VARIATIONS_ANCHOR = "ui-variations";
+
+export function UiVariationsSettingsSection() {
+  const targetRef = useSettingsSearchTarget<HTMLDivElement>(UI_VARIATIONS_ANCHOR);
+  const { loading, transport, snapshot, selectingId, error, refresh, select, openFolder } =
+    useUiVariations();
+  const desktopBridge = window.desktopBridge;
+  const isCustomFallbackActive = desktopBridge?.isCustomFrontend?.() === true;
+
+  const isDefaultActive =
+    snapshot !== null
+      ? snapshot.activeVariationId === null && snapshot.activeCustomFrontend === null
+      : !isCustomFallbackActive;
+
+  return (
+    <div id={UI_VARIATIONS_ANCHOR} ref={targetRef} tabIndex={-1}>
+      <SettingsSection
+        title="UI variations"
+        description="Swap between named frontend builds placed in your variations folder without typing paths or URLs."
+        headerAction={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {transport !== "unsupported" ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loading || selectingId !== null}
+                onClick={() => void refresh()}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                Refresh
+              </Button>
+            ) : null}
+            {transport === "desktop" ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void openFolder()}
+              >
+                <FolderOpenIcon className="size-3.5" />
+                Open folder
+              </Button>
+            ) : null}
+            {desktopBridge?.chooseCustomFrontend ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => void desktopBridge.chooseCustomFrontend?.()}
+              >
+                Custom URL / folder…
+              </Button>
+            ) : null}
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3 px-4 py-3.5">
+          {snapshot ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                Folder:{" "}
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                  {snapshot.variationsDir}
+                </code>
+              </span>
+              <span>
+                {snapshot.variations.length === 0
+                  ? "No variations yet"
+                  : `${snapshot.variations.length} ${snapshot.variations.length === 1 ? "variation" : "variations"}`}
+              </span>
+            </div>
+          ) : null}
+
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
+
+          {loading ? (
+            <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+              <Loader2Icon className="size-3.5 animate-spin" />
+              <span>Scanning variations folder…</span>
+            </div>
+          ) : transport === "unsupported" ? (
+            <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-3 text-xs text-muted-foreground">
+              <p>
+                This running Jones Code host does not expose the UI variations folder API yet.
+                Update your installed app build to enable one-click switching from{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+                  ~/.t3/ui-variations
+                </code>
+                .
+              </p>
+              {desktopBridge?.chooseCustomFrontend || desktopBridge?.restoreBundledFrontend ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {desktopBridge.chooseCustomFrontend ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void desktopBridge.chooseCustomFrontend?.()}
+                    >
+                      Use custom frontend…
+                    </Button>
+                  ) : null}
+                  {isCustomFallbackActive && desktopBridge.restoreBundledFrontend ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void desktopBridge.restoreBundledFrontend?.()}
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                      Restore bundled UI
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : snapshot ? (
+            <div className="flex flex-col gap-2" role="list" aria-label="Available UI variations">
+              <button
+                type="button"
+                role="listitem"
+                disabled={selectingId !== null || isDefaultActive}
+                onClick={() => void select(null)}
+                className={cn(
+                  "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                  isDefaultActive
+                    ? "border-primary/40 bg-primary/5 text-foreground"
+                    : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
+                  selectingId !== null && "opacity-70",
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium">Default (Bundled)</span>
+                    {isDefaultActive ? (
+                      <Badge size="sm" variant="info">
+                        Active
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Standard Jones Code interface bundled with this build.
+                  </p>
+                </div>
+                <div className="shrink-0">
+                  {selectingId === "default" ? (
+                    <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
+                  ) : isDefaultActive ? (
+                    <CheckIcon className="size-4 text-primary" />
+                  ) : (
+                    <span className="text-xs font-medium text-muted-foreground">Use</span>
+                  )}
+                </div>
+              </button>
+
+              {snapshot.variations.map((variation) => {
+                const isActive = snapshot.activeVariationId === variation.id;
+                const isSelecting = selectingId === variation.id;
+                return (
+                  <button
+                    key={variation.id}
+                    type="button"
+                    role="listitem"
+                    disabled={selectingId !== null || isActive}
+                    onClick={() => void select(variation.id)}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                      isActive
+                        ? "border-primary/40 bg-primary/5 text-foreground"
+                        : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
+                      selectingId !== null && "opacity-70",
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-medium">{variation.name}</span>
+                        {isActive ? (
+                          <Badge size="sm" variant="info">
+                            Active
+                          </Badge>
+                        ) : null}
+                        {variation.source ? (
+                          <Badge size="sm" variant="secondary">
+                            {variation.source}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      {variation.description ? (
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {variation.description}
+                        </p>
+                      ) : null}
+                      <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground/80">
+                        {variation.id}
+                        {variation.branch ? ` · ${variation.branch}` : ""}
+                      </p>
+                    </div>
+                    <div className="shrink-0">
+                      {isSelecting ? (
+                        <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
+                      ) : isActive ? (
+                        <CheckIcon className="size-4 text-primary" />
+                      ) : (
+                        <span className="text-xs font-medium text-muted-foreground">Switch</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+
+              {snapshot.variations.length === 0 ? (
+                <div className="flex items-start gap-2.5 rounded-lg border border-dashed border-border/70 px-3 py-3 text-xs text-muted-foreground">
+                  <LayersIcon className="mt-0.5 size-4 shrink-0" />
+                  <p>
+                    Drop built web frontends (folders with{" "}
+                    <code className="font-mono text-[11px] text-foreground">index.html</code> and
+                    optional{" "}
+                    <code className="font-mono text-[11px] text-foreground">variation.json</code>)
+                    into the folder above and they will appear here as one-click buttons.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </SettingsSection>
+    </div>
+  );
+}

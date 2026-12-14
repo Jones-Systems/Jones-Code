@@ -2,8 +2,29 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "ui-variations",
+      "tests": [
+        "packages/contracts/src/jones/uiVariations.test.ts",
+        "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
+        "apps/server/src/jones/uiVariations/http.test.ts",
+        "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run packages/contracts/src/jones/uiVariations.test.ts apps/server/src/jones/uiVariations/UiVariationsService.test.ts apps/server/src/jones/uiVariations/http.test.ts apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "vp run --filter @t3tools/web test src/jones/uiVariations/UiVariations.browser.test.tsx",
+        "vp run --filter @t3tools/contracts typecheck",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/desktop typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "laptop-test-guard",
-      "tests": ["scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"],
+      "tests": [
+        "scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/test-scratch/laptop-test-guard.node-test.mjs",
         "node scripts/jones/check-boundary.ts --strict"
@@ -11,7 +32,10 @@
     },
     {
       "id": "environment-subscription-pending",
-      "tests": ["apps/mobile/src/state/query.test.ts", "apps/web/src/state/query.test.ts"],
+      "tests": [
+        "apps/mobile/src/state/query.test.ts",
+        "apps/web/src/state/query.test.ts"
+      ],
       "commands": [
         "vp run --filter @t3tools/web test src/state/query.test.ts",
         "vp run --filter @t3tools/mobile test src/state/query.test.ts",
@@ -396,7 +420,9 @@
     },
     {
       "id": "jones-antigravity-global-rules",
-      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "tests": [
+        "apps/server/src/provider/antigravityAuthSupport.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/provider/antigravityAuthSupport.test.ts --maxWorkers=1"
       ]
@@ -501,7 +527,9 @@
     },
     {
       "id": "jones-thread-title-drag",
-      "tests": ["apps/web/src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx"
+      ],
       "commands": [
         "cd apps/web && vp test run --project browser src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx src/components/chat/ChatHeader.browser.test.tsx src/components/chat/threadContextDrag.browser.test.tsx src/jones/workstreams/personalThreadDrag.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
@@ -558,7 +586,9 @@
     },
     {
       "id": "jones-snooze-menu-pointer-isolation",
-      "tests": ["apps/web/src/jones/snoozeMenu/SidebarSnooze.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/jones/snoozeMenu/SidebarSnooze.browser.test.tsx"
+      ],
       "commands": [
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/snoozeMenu/SidebarSnooze.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/web/src/jones/snoozeMenu/SidebarSnooze.browser.test.tsx apps/web/src/components/sidebar/SidebarThreadRow.tsx",
@@ -569,7 +599,9 @@
     },
     {
       "id": "jones-linux-runtime-library-layout",
-      "tests": ["scripts/jones/packaging/linuxRuntimeLibraries.test.ts"],
+      "tests": [
+        "scripts/jones/packaging/linuxRuntimeLibraries.test.ts"
+      ],
       "commands": [
         "vp test run scripts/jones/packaging/linuxRuntimeLibraries.test.ts apps/server/src/jones/cloud/qualifiedArchive.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint scripts/build-cli-archive.ts scripts/smoke-cli-archive.ts scripts/jones/packaging/linuxRuntimeLibraries.ts scripts/jones/packaging/linuxRuntimeLibraries.test.ts",
@@ -579,7 +611,9 @@
     },
     {
       "id": "jones-workspace-preparation-reads",
-      "tests": ["apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts"],
+      "tests": [
+        "apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/server/src/jones/orchestration/WorkspacePreparationRead.ts apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts apps/server/src/orchestration-v2/Orchestrator.ts",
@@ -870,7 +904,9 @@
     },
     {
       "id": "jones-workspace-retirement-cross-runtime-manual",
-      "tests": ["apps/server/src/jones/workspaceRetirement/CrossRuntime.source-test.mjs"],
+      "tests": [
+        "apps/server/src/jones/workspaceRetirement/CrossRuntime.source-test.mjs"
+      ],
       "commands": [
         "node apps/server/src/jones/workspaceRetirement/CrossRuntime.source-test.mjs \"${V3_SOURCE_REPOSITORY:?Set the absolute repository path containing pinned Codex V3 revision 8b4abb6d24da5f994ea66e6cc7c591e645754f43}\" \"${QUALIFIED_PYTHON:?Set the absolute path to the qualified Python interpreter}\""
       ]
@@ -1003,7 +1039,9 @@
     },
     {
       "id": "jones-html-preview-navigation",
-      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "tests": [
+        "apps/server/src/htmlRender/HtmlRender.test.ts"
+      ],
       "commands": [
         "node scripts/jones/ci/browser-gates.mjs",
         "node scripts/jones/check-boundary.ts --strict"
@@ -1055,7 +1093,9 @@
     },
     {
       "id": "jones-anonymous-checkout",
-      "tests": ["scripts/jones/ci/anonymous-checkout.node-test.mjs"],
+      "tests": [
+        "scripts/jones/ci/anonymous-checkout.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/anonymous-checkout.node-test.mjs"
       ]
@@ -1073,24 +1113,36 @@
     },
     {
       "id": "jones-update-qualification-gates",
-      "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
+      "tests": [
+        "scripts/jones/ci/update-qualification-gates.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/update-qualification-gates.node-test.mjs"
       ]
     },
     {
       "id": "jones-action-pins",
-      "tests": ["scripts/jones/ci/action-pins.node-test.mjs"],
-      "commands": ["node --test scripts/jones/ci/action-pins.node-test.mjs"]
+      "tests": [
+        "scripts/jones/ci/action-pins.node-test.mjs"
+      ],
+      "commands": [
+        "node --test scripts/jones/ci/action-pins.node-test.mjs"
+      ]
     },
     {
       "id": "jones-pr-cache-capacity",
-      "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
-      "commands": ["node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"]
+      "tests": [
+        "scripts/jones/ci/pr-cache-capacity.node-test.mjs"
+      ],
+      "commands": [
+        "node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"
+      ]
     },
     {
       "id": "jones-empty-test-runs-fail",
-      "tests": ["scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"],
+      "tests": [
+        "scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/no-pass-with-no-tests.node-test.mjs",
         "node scripts/jones/check-boundary.ts --strict"
@@ -1293,7 +1345,9 @@
     },
     {
       "id": "jones-queue-removal",
-      "tests": ["apps/web/src/jones/queue/QueuedRunRemoval.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/jones/queue/QueuedRunRemoval.browser.test.tsx"
+      ],
       "commands": [
         "vp test run apps/web/src/jones/queue/QueuedRunRemoval.browser.test.tsx apps/web/src/jones/queue/QueuedSteerBatch.browser.test.tsx apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx apps/web/src/jones/queue/queuedRunAdmission.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/web/src/jones/queue/QueuedClearAction.tsx apps/web/src/jones/queue/useQueuedRunRemoval.ts apps/web/src/jones/queue/QueuedRunRemoval.browser.test.tsx apps/web/src/components/chat/QueuedRunsControl.tsx",
@@ -1333,7 +1387,9 @@
     },
     {
       "id": "jones-vitest-scratch-cleanup",
-      "tests": ["scripts/jones/test-scratch/vitest-cleanup.node-test.mjs"],
+      "tests": [
+        "scripts/jones/test-scratch/vitest-cleanup.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/test-scratch/vitest-cleanup.node-test.mjs",
         "vp lint scripts/jones/test-scratch/*.mjs",
@@ -1461,7 +1517,10 @@
     },
     {
       "id": "jones-browser-api-cors-write-methods",
-      "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
+      "tests": [
+        "apps/server/src/jones/httpCors.test.ts",
+        "apps/server/src/http.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/httpCors.test.ts apps/server/src/http.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
@@ -1716,8 +1775,12 @@
     },
     {
       "id": "ci-flake-census",
-      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"],
-      "commands": ["node --test scripts/jones/ci/flake-census.node-test.mjs"]
+      "tests": [
+        "scripts/jones/ci/flake-census.node-test.mjs"
+      ],
+      "commands": [
+        "node --test scripts/jones/ci/flake-census.node-test.mjs"
+      ]
     },
     {
       "id": "jones-boundary",
@@ -1918,13 +1981,21 @@
     },
     {
       "id": "jones-process-placement-build",
-      "tests": ["native/process-placement/build.test.mjs"],
-      "commands": ["node --test native/process-placement/build.test.mjs"]
+      "tests": [
+        "native/process-placement/build.test.mjs"
+      ],
+      "commands": [
+        "node --test native/process-placement/build.test.mjs"
+      ]
     },
     {
       "id": "jones-workstream-appearance",
-      "tests": ["packages/contracts/src/jones/environmentHttpGroups.test.ts"],
-      "commands": ["vp test run packages/contracts/src/jones/environmentHttpGroups.test.ts"]
+      "tests": [
+        "packages/contracts/src/jones/environmentHttpGroups.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/contracts/src/jones/environmentHttpGroups.test.ts"
+      ]
     },
     {
       "id": "jones-work-mode",
@@ -2309,8 +2380,12 @@
     },
     {
       "id": "jones-performance-health",
-      "tests": ["apps/server/scripts/jones/sqliteHealth.test.ts"],
-      "commands": ["vp test run apps/server/scripts/jones/sqliteHealth.test.ts"]
+      "tests": [
+        "apps/server/scripts/jones/sqliteHealth.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/scripts/jones/sqliteHealth.test.ts"
+      ]
     },
     {
       "id": "jones-performance-diagnostics",
@@ -2328,7 +2403,9 @@
     },
     {
       "id": "jones-performance-migration-restore",
-      "tests": ["scripts/jones/performance/migration-restore.node-test.mjs"],
+      "tests": [
+        "scripts/jones/performance/migration-restore.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/performance/migration-restore.node-test.mjs"
       ]
@@ -2574,7 +2651,9 @@
     },
     {
       "id": "jones-pi-prompt-acknowledgments",
-      "tests": ["packages/provider-pi/src/server/adapter.test.ts"],
+      "tests": [
+        "packages/provider-pi/src/server/adapter.test.ts"
+      ],
       "commands": [
         "vp test run packages/provider-pi/src/server/adapter.test.ts --maxWorkers=1 --no-file-parallelism",
         "./node_modules/.bin/tsc --noEmit --incremental false -p packages/provider-pi/tsconfig.json",
@@ -2942,7 +3021,9 @@
     },
     {
       "id": "jones-desktop-workstreams-shell",
-      "tests": ["apps/desktop/src/shell/DesktopShellEnvironment.test.ts"],
+      "tests": [
+        "apps/desktop/src/shell/DesktopShellEnvironment.test.ts"
+      ],
       "commands": [
         "vp test run apps/desktop/src/shell/DesktopShellEnvironment.test.ts",
         "vp run --filter @t3tools/desktop typecheck"
@@ -3009,7 +3090,9 @@
     },
     {
       "id": "jones-codex-late-subagent-reader",
-      "tests": ["apps/server/src/jones/provider/codex/CodexLateSubagentStart.test.ts"],
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexLateSubagentStart.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/provider/codex/CodexLateSubagentStart.test.ts --maxWorkers=1",
         "vp test run apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts -t 'interrupts descendants that start|terminalizes descendants|terminalizes timed-out descendants|contains descendant commands|fails active turns exactly once' --maxWorkers=1",
@@ -3385,7 +3468,9 @@
     },
     {
       "id": "jones-runtime-operation-permit",
-      "tests": ["apps/server/src/jones/runtime/RuntimeOperationPermit.test.ts"],
+      "tests": [
+        "apps/server/src/jones/runtime/RuntimeOperationPermit.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/runtime/RuntimeOperationPermit.test.ts --maxWorkers=1",
         "vp run --filter t3 typecheck",
@@ -4257,7 +4342,9 @@
     },
     {
       "id": "jones-workstream-assignment-panel",
-      "tests": ["apps/web/src/components/sidebar/SidebarThreadRow.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/components/sidebar/SidebarThreadRow.browser.test.tsx"
+      ],
       "commands": [
         "vp test run --root apps/web --config vite.config.ts --project browser --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
@@ -4267,7 +4354,9 @@
     },
     {
       "id": "jones-native-enrollment-runtime",
-      "tests": ["scripts/jones/native-enrollment/sea-fixture.node-test.mjs"],
+      "tests": [
+        "scripts/jones/native-enrollment/sea-fixture.node-test.mjs"
+      ],
       "commands": [
         "node --input-type=module -e 'import { createRequire } from '\"'\"'node:module'\"'\"'; import { dirname, resolve } from '\"'\"'node:path'\"'\"'; const r = createRequire(import.meta.resolve('\"'\"'vite-plus/package.json'\"'\"')); const p = r.resolve('\"'\"'vitest/package.json'\"'\"'); process.argv = [process.execPath, resolve(dirname(p), r(p).bin.vitest), '\"'\"'run'\"'\"', '\"'\"'--config'\"'\"', '\"'\"'scripts/jones/native-enrollment/candidate.vite.config.ts'\"'\"']; await import(process.argv[1]);'",
         "'JONES_SQLITE_SEA_FIXTURE=$TMPDIR/sqlite-sea' node --test scripts/jones/native-enrollment/sea-fixture.node-test.mjs",
@@ -4286,14 +4375,18 @@
     },
     {
       "id": "jones-composer-attachment-capacity",
-      "tests": ["apps/web/src/jones/composer/attachmentCapacity.test.ts"],
+      "tests": [
+        "apps/web/src/jones/composer/attachmentCapacity.test.ts"
+      ],
       "commands": [
         "vp test run apps/web/src/jones/composer/attachmentCapacity.test.ts --maxWorkers=1"
       ]
     },
     {
       "id": "jones-mobile-showcase-metro",
-      "tests": ["scripts/jones/mobile/showcase-metro.node-test.mjs"],
+      "tests": [
+        "scripts/jones/mobile/showcase-metro.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/mobile/showcase-metro.node-test.mjs",
         "vp lint scripts/mobile-showcase.ts scripts/jones/mobile/showcase-metro.ts scripts/jones/mobile/showcase-metro.node-test.mjs",
@@ -4557,7 +4650,9 @@
     },
     {
       "id": "jones-incremental-typecheck",
-      "tests": ["scripts/jones/incremental-typecheck/incrementalTypecheck.node-test.mjs"],
+      "tests": [
+        "scripts/jones/incremental-typecheck/incrementalTypecheck.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/incremental-typecheck/*.node-test.mjs",
         "vp lint scripts/jones/incremental-typecheck/cli.ts scripts/jones/incremental-typecheck/incrementalTypecheck.ts scripts/jones/incremental-typecheck/incrementalTypecheck.node-test.mjs",
@@ -4609,7 +4704,9 @@
     },
     {
       "id": "jones-vcs-cache-efficiency",
-      "tests": ["apps/server/src/vcs/VcsStatusBroadcaster.test.ts"],
+      "tests": [
+        "apps/server/src/vcs/VcsStatusBroadcaster.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/vcs/VcsStatusBroadcaster.test.ts",
         "vp lint apps/server/src/vcs/VcsStatusBroadcaster.ts apps/server/src/vcs/VcsStatusBroadcaster.test.ts",
@@ -4646,7 +4743,9 @@
     },
     {
       "id": "jones-workstream-app-operations",
-      "tests": ["apps/mobile/src/features/workstreams/Controls.operations.test.tsx"],
+      "tests": [
+        "apps/mobile/src/features/workstreams/Controls.operations.test.tsx"
+      ],
       "commands": [
         "vp test run --root apps/mobile --config vite.config.ts --project react src/features/workstreams/Controls.operations.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser --maxWorkers=1 --no-file-parallelism",
@@ -4870,7 +4969,9 @@
     },
     {
       "id": "jones-pr-watch-efficiency",
-      "tests": ["apps/server/src/orchestration-v2/runtimeLayer.test.ts"],
+      "tests": [
+        "apps/server/src/orchestration-v2/runtimeLayer.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "vp lint apps/server/src/orchestration-v2/PullRequestWatchReactor.ts apps/server/src/orchestration-v2/runtimeLayer.test.ts",
@@ -4964,7 +5065,9 @@
     },
     {
       "id": "jones-client-vcs-denial-efficiency",
-      "tests": ["packages/client-runtime/src/state/vcs.test.ts"],
+      "tests": [
+        "packages/client-runtime/src/state/vcs.test.ts"
+      ],
       "commands": [
         "vp test run packages/client-runtime/src/state/vcs.test.ts",
         "vp lint packages/client-runtime/src/state/vcs.ts packages/client-runtime/src/state/vcs.test.ts",
@@ -5009,7 +5112,9 @@
     },
     {
       "id": "jones-mobile-feed-cache-acceptance",
-      "tests": ["packages/client-runtime/src/work-log/threadFeed.test.ts"],
+      "tests": [
+        "packages/client-runtime/src/work-log/threadFeed.test.ts"
+      ],
       "commands": [
         "vp test run packages/client-runtime/src/work-log/threadFeed.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/mobile typecheck",
@@ -5018,7 +5123,9 @@
     },
     {
       "id": "jones-pele-lifecycle-acceptance",
-      "tests": ["apps/web/src/jones/markdown/MermaidDiagram.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/jones/markdown/MermaidDiagram.browser.test.tsx"
+      ],
       "commands": [
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/markdown/MermaidDiagram.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/web/src/jones/markdown/MermaidDiagram.browser.test.tsx",
@@ -5028,7 +5135,10 @@
     },
     {
       "id": "jones-cli-signing",
-      "tests": ["scripts/jones/signing/cli.node-test.mjs", "scripts/jones/signing/policy.test.ts"],
+      "tests": [
+        "scripts/jones/signing/cli.node-test.mjs",
+        "scripts/jones/signing/policy.test.ts"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/signing/cli.node-test.mjs",
         "vp test run scripts/jones/signing/policy.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -5690,7 +5800,9 @@
     },
     {
       "id": "jones-install-qualification-fixture-lifecycle",
-      "tests": ["infra/task-cache/src/runHook.test.ts"],
+      "tests": [
+        "infra/task-cache/src/runHook.test.ts"
+      ],
       "commands": [
         "vp test run infra/task-cache/src/runHook.test.ts --maxWorkers=1 --no-file-parallelism",
         "node --test --test-concurrency=1 scripts/jones/updates/install-preview-qualification.node-test.mjs",
@@ -5812,7 +5924,9 @@
     },
     {
       "id": "sp-performance",
-      "tests": ["apps/server/src/jones/serverParallelism/nativeProcess.integration.test.ts"],
+      "tests": [
+        "apps/server/src/jones/serverParallelism/nativeProcess.integration.test.ts"
+      ],
       "commands": [
         "test -n \"$JONES_SP_COMMAND_MANIFEST\" && vp test run apps/server/src/jones/serverParallelism/nativeProcess.integration.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
@@ -5922,7 +6036,9 @@
     },
     {
       "id": "jones-desktop-push-compatibility",
-      "tests": ["scripts/jones/ci/desktop-push-compatibility.node-test.mjs"],
+      "tests": [
+        "scripts/jones/ci/desktop-push-compatibility.node-test.mjs"
+      ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/desktop-push-compatibility.node-test.mjs",
         "vp lint --threads=1 scripts/jones/ci/desktop-push-compatibility.node-test.mjs",
@@ -6204,7 +6320,9 @@
     },
     {
       "id": "jones-idle-compaction-compatibility",
-      "tests": ["apps/server/src/orchestration-v2/IdleCompaction.test.ts"],
+      "tests": [
+        "apps/server/src/orchestration-v2/IdleCompaction.test.ts"
+      ],
       "commands": [
         "cd apps/server && vp test run src/orchestration-v2/IdleCompaction.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
@@ -6213,7 +6331,9 @@
     },
     {
       "id": "jones-checked-foreign-declarations",
-      "tests": ["scripts/jones/analysis/foreignBindings.test.ts"],
+      "tests": [
+        "scripts/jones/analysis/foreignBindings.test.ts"
+      ],
       "commands": [
         "vp test run --config vite.config.ts scripts/jones/analysis/foreignBindings.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run knip --workspace apps/desktop",
@@ -6369,7 +6489,9 @@
     },
     {
       "id": "jones-workstreams-native-recorded-recovery",
-      "tests": ["apps/server/src/mcp/McpSessionRegistry.test.ts"],
+      "tests": [
+        "apps/server/src/mcp/McpSessionRegistry.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/mcp/McpSessionRegistry.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
@@ -6404,7 +6526,9 @@
     },
     {
       "id": "jones-workstreams-native-selected-member-startup",
-      "tests": ["apps/server/src/environment/ServerEnvironment.test.ts"],
+      "tests": [
+        "apps/server/src/environment/ServerEnvironment.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/environment/ServerEnvironment.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
@@ -6548,7 +6672,9 @@
     },
     {
       "id": "jones-active-workspace-handoff",
-      "tests": ["apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts"],
+      "tests": [
+        "apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/EffectWorker.ts apps/server/src/orchestration-v2/ProviderSessionManager.ts --threads=1",
@@ -6811,7 +6937,9 @@
     },
     {
       "id": "jones-pointer-cursors",
-      "tests": ["apps/web/src/jones/pointerCursors/pointerCursors.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/jones/pointerCursors/pointerCursors.browser.test.tsx"
+      ],
       "commands": [
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/pointerCursors/pointerCursors.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
@@ -6946,7 +7074,9 @@
     },
     {
       "id": "jones-remote-file-links",
-      "tests": ["apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx"
+      ],
       "commands": [
         "vp test run apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
@@ -6955,7 +7085,9 @@
     },
     {
       "id": "jones-history-navigation-shortcuts",
-      "tests": ["apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx"
+      ],
       "commands": [
         "vp test run apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/web/src/components/AppSidebarLayout.tsx apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
@@ -7099,7 +7231,9 @@
     },
     {
       "id": "jones-cloudlink-connector-readiness",
-      "tests": ["apps/server/src/cloud/ManagedEndpointRuntime.test.ts"],
+      "tests": [
+        "apps/server/src/cloud/ManagedEndpointRuntime.test.ts"
+      ],
       "commands": [
         "vp test run --maxWorkers=1 apps/server/src/cloud/ManagedEndpointRuntime.test.ts",
         "vp lint apps/server/src/cloud/ManagedEndpointRuntime.ts apps/server/src/cloud/ManagedEndpointRuntime.test.ts apps/server/src/jones/cloud/connectorReadiness.ts",
@@ -7226,7 +7360,9 @@
     },
     {
       "id": "jones-checkpoint-capture-custody",
-      "tests": ["apps/server/src/jones/checkpointCapture/CaptureRepository.test.ts"],
+      "tests": [
+        "apps/server/src/jones/checkpointCapture/CaptureRepository.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/checkpointCapture/CaptureRepository.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
@@ -7264,7 +7400,9 @@
     },
     {
       "id": "jones-task-folder-teardown",
-      "tests": ["apps/server/src/jones/taskFolderTeardown/ReceiptStore.test.ts"],
+      "tests": [
+        "apps/server/src/jones/taskFolderTeardown/ReceiptStore.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/taskFolderTeardown/ReceiptStore.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
@@ -7288,7 +7426,9 @@
     },
     {
       "id": "jones-assistant-citation",
-      "tests": ["apps/web/src/jones/assistantCitation/placement.test.ts"],
+      "tests": [
+        "apps/web/src/jones/assistantCitation/placement.test.ts"
+      ],
       "commands": [
         "vp test run apps/web/src/jones/assistantCitation/placement.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
@@ -7307,7 +7447,9 @@
     },
     {
       "id": "jones-launch-admission-shadow",
-      "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"],
+      "tests": [
+        "apps/server/src/jones/launchAdmission/launchAdmission.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/launchAdmission/launchAdmission.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
@@ -7345,7 +7487,9 @@
     },
     {
       "id": "jones-laptop-manual-install-staging",
-      "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
+      "tests": [
+        "scripts/jones/updates/stage-laptop-manual-install.test.ts"
+      ],
       "commands": [
         "vp test run scripts/jones/updates/stage-laptop-manual-install.test.ts --maxWorkers=1",
         "vp lint scripts/jones/updates/stage-laptop-manual-install.ts scripts/jones/updates/stage-laptop-manual-install.test.ts",
@@ -7355,7 +7499,9 @@
     },
     {
       "id": "jones-macos-install-rehearsal-lab",
-      "tests": ["scripts/jones/updates/rehearse-macos-lab.test.ts"],
+      "tests": [
+        "scripts/jones/updates/rehearse-macos-lab.test.ts"
+      ],
       "commands": [
         "vp test run scripts/jones/updates/rehearse-macos-lab.test.ts --maxWorkers=1",
         "vp lint scripts/jones/updates/rehearse-macos-lab.ts scripts/jones/updates/rehearse-macos-lab.test.ts",
@@ -7377,7 +7523,9 @@
     },
     {
       "id": "jones-timeline-minimap-filter",
-      "tests": ["apps/web/src/jones/timelineMinimap/filter.test.ts"],
+      "tests": [
+        "apps/web/src/jones/timelineMinimap/filter.test.ts"
+      ],
       "commands": [
         "vp test run apps/web/src/jones/timelineMinimap/filter.test.ts apps/web/src/components/chat/timelineMinimapItems.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
@@ -7593,7 +7741,9 @@
     },
     {
       "id": "jones-native-macos-runner-gate",
-      "tests": ["scripts/jones/ci-native-gate/native-gate.test.ts"],
+      "tests": [
+        "scripts/jones/ci-native-gate/native-gate.test.ts"
+      ],
       "commands": [
         "vp test run scripts/jones/ci-native-gate/native-gate.test.ts",
         "vp run --filter @t3tools/scripts typecheck",
@@ -7602,7 +7752,9 @@
     },
     {
       "id": "jones-server-test-startup",
-      "tests": ["apps/server/src/jones/persistence/migrationTemplate.test.ts"],
+      "tests": [
+        "apps/server/src/jones/persistence/migrationTemplate.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/persistence/migrationTemplate.test.ts apps/server/src/jones/persistence/Migrations.test.ts",
         "vp run --filter t3 typecheck",
