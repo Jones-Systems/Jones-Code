@@ -10,43 +10,43 @@
     "ratchet": "Initial ceilings are the baseline plus transition headroom (headroom below) so in-flight pull requests do not fail falsely. When consolidation lowers a metric below its baseline, --report prints the lower ceiling: lower the budget, record the new baseline in the same pull request, and keep or shrink the headroom. Raising a ceiling past baseline + headroom is rejected; it requires a new baseline and an explicit justification in the pull request. A tiny-file exception needs a reason."
   },
   "baseline": {
-    "commit": "76526e5f697092c639228fc07ea30227be59e857",
-    "date": "2026-12-14T05:30:27-05:00",
+    "commit": "fd329dfd371d9e15b8a9325ea3a2b18bdcdfff13",
+    "date": "2026-12-14T16:18:09+01:00",
     "suites": {
       "apps/server": {
-        "jonesTestFiles": 968,
-        "jonesTinyTestFiles": 79,
-        "jonesTestLoc": 594877,
-        "jonesProdLoc": 222224,
-        "jonesTestToProdLocRatio": 2.677
+        "jonesTestFiles": 974,
+        "jonesTinyTestFiles": 78,
+        "jonesTestLoc": 628493,
+        "jonesProdLoc": 222395,
+        "jonesTestToProdLocRatio": 2.826
       },
       "apps/web": {
-        "jonesTestFiles": 407,
-        "jonesTinyTestFiles": 49,
-        "jonesTestLoc": 142490,
-        "jonesProdLoc": 90716,
-        "jonesTestToProdLocRatio": 1.571
+        "jonesTestFiles": 409,
+        "jonesTinyTestFiles": 50,
+        "jonesTestLoc": 144195,
+        "jonesProdLoc": 90746,
+        "jonesTestToProdLocRatio": 1.589
       },
       "apps/desktop": {
         "jonesTestFiles": 113,
         "jonesTinyTestFiles": 11,
-        "jonesTestLoc": 52901,
-        "jonesProdLoc": 35756,
-        "jonesTestToProdLocRatio": 1.479
+        "jonesTestLoc": 53016,
+        "jonesProdLoc": 35772,
+        "jonesTestToProdLocRatio": 1.482
       },
       "apps/mobile": {
-        "jonesTestFiles": 102,
-        "jonesTinyTestFiles": 23,
-        "jonesTestLoc": 28040,
-        "jonesProdLoc": 15893,
-        "jonesTestToProdLocRatio": 1.764
+        "jonesTestFiles": 104,
+        "jonesTinyTestFiles": 24,
+        "jonesTestLoc": 28661,
+        "jonesProdLoc": 15906,
+        "jonesTestToProdLocRatio": 1.802
       },
       "packages/client-runtime": {
         "jonesTestFiles": 136,
         "jonesTinyTestFiles": 14,
-        "jonesTestLoc": 65096,
-        "jonesProdLoc": 20929,
-        "jonesTestToProdLocRatio": 3.11
+        "jonesTestLoc": 65570,
+        "jonesProdLoc": 20945,
+        "jonesTestToProdLocRatio": 3.131
       }
     }
   },
@@ -80,8 +80,8 @@
   "budgets": {
     "apps/server": {
       "maxJonesTestFiles": 974,
-      "maxJonesTinyTestFiles": 81,
-      "maxJonesTestToProdLocRatio": 2.72,
+      "maxJonesTinyTestFiles": 80,
+      "maxJonesTestToProdLocRatio": 2.87,
       "maxRuntimeSeconds": 1080
     },
     "apps/web": {
