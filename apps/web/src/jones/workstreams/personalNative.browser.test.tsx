@@ -1249,7 +1249,7 @@ describe("command palette personal Workstream search", () => {
     await userEvent.fill(input, "focus");
 
     const firstOption = page.getByRole("option").first();
-    await expect.element(firstOption).toHaveTextContent("Focus Migration");
+    await expect.element(firstOption).toHaveTextContent("Focus MigrationFocus in sidebar");
     await expect.element(firstOption).toHaveAttribute("data-highlighted");
 
     await userEvent.keyboard("{Enter}");
@@ -1333,8 +1333,7 @@ describe("command palette personal Workstream search", () => {
     await userEvent.fill(input, "quarterly");
 
     const firstOption = page.getByRole("option").first();
-    await expect.element(firstOption).toHaveTextContent("Quarterly Review");
-    await expect.element(firstOption).toHaveTextContent("Snoozed");
+    await expect.element(firstOption).toHaveTextContent("Quarterly ReviewSnoozed");
     await expect.element(firstOption).toHaveAttribute("data-highlighted");
 
     await userEvent.keyboard("{Enter}");
