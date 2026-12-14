@@ -1,0 +1,57 @@
+import {
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
+  ProjectSettingsOverrides,
+  ServerSettings,
+  ServerSettingsPatch,
+} from "@t3tools/contracts";
+import { expect, it } from "vite-plus/test";
+import { agentSettingsPolicy, isProjectSetting } from "./AgentSettingsPolicy.ts";
+
+it("explicitly classifies all 105 server fields and requires a patch schema for every writable field", () => {
+  expect(Object.keys(agentSettingsPolicy).sort()).toEqual(
+    Object.keys(ServerSettings.fields).sort(),
+  );
+  const entries = Object.entries(agentSettingsPolicy);
+  expect(entries.filter(([, access]) => access === "read_write")).toHaveLength(83);
+  expect(entries.filter(([, access]) => access === "read_only").map(([key]) => key)).toEqual([
+    "defaultProjectScripts",
+    "defaultRuntimeMode",
+    "observability",
+    "projectScriptOverrides",
+    "storageCleanup",
+    "worktreeCleanup",
+  ]);
+  expect(entries.filter(([, access]) => access === "excluded").map(([key]) => key)).toEqual([
+    "cloudSpeechCredentials",
+    "defaultAppearanceSetAt",
+    "defaultThemeSetAt",
+    "deviceOnboardingCompleted",
+    "enablePreviewTunnel",
+    "githubStarPromptDismissed",
+    "guestSharingEnabled",
+    "mcpGatewayEnabled",
+    "mcpServers",
+    "previousWorktreesDirectories",
+    "projectSettingsFolded",
+    "providerDisplayNamesMigrated",
+    "requireConnectDeviceApproval",
+    "secretProviders",
+    "sourceControlHosts",
+    "usageLimitSources",
+  ]);
+  for (const [key, access] of entries) {
+    if (access === "read_write") expect(ServerSettingsPatch.fields).toHaveProperty(key);
+  }
+});
+
+it("classifies all existing project override fields without treating them as new environment keys", () => {
+  expect(Object.keys(ProjectSettingsOverrides.fields).filter(isProjectSetting).sort()).toEqual(
+    [
+      ...PROJECT_SCOPED_SERVER_SETTING_KEYS,
+      "providerInstances",
+      "repoFreshnessCadenceSeconds",
+    ].sort(),
+  );
+  expect(isProjectSetting("constructor")).toBe(false);
+  expect(isProjectSetting("workflowsEnabled")).toBe(false);
+});

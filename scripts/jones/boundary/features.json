@@ -4,6 +4,30 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "agent-settings",
+      "tests": [
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/mcp/settings/handlers.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/mcp/registrationComposition.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/environmentTheme.test.ts",
+        "apps/server/src/serverSettings.test.ts",
+        "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/components/settings/scopedSettings.test.ts",
+        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "packages/shared/src/serverSettings.test.ts"
+      ],
+      "scope": "Agent settings classify every server key and expose local or linked MCP and CLI access. Shared hooks register tools and the command, preserve Claude read permissions, and apply validated writes under the existing persistence lock. Theme validation reuses the environment theme service and credentials remain bound to their stored destinations."
+    },
+    {
       "id": "ui-variations",
       "tests": [
         "packages/contracts/src/jones/uiVariations.test.ts",

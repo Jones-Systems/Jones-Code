@@ -139,6 +139,7 @@ import * as Clock from "effect/Clock";
 import { ChildProcessSpawner } from "effect/process";
 import { OrganizationMetadataToolkit } from "../../jones/mcp/organizationMetadata/tools.ts";
 import { ProviderUsageLimitsToolkit } from "../../jones/mcp/providerUsageLimits/tools.ts";
+import { AgentSettingsToolkit } from "../../jones/mcp/settings/tools.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -703,6 +704,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       // Jones Core registers this in its own toolkit; list_organization_thread_metadata stays gated.
       OrganizationMetadataToolkit.tools.get_invocation_context,
       ...Object.values(ProviderUsageLimitsToolkit.tools),
+      ...Object.values(AgentSettingsToolkit.tools),
       ...Object.values(OrchestratorToolkit.tools),
       ...Object.values(ThreadToolkit.tools),
       ...Object.values(WorktreeToolkit.tools),
