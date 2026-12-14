@@ -3556,13 +3556,19 @@ export const layer = Layer.effect(
                     )
                   : [];
               const existing = existingRows[0];
+              // Jones: appended events are no longer decoded, so store the decoded form. Release
+              // compare-and-set writes encode a read projection, defaults included.
               const payloadJson = yield* encodeProviderThreadPayload(
-                attributePendingBackgroundTasks(
-                  event.payload,
-                  existing === undefined
-                    ? undefined
-                    : yield* decodeProviderThreadPayload(existing.payload_json),
-                  event,
+                yield* decodeProviderThreadPayload(
+                  yield* encodeProviderThreadPayload(
+                    attributePendingBackgroundTasks(
+                      event.payload,
+                      existing === undefined
+                        ? undefined
+                        : yield* decodeProviderThreadPayload(existing.payload_json),
+                      event,
+                    ),
+                  ),
                 ),
               );
               const payload = parseEncodedPayload(payloadJson);

@@ -9660,6 +9660,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly coordinator: ActiveClaudeSubagent;
           readonly workflow: OrchestrationV2SubagentWorkflow;
           readonly runningMembersOnly?: boolean;
+          // Jones: the CLI that wrote the member transcripts has exited, so they are final.
+          readonly transcriptsFinal?: true;
         }) {
           const parentThread = input.coordinator.childThread;
           const taskId = input.coordinator.task.nativeTaskRef?.nativeId;
@@ -9928,6 +9930,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // The coordinator sends no more frames; wait out the transcript flush before using the excerpt.
               const waitLeft = flushWindowLeft(lastReadAt);
               if (
+                input.transcriptsFinal !== true &&
                 input.coordinator.task.status !== "running" &&
                 awaitingReply() &&
                 member.result !== undefined &&
@@ -10525,6 +10528,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* projectClaudeWorkflowMembers({
               coordinator: subagent,
               workflow: workflowWithThreads,
+              // Jones: retirement awaits this reader, so an exited CLI's settlement must not
+              // wait out a transcript flush that can no longer happen.
+              ...(input.processExited === true ? { transcriptsFinal: true as const } : {}),
             });
             if ((yield* Ref.get(sessionSubagentsByTaskId)).get(input.taskId) !== subagent) return;
             if (task.status === "running") yield* followWorkflowMemberTranscripts(input.taskId);
