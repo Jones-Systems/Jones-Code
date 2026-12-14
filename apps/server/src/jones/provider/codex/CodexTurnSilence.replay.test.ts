@@ -13,7 +13,10 @@ import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
 import * as Effect from "effect/Effect";
 
-import { CodexOrchestratorReplayHarness } from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import {
+  CodexOrchestratorReplayHarness,
+  makeCodexReplayTurn,
+} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
 import type { RuntimePolicyV2Override } from "../../../orchestration-v2/RuntimePolicy.ts";
 import type { OrchestratorV2ScenarioStep } from "../../../orchestration-v2/testkit/OrchestratorScenario.ts";
 import { provideDeterministicTestRuntime } from "../../../orchestration-v2/testkit/DeterministicRuntime.ts";
@@ -150,7 +153,7 @@ const endAtAcknowledgement = (
         {
           type: "expect_outbound",
           label: "thread/read",
-          frame: { id, method: "thread/read", params: { threadId, includeTurns: true } },
+          frame: { id, method: "thread/read", params: { threadId, includeTurns: false } },
         },
         {
           type: "emit_inbound",
@@ -167,18 +170,22 @@ const failureOf = (projection: Effect.Success<ReturnType<typeof runRecipe>>) => 
   return item?.type === "error" ? item.failure : undefined;
 };
 
-it.effect.each(["failed", "completed"] as const)(
+it.effect.each(["failed", "completed", "dropped", "running-command"] as const)(
   "reconciles an acknowledged silent turn as %s",
-  (status) =>
+  (scenario) =>
     Effect.gen(function* () {
+      const status = scenario === "completed" ? "completed" : "failed";
       const projection = yield* runRecipe({
-        name: `codex_turn_silent_after_ack_${status}`,
+        name: `codex_turn_silent_after_ack_${scenario}`,
         fixture: "simple",
-        input: simpleInput(),
+        input:
+          status === "completed"
+            ? { steps: [...simpleInput().steps, ...simpleInput().steps] }
+            : simpleInput(),
         modelSelection: CODEX_MODEL_SELECTION,
         entries: (recorded) => {
           const cut = endAtAcknowledgement(recorded);
-          if (status === "failed") return cut;
+          if (scenario === "failed") return cut;
           const requestIndex = cut.findIndex(
             (entry) => entry.type === "expect_outbound" && entry.label === "thread/read",
           );
@@ -191,44 +198,147 @@ it.effect.each(["failed", "completed"] as const)(
           )!;
           const {
             result: { thread },
-          } = frameOf(started) as { result: { thread: object } };
+          } = frameOf(started) as { result: { thread: { id: string } } };
           const {
             params: { turn },
-          } = frameOf(completed) as { params: { turn: object } };
+          } = frameOf(completed) as { params: { turn: { id: string; items: { id: string }[] } } };
+          const threadId = thread.id;
+          const turnId = turn.id;
+          const user = recorded.find(
+            (entry) => entry.type === "emit_inbound" && entry.label === "item/completed",
+          )!;
+          const userItem = (frameOf(user) as { params: { item: object } }).params.item;
+          const rpc = (
+            method: string,
+            requestId: number,
+            params: object,
+            result: object,
+          ): ProviderReplayEntry[] => [
+            { type: "expect_outbound", label: method, frame: { id: requestId, method, params } },
+            { type: "emit_inbound", label: method, frame: { id: requestId, result } },
+          ];
+          if (scenario !== "completed") {
+            const items =
+              scenario === "dropped"
+                ? []
+                : [
+                    userItem,
+                    {
+                      type: "commandExecution",
+                      id: "missing-start",
+                      command: "synthetic task",
+                      cwd: "<workspace>",
+                      commandActions: [],
+                      status: "inProgress",
+                    },
+                  ];
+            return [
+              ...cut.slice(0, -1),
+              {
+                type: "emit_inbound",
+                label: "thread/read",
+                frame: { id: id + 2, result: { thread } },
+              },
+              ...rpc(
+                "thread/turns/list",
+                id + 3,
+                { threadId, cursor: null, limit: 8, sortDirection: "desc", itemsView: "notLoaded" },
+                { data: [{ ...turn, status: "interrupted", itemsView: "full", items }] },
+              ),
+            ];
+          }
+          const configIndex = recorded.findLastIndex(
+            (entry) => entry.type === "expect_outbound" && entry.label === "config/read",
+          );
+          const second = recorded.slice(configIndex).map((entry) => {
+            const frame = frameOf(entry) as { id?: number } | undefined;
+            const copy = JSON.parse(
+              JSON.stringify(entry)
+                .replaceAll(turnId, "second-turn")
+                .replaceAll(turn.items[0]!.id, "second-answer"),
+            ) as ProviderReplayEntry;
+            if (frame?.id === id - 2 || frame?.id === id - 1)
+              Object.assign(frameOf(copy) as object, { id: frame.id + 6 });
+            return copy;
+          });
           return [
-            ...cut.slice(0, requestIndex + 1),
+            ...cut.slice(0, requestIndex),
+            // A raw frame with the correct item id can fail typed decoding.
             {
               type: "emit_inbound",
-              label: "thread/read",
-              frame: { id, result: { thread: { ...thread, turns: [turn] } } },
+              label: "item/completed",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId,
+                  turnId,
+                  completedAtMs: 1,
+                  item: { ...turn.items[0], text: 42 },
+                },
+              },
             },
+            ...rpc("thread/read", id, { threadId, includeTurns: false }, { thread }),
+            ...rpc(
+              "thread/turns/list",
+              id + 1,
+              { threadId, cursor: null, limit: 8, sortDirection: "desc", itemsView: "notLoaded" },
+              { data: [{ ...turn, itemsView: "summary", items: [] }] },
+            ),
+            ...rpc(
+              "thread/items/list",
+              id + 2,
+              { threadId, turnId, cursor: null, limit: 8, sortDirection: "asc" },
+              { data: [{ turnId, item: userItem }], nextCursor: "page-two" },
+            ),
+            ...rpc(
+              "thread/items/list",
+              id + 3,
+              { threadId, turnId, cursor: "page-two", limit: 8, sortDirection: "asc" },
+              { data: turn.items.map((item) => ({ turnId, item })) },
+            ),
+            ...second,
           ];
         },
-        steps: (materialized, { threadId, runId }) => [
-          // The turn can only end when the clock moves, so the message cannot be awaited.
-          ...materialized
-            .filter((step) => step.type !== "await_thread_idle")
-            .map((step) =>
-              step.type === "dispatch" && step.command.type === "message.dispatch"
-                ? { ...step, await: false, key: "run:1" }
-                : step,
-            ),
-          { type: "await_run_steerable", threadId, runId: runId as never },
-          { type: "advance_clock", duration: SILENCE },
-          { type: "await_run_status", threadId, runId: runId as never, status },
-        ],
+        steps: (materialized, { threadId, runId }) =>
+          materialized.flatMap((step, index): OrchestratorV2ScenarioStep[] => {
+            if (
+              index !==
+              materialized.findIndex(
+                (candidate) =>
+                  candidate.type === "dispatch" && candidate.command.type === "message.dispatch",
+              )
+            )
+              return [step];
+            if (step.type !== "dispatch") return [step];
+            return [
+              { ...step, await: false, key: "run:1" },
+              { type: "await_run_steerable", threadId, runId: runId as never },
+              { type: "advance_clock", duration: SILENCE },
+              { type: "await_run_status", threadId, runId: runId as never, status },
+            ];
+          }),
       });
 
       assert.deepEqual(
         projection.runs.map((run) => run.status),
-        [status],
+        status === "completed" ? ["completed", "completed"] : [status],
       );
       if (status === "completed") {
         assert.isUndefined(failureOf(projection));
         assertAssistantTextIncludes(projection, "fixture simple ok");
+        assert.deepEqual(
+          projection.turnItems
+            .filter(
+              (item) =>
+                item.type === "assistant_message" && item.text.includes("fixture simple ok"),
+            )
+            .map((item) => item.runId),
+          projection.runs.map((run) => run.id),
+        );
         return;
       }
       const failure = failureOf(projection);
+      assert.equal(projection.providerTurns[0]?.promptDropped === true, scenario === "dropped");
       assert.equal(failure?.code, CODEX_TURN_SILENT);
       assert.equal(failure?.message, codexTurnSilenceMessage(CODEX_TURN_SILENCE_BUDGET_MS));
     }).pipe(provideReplay),
@@ -266,6 +376,57 @@ it.effect("keeps a turn alive through a long quiet wait for the user's approval"
     assert.deepEqual(
       projection.runs.map((run) => run.status),
       ["completed"],
+    );
+    assert.isUndefined(failureOf(projection));
+  }).pipe(provideReplay),
+);
+
+it.effect("settles user Stop from the only interrupted notification before the watchdog ACK", () =>
+  Effect.gen(function* () {
+    const projection = yield* runRecipe({
+      name: "codex_silence_stop_before_ack",
+      fixture: "simple",
+      input: { steps: [...simpleInput().steps, { type: "interrupt", targetRunIndex: 1 }] },
+      modelSelection: CODEX_MODEL_SELECTION,
+      entries: (recorded) => {
+        const cut = endAtAcknowledgement(recorded);
+        const interruptIndex = cut.findIndex(
+          (entry) => entry.type === "expect_outbound" && entry.label === "turn/interrupt",
+        );
+        const {
+          params: { threadId, turnId },
+        } = frameOf(cut[interruptIndex]!) as { params: { threadId: string; turnId: string } };
+        return [
+          ...cut.slice(0, interruptIndex + 1),
+          {
+            type: "emit_inbound",
+            label: "turn/completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId,
+                turn: makeCodexReplayTurn({ id: turnId, status: "interrupted" }),
+              },
+            },
+          },
+          { ...cut[interruptIndex + 1]!, label: "watchdog-ack" },
+        ];
+      },
+      steps: (steps) => {
+        const stop = steps.findIndex(
+          (step) => step.type === "dispatch" && step.command.type === "run.interrupt",
+        );
+        return [
+          ...steps.slice(0, stop),
+          { type: "advance_clock", duration: CODEX_TURN_SILENCE_BUDGET_MS + 1 },
+          ...steps.slice(stop),
+          { type: "release_replay_gate", label: "watchdog-ack" },
+        ];
+      },
+    });
+    assert.deepEqual(
+      projection.runs.map((run) => run.status),
+      ["interrupted"],
     );
     assert.isUndefined(failureOf(projection));
   }).pipe(provideReplay),

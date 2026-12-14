@@ -127,6 +127,10 @@ export const offerWithinClaudeBudget = <E, R>(
 ): Effect.Effect<boolean, E, R> =>
   offer.pipe(Effect.timeoutOption(budgetMs), Effect.map(Option.isNone));
 
+export const silenceNowMs = Clock.monotonicTimeNanos.pipe(
+  Effect.map((now) => Number(now / 1_000_000n)),
+);
+
 // Preserve the elapsed pre-progress phase on wake. A nearly exhausted ceiling
 // still gets one tick for the reader to deliver a buffered answer.
 export const waitForClaudeSilence = Effect.fn("ClaudeSilenceWatch.wait")(function* (
@@ -135,22 +139,25 @@ export const waitForClaudeSilence = Effect.fn("ClaudeSilenceWatch.wait")(functio
   movePhase: (startedAt: number) => void,
   sleep?: (ms: number) => Effect.Effect<void>,
 ) {
-  let now = yield* Clock.currentTimeMillis;
+  let now = yield* silenceNowMs;
   let end = now + deadline.delayMs;
+  let ceilingBound = deadline.ceilingBound;
   while (end > now) {
     const woke = yield* sleepSilenceTick(end - now, wake, sleep);
-    const after = yield* Clock.currentTimeMillis;
+    const after = yield* silenceNowMs;
     if (woke) {
       const startedAt = Math.max(
         deadline.phaseStartedAtMs + after - now,
         after - CLAUDE_PRE_PROGRESS_CEILING_MS + 30_000,
       );
       movePhase(startedAt);
-      end =
-        after + nextClaudeSilenceDeadline({ nowMs: after, phaseStartedAtMs: startedAt }).delayMs;
+      const resumed = nextClaudeSilenceDeadline({ nowMs: after, phaseStartedAtMs: startedAt });
+      end = after + resumed.delayMs;
+      ceilingBound = resumed.ceilingBound;
     }
     now = after;
   }
+  return ceilingBound;
 });
 
 // Query close includes SDK close, observed child exit, reader/terminal drain and
@@ -160,9 +167,15 @@ export const retireSilentClaudeQuery = Effect.fn("ClaudeSilenceWatch.retire")(fu
   deadlineMs: number,
   stillStalled: Effect.Effect<boolean>,
   userStopped: Effect.Effect<boolean>,
+  confirmable: boolean,
 ) {
   const retired = yield* close.pipe(Effect.timeout(deadlineMs), Effect.isSuccess);
-  if (!(yield* stillStalled)) return;
+  const stalled = yield* stillStalled;
   const stopped = yield* userStopped;
-  return { stopped, retired, confirmedSilence: retired && !stopped };
+  return {
+    stalled,
+    stopped,
+    retired,
+    confirmedSilence: confirmable && stalled && retired && !stopped,
+  };
 });

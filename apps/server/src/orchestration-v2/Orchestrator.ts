@@ -4678,6 +4678,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "provider-runtime.continue",
             sourceRunId: run.id,
             ...(processLossCount === undefined ? {} : { processLossCount }),
+            ...(previous?.type === "provider-runtime.continue" && previous.continueWithoutPreference
+              ? { continueWithoutPreference: true }
+              : {}),
             ...(previous?.type === "provider-runtime.continue" && previous.cause !== undefined
               ? { cause: previous.cause }
               : {}),

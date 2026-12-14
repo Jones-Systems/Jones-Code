@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as StartRefusalProbe from "../../startRefusal/Probe.ts";
 import { RunId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { OrchestrationEffectRequestV2 } from "../../../orchestration-v2/EffectOutboxEnqueue.ts";
@@ -11,7 +13,7 @@ const decodeRequest = Schema.decodeUnknownSync(OrchestrationEffectRequestV2);
 const story = Story.make({ name: "silence-continuation", continueThreadsAfterServerUpdate: false });
 const thread = Thread.ref("silence");
 
-function silent(code: string): ProviderEventBuilder {
+function silent(code: string, promptDropped = false): ProviderEventBuilder {
   const failure = Provider.turnFailed(thread, { message: "silent", code });
   return {
     ...failure,
@@ -21,7 +23,11 @@ function silent(code: string): ProviderEventBuilder {
           ...result,
           events: result.events.map((event) =>
             event.type === "turn.terminal"
-              ? { ...event, evidenceKind: "local_failure" as const }
+              ? {
+                  ...event,
+                  evidenceKind: "local_failure" as const,
+                  ...(promptDropped ? { promptDropped: true as const } : {}),
+                }
               : event,
           ),
         })),
@@ -185,3 +191,160 @@ it.effect("respects Stop even if a confirmed failure settles the run", () =>
     Story.runs(thread, ["failed"]),
   ),
 );
+
+it.effect.each(["claude_request_unanswered", "codex_turn_silent", "codex_silence_stop_confirmed"])(
+  "does not replace dropped user input with a generic continuation (%s)",
+  (code) =>
+    story(
+      Story.runningTurn(thread, "new instruction"),
+      Story.emit(silent(code, true)),
+      Story.reconcile("startup"),
+      Story.runs(thread, ["failed"]),
+      Story.projection(thread, (p) => {
+        assert.isTrue(p.providerTurns.at(-1)?.promptDropped);
+        assert.equal(p.messages.filter((message) => message.role === "user").length, 1);
+      }),
+    ),
+);
+
+const pending = silent("codex_silence_stop_confirmed");
+const deferredStory = Story.make({
+  name: "silence-before-claim",
+  deferEffectsAfter: pending,
+  continueThreadsAfterServerUpdate: false,
+});
+
+it.effect("Stop reaches a failed source before its continuation is claimed", () =>
+  deferredStory(
+    Story.runningTurn(thread, "stop after failure"),
+    Story.emit(pending),
+    Story.runs(thread, ["failed"]),
+    Story.when(Thread.stop(thread)),
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.succeed(Provider.interruptTurn),
+    Story.runs(thread, ["failed"]),
+  ),
+);
+
+it.effect("parent Stop cancels its delegated child's pending continuation", () => {
+  const parent = Thread.ref("parent");
+  return Story.make({
+    name: "silence-parent-stop",
+    deferEffectsAfter: pending,
+    useProductionThreadManagement: true,
+    continueThreadsAfterServerUpdate: false,
+  })(
+    Story.runningTurn(parent, "coordinate"),
+    Story.when(Thread.delegate(parent, "child", { as: thread, completionWake: "settled_only" })),
+    Story.turnStarts(thread, /child/),
+    Story.emit(pending),
+    Story.runs(thread, ["failed"]),
+    Story.when(Thread.stop(parent)),
+    Story.turnInterrupts(parent),
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.succeed(Provider.interruptTurn),
+    Story.runs(thread, ["failed"]),
+  );
+});
+
+it.effect("a newer user message wins before silence dispatch", () =>
+  deferredStory(
+    Story.runningTurn(thread, "old task"),
+    Story.emit(pending),
+    Story.runs(thread, ["failed"]),
+    Story.when(Thread.send(thread, "new task")),
+    Story.turnStarts(thread, "new task"),
+    Story.emit(Provider.turnCompleted(thread)),
+    Story.runs(thread, ["failed", "completed"]),
+    Story.projection(thread, (p) => assert.isUndefined(p.runs[1]?.restartContinuationOfRunId)),
+  ),
+);
+
+it.effect("startup retains a pending silence effect with restart preference off", () =>
+  deferredStory(
+    Story.runningTurn(thread, "restart before dispatch"),
+    Story.emit(pending),
+    Story.runs(thread, ["failed"]),
+    Story.reconcile("startup"),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.runs(thread, ["failed", "failed"]),
+  ),
+);
+
+it.effect("startup during a continuation preserves the silence cap across mixed ancestry", () =>
+  Story.make({ name: "silence-mixed", continueThreadsAfterServerUpdate: true })(
+    Story.runningTurn(thread, "restart while running"),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.reconcile("startup"),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.advance("20 minutes"),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.runs(thread, ["failed", "cancelled", "failed"]),
+    Story.projection(thread, ({ runs }) => {
+      assert.equal(runs[1]?.restartContinuationOfRunId, runs[0]?.id);
+      assert.equal(runs[2]?.restartContinuationOfRunId, runs[1]?.id);
+    }),
+  ),
+);
+
+it.effect("transient start refusal at enqueue does not discard the durable continuation", () => {
+  let open = false;
+  let refused = 0;
+  return Story.make({
+    name: "silence-transient-refusal",
+    deferEffectsAfter: pending,
+    startRefusalProbeLayer: Layer.succeed(StartRefusalProbe.Probe, {
+      open: () =>
+        Effect.sync(() => {
+          if (!open) refused++;
+          return open;
+        }),
+    }),
+  })(
+    Story.runningTurn(thread, "request"),
+    Story.emit(pending),
+    Story.projection(thread, () => {
+      assert.equal(refused, 0);
+      open = true;
+    }),
+    Story.advance(1),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.emit(Provider.turnCompleted(thread)),
+    Story.runs(thread, ["failed", "completed"]),
+  );
+});
+
+it.effect("a pre-prompt start retry keeps the silence override when restarts are disabled", () =>
+  story(
+    Story.runningTurn(thread, "retry"),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.call(Provider.startTurn, { threadId: thread }),
+    Story.fail(Provider.startTurn, Provider.startError("transport unavailable")),
+    Story.runs(thread, ["failed", "failed"]),
+    Story.advance("1 minute"),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.emit(Provider.turnCompleted(thread)),
+    Story.runs(thread, ["failed", "failed", "completed"]),
+  ),
+);
+
+it.effect("a refusal that still applies at dispatch blocks continuation", () => {
+  let checked = false;
+  return Story.make({
+    name: "silence-dispatch-refusal",
+    startRefusalProbeLayer: Layer.succeed(StartRefusalProbe.Probe, {
+      open: () =>
+        Effect.sync(() => {
+          checked = true;
+          return false;
+        }),
+    }),
+  })(
+    Story.runningTurn(thread, "request"),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.runs(thread, ["failed"]),
+    Story.projection(thread, () => assert.isTrue(checked)),
+  );
+});

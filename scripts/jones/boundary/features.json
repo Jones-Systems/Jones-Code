@@ -4557,6 +4557,8 @@
         "apps/server/src/jones/provider/codex/CodexSilenceRecovery.test.ts",
         "apps/server/src/jones/provider/silenceContinuation/continuation.integration.test.ts",
         "packages/provider-acp/src/jones/inactivityRetirement.test.ts",
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "packages/provider-acp/src/server/adapter.test.ts",
         "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
         "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
         "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
@@ -4566,7 +4568,7 @@
         "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts"
       ],
-      "scope": "Codex and Claude grant one bounded wake adjustment. Codex reconciles the captured native turn before interrupting. Only positive writer stop evidence from Codex, Claude or ACP can queue one restart continuation per lineage. RunExecutionService and Orchestrator share the admission probe via runtimeLayer and ProviderReplayHarness. RestartContinuation retains the safe prompt and delegated result handling. Claude adapter harness assertions distinguish clean retirement from an unconfirmed stop."
+      "scope": "Codex reconciles bounded turn and item pages through native bookkeeping and serialized item application, retains interrupted terminals for Stop and fences unresolved writers per binding. Real progress renews wake protection. Claude measures silence and its ceiling monotonically and drains query cleanup even if a result wins. Codex, Claude and ACP require prompt delivery and writer shutdown before automatic continuation. RunExecutionService and Orchestrator check durable eligibility at enqueue and probe start refusal at dispatch. Start retries retain the preference override. Story Runner can defer effects after a committed event to test Stop, delegation, intervening messages and restart. Adapter cases use private upstream harnesses for live delivery and exit observations."
     },
     {
       "id": "codex-turn-silence",
