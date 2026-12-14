@@ -601,7 +601,7 @@ function SidebarUpdateControl() {
   };
 
   const runEverything = async (providersOnly: boolean) => {
-    if (confirmationInFlight.current) return;
+    if (confirmationInFlight.current || (!providersOnly && review?.invalidMigration)) return;
     if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
     const runCombined = async () => {
@@ -666,6 +666,9 @@ function SidebarUpdateControl() {
       rows={review?.remainingRows ?? everything.rows}
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}
+      disabledReason={
+        review?.invalidMigration ? gt`Correct the Laptop migration limit to continue.` : null
+      }
       onConfirm={() => void runEverything(false)}
       {...(reviewedBuild === undefined
         ? {}
