@@ -600,11 +600,8 @@ function standaloneHostedUrls(body) {
 }
 
 /**
- * A video upload has no alt text to key it by, so each video gets its own
- * carrier comment whose marker names the asset. A carrier is trusted only when
- * it holds exactly one hosted URL, and that URL is on a line of its own; a
- * carrier with none (the upload failed) or several (it is ambiguous) is
- * ignored and the video is posted again.
+ * Videos lack alt text, so the carrier comment's marker names the asset.
+ * Reuse requires exactly one hosted URL on its own line.
  */
 function reconcileVideoUploads({ comments, journal, videoAssets, manifest, manifestDigest }) {
   const wanted = new Map(videoAssets.map((asset) => [asset.altKey, asset]));

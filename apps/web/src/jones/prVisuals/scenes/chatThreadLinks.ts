@@ -72,11 +72,7 @@ export const chatThreadLinks: VisualScene = {
       title: "Chat view with a Markdown reply, links and code",
     });
 
-    // The same conversation at a phone width. The mounted app reflows in place, which is what a
-    // resized window does: the tester viewport and Playwright's page are resized together, and
-    // `prepare` fails the scene unless the page really reports 390x844 at the run's pixel ratio.
-    // The frame above keeps its own 1440x900 size, because each frame records the viewport it
-    // was captured at.
+    // Resize the mounted conversation so the narrow frame exercises the app's reflow.
     await ctx.prepare({ width: 390, height: 844, theme: ctx.theme });
     await ctx.waitForVisible(page.getByRole("textbox", { name: /^Message /i }).first(), {
       label: "the composer at the narrow width",

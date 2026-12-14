@@ -16,14 +16,6 @@ import {
 } from "./manifest.mjs";
 import { composeComparisonSheet } from "./sheet.mjs";
 
-/**
- * Tier 3 and 4 evidence importer. Producers outside the Vitest camera (Browser
- * Preview, the Electron harness, the mobile showcase and audit tools,
- * agent-device, and scenario proofs) hand over their own PNGs; this module
- * verifies them, pairs them by a stable key, and writes the same evidence
- * bundle (frames, manifest.json, compare.html) the Tier 1 camera produces.
- */
-
 export const VALID_IMPORT_SOURCES = Object.freeze([
   "preview",
   "electron",
@@ -113,10 +105,6 @@ function assertSource(source) {
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// Keys and paths
-// ---------------------------------------------------------------------------
 
 function slugify(text) {
   return String(text)
@@ -276,10 +264,6 @@ function walkPngFiles(root) {
   return found;
 }
 
-// ---------------------------------------------------------------------------
-// Revisions, environments, builds
-// ---------------------------------------------------------------------------
-
 function assertGitSha(value, label) {
   if (typeof value !== "string" || !GIT_SHA_PATTERN.test(value)) {
     throw fail("invalid-sha", `${label} must be a 40-character lowercase git SHA.`);
@@ -368,10 +352,6 @@ function parseCoverageLimits(value, label) {
   }
   return value.map((entry) => entry.trim());
 }
-
-// ---------------------------------------------------------------------------
-// Capture verification
-// ---------------------------------------------------------------------------
 
 async function verifyPng(filePath, { declaredSha256, label }) {
   assertRegularFile(filePath, label);
@@ -476,10 +456,6 @@ async function finalizeSide({
     ...(videos === undefined || videos.length === 0 ? {} : { videos }),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Producer adapters
-// ---------------------------------------------------------------------------
 
 function parsePortableSide({ doc, manifestFile, source, fallbackSha }) {
   const tiers = TIERS_BY_SOURCE[source];
@@ -998,10 +974,6 @@ export async function loadImportedSide(options = {}) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Bundle building
-// ---------------------------------------------------------------------------
-
 async function describeAsset(bundleDir, relativePath) {
   const absolutePath = NodePath.join(bundleDir, relativePath);
   const info = await readPngInfo(absolutePath, { allowFlat: true });
@@ -1338,22 +1310,15 @@ function assertSingleRevisionOptions(options) {
 function pickShaOption(...candidates) {
   const defined = [...new Set(candidates.filter((value) => value !== undefined))];
   if (defined.length > 1) {
-    throw fail(
-      "sha-contradiction",
-      `Conflicting SHA values were passed: ${defined.join(", ")}.`,
-    );
+    throw fail("sha-contradiction", `Conflicting SHA values were passed: ${defined.join(", ")}.`);
   }
   return defined[0];
 }
 
 /**
- * Imports Tier 3/4 evidence into a verified bundle at `outDir`.
- *
- * `mode: "source-diff"` pairs a base side with a head side by capture key;
- * `mode: "single-revision"` records one revision's captures as neutral head-only
- * frames. In source-diff mode `dir`, `manifest`, `files` and `sha` are the head
- * side's defaults. `execFile` is passed to the video preparer; `prepareRecording`
- * replaces it entirely (a test seam).
+ * In source-diff mode, captures are paired by key and `dir`, `manifest`, `files`,
+ * and `sha` default to the head side. Single-revision mode uses neutral frames.
+ * `prepareRecording` can replace the default video preparer that uses `execFile`.
  */
 export async function importVisualBundle(options = {}) {
   const { source, mode = "single-revision", outDir } = options;

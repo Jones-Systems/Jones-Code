@@ -1032,7 +1032,9 @@ NodeTest.test("proofVerdict and importSource are validated, kept and covered by 
   NodeAssert.deepEqual(manifest.importSource, importSource);
   const failedVerdict = { ...proofVerdict, passed: false };
   NodeAssert.notEqual(
-    computeManifestDigest(makeSingleRevisionManifest({ proofVerdict: failedVerdict, importSource })),
+    computeManifestDigest(
+      makeSingleRevisionManifest({ proofVerdict: failedVerdict, importSource }),
+    ),
     computeManifestDigest(manifest),
   );
 

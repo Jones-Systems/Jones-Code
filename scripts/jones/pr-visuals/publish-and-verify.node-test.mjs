@@ -1269,9 +1269,7 @@ NodeTest.test("publishes a video in its own carrier comment and verifies it live
 
   NodeAssert.deepEqual(result.verification.expectedVideoUrls, [videoUrl]);
   NodeAssert.equal(result.verification.renderedVideoCount, 1);
-  const verifiedVideo = result.verification.verifiedAssets.find(
-    (asset) => asset.url === videoUrl,
-  );
+  const verifiedVideo = result.verification.verifiedAssets.find((asset) => asset.url === videoUrl);
   NodeAssert.equal(verifiedVideo.kind, "video");
   NodeAssert.equal(verifiedVideo.contentType, "video/mp4");
   NodeAssert.equal(verifiedVideo.bytes, FAKE_MP4_BYTES.length);
@@ -1484,6 +1482,8 @@ NodeTest.test("the video size cap is separate from the PNG cap", async () => {
   const dry = await publish(sixMegabytes, gh, createFetch(gh), { dryRun: true });
   NodeAssert.equal(dry.ok, true);
   NodeAssert.equal(dry.plannedUploads.find((upload) => upload.kind === "video").bytes, 6_000_000);
+  NodeAssert.deepEqual(mutationsOf(gh), []);
+  const callsAfterDryRun = gh.state.calls.length;
   await rejectsWithCode(
     publish(sixMegabytes, gh, createFetch(gh), { dryRun: true, maxVideoBytes: 5 * 1024 * 1024 }),
     "asset_too_large",
@@ -1503,7 +1503,7 @@ NodeTest.test("the video size cap is separate from the PNG cap", async () => {
     publish(pngBundle, gh, createFetch(gh), { maxAssetBytes: 16, maxVideoBytes: 50_000_000 }),
     "asset_too_large",
   );
-  NodeAssert.equal(gh.state.calls.length, 0);
+  NodeAssert.equal(gh.state.calls.length, callsAfterDryRun);
 });
 
 NodeTest.test("rejects a video path that escapes the bundle directory", async () => {
@@ -1618,6 +1618,7 @@ NodeTest.test("verifyPublishedVisuals matches the rendered <video> by canonical 
   withVideoMarkup(gh, `<video controls><source src="${videoUrl}" type="video/mp4"></video>`);
   const nested = await verifyVideoFixture(fixture);
   NodeAssert.equal(nested.ok, true, JSON.stringify(nested.failures));
+  NodeAssert.equal(nested.renderedVideoCount, 1);
 
   withVideoMarkup(gh, `<a href="${videoUrl}">clip</a>`);
   const link = await verifyVideoFixture(fixture);

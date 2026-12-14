@@ -1264,10 +1264,9 @@ export async function runTier2Capture(options) {
   }
 
   if ((await laptopGuard({ env })) === true) {
-    throw new Tier2CaptureError(
-      laptopBlockedMessage({ scenarioRelative, beforeSha, afterSha }),
-      { code: "TIER2_LAPTOP_BLOCKED" },
-    );
+    throw new Tier2CaptureError(laptopBlockedMessage({ scenarioRelative, beforeSha, afterSha }), {
+      code: "TIER2_LAPTOP_BLOCKED",
+    });
   }
   // Loaded here so the pure helpers work before dependencies are installed.
   const { comparePngFiles, readPngInfo } = await import("./diff.mjs");

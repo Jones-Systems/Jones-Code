@@ -430,8 +430,15 @@ async function commandCapture(options) {
 }
 
 function reportProducedBundle(options, result, verb) {
-  const { bundleDir, manifest, manifestPath, compareHtmlPath, proofVerdict, warnings, scratchRoot } =
-    result;
+  const {
+    bundleDir,
+    manifest,
+    manifestPath,
+    compareHtmlPath,
+    proofVerdict,
+    warnings,
+    scratchRoot,
+  } = result;
   const frames = summarizeFrames(manifest);
   const digest = computeManifestDigest(manifest);
   emit(
@@ -838,7 +845,10 @@ async function commandDoctor(options) {
         } catch (error) {
           const detail =
             error?.code === "ENOENT" ? "not on PATH" : (error?.message ?? String(error));
-          return { status: "warn", detail: `${detail}. Optional recording support may be limited.` };
+          return {
+            status: "warn",
+            detail: `${detail}. Optional recording support may be limited.`,
+          };
         }
       }),
     );
@@ -915,7 +925,9 @@ export async function runCli(argv) {
         allowPositionals: false,
       }));
     } catch (error) {
-      throw new UsageError(error instanceof Error ? error.message : String(error), { cause: error });
+      throw new UsageError(error instanceof Error ? error.message : String(error), {
+        cause: error,
+      });
     }
     return await HANDLERS[name](values);
   } catch (error) {

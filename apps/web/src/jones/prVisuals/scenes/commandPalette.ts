@@ -1,13 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
 
-// The command palette opened over a workspace and filtered by a typed query: the matching
-// threads stay, the unrelated ones drop out. It is the baseline frame for any change to the
-// palette's rows, grouping, input or footer.
-//
-// The palette is never imported or rendered here. The real app mounts it in its shell; the scene
-// opens it through the command palette bus, which is what the app's own Mod+K handler calls (the
-// production bootstrap that binds the shortcut is not part of this harness), and then types into
-// its search box and reads it by role, as a person would.
+// The app shell mounts the palette. The scene uses the same bus as Mod+K because
+// the visual harness does not run the bootstrap that binds the shortcut.
 import { page, userEvent } from "vite-plus/test/browser";
 
 import * as PaletteBus from "~/commandPaletteBus";
@@ -86,10 +80,12 @@ export const commandPalette: VisualScene = {
     });
     const search = palette.getByRole("combobox");
     await ctx.waitForVisible(search, { label: "the command palette search box" });
+    const threadTitle = (title: string) =>
+      palette.getByRole("option").getByText(title, { exact: true });
 
     await userEvent.fill(search, QUERY);
     for (const title of MATCHING_TITLES) {
-      await ctx.waitForVisible(page.getByRole("option", { name: title }).first(), {
+      await ctx.waitForVisible(threadTitle(title).first(), {
         label: `the "${title}" result`,
       });
     }
@@ -97,7 +93,7 @@ export const commandPalette: VisualScene = {
     for (const title of UNRELATED_TITLES) {
       await ctx.waitUntil(
         `"${title}" to be filtered out of the results`,
-        () => page.getByRole("option", { name: title }).elements().length === 0,
+        () => threadTitle(title).elements().length === 0,
       );
     }
     // A message search still in flight shows a status line in the footer. Waiting it out is
@@ -110,6 +106,10 @@ export const commandPalette: VisualScene = {
       )
       .catch(() => undefined);
     await ctx.settle(600);
+    await ctx.waitUntil(
+      "the palette search box to keep focus",
+      () => document.activeElement === search.query(),
+    );
 
     await ctx.capture("palette-open", {
       title: "Command palette with filtered search results",

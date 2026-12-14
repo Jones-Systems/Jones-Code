@@ -147,32 +147,34 @@ export function extractImgSrcsFromHtml(bodyHtml) {
  * data-canonical-src, a <source> nested in a <video>, or an attachment link
  * where the player did not render. <img> tags are never video evidence.
  */
-export function extractVideoRefsFromHtml(bodyHtml) {
-  if (typeof bodyHtml !== "string") return [];
-  const refs = [];
-  const collect = (element, tagText) => {
+function readRenderedVideos(bodyHtml) {
+  const urls = new Set();
+  let count = 0;
+  if (typeof bodyHtml !== "string") return { urls: [], count };
+  const collect = (tagText) => {
     const attributes = parseTagAttributes(tagText);
     for (const key of ["src", "data-canonical-src"]) {
-      if (attributes[key]) refs.push({ element, url: attributes[key] });
+      if (attributes[key]) urls.add(attributes[key]);
     }
   };
   const lowered = bodyHtml.toLowerCase();
   for (const open of bodyHtml.matchAll(/<video\b[^>]*>/gi)) {
-    collect("video", open[0]);
+    count += 1;
+    collect(open[0]);
     const innerStart = open.index + open[0].length;
     const closeIndex = lowered.indexOf("</video>", innerStart);
     const inner = bodyHtml.slice(innerStart, closeIndex === -1 ? bodyHtml.length : closeIndex);
-    for (const source of inner.matchAll(/<source\b[^>]*>/gi)) collect("source", source[0]);
+    for (const source of inner.matchAll(/<source\b[^>]*>/gi)) collect(source[0]);
   }
   for (const anchor of bodyHtml.matchAll(/<a\b[^>]*>/gi)) {
     const href = parseTagAttributes(anchor[0]).href;
-    if (href?.startsWith(ATTACHMENT_ASSET_PREFIX)) refs.push({ element: "a", url: href });
+    if (href?.startsWith(ATTACHMENT_ASSET_PREFIX)) urls.add(href);
   }
-  return refs;
+  return { urls: Array.from(urls), count };
 }
 
 export function extractVideoUrlsFromHtml(bodyHtml) {
-  return Array.from(new Set(extractVideoRefsFromHtml(bodyHtml).map((ref) => ref.url)));
+  return readRenderedVideos(bodyHtml).urls;
 }
 
 function attachmentId(url) {
@@ -385,9 +387,11 @@ export async function verifyPublishedVisuals(options) {
     });
   }
 
-  const videoRefs = extractVideoRefsFromHtml(rendered.bodyHtml);
+  const { urls: renderedVideoUrls, count: renderedVideoCount } = readRenderedVideos(
+    rendered.bodyHtml,
+  );
   const missingVideos = videoUrls.filter(
-    (url) => !videoRefs.some((ref) => videoUrlMatches(ref.url, url)),
+    (url) => !renderedVideoUrls.some((renderedUrl) => videoUrlMatches(renderedUrl, url)),
   );
   if (blockIsUsable && missingVideos.length > 0) {
     fail(
@@ -435,7 +439,7 @@ export async function verifyPublishedVisuals(options) {
     expectedUrls,
     expectedVideoUrls: videoUrls,
     renderedImgCount: tags.length,
-    renderedVideoCount: videoRefs.filter((ref) => ref.element === "video").length,
+    renderedVideoCount,
     verifiedAssets,
     failures,
   };

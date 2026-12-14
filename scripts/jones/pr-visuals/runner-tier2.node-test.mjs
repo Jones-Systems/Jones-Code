@@ -1401,10 +1401,7 @@ NodeTest.test("runTier2Capture blocks on a laptop with delegation instructions",
         NodeAssert.match(error.message, /MacBook/);
         NodeAssert.match(error.message, /delegate_task/);
         NodeAssert.match(error.message, /target\.environmentId/);
-        NodeAssert.match(
-          error.message,
-          /capture-e2e --scenario scripts\/scenarios\/demo\.e2e\.ts/,
-        );
+        NodeAssert.match(error.message, /capture-e2e --scenario scripts\/scenarios\/demo\.e2e\.ts/);
         NodeAssert.ok(error.message.includes(beforeSha));
         NodeAssert.ok(error.message.includes(afterSha));
         return true;
