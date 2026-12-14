@@ -1,3 +1,13 @@
+import {
+  captureExplicitComposerModelPick,
+  consumeSubmittedModelPick,
+} from "../jones/threadConfiguration/modelSelection";
+import {
+  decodeImportedHistoryCorrelation,
+  encodeImportedHistoryCorrelation,
+  type ImportedHistoryCorrelation,
+  type ImportedHistoryCorrelationStorage,
+} from "@t3tools/client-runtime/jones/imported-history/continuation";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";

@@ -4,7 +4,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -17,6 +16,7 @@ import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
 import * as DesktopUiVariationsService from "../jones/uiVariations/DesktopUiVariationsService.ts";
 import { buildUiVariationsMenuItem } from "../jones/uiVariations/menuItems.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
+import * as JonesRemedies from "../jones/remedies.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
@@ -110,13 +110,19 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
           "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
         ),
       ),
-      buttons: [m(msg("Open downloads")), m(msg("Later"))],
+      // Jones: no public download page; copy Jones update help instead of opening upstream's.
+      buttons: ["Copy update help", m(msg("Later"))],
       defaultId: 0,
       cancelId: 1,
     });
     if (response === 0) {
       const shell = yield* ElectronShell.ElectronShell;
-      yield* shell.openExternal(desktopDownloadPage(updateState.channel));
+      yield* shell.copyText(
+        JonesRemedies.manualUpdateHelpDetails({
+          appVersion: updateState.currentVersion,
+          availableVersion: updateState.availableVersion,
+        }),
+      );
     }
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({

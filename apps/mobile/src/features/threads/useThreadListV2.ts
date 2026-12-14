@@ -184,6 +184,8 @@ export function useThreadListV2(input: {
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
   readonly toggledGroupKeys?: ReadonlySet<string>;
+  /** Jones: Workstreams are on, so thread groups neither collapse nor reorder rows. */
+  readonly workstreamsEnabled?: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListV2ProjectFolders | null;
@@ -329,6 +331,7 @@ export function useThreadListV2(input: {
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
         toggledGroupKeys: input.toggledGroupKeys,
+        threadGroupsDisabled: input.workstreamsEnabled === true,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -365,6 +368,7 @@ export function useThreadListV2(input: {
       input.settledShelfExpanded,
       input.selectedThreadKey,
       input.toggledGroupKeys,
+      input.workstreamsEnabled,
       isListed,
       unloadedCount,
       scopes,

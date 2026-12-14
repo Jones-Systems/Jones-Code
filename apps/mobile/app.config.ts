@@ -511,15 +511,20 @@ const config: ExpoConfig = {
         },
         // The welcome animation starts from this exact frame (WelcomeIntro). The legacy
         // full-screen mode is the only way to fit it to the screen width.
-        ios: {
-          image: "./assets/splash/welcome-light.png",
-          resizeMode: "contain",
-          enableFullScreenImage_legacy: true,
-          dark: {
-            image: "./assets/splash/welcome-dark.png",
-            backgroundColor: "#000000",
-          },
-        },
+        // Jones: the TestFlight build skips the T3 Welcome, so it keeps the plain splash.
+        ...(isJonesTestFlight
+          ? {}
+          : {
+              ios: {
+                image: "./assets/splash/welcome-light.png",
+                resizeMode: "contain",
+                enableFullScreenImage_legacy: true,
+                dark: {
+                  image: "./assets/splash/welcome-dark.png",
+                  backgroundColor: "#000000",
+                },
+              },
+            }),
       },
     ],
     [

@@ -353,7 +353,7 @@ describe("scheduled fresh project allocation inheritance", () => {
     });
     const movedCheckout = changeDraftProject(checkout, other);
     expect(movedCheckout).toMatchObject({ workspace: "existing_worktree", checkoutPath: "" });
-    expect(changeDraftProject(movedCheckout, rootTask.projectId).checkoutPath).toBe(
+    expect(changeDraftProject(movedCheckout, legacyTask.projectId).checkoutPath).toBe(
       "/work/project-a",
     );
     const bound = editDraft({

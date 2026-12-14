@@ -125,6 +125,19 @@ it("resolves an independent iOS store build from the Jones TestFlight profile", 
       }),
     }),
   ]);
+  // The T3 welcome artwork stays out of the Jones build's launch splash.
+  const splash = config.plugins?.find(
+    (plugin) => Array.isArray(plugin) && plugin[0] === "expo-splash-screen",
+  ) as [string, Record<string, unknown>] | undefined;
+  expect(splash?.[1]).not.toHaveProperty("ios");
+});
+
+it("keeps the upstream welcome splash outside the TestFlight build", async () => {
+  const config = await loadConfig("production", {});
+  const splash = config.plugins?.find(
+    (plugin) => Array.isArray(plugin) && plugin[0] === "expo-splash-screen",
+  ) as [string, Record<string, unknown>] | undefined;
+  expect(splash?.[1]).toHaveProperty("ios.image", "./assets/splash/welcome-light.png");
 });
 
 it("ships the TestFlight icon as an opaque 1024-pixel PNG", () => {

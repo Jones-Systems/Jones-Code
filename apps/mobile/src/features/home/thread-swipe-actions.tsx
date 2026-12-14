@@ -491,13 +491,25 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
     ) => {
       "worklet";
       if (dismissing.value) return true;
+      if (leadingEnabled && shouldCommitLeading(canceled, translation.value, event)) {
+        runOnJS(commitLeadingAction)();
+        return true;
+      }
       if (fullSwipeAction !== "none" && !canceled && -translation.value >= fullSwipeThreshold) {
         runOnJS(commitFullSwipe)();
         return true;
       }
       return false;
     },
-    [commitFullSwipe, dismissing, fullSwipeAction, fullSwipeThreshold],
+    [
+      commitFullSwipe,
+      commitLeadingAction,
+      dismissing,
+      fullSwipeAction,
+      fullSwipeThreshold,
+      leadingEnabled,
+      shouldCommitLeading,
+    ],
   );
   const handleFullSwipeArmedChange = useCallback(
     (armed: boolean) => {
@@ -629,6 +641,7 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
             onSwipeableWillOpen={handleWillOpen}
             overshootFriction={1}
             overshootRight={fullSwipeAction !== "none"}
+            renderLeftActions={leadingEnabled ? renderLeftActions : undefined}
             renderRightActions={renderRightActions}
             rightThreshold={actionsWidth * 0.42}
             // Only iPad trackpad pans need rows to swipe while the list scrolls; on Android touch it

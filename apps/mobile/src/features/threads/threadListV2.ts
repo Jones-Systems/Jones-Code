@@ -699,7 +699,11 @@ export function buildThreadListV2ListItems(input: {
       expanded: input.workingShelfExpanded === true,
       disabled: shelfDisabled,
     });
-    result.push(...section(workingShelfHeaderIndex, workingEnd, ["working"]));
+    result.push(
+      ...section(workingShelfHeaderIndex, workingEnd, ["working"]).map((row) =>
+        row.type === "v2-thread" ? { ...row, inWorkingShelf: true as const } : row,
+      ),
+    );
   }
   if (snoozedShelfHeaderIndex !== null && snoozedCount > 0) {
     result.push({
@@ -766,6 +770,11 @@ export function buildThreadListV2Items(input: {
   readonly unloadedSettledCount?: number;
   /** Groups toggled away from how their section starts (see threadGroupCollapseKey). */
   readonly toggledGroupKeys?: ReadonlySet<string>;
+  /**
+   * Jones: Workstreams own grouping. Thread-group collapse and adjacency then leave every row
+   * listed, so the Workstreams projection sees all rows before it groups them.
+   */
+  readonly threadGroupsDisabled?: boolean;
 }): ThreadListV2Layout {
   const now = input.now;
   const pending =
@@ -891,7 +900,7 @@ export function buildThreadListV2Items(input: {
   ) => {
     // A closed shelf keeps only the open thread. Its group cannot expand until the shelf opens.
     const grouped =
-      loaded === null || shape.variant === "folder"
+      loaded === null || shape.variant === "folder" || input.threadGroupsDisabled === true
         ? { threads: listed, outlines: null, headings: [], ends: null, activeIds: null }
         : layoutThreadGroupSection({
             threads: listed,

@@ -45,7 +45,7 @@ vi.mock("../../state/presentation", () => ({
 // Bars show what is left, the default.
 vi.mock("../../state/preferences", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { usageLimitsShowUsedAtom: Atom.make(false) };
+  return { saveMobilePreferences: vi.fn(), usageLimitsShowUsedAtom: Atom.make(false) };
 });
 vi.mock("../../features/home/home-route-visibility", () => ({
   useAtomValueWhileVisible: () => antigravityLimitPresentations(),
@@ -59,7 +59,7 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
   useAppearancePreferences: () => ({ themeAppearance: "light" }),
 }));
 
-it("renders one Antigravity account row and segment per bucket, and all three Codex accounts", () => {
+it("renders one Antigravity account row with a balance per bucket, and all three Codex accounts", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
@@ -80,21 +80,24 @@ it("renders one Antigravity account row and segment per bucket, and all three Co
   ]) {
     expect(container.textContent).toContain(label);
   }
-  const buttons = [...container.querySelectorAll("button[aria-label]")];
-  const accountControls = (name: string) => {
-    const controls = buttons.filter((button) => button.getAttribute("aria-label")?.includes(name));
-    const rows = controls.filter((button) => button.textContent?.includes(name));
-    return { rows, segments: controls.filter((button) => !rows.includes(button)) };
-  };
-  const antigravity = accountControls("Google account fixture");
-  expect(antigravity.rows).toHaveLength(4);
-  expect(antigravity.segments).toHaveLength(4);
-  expect(
-    antigravity.segments.some((button) => button.getAttribute("aria-label")?.includes("40% left")),
-  ).toBe(true);
+  // The ledger shows one pressable row per account, with a balance line per bucket.
+  const accountRows = (name: string) =>
+    [...container.querySelectorAll("button")].filter((button) =>
+      button.textContent?.startsWith(name),
+    );
+  const antigravity = accountRows("Google account fixture");
+  expect(antigravity).toHaveLength(1);
+  for (const balance of [
+    "Gemini · 5-hour40% left",
+    "Gemini · Weekly90% left",
+    "Claude and GPT · 5-hour65% left",
+    "Claude and GPT · Weekly57% left",
+  ]) {
+    expect(antigravity[0]!.textContent).toContain(balance);
+  }
   for (const name of ["Codex fixture 1", "Codex fixture 2", "Codex fixture 3"]) {
-    const { rows, segments } = accountControls(name);
+    const rows = accountRows(name);
     expect(rows).toHaveLength(1);
-    expect(segments).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain("Codex session75% left");
   }
 });

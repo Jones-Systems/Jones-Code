@@ -185,16 +185,19 @@ export function resolveQueuedThreadSettings(
     }
   > = [],
 ): ThreadSettingsSnapshot {
-  const selection = message.modelSelection ?? thread.modelSelection;
+  const selection = resolveQueuedModelSelection(message, thread.modelSelection);
   const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
   return {
+    // Jones: an automatic-account launch keeps its routed selection as queued.
     modelSelection:
-      provider?.driver === "codex"
-        ? normalizeQueuedCodexEffort(
-            selection,
-            provider.models.find((model) => model.slug === selection.model)?.capabilities,
-          )
-        : withImplicitFastModeSelection(selection, providers),
+      message.accountRouting?.mode === "auto" && message.modelSelection !== undefined
+        ? message.modelSelection
+        : provider?.driver === "codex"
+          ? normalizeQueuedCodexEffort(
+              selection,
+              provider.models.find((model) => model.slug === selection.model)?.capabilities,
+            )
+          : withImplicitFastModeSelection(selection, providers),
     runtimeMode: message.runtimeMode ?? thread.runtimeMode,
     interactionMode: resolveProviderInteractionMode(
       message.fromOrchestrator ? undefined : provider,

@@ -230,28 +230,29 @@ export function ConnectionEnvironmentRow(props: {
           onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
           value={enabled}
         />
-        {!props.opensDetails ? (
-          <Pressable
-            accessible={false}
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            onPress={props.onToggle}
-            style={{
-              minWidth: 44,
-              minHeight: 44,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <SymbolView
-              name="chevron.down"
-              size={12}
-              tintColorClassName="accent-icon-subtle"
-              type="monochrome"
-              style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
-            />
-          </Pressable>
-        ) : null}
+        {props.trailing ??
+          (!props.opensDetails ? (
+            <Pressable
+              accessible={false}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              onPress={props.onToggle}
+              style={{
+                minWidth: 44,
+                minHeight: 44,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <SymbolView
+                name="chevron.down"
+                size={12}
+                tintColorClassName="accent-icon-subtle"
+                type="monochrome"
+                style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
+              />
+            </Pressable>
+          ) : null)}
       </View>
 
       {/* Opens in place without a resize or fade: those animations held the details back for

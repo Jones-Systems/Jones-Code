@@ -210,7 +210,6 @@ it.effect("shows and copies the latest startup failure reason", () =>
       yield* listen.pipe(
         Effect.provide(
           Layer.mergeAll(
-            FileSystem.layerNoop({ readFileString: () => Effect.succeed("0.1.3") }),
             Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
               appVersion: "0.1.3",
               platform: "darwin",
@@ -245,14 +244,14 @@ it.effect("shows and copies the latest startup failure reason", () =>
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server started but did not become ready in time.",
-        managedPolicy: false,
+        kind: "generic",
         output: "first run output",
       });
       expect(yield* Queue.take(loads)).toContain("did not become ready in time");
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server did not become ready after 3 restarts.",
-        managedPolicy: false,
+        kind: "generic",
         output: "latest run output",
       });
       const refreshed = yield* Queue.take(loads);
@@ -262,13 +261,13 @@ it.effect("shows and copies the latest startup failure reason", () =>
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server did not become ready after 3 restarts.",
-        managedPolicy: false,
+        kind: "generic",
         output: "repeated run output",
       });
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server could not start (code=1).",
-        managedPolicy: false,
+        kind: "generic",
         output: "newest run output",
       });
       expect(yield* Queue.take(loads)).toContain("could not start (code=1)");

@@ -609,6 +609,38 @@ describe("buildThreadListV2Items settled paging", () => {
     expect(page(3, "g-0").ids).toEqual(["g-new", "g-0", "a", "b"]);
   });
 
+  it("lists every collapsed group member when Workstreams own grouping", () => {
+    const group = { id: "g", name: "Group" };
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const settled = (id: string, minute: number, grouped = false) =>
+      makeThread({
+        id: ThreadId.make(id),
+        title: id,
+        modelSelection,
+        settledOverride: "settled",
+        settledAt: new Date(Date.UTC(2026, 4, 1, 0, minute)).toISOString(),
+        ...(grouped ? { group } : {}),
+      });
+    const threads = [settled("g-2", 9, true), settled("a", 8), settled("g-1", 7, true)];
+    const layout = (threadGroupsDisabled: boolean) =>
+      buildThreadListV2Items({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        settledLimit: 10,
+        now: NOW,
+        toggledGroupKeys: new Set(["settled:g"]),
+        threadGroupsDisabled,
+      });
+
+    // Upstream grouping gathers the members under one heading.
+    expect(layout(false).groupHeadings).not.toEqual([]);
+    const projected = layout(true);
+    expect(projected.items.map((item) => item.thread.id).toSorted()).toEqual(["a", "g-1", "g-2"]);
+    expect(projected.groupHeadings).toEqual([]);
+    expect(projected.items.some((item) => item.outline !== undefined)).toBe(false);
+  });
+
   it("lists only loaded settled rows and counts the threads the shell left out", () => {
     const settled = (index: number) =>
       makeThread({

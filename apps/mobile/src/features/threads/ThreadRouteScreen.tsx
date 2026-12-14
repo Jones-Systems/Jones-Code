@@ -1380,6 +1380,7 @@ function ThreadRouteContent(
         runtimeMode: selectedThread.runtimeMode,
         interactionMode: selectedThread.interactionMode,
         workspaceMode: "local",
+        worktreeBranchName: "",
         branch: null,
         worktreePath: null,
         startFromOrigin: false,

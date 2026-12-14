@@ -1,3 +1,4 @@
+import { isAccountAutoOption } from "../../jones/accountRouting/selection";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import type { ModelSelection, ProviderInstanceId } from "@t3tools/contracts";

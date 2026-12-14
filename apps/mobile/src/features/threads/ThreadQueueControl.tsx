@@ -198,6 +198,59 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
   const queuedRuns = workflow?.queuedRuns ?? [];
+  // A fresh message starts its own turn. It can skip compaction, but cannot steer into a turn.
+  const canPromote = ({ startsOwnTurn, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
+    workflow?.canPromoteToSteer === true &&
+    !stopBlocksPromotion &&
+    (!startsOwnTurn || workflow.promoteSkipsCompaction === true);
+  const batch = useMobileQueuedSteerBatch({
+    ...target,
+    projection,
+    editing: editing !== null,
+    busy: busyRunId !== null || resuming || importedState.busy,
+    mutationLock: {
+      acquire: () => {
+        if (busyRef.current) return false;
+        busyRef.current = true;
+        return true;
+      },
+      release: () => {
+        busyRef.current = false;
+      },
+    },
+  });
+  const queueBusy = busyRunId !== null || batch.pending;
+  const importedQueueRef = useRef({ target, queuedRuns, importedThread });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed queue identity to the asynchronous imported-history review guard.
+  useLayoutEffect(() => {
+    importedQueueRef.current = { target, queuedRuns, importedThread };
+  }, [target, queuedRuns, importedThread]);
+  const reviewImportedQueued = async (runId: RunId) => {
+    if (!importedThread || busyRef.current) return;
+    const entry = queuedRuns.find((candidate) => candidate.run.id === runId);
+    if (entry === undefined || entry !== queuedRuns[0]) return;
+    const snapshot = importedHistoryCanonicalJson(entry);
+    const queueIdentity = importedHistoryCanonicalJson(queuedRuns);
+    const unchanged = () => {
+      const current = importedQueueRef.current;
+      const row = current.queuedRuns.find(
+        (candidate) => candidate.run.id === runId && candidate.messageId === entry.messageId,
+      );
+      return (
+        current.importedThread &&
+        current.target.environmentId === target.environmentId &&
+        current.target.threadId === target.threadId &&
+        row !== undefined &&
+        importedHistoryCanonicalJson(row) === snapshot &&
+        importedHistoryCanonicalJson(current.queuedRuns) === queueIdentity
+      );
+    };
+    await importedChoice.review(
+      { type: "queued_run", runId, messageId: entry.messageId },
+      snapshot,
+      unchanged,
+    );
+  };
   const canOperate = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const movesFor = (index: number) => (canOperate ? queuedRunMoves(queuedRuns, index, m) : []);
 
@@ -244,8 +297,19 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       navigation.goBack();
       return;
     }
-    const beforeRunId = movesFor(index).find(({ id }) => id === action)?.beforeRunId;
+    const beforeRunId = movesFor(queuedRuns.indexOf(entry)).find(
+      ({ id }) => id === action,
+    )?.beforeRunId;
     if (action !== "steer" && action !== "remove" && beforeRunId === undefined) return;
+    const canPromoteEntry = canPromote(entry);
+    if (action === "steer" && workflow?.canSendNow) {
+      if (!canSendNow) return;
+      if (importedThread) {
+        await reviewImportedQueued(runId);
+        return;
+      }
+    }
+    if (action === "steer" && !canSendNow && !canPromoteEntry) return;
     if (action === "steer" && workspaceMissing) return;
     busyRef.current = true;
     setBusyRunId(runId);
@@ -258,9 +322,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           })
         : action === "remove"
           ? await cancel(buildCancelQueuedRunCommand({ ...target, runId }))
-          : workflow?.canSendNow
+          : canSendNow
             ? await resume({ ...target, input: { threadId: target.threadId, runId } })
-            : workflow?.activeRun && workflow.canPromoteToSteer
+            : workflow?.activeRun && canPromoteEntry
               ? await promote({
                   ...target,
                   input: {

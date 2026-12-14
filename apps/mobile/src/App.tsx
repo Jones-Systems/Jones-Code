@@ -2,6 +2,8 @@ import { installPermissionUpdateNotice } from "./features/connection/permissionU
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installClarificationReplyDelivery } from "./jones/mobileOrchestrator/clarificationReplyDelivery";
 import { dispatcherOutboxFallbacksAtom } from "./jones/mobileOrchestrator/dispatcherOutboxFallbacks";
+import { opensUpstreamWelcome } from "./jones/branding/welcomeIdentity";
+import Constants from "expo-constants";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
@@ -280,7 +282,10 @@ function ConnectLaunch() {
   useLayoutEffect(() => {
     if (decided.current || pending) return;
     decided.current = true;
-    if (!empty || isSignedIn) return;
+    // Jones: the TestFlight build keeps Jones identity and opens Home instead of the T3 Welcome.
+    if (!empty || isSignedIn || !opensUpstreamWelcome(Constants.expoConfig?.extra?.appVariant)) {
+      return;
+    }
     whenRootNavigationReady(() => {
       // A notification or link already chose its own destination.
       const routes = rootNavigationRef.getRootState()?.routes;

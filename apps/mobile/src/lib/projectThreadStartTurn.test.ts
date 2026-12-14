@@ -123,6 +123,7 @@ describe("project thread title", () => {
       branch: null,
       worktreePath: null,
       startFromOrigin: false,
+      worktreeBranchName: "unused",
     } satisfies ProjectThreadStartTurnSpec;
     const input = buildProjectThreadStartTurnInput(spec);
 
@@ -159,14 +160,16 @@ describe("project thread title", () => {
       worktreePath: null,
       startFromOrigin: false,
       worktreeRepositories: ["/workspace/api"],
+      startsFromRepositoryDefaults: true,
+      worktreeBranchName: "t3/new",
     });
 
     expect(input.bootstrap.prepareWorktree).toEqual({
       projectCwd: "/workspace",
       baseBranch: "HEAD",
+      branch: "t3/new",
+      startFromOrigin: false,
       repositories: [{ path: "/workspace/api" }],
     });
-    // The server names an unnamed worktree's branch with the project's naming settings.
-    expect(input.bootstrap.prepareWorktree).not.toHaveProperty("branch");
   });
 });

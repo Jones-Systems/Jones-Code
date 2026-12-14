@@ -21,7 +21,6 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
-const RELEASES_URL = "https://github.com/pingdotgg/t3code/releases";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
 
@@ -106,10 +105,11 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
               ),
         action: "",
       };
+    // Jones: no upstream releases link; the offer copies Jones install help instead.
     case "Releases":
       return {
-        text: m(msg("Check the releases page for updates.")),
-        action: actionLink("releases", m(msg("Open releases")), true),
+        text: JonesRemedies.startupRecoveryHelpSummary({}),
+        action: actionLink("releases", "Copy install help", true),
       };
     case "ManagedPolicy":
       return {
@@ -181,6 +181,7 @@ export const listen: Effect.Effect<
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
 
   const windowRef = yield* Ref.make(Option.none<Electron.BrowserWindow>());
+  // The latest failure; a later report refreshes an open window with the current reason.
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
   const renderedHtmlRef = yield* Ref.make("");
   const checkedRef = yield* Ref.make(false);
@@ -232,7 +233,6 @@ export const listen: Effect.Effect<
         yield* electronShell.copyText(
           JonesRemedies.startupRecoveryHelpDetails({
             appVersion: environment.appVersion,
-            previousVersion: current._tag === "Reinstall" ? current.version : null,
           }),
         );
         return;
@@ -348,22 +348,16 @@ export const listen: Effect.Effect<
           return;
         }
         if (startup._tag !== "Failing") return;
-        // Keep the first crash details, but replace them if a retry found a specific refusal.
-        const previous = yield* Ref.get(failureRef);
-        if (
-          Option.isSome(previous) &&
-          (startup.kind === "generic" || previous.value.kind === startup.kind)
-        )
-          return;
         const { _tag, ...failure } = startup;
         const previous = yield* Ref.getAndSet(failureRef, Option.some(failure));
         if (Option.isSome(previous)) {
+          // A specific refusal after a crash opens the window even over a running app.
+          if (previous.value.kind !== failure.kind) {
+            yield* show();
+            return;
+          }
           // Copy uses the latest output; only a new reason reloads the open window.
-          if (
-            previous.value.reason !== failure.reason ||
-            previous.value.managedPolicy !== failure.managedPolicy
-          )
-            yield* render;
+          if (previous.value.reason !== failure.reason) yield* render;
           return;
         }
         // The backend manager already logs each failure's reason.
