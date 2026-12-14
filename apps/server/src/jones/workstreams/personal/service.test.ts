@@ -33,6 +33,7 @@ import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSno
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
 import * as Personal from "./service.ts";
 import * as FleetWorker from "./fleetWorker.ts";
 import * as FleetProtocol from "./fleetProtocol.ts";
@@ -65,6 +66,7 @@ const database = Layer.effectDiscard(
     yield* nameIconMigration;
     yield* fleetMigration;
     yield* routedUnseenMigration;
+    yield* alwaysShowMigration;
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 const dependencies = Layer.mergeAll(
@@ -625,6 +627,40 @@ it.effect("manual moves, unassignment, and workstream deletion clear routed arri
     yield* s.put(P.deletePersonalWorkstream(a, "2026-01-03T00:00:00.000Z", "fixture"));
     yield* assertCleared;
   }).pipe(Effect.provide(fixture)),
+);
+
+it.effect(
+  "setAlwaysShow toggles threads idempotently and snapshot hides settled or deleted rows",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* Personal.PersonalWorkstreams;
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual((yield* s.snapshot()).alwaysShow, []);
+
+      const enabled = yield* s.setAlwaysShow({ threadId, alwaysShow: true });
+      assert.equal(enabled.alwaysShow, true);
+      assert.isString(enabled.updatedAt);
+      assert.deepEqual((yield* s.snapshot()).alwaysShow, [
+        { threadId, updatedAt: enabled.updatedAt! },
+      ]);
+
+      const repeated = yield* s.setAlwaysShow({ threadId, alwaysShow: true });
+      assert.deepEqual(repeated, enabled);
+
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled"}' WHERE thread_id=${threadId}`;
+      assert.deepEqual((yield* s.snapshot()).alwaysShow, []);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{}' WHERE thread_id=${threadId}`;
+      assert.lengthOf((yield* s.snapshot()).alwaysShow ?? [], 1);
+
+      const disabled = yield* s.setAlwaysShow({ threadId, alwaysShow: false });
+      assert.equal(disabled.alwaysShow, false);
+      assert.isNull(disabled.updatedAt);
+      assert.equal(disabled.sequence, enabled.sequence + 1);
+      assert.deepEqual((yield* s.snapshot()).alwaysShow, []);
+
+      const disabledAgain = yield* s.setAlwaysShow({ threadId, alwaysShow: false });
+      assert.equal(disabledAgain.sequence, disabled.sequence);
+    }).pipe(Effect.provide(fixture)),
 );
 
 it.effect("desired-first retries, ABA/CAS rollback, LWW and terminal deletion use real SQL", () =>

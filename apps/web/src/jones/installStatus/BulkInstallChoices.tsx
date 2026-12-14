@@ -5,6 +5,8 @@ import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdate
 import type { UpdateEverythingRow } from "../../components/sidebar/updateEverything.logic";
 import { Checkbox } from "../../components/ui/checkbox";
 import { type JonesBulkInstallOptions, retainedRecoveryIssue, selectionFor } from "./entrypoints";
+import { MigrationLimitInput } from "./MigrationLimitInput";
+import { migrationReview, parseMigrationSeconds } from "./migrationLimit";
 import type { InstallStatusSnapshot } from "./panelUi";
 
 export function bulkReviewKey(
@@ -37,7 +39,11 @@ export function useJonesBulkReview(
   rows: readonly UpdateEverythingRow[],
 ) {
   const gt = useGT();
-  const [draft, setDraft] = useState<{ key: string; options: JonesBulkInstallOptions }>();
+  const [draft, setDraft] = useState<{
+    key: string;
+    options: JonesBulkInstallOptions;
+    input?: string | undefined;
+  }>();
   const native = status.native;
   const laptopId = native?.laptop.environmentId;
   if (!build || !laptopId || native?.view.laptopAutoInstall !== 1) {
@@ -72,25 +78,39 @@ export function useJonesBulkReview(
     machines.push({ environmentId, label: row.label, automatic: native.view.autoInstall === 1 });
     return remaining;
   });
-  const key = bulkReviewKey(build, laptopId, machines, rows);
+  const migration = migrationReview(native, build);
+  const key = JSON.stringify([
+    bulkReviewKey(build, laptopId, machines, rows),
+    build.buildStartedAt,
+    migration?.key,
+  ]);
   // A review is local to this exact release and membership, including across A → B → A.
   if (draft && draft.key !== key) setDraft(undefined);
-  const options: JonesBulkInstallOptions =
+  const choices: JonesBulkInstallOptions =
     draft?.key === key
       ? draft.options
       : {
           laptopId,
           selected: new Set(machines.map((machine) => machine.environmentId)),
           autoInstall: new Set(),
-          extendedMigration: false,
+          ...(migration ? { migrationReviewKey: migration.key } : { extendedMigration: false }),
         };
+  const input = draft?.key === key ? draft.input : undefined;
+  const seconds = input === undefined ? undefined : parseMigrationSeconds(input);
+  const options = seconds === undefined ? choices : { ...choices, migrationSeconds: seconds };
   const change = (patch: Partial<JonesBulkInstallOptions>) =>
-    setDraft({ key, options: { ...options, ...patch } });
+    setDraft({ key, options: { ...choices, ...patch }, input });
   const eligible = machines.filter(
     (machine) => machine.automatic && options.selected.has(machine.environmentId),
   );
   return {
     machines,
+    migration: migration && {
+      value: input ?? String(migration.seconds ?? 900),
+      fromCli: input === undefined && migration.seconds !== undefined,
+      onChange: (value: string) => setDraft({ key, options: choices, input: value }),
+    },
+    invalidMigration: input !== undefined && seconds === undefined,
     remainingRows,
     options,
     eligible,
@@ -179,10 +199,14 @@ export function JonesInstallChoices({
       <p className="text-muted-foreground text-xs">
         <T>Other machines wait for Laptop verification. These choices apply only to this update.</T>
       </p>
-      <label className="flex items-center gap-2 text-xs">
-        <Checkbox checked={options.extendedMigration} onCheckedChange={review.extend} />
-        <T>Allow 30 minutes instead of 15 for this Laptop migration</T>
-      </label>
+      {review.migration ? (
+        <MigrationLimitInput {...review.migration} />
+      ) : (
+        <label className="flex items-center gap-2 text-xs">
+          <Checkbox checked={options.extendedMigration === true} onCheckedChange={review.extend} />
+          <T>Allow 30 minutes instead of 15 for this Laptop migration</T>
+        </label>
+      )}
       {autoInstall.size > 0 && (
         <p role="status" className="text-warning text-xs">
           <T>

@@ -24,7 +24,11 @@ import * as Option from "effect/Option";
 import * as CheckedOwner from "../jones/cleanup/CheckedRuntimeOwner.ts";
 import * as Incarnation from "../jones/cleanup/sharedAdmission/DatabaseIncarnation.ts";
 import { AdmissionError } from "../jones/cleanup/sharedAdmission/Protocol.ts";
-import { withTestMigrationTemplate } from "../jones/persistence/migrationTemplate.ts";
+import {
+  isTestMigrationTemplateEnabled,
+  withTestMigrationTemplate,
+} from "../jones/persistence/migrationTemplate.ts";
+import * as MigrationTiming from "../jones/updates/migrationTiming.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
@@ -197,7 +201,7 @@ const makeLayerConfig = <E, R>(
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      const { dbPath, serverParallelism, serverRuntimeStatePath } =
+      const { baseDir, dbPath, serverParallelism, serverRuntimeStatePath } =
         yield* ServerConfig.ServerConfig;
       const observers = yield* makePoolObservers(serverParallelism.profile);
       yield* Effect.sync(() => holdJonesServerNativeWriterFence(dbPath));
@@ -242,7 +246,10 @@ const makeLayerConfig = <E, R>(
         E | Layer.Error<ReturnType<typeof layerFromPath>>,
         R | Layer.Services<ReturnType<typeof layerFromPath>>
       > = cliPending ? layerFromPath(dbPath, readerPool) : fromPath(dbPath, readerPool);
-      return layer;
+      // Raw paths, in-memory databases and test templates have no runtime history.
+      return isTestMigrationTemplateEnabled()
+        ? layer
+        : Layer.provide(layer, MigrationTiming.layer(baseDir, dbPath));
     }),
   );
 

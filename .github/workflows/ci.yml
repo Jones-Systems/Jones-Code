@@ -845,8 +845,8 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # Two shards keep every hosted runner SKU inside the 15-minute limit while
-  # avoiding the six-shard setup and Chromium startup overhead.
+  # Four shards limit memory pressure to keep every hosted runner SKU below
+  # the observed Chromium disconnect threshold and within the 15-minute job limit.
   test_web:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_web != 'false' }}
@@ -854,7 +854,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

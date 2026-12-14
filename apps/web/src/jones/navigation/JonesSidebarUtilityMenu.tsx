@@ -25,6 +25,7 @@ import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntri
 import { isNavigationEntryShown, navigationEntryForPath } from "./navigationEntries";
 
 import { RemoteAdmissionCount } from "../remoteAdmission/RemoteAdmissionAttention";
+import { SidebarUiVariationsButton } from "../uiVariations/SidebarUiVariationsButton";
 
 const destinations = [
   {
@@ -120,6 +121,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu() {
           </SidebarMenuItem>
         );
       })}
+      <SidebarUiVariationsButton />
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
     </SidebarMenu>
