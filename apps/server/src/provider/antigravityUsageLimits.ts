@@ -38,8 +38,7 @@ import type { AntigravityInstallationError } from "./AntigravityInstallation.ts"
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
 const PROBE_TIMEOUT_MS = 30_000;
-// Used by upstream's deferred `login --status` email fallback (repair ledger).
-const _STATUS_TIMEOUT_MS = 5_000;
+const STATUS_TIMEOUT_MS = 5_000;
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
@@ -159,6 +158,39 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const usageTokenPath = (home: string) =>
     path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
   const clear = fs.remove(usageTokenPath(usageHome), { force: true }).pipe(Effect.ignore);
+  // The account a CLI-managed (Keychain) read verified, when the app has no token to decode.
+  let cliEmail: string | undefined;
+
+  // Status verifies the login online. Keep it off the session and health check paths.
+  const statusEmail = Effect.fn("AntigravityUsage.statusEmail")(
+    function* (executablePath: string) {
+      const env = antigravityUsageEnvironment(input.environment, undefined, caBundlePath);
+      const resolved = yield* resolveSpawnCommand(executablePath, ["login", "--status"], { env });
+      const child = yield* spawner.spawn(
+        ChildProcess.make(resolved.command, resolved.args, {
+          cwd: usageHome,
+          env,
+          extendEnv: false,
+          shell: resolved.shell,
+          stdin: "ignore",
+        }),
+      );
+      const [status, , exitCode] = yield* Effect.all(
+        [
+          collectUint8StreamText({ stream: child.stdout, maxBytes: 16 * 1024 }),
+          collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
+          child.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      return Number(exitCode) === 0
+        ? /^Signed in as ([^\s@]+@[^\s@]+) \(Google OAuth\)\.$/u.exec(status.text.trim())?.[1]
+        : undefined;
+    },
+    Effect.scoped,
+    Effect.timeout(STATUS_TIMEOUT_MS),
+    Effect.orElseSucceed(() => undefined),
+  );
 
   const runUsage = Effect.fn("AntigravityUsage.run")(function* (
     executablePath: string,
@@ -215,7 +247,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   });
 
   const read = Effect.gen(function* () {
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const started = yield* DateTime.now;
+    const checkedAt = DateTime.formatIso(started);
     const signInRequired = makeUnavailableUsageLimits({
       checkedAt,
       reason: "unsupported",
@@ -249,10 +282,24 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in". The
     // app cannot see that credential, so the read carries no credential fingerprint.
     if (!hasToken) {
-      return yield* runUsage(executable.executablePath, undefined, checkedAt).pipe(
+      const before = yield* statusEmail(executable.executablePath);
+      const limits = yield* runUsage(executable.executablePath, undefined, checkedAt).pipe(
         Effect.orElseSucceed(() => failed),
       );
+      if (limits.unavailable?.message === SIGN_IN_MESSAGE) cliEmail = undefined;
+      if (limits.unavailable !== undefined || !limits.windows.length) return limits;
+      // A shared Keychain login can change outside T3 during the quota read. Only name the
+      // account when both checks agree, and never let the last check time out the quota.
+      const elapsed = DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(started);
+      cliEmail =
+        before &&
+        elapsed + STATUS_TIMEOUT_MS < PROBE_TIMEOUT_MS &&
+        (yield* statusEmail(executable.executablePath)) === before
+          ? before
+          : undefined;
+      return { ...limits, cliEmail };
     }
+    cliEmail = undefined;
     // Each CLI gets a private copy that it may refresh without changing the account sampled by another probe.
     const home = yield* fs.makeTempDirectoryScoped({ directory: usageHome, prefix: "probe-" });
     const copyPath = usageTokenPath(home);
@@ -303,11 +350,15 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
               (text) =>
                 Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined,
             ),
-            // Jones defers upstream's `login --status` email fallback (repair ledger).
-            Effect.orElseSucceed(() => undefined),
+            // Without a token file the CLI keeps the sign-in; use the account its read verified.
+            Effect.orElseSucceed((error) =>
+              error.reason._tag === "NotFound" ? cliEmail : undefined,
+            ),
           )
         : Effect.undefined,
     // Sign-out also removes copies left by versions that put the token directly in usage-home.
-    clear,
+    clear: Effect.sync(() => {
+      cliEmail = undefined;
+    }).pipe(Effect.andThen(clear)),
   };
 });

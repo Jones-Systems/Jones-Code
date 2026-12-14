@@ -2560,6 +2560,13 @@ const make = Effect.fn("makeWithDatabase")(function* (
                 asyncCheckpoint.run(connection.executeValuesUnprepared(sql, params)),
               executeStream: (sql, params, transform) =>
                 connection.executeStream(sql, params, transform),
+              // Jones: keep the worker batch. Without it an atomic batch would run
+              // statement by statement outside the transaction its worker owns.
+              ...(connection.executeBatch !== undefined && {
+                executeBatch: (
+                  statements: Parameters<NonNullable<Connection["executeBatch"]>>[0],
+                ) => asyncCheckpoint.run(connection.executeBatch!(statements)),
+              }),
             }) satisfies Connection,
         );
   const readersEnabled =

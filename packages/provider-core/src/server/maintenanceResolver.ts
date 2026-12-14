@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Synchronous hashing keeps env values out of cache keys.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous hashing keeps env values out of cache keys; Windows targets need win32 path parsing on any host.
 import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
 export type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
@@ -1051,7 +1052,8 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
   }
   const bunCommand = commandPaths.find(isBunGlobalCommandPath);
   if (bunCommand) {
-    const path = yield* Path.Path;
+    // The command path follows the target platform's separators, not the server host's.
+    const path = context.platform === "win32" ? NodePath.win32 : yield* Path.Path;
     // Without BUN_INSTALL, a service with XDG_CACHE_HOME can update a different global install.
     const env = { ...context.env, BUN_INSTALL: path.dirname(path.dirname(bunCommand)) };
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();

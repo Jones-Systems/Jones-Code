@@ -890,7 +890,29 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         Effect.orElseSucceed(() => undefined),
       );
       if (rootProject !== undefined) yield* ensureProjectRoot(rootProject, input.projectId);
-      if (!(yield* isNonGitProject(input.projectId))) return worktree;
+      if (!(yield* isNonGitProject(input.projectId))) {
+        if (worktree.baseRef !== undefined) return worktree;
+        // A retry of a launch that was already accepted keeps going; a new one must name a base.
+        if (input.commandId !== undefined) {
+          const receipt = yield* receipts
+            .getByCommandId(
+              input.reuseExistingThread
+                ? initialMessageCommandId(input.commandId)
+                : input.commandId,
+            )
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (
+            Option.isSome(receipt) &&
+            receipt.value.status === "accepted" &&
+            receipt.value.commandType ===
+              (input.reuseExistingThread ? "message.dispatch" : "thread.create") &&
+            (input.threadId === undefined || receipt.value.threadId === input.threadId)
+          ) {
+            return { ...worktree, baseRef: plainProjectBaseRef ?? "HEAD" };
+          }
+        }
+        return yield* new ThreadLaunchBaseRefRequiredError();
+      }
       if ((worktree.repositories ?? []).length > 0) return plainProjectWorktree;
       const plan = yield* taskFolders
         .plan({ projectId: input.projectId })

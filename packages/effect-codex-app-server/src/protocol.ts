@@ -59,6 +59,21 @@ export const withRequestAdmission = <A, E, R>(
   admission: CodexAppServerRequestAdmission,
 ) => Effect.provideService(request, RequestAdmission, admission);
 
+/**
+ * Apply the scoped admission where a client hands a request to Codex. The stdio protocol does
+ * this at its outgoing queue; in-memory clients that bypass that queue call this instead.
+ */
+export const admitRequest = Effect.fnUntraced(function* (method: string) {
+  const admission = yield* RequestAdmission;
+  if (admission?.canEnqueue() === false)
+    return yield* CodexError.CodexAppServerRequestError.internalError(
+      "The Codex App Server request was not admitted to the outgoing queue.",
+      undefined,
+      { method, operation: "enqueue-request" },
+    );
+  admission?.onEnqueued?.();
+});
+
 export interface CodexAppServerPatchedProtocolOptions {
   readonly stdio: Stdio.Stdio;
   readonly terminationError?: Effect.Effect<CodexError.CodexAppServerError>;

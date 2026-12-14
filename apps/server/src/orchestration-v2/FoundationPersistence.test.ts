@@ -74,16 +74,27 @@ import * as DatabaseStorage from "../persistence/DatabaseStorage.ts";
 import * as ServerConfig from "../config.ts";
 
 const atomicBatches = vi.hoisted((): Array<Set<unknown>> => []);
+const workerStatements = vi.hoisted(
+  (): Array<{ readonly readOnly: boolean; readonly sql: string }> => [],
+);
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   class RecordedWorker extends actual.Worker {
+    readonly #readOnly: boolean;
+    constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      super(...args);
+      this.#readOnly = args[1]?.workerData?.readOnly === true;
+    }
     override postMessage(...args: Parameters<NodeWorkerThreads.Worker["postMessage"]>) {
       const [message] = args;
       if (message?.atomic === true) {
         atomicBatches.push(
           new Set(message.batch.flatMap((statement: { params: unknown[] }) => statement.params)),
         );
+      }
+      if (typeof message === "object" && message !== null && typeof message.sql === "string") {
+        workerStatements.push({ readOnly: this.#readOnly, sql: message.sql });
       }
       return super.postMessage(...args);
     }
@@ -205,10 +216,6 @@ const seedCompaction = Effect.fnUntraced(function* () {
     rowid, command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, command_type
   ) SELECT n * 2, 'command-' || n, 'thread', 'imported', '2026-10-17', 0, 'accepted', 'legacy' FROM history`;
 });
-
-const workerStatements = vi.hoisted(
-  (): Array<{ readonly readOnly: boolean; readonly sql: string }> => [],
-);
 
 it.effect("discovers on the reader worker and deletes on the writer", () =>
   Effect.gen(function* () {

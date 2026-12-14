@@ -2738,20 +2738,24 @@ export const layer: Layer.Layer<
                                 { runId: input.run.id, cause: interruptCause },
                               ).pipe(Effect.as(false)),
                             ),
-                            // A failed interrupt confirms no native settlement. Preserve the
-                            // stored turn; an uncertainty fence can require reconciliation before
-                            // another start. A cached terminal snapshot may still need persistence.
-                            Effect.map((interrupted) =>
-                              !interrupted || rootProviderTurn === null
-                                ? null
-                                : isTerminalProviderTurnStatus(rootProviderTurn.status)
-                                  ? rootProviderTurn
-                                  : {
-                                      ...rootProviderTurn,
-                                      status: "interrupted" as const,
-                                      completedAt,
-                                    },
-                            ),
+                            Effect.map((interrupted) => {
+                              // A failed interrupt confirms no native settlement, so the turn
+                              // keeps its stored status and stays retryable; an uncertainty fence
+                              // can still require reconciliation before another start. Replay even
+                              // a snapshot that superseded held counters before its write failed.
+                              if (
+                                !interrupted ||
+                                rootProviderTurn === null ||
+                                isTerminalProviderTurnStatus(rootProviderTurn.status)
+                              ) {
+                                return rootProviderTurn;
+                              }
+                              return {
+                                ...rootProviderTurn,
+                                status: "interrupted" as const,
+                                completedAt,
+                              };
+                            }),
                           )
                       : terminal && pendingTurn?.id === terminal.providerTurnId
                         ? {
