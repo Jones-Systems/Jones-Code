@@ -7,6 +7,7 @@
   },
   "baseline": "53b686f2133e7618f084e61ab9fcaed8216e51a5",
   "paths": {
+    "scripts/jones/boundary/fragments/homebrew-api-latest-version.json": "jones-owned",
     "scripts/jones/boundary/fragments/agent-settings.json": "jones-owned",
     "apps/server/src/environmentTheme.ts": "accepted-shared",
     "apps/web/src/rpc/requestLatencyState.ts": "accepted-shared",
