@@ -213,6 +213,7 @@ const decodeNativeRetirementResult = Schema.decodeUnknownSync(
 const decodeBuildMetadata = Schema.decodeUnknownSync(BuildMetadata);
 const decodeActiveInstall = Schema.decodeUnknownSync(JonesActiveInstall);
 const decodeStagedApp = Schema.decodeUnknownSync(JonesStagedMacApp);
+const isMigrationSeconds = Schema.is(JonesMigrationSeconds);
 const compiledDecodeUnknownSync1 = Schema.decodeUnknownSync(ActivationJournal);
 
 const decodeActivationJournal = (value: unknown) => {
@@ -3184,8 +3185,7 @@ export class JonesDesktopUpdateController {
       handle !== staged.handle ||
       expected === undefined ||
       (plan?.migrationSeconds !== undefined &&
-        (!Schema.is(JonesMigrationSeconds)(plan.migrationSeconds) ||
-          plan.extendedMigration !== undefined)) ||
+        (!isMigrationSeconds(plan.migrationSeconds) || plan.extendedMigration !== undefined)) ||
       this.#options.disabledByEnv ||
       this.#activationBlocked
     ) {

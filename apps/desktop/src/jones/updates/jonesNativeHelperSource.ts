@@ -279,8 +279,8 @@ class MigrationTrial:
         self.path.chmod(0o600)
         self.listener.setblocking(False)
 
-    def start(self):
-        self.started = time.monotonic()
+    def start(self, started):
+        self.started = started
         self.listener.listen(8)
 
     def close(self):
@@ -2162,9 +2162,12 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
                            executablePath=str(pathlib.Path(expected['appPath']) / pathlib.Path(staged['executablePath']).relative_to(staged['appPath'])))
         record('trial')
         release_writer_exclusion(exclusive_writers)
+        # LaunchServices and the candidate-writer journal sync consume the
+        # owner's startup budget too. Neither begins a fresh waiting window.
+        trial_started = time.monotonic()
         candidate = launch(next_active, tx / 'trial-descriptor.json')
         record('trial', candidateWriter=candidate)
-        trial.start()
+        trial.start(trial_started)
         receipt_path = tx / 'trial-receipt.json'
         while not os.path.lexists(receipt_path):
             trial.poll()

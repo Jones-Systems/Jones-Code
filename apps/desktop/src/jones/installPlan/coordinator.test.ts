@@ -2058,6 +2058,47 @@ describe("one-time automatic Laptop install", () => {
     expect(f.controller.download).not.toHaveBeenCalled();
   });
 
+  it("refuses a reviewed start when a later CLI write wins the journal lock", async () => {
+    const f = setup();
+    const read = (await f.coordinator.request({ type: "read" })).state;
+    await f.coordinator.request(limit);
+    const stale = await f.coordinator.request({
+      ...start,
+      laptop: { action: "download", migrationSeconds: 180 },
+      migrationBinding: { generation: transaction, documentRevision: read.documentRevision! },
+    });
+    expect(stale.refused?.code).toBe("stale-revision");
+    expect(stale.state.view.pendingMigration?.migrationSeconds).toBe(543);
+    expect(f.controller.download).not.toHaveBeenCalled();
+  });
+
+  it("invalidates the active limit on reinstall even if the starting source stays the same", async () => {
+    const f = setup();
+    await f.coordinator.request(limit);
+    const started = await f.coordinator.request({
+      ...start,
+      laptop: { action: "download" },
+      migrationBinding: { generation: transaction, documentRevision: 1 },
+    });
+    expect(started.state.current?.laptop).toMatchObject({
+      migrationSeconds: 543,
+      migrationGeneration: transaction,
+    });
+    f.coordinator.dispose();
+    f.release.resolve();
+    f.stage();
+    f.setEvidence({ activeGeneration: "replacement" });
+    const reopened = createInstallPlanCoordinator(f.options);
+    await expect(reopened.takeDirectMigrationLimit("stage", "replacement")).rejects.toThrow(
+      /review/,
+    );
+    const read = (await reopened.request({ type: "read" })).state;
+    expect(read.current?.planId).toBe(started.state.current!.planId);
+    expect(read.current!.laptop.migrationSeconds).toBeUndefined();
+    expect(read.current!.laptop.migrationGeneration).toBeUndefined();
+    expect(f.controller.install).not.toHaveBeenCalled();
+  });
+
   it.each(["generation", "artifact"])(
     "retires the pending choice after a changed %s even if the original returns",
     async (change) => {

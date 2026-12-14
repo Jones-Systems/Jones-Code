@@ -1,4 +1,4 @@
-import { migrationRequest, migrationReview } from "./migrationLimit";
+import { migrationBinding, migrationRequest, migrationReview } from "./migrationLimit";
 import { msg, select } from "gt-react";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
@@ -260,6 +260,7 @@ async function routeLaptop(
       : {
           type: "start" as const,
           origin: draft === undefined ? origin : ("update-button" as const),
+          ...migrationBinding(read.state),
           target,
           select: previewSelection,
           laptop: {
@@ -618,6 +619,7 @@ export async function handOffJonesTargets(
       : {
           type: "start" as const,
           origin: match === undefined ? ("update-everything" as const) : ("connections" as const),
+          ...(reviewedBuild === undefined ? {} : migrationBinding(read.state)),
           target:
             reviewedBuild === undefined
               ? target

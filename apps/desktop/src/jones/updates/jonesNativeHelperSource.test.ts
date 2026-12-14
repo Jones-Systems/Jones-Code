@@ -472,6 +472,9 @@ def synthetic_pair(active, directory, clone_required=False):
     if fault in ('snapshot-failed', 'snapshot-restart-refused'): raise RuntimeError('Profile snapshot did not complete.')
     return native_pair(active, directory, clone_required)
 pair_state = synthetic_pair
+if fault.startswith('control-') or fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+    # Use one time domain across candidate launch, journal I/O and polling.
+    time.monotonic = lambda: 0
 def synthetic_launch(active, descriptor=None):
     if descriptor is None:
         events.append('restart-previous')
@@ -542,7 +545,9 @@ def synthetic_launch(active, descriptor=None):
                     if fault == 'control-stop-unknown': advance_control(0.1)
             else: native_poll(trial)
         MigrationTrial.poll = inject
-        if fault in ('control-stop-validated', 'control-expire-validating'):
+        if fault == 'control-expire-launching':
+            clock[0] = 1
+        if fault in ('control-stop-validated', 'control-expire-validating', 'control-expire-launching'):
             durable(tx / 'trial-receipt.json', receipt, True)
     elif fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
         elapsed = 0
@@ -672,12 +677,12 @@ else:
         else:
             assert read(manifest_path) == expected and 'manifest-commit' not in events
             assert not (tx / 'commit-grant.json').exists()
-            if fault == 'control-expire-validating':
+            if fault in ('control-expire-validating', 'control-expire-launching'):
                 assert 'Candidate did not prove native readiness' in journal['message']
             else:
                 assert 'accepted-stop' in events
                 if fault != 'control-stop-unknown': assert 'Owner requested migration stop' in journal['message']
-            if fault in ('control-stop-validated', 'control-expire-validating'):
+            if fault in ('control-stop-validated', 'control-expire-validating', 'control-expire-launching'):
                 assert 'stop:2' in events and journal['backendWriter']['pid'] == 654
             if fault == 'control-stop-unknown': assert 'authority-fence' not in events and 'backendWriter' not in journal
     if fault in ('success', 'slow-migration', 'control-extend'):
@@ -4228,6 +4233,7 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
     ["control-stop-validated", "rolled-back"],
     ["control-stop-unknown", "blocked"],
     ["control-expire-validating", "rolled-back"],
+    ["control-expire-launching", "rolled-back"],
     ["trial-mismatch", "rolled-back"],
     ["restart-refused", "rolled-back"],
     ["snapshot-restart-refused", "rolled-back"],
@@ -4375,7 +4381,7 @@ def exchange(request, lost=False):
         return json.loads(data) if data else None
 try:
     trial.bind()
-    trial.start()
+    trial.start(time.monotonic())
     assert stat.S_IMODE(trial.directory.stat().st_mode) == 0o700
     assert stat.S_IMODE(trial.path.stat().st_mode) == 0o600
     status = dict(protocol=1, requestId='inspect', action='status')

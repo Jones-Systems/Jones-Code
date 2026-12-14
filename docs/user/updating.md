@@ -247,6 +247,10 @@ t3 jones updates migration status --json
 
 Check the target and use the returned `environmentId`, `transactionId` and
 `trialId` for that attempt. The 90-second checkpoint is informational.
+When available, `migrationEstimate` shows the original forecast for this
+attempt's database work in milliseconds, including the count of steps with
+unknown confidence. It is a total estimate, so avoid treating it as time
+remaining. A null value means there is no matching forecast yet.
 To add two minutes to the **same** attempt before its deadline, run
 
 ```sh
@@ -267,8 +271,13 @@ t3 jones updates migration stop --environment-id "$environmentId" \
 
 An accepted stop prevents commit. Recovery still has to verify that it can
 safely restore the previous app and data. It may pause for manual review.
-A lost reply or unavailable installer leaves the outcome unknown. Check
-`t3 jones updates inspect --offline --json` and **Install status** before retrying.
+A lost reply or unavailable installer leaves the outcome unknown. After the
+helper exits, run `t3 jones install doctor --json` on the Laptop without
+`--fix`. Match the **warm** entry in `transactions` by the exact
+`transactionId` from status. Check its phase, classification and diagnostics.
+If inspection is busy, the entry is missing or the outcome is unproved,
+keep the attempt on hold. An old version showing in **Install status** alone
+does not prove recovery.
 
 Read the most recent local migration forecasts and measurements offline with
 

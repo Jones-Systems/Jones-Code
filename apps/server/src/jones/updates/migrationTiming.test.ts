@@ -16,6 +16,7 @@ import { jonesMigrationEntries } from "../persistence/JonesMigrations.ts";
 import * as Timing from "./migrationTiming.ts";
 import { migrationTimingCommand } from "./migrationTimingCli.ts";
 
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const plan = { pendingUpstream: [127, 128, 133, 134], pendingJones: [133], previewRepairs: [] };
 it("uses size-specific priors and the median of comparable committed steps only", () => {
   const initial = Timing.predictMigrations(plan, "large", []);
@@ -92,9 +93,7 @@ it.layer(Layer.merge(NodeServices.layer, TestConsole.layer))("local migration ti
       const before = yield* fs.readFileString(file);
       yield* cli;
       const output = String((yield* TestConsole.logLines).at(-1));
-      expect(
-        yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(output),
-      ).toEqual(yield* service.read);
+      expect(yield* decodeJson(output)).toEqual(yield* service.read);
       expect((yield* service.read)?.runs[0]?.steps[0]).toMatchObject({
         outcome: "success",
         actualMs: 125,

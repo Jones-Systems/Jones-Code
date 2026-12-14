@@ -254,6 +254,7 @@ const LaptopInstallOptions = {
 
 export const JonesInstallPlanLaptop = Schema.Struct({
   ...LaptopInstallOptions,
+  migrationGeneration: Schema.optionalKey(TrimmedNonEmptyString),
   autoInstallHold: Schema.optionalKey(Bounded(1024)),
   environmentId: EnvironmentId,
   operations: Schema.Array(JonesInstallPlanLaptopOperation).check(Schema.isMaxLength(16)),
@@ -525,6 +526,9 @@ export const JonesInstallPlanRequest = Schema.Union([
     target: JonesInstallPlanTarget,
     select: Schema.Array(JonesInstallPlanSelection).check(Schema.isMaxLength(16)),
     expectedRunningGeneration: Schema.optionalKey(TrimmedNonEmptyString),
+    migrationBinding: Schema.optionalKey(
+      Schema.Struct({ generation: TrimmedNonEmptyString, documentRevision: Revision }),
+    ),
     laptop: Schema.optionalKey(
       Schema.Struct({
         ...LaptopInstallOptions,

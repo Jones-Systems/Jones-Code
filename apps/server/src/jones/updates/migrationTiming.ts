@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   ownedDirectory,
   readPrivateJson,
@@ -31,6 +32,7 @@ const Step = Schema.Struct({
 });
 type Step = typeof Step.Type;
 const Run = Schema.Struct({
+  transactionId: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   startedAtMs: nonnegative,
   databaseSize: Schema.Literals(["new", "small", "medium", "large", "unknown"]),
   outcome: Schema.Literals(["planned", "success", "failed"]),
@@ -151,7 +153,7 @@ export class MigrationTiming extends Context.Service<
     readonly read: Effect.Effect<typeof History.Type | null>;
     readonly begin: (plan: Plan) => Effect.Effect<Observer | undefined>;
   }
->()("t3/jones/updates/MigrationTiming") {}
+>()("t3/jones/updates/migrationTiming") {}
 
 export const layer = (home: string, dbPath?: string) =>
   Layer.effect(
@@ -193,11 +195,26 @@ export const layer = (home: string, dbPath?: string) =>
                   ? "medium"
                   : "large";
         const startedAtMs = yield* Clock.currentTimeMillis;
+        // Associate an advisory only with the exact native attempt. No descriptor
+        // contents or paths are retained, and this hint grants no startup authority.
+        const descriptor = (yield* HostProcess.Environment).T3CODE_JONES_TRIAL_DESCRIPTOR;
+        const transactionId = descriptor ? path.basename(path.dirname(descriptor)) : "";
+        const nativeTrial =
+          /^[a-f0-9]{64}$/.test(transactionId) &&
+          descriptor ===
+            path.join(
+              directory,
+              "jones-updates",
+              "transactions",
+              transactionId,
+              "trial-descriptor.json",
+            );
         const { steps, predictedMs } = predictMigrations(plan, databaseSize, history.runs);
         const save = (outcome: Run["outcome"], actualMs: number | null) =>
           Effect.tryPromise({
             try: async () => {
               const current: Run = {
+                ...(nativeTrial ? { transactionId } : {}),
                 startedAtMs,
                 databaseSize,
                 predictedMs,

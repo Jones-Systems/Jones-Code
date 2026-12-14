@@ -130,6 +130,7 @@ function withoutLaptopOptions({
   autoInstallHold: _hold,
   extendedMigration: _migration,
   migrationSeconds: _seconds,
+  migrationGeneration: _generation,
   ...laptop
 }: JonesInstallPlan["laptop"]) {
   return laptop;
@@ -150,10 +151,22 @@ function migrationOptions(
 }
 
 function withMigration(
-  { extendedMigration: _legacy, migrationSeconds: _seconds, ...laptop }: JonesInstallPlan["laptop"],
+  {
+    extendedMigration: _legacy,
+    migrationSeconds: _seconds,
+    migrationGeneration: _generation,
+    ...laptop
+  }: JonesInstallPlan["laptop"],
   choice: MigrationOptions,
+  generation?: string,
 ) {
-  return { ...laptop, ...choice };
+  return {
+    ...laptop,
+    ...choice,
+    ...(choice.migrationSeconds !== undefined && generation !== undefined
+      ? { migrationGeneration: generation }
+      : {}),
+  };
 }
 
 function withoutPendingMigration({
@@ -902,6 +915,17 @@ export function createInstallPlanCoordinator(options: {
       if (!current && !planHasLaptopRecoveryDuty(plan)) continue;
       let next = await reconcile(plan, evidence, inspected);
       if (current) {
+        // Reinstalling the same source can change the outgoing generation while
+        // preserving an open plan. Its previous time budget cannot follow it.
+        if (
+          next.laptop.migrationSeconds !== undefined &&
+          ((evidence.activeGeneration !== undefined &&
+            next.laptop.migrationGeneration !== evidence.activeGeneration) ||
+            (candidate !== undefined && !sameCandidate(next.target, candidate)))
+        ) {
+          next = { ...next, revision: next.revision + 1, laptop: withMigration(next.laptop, {}) };
+          if (next.laptop.autoInstall) next = holdAutoInstall(next);
+        }
         // A persisted preference cannot recreate the completing download callback after restart.
         const latest = next.laptop.operations.at(-1);
         if (
@@ -1799,6 +1823,11 @@ export function createInstallPlanCoordinator(options: {
                 ? { autoInstall: true }
                 : {}),
               ...(action === "download" ? migration : {}),
+              ...(action === "download" &&
+              migration.migrationSeconds !== undefined &&
+              evidence.activeGeneration !== undefined
+                ? { migrationGeneration: evidence.activeGeneration }
+                : {}),
               operations: [...current.laptop.operations, operation],
             },
           });
@@ -1921,7 +1950,11 @@ export function createInstallPlanCoordinator(options: {
             save({
               ...plan,
               revision: plan.revision + 1,
-              laptop: withMigration(plan.laptop, { migrationSeconds: req.migrationSeconds }),
+              laptop: withMigration(
+                plan.laptop,
+                { migrationSeconds: req.migrationSeconds },
+                evidence.activeGeneration,
+              ),
             });
           }
         } else if (req.type === "read-history") {
@@ -2039,7 +2072,14 @@ export function createInstallPlanCoordinator(options: {
             !verificationBlocked(evidence) &&
             evidence.activeSource === req.target.sourceSha &&
             evidence.activeTree === req.target.sourceTree;
-          if (plan?.laptop.gatePause === true) refuse("gate-closed", PAUSED_GATE_MESSAGE);
+          if (
+            req.migrationBinding !== undefined &&
+            (req.migrationBinding.generation !== evidence.activeGeneration ||
+              req.migrationBinding.documentRevision !== documentRevision(snapshot.document) ||
+              document !== snapshot.document)
+          )
+            refuse("stale-revision", "Laptop startup options changed. Review this update again.");
+          else if (plan?.laptop.gatePause === true) refuse("gate-closed", PAUSED_GATE_MESSAGE);
           else if (
             plan !== null &&
             (expectedGeneration !== undefined ||
@@ -2243,7 +2283,13 @@ export function createInstallPlanCoordinator(options: {
                   ...edited.plan,
                   revision: plan.revision + 1,
                   laptop: {
-                    ...withMigration(laptop, migrationOptions(req.laptop, laptop)),
+                    ...withMigration(
+                      laptop,
+                      migrationOptions(req.laptop, laptop),
+                      req.laptop.migrationSeconds === undefined
+                        ? laptop.migrationGeneration
+                        : evidence.activeGeneration,
+                    ),
                     ...(req.laptop.autoInstall === undefined
                       ? {}
                       : { autoInstall: req.laptop.autoInstall }),
@@ -3205,7 +3251,8 @@ export function createInstallPlanCoordinator(options: {
           hasLaptopHold(document) ||
           generation !== evidence.activeGeneration ||
           choice.environmentId !== evidence.environmentId ||
-          (current === null && pending?.generation !== generation) ||
+          (current === null ? pending?.generation : current.laptop.migrationGeneration) !==
+            generation ||
           current?.cancelled ||
           current?.hostOnly ||
           current?.laptop.gate ||

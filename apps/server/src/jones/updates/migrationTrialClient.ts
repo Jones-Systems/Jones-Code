@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 
 import { sendDesktopAppControlRequest } from "../../cli/app.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
+import * as Timing from "./migrationTiming.ts";
 
 class MigrationTrialError extends Schema.TaggedError<MigrationTrialError>()("MigrationTrialError", {
   reason: Schema.Literals([
@@ -157,5 +158,26 @@ export const controlMigrationTrial = Effect.fn("MigrationTrial.control")(functio
         reply.trialId !== action.trialId))
   )
     return yield* new MigrationTrialError({ reason });
-  return reply;
+  if (action.action !== "status") return reply;
+  // A missing forecast is common before the backend opens its database. Never
+  // present the last update's measurements as the current trial's estimate.
+  const history = yield* Timing.MigrationTiming.pipe(
+    Effect.flatMap((timing) => timing.read),
+    Effect.provide(Timing.layer(home)),
+  );
+  const run = history?.runs.find((row) => row.transactionId === reply.transactionId);
+  return {
+    ...reply,
+    migrationEstimate:
+      run === undefined
+        ? null
+        : {
+            predictedMs: run.predictedMs,
+            actualMs: run.actualMs,
+            outcome: run.outcome,
+            steps: run.steps.length,
+            unknownConfidenceSteps: run.steps.filter((step) => step.confidence === "unknown")
+              .length,
+          },
+  };
 });

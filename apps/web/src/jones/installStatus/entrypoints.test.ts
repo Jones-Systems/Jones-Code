@@ -154,6 +154,7 @@ describe("Connections Match laptop", () => {
       const state = {
         ...native(null),
         laptop: { ...native(null).laptop, activeGeneration: generation },
+        documentRevision: 7,
         view: {
           complete: false,
           autoInstall: 1,
@@ -255,6 +256,9 @@ describe("Connections Match laptop", () => {
           {
             type: "start",
             origin: "update-everything",
+            ...(scenario === "legacy"
+              ? {}
+              : { migrationBinding: { generation, documentRevision: 7 } }),
             target: { ...target, laptopArtifactId: 99 },
             select: [
               { environmentId: hostId, label: hostId, route: "operations", autoInstall: true },

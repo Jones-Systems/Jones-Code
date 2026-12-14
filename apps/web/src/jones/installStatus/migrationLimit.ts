@@ -27,8 +27,17 @@ export function migrationReview(state: JonesInstallPlanState, build?: JonesUpdat
       : undefined;
   return {
     seconds,
-    key: JSON.stringify([generation, seconds]),
+    key: JSON.stringify([generation, seconds, state.documentRevision]),
   };
+}
+
+export function migrationBinding(state: JonesInstallPlanState) {
+  const generation = state.laptop.activeGeneration;
+  return state.view.migrationLimit === 1 &&
+    generation !== undefined &&
+    state.documentRevision !== undefined
+    ? { migrationBinding: { generation, documentRevision: state.documentRevision } }
+    : {};
 }
 
 export function migrationRequest(options?: {

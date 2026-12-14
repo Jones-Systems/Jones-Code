@@ -319,6 +319,7 @@ const migrationSet = Command.make("set", {
       const planMatches =
         current !== null &&
         current.laptop.environmentId === laptop &&
+        current.laptop.migrationGeneration === generation &&
         matches(current.target) &&
         current.laptop.migrationSeconds === flags.seconds;
       if (
