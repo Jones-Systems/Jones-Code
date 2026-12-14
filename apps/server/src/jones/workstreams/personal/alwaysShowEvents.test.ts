@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { CommandId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Sqlite from "../../../persistence/Services/Sqlite.ts";
+import * as NodeSqliteClient from "../../../persistence/NodeSqliteClient.ts";
 import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 import personalMigration from "../../persistence/Migrations/153_JonesPersonalWorkstreams.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
@@ -75,7 +75,7 @@ it.effect(
         }>`SELECT value FROM jones_personal_workstream_meta WHERE key='sequence'`,
         [{ value: "1" }],
       );
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.effect("setThreadAlwaysShow un-settles a settled thread before turning always-show on", () =>
