@@ -623,3 +623,20 @@ rustup target add aarch64-apple-darwin
 
 Follow the [Jones macOS signing guide](./macos-signing.md) for signing identity and verification.
 For local signed builds and passkeys, see the [Connect setup](./02_connect-setup.md#desktop-passkeys).
+
+## Publishing UI variations
+
+When preparing Jones Code UI changes or design variations for owner review without rebuilding the desktop app, build `apps/web` on an eligible build host and publish the output into `~/.t3/ui-variations/<slug>/` (outside `~/.t3/userdata`):
+
+```sh
+node scripts/jones/publish-ui-variation.ts \
+  --source apps/web/dist \
+  --id <short-slug> \
+  --name "<Descriptive Variation Name>" \
+  --description "<What changed in this variation>" \
+  --branch <branch-name> \
+  --commit <short-sha> \
+  --source-label "PR #<number>"
+```
+
+The script omits `.map` files by default, writes `variation.json`, and swaps the destination directory atomically so the desktop app and server discover the variation immediately under **Settings → Jones Code → Appearance → UI variations**, the sidebar quick switcher, and **View → UI Variations**. See [UI variations](../user/ui-variations.md).
