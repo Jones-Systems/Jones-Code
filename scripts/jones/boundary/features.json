@@ -3584,6 +3584,15 @@
       "scope": "Durable Codex account failover follows attributed terminal usage or availability failures after native and capacity retry ownership ends. Compatible enabled accounts are traversed once per chain, preserving native conversation, captured model/options, delegated lineage and saved thread selection. Atomic switch and continuation receipts, sparse evidence and recovery tables, proved inherited queue markers, stale revision/Stop/request/runtime guards, startup catch-up and delegated-result holds prevent duplicate or stale work. Claude behavior remains unchanged. Account-specific provider-thread records preserve runtime generation ownership on explicit account return. Small adapter, event transaction, orchestration and startup hooks connect Jones-owned services. Mobile offline outbox and shared command preparation preserve explicit versus inherited selection intent, including later draft edits and legacy omission. Synthetic production-adapter acceptance and focused service/policy/client tests cover cascade, exhaustion and recovery; synthetic fixtures do not prove live provider retention or browser interaction."
     },
     {
+      "id": "ios-native-device-screenshots",
+      "tests": [
+        "apps/server/src/device/SimlockDeviceHost.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "evals/mcp-tool-use/run.test.ts"
+      ],
+      "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
+    },
+    {
       "id": "xcode-device-readiness",
       "tests": [
         "apps/server/src/jones/device/xcodeReadiness.test.ts",
