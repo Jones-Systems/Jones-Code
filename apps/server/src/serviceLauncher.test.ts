@@ -62,6 +62,7 @@ const spawnHook = vi.hoisted(() => ({
   current: undefined as ((child: NodeChildProcess.ChildProcess) => void) | undefined,
 }));
 
+// Both hooks also apply to renaming the path away: discarding a backup unpublishes it first.
 const failRm = vi.hoisted(() => ({ path: undefined as string | undefined }));
 
 const slowRm = vi.hoisted(() => ({
@@ -81,7 +82,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       ? Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" }))
       : actual.rm(path, options);
   };
-  return { ...actual, rm };
+  const rename: typeof actual.rename = async (from, to) => {
+    if (from === slowRm.path) {
+      slowRm.started?.();
+      await slowRm.wait;
+    }
+    return from === failRm.path
+      ? Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" }))
+      : actual.rename(from, to);
+  };
+  return { ...actual, rm, rename };
 });
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -1461,6 +1471,7 @@ setInterval(() => {}, 1_000);
       yield* Effect.promise(() => launcher.stop("SIGTERM"));
       yield* Effect.promise(() => running);
       assert.isFalse(yield* fs.exists(backupPath));
+      assert.isFalse(yield* fs.exists(`${backupPath}.staging`));
     }),
   );
 
@@ -2327,7 +2338,7 @@ if (context.update?.status === "pending") {
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-deferred-" });
       const statePath = path.join(root, "runtime", "service-state.json");
       const restartPending = path.join(root, "runtime", ".restart-pending");
-      const databasePath = path.join(root, "userdata", "state.sqlite");
+      const databasePath = path.join(root, "userdata", "statev2.sqlite");
       const replyPath = path.join(root, "reply.txt");
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
       yield* fs.writeFileString(databasePath, "database");
