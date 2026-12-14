@@ -15,7 +15,14 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState, type FocusEvent, type PointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useState,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 
 import ChatView from "../../components/ChatView";
 import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
@@ -410,7 +417,7 @@ type PopoutThreadController = ReturnType<typeof usePopoutThreadController>;
  * live without a click.
  */
 function usePaneAttention() {
-  const [pane, setPane] = useState<HTMLDivElement | null>(null);
+  const paneId = useId();
   const [pointerInside, setPointerInside] = useState(false);
   const [focusInside, setFocusInside] = useState(false);
   const [touchInside, setTouchInside] = useState(false);
@@ -419,17 +426,20 @@ function usePaneAttention() {
   useEffect(() => {
     if (!touchInside) return;
     const onPointerDown = (event: globalThis.PointerEvent) => {
-      if (!(event.target instanceof Node) || !pane?.contains(event.target)) {
+      const inPane =
+        event.target instanceof Element &&
+        event.target.closest(`[data-jones-popout-attention="${CSS.escape(paneId)}"]`) !== null;
+      if (!inPane) {
         setTouchInside(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [touchInside, pane]);
+  }, [touchInside, paneId]);
   return {
     active: pointerInside || focusInside || touchInside,
-    ref: setPane,
-    handlers: {
+    props: {
+      "data-jones-popout-attention": paneId,
       onPointerEnter: (event: PointerEvent<HTMLDivElement>) => {
         if (event.pointerType !== "touch") setPointerInside(true);
       },
@@ -490,8 +500,7 @@ export function PopoutThreadBody(props: {
               className="relative flex min-h-0 min-w-0 flex-1"
               data-jones-popout-body=""
               data-jones-popout-updates={held ? "held" : "live"}
-              ref={attention.ref}
-              {...attention.handlers}
+              {...attention.props}
             >
               {held ? (
                 <div
