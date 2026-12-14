@@ -1089,6 +1089,14 @@
       "commands": ["node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"]
     },
     {
+      "id": "jones-test-economy-budget",
+      "tests": ["scripts/jones/ci/test-economy-budget.node-test.mjs"],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/test-economy-budget.node-test.mjs",
+        "node scripts/jones/ci/test-economy-budget.mjs --report"
+      ]
+    },
+    {
       "id": "jones-empty-test-runs-fail",
       "tests": ["scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"],
       "commands": [
