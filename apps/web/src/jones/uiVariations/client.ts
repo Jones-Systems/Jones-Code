@@ -15,7 +15,9 @@ export type UiVariationsLoadResult =
   | { readonly transport: "desktop" | "server"; readonly snapshot: UiVariationsSnapshot }
   | { readonly transport: "unsupported"; readonly snapshot: null };
 
-export async function loadUiVariations(): Promise<UiVariationsLoadResult> {
+export async function loadUiVariations(options?: {
+  readonly signal?: AbortSignal;
+}): Promise<UiVariationsLoadResult> {
   const desktopBridge = window.desktopBridge?.uiVariations;
   if (desktopBridge) {
     const raw = await desktopBridge.list();
@@ -31,8 +33,10 @@ export async function loadUiVariations(): Promise<UiVariationsLoadResult> {
     const response = await fetch(UI_VARIATIONS_LIST_ROUTE, {
       credentials: "same-origin",
       cache: "no-store",
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) {
+    const contentType = response.headers.get("content-type");
+    if (!response.ok || !contentType?.toLowerCase().includes("application/json")) {
       return { transport: "unsupported", snapshot: null };
     }
     const raw: unknown = await response.json();

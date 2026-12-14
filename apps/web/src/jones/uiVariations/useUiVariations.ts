@@ -44,27 +44,27 @@ export function useUiVariations(): UseUiVariationsResult {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial variations snapshot and subscribes to host folder updates
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     const runRefresh = () => {
-      void loadUiVariations()
+      void loadUiVariations({ signal: controller.signal })
         .then((result) => {
-          if (!active) return;
+          if (controller.signal.aborted) return;
           setTransport(result.transport);
           setSnapshot(result.snapshot);
           setError(null);
         })
         .catch((cause) => {
-          if (!active) return;
+          if (controller.signal.aborted) return;
           setError(cause instanceof Error ? cause.message : loadErrorFallback);
         })
         .finally(() => {
-          if (active) setLoading(false);
+          if (!controller.signal.aborted) setLoading(false);
         });
     };
     runRefresh();
     const unsubscribe = subscribeUiVariationsChange(runRefresh);
     return () => {
-      active = false;
+      controller.abort();
       unsubscribe();
     };
   }, [loadErrorFallback]);
