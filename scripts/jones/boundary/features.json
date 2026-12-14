@@ -16,17 +16,12 @@
     },
     {
       "id": "laptop-test-guard",
-      "tests": [
-        "scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/test-scratch/laptop-test-guard.node-test.mjs"],
       "scope": "Stop accidental local Vitest and Playwright runs on detected MacBooks before launching workers or browsers. Preserve CI, other hosts, ordinary Vite use and explicit owner exceptions."
     },
     {
       "id": "environment-subscription-pending",
-      "tests": [
-        "apps/mobile/src/state/query.test.ts",
-        "apps/web/src/state/query.test.ts"
-      ],
+      "tests": ["apps/mobile/src/state/query.test.ts", "apps/web/src/state/query.test.ts"],
       "scope": "Open, non-terminating subscription atoms are read through useEnvironmentSubscription on web and mobile, so pending ends at the first value or failure even though every emitted value stays waiting. Unary queries and completing streams keep useEnvironmentQuery."
     },
     {
@@ -311,9 +306,7 @@
     },
     {
       "id": "antigravity-global-rules",
-      "tests": [
-        "apps/server/src/provider/antigravityAuthSupport.test.ts"
-      ],
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
       "scope": "The existing Antigravity profile preparation shares the user's global rule files and modular rules directory while keeping hooks, MCP servers, and credentials private to each profile. The shared helper and its existing integration tests cover profile creation and refresh."
     },
     {
@@ -400,9 +393,7 @@
     },
     {
       "id": "thread-title-drag",
-      "tests": [
-        "apps/web/src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx"],
       "scope": "The shared web and desktop chat header starts a single-thread pointer drag. It uses the existing composer drop event and sidebar placement operations, with a card preview and insertion indicator in the sidebar. The shared header, sidebar, context preview and CSS changes connect the existing renderer entry points without duplicating menu, composer or order logic."
     },
     {
@@ -429,23 +420,17 @@
     },
     {
       "id": "snooze-menu-pointer-isolation",
-      "tests": [
-        "apps/web/src/jones/snoozeMenu/SidebarSnooze.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/snoozeMenu/SidebarSnooze.browser.test.tsx"],
       "scope": "Shared web/desktop sidebar Snooze pointer gestures stay inside the trigger and portaled menu instead of activating ancestor row dragging. Accepted shared edit: two local pointerdown propagation guards in SidebarThreadRow.tsx; extracting generic machinery for these guards would add complexity. Jones browser coverage uses the real sortable row and SidebarPointerSensor with click, pointer movement, keyboard and custom choices. Wire, persistence, server, MCP, scheduled tasks, providers and native mobile are unchanged."
     },
     {
       "id": "linux-runtime-library-layout",
-      "tests": [
-        "scripts/jones/packaging/linuxRuntimeLibraries.test.ts"
-      ],
+      "tests": ["scripts/jones/packaging/linuxRuntimeLibraries.test.ts"],
       "scope": "Linux CLI packaging and archive smoke checks share a bundled libatomic path beneath the established node_modules root. The actual qualified archive extractor and payload digest accept a synthetic distribution containing the library and license without broadening installed updater payload roots. Hosted Linux artifact smoke verifies the ELF RUNPATH resolves the bundled library; macOS and Windows packaging are unchanged."
     },
     {
       "id": "workspace-preparation-reads",
-      "tests": [
-        "apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts"],
       "scope": "Workspace preparation progress, release, failure and retry snapshot reads retry tagged SQLite reader-admission failures at most twice before deciding events. Other commands and permanent read errors retain single-attempt behavior. The Orchestrator hook preserves the original cause and never retries command dispatch, setup, commits or provider effects. The integration test releases a real deferred run after injected read congestion and verifies same-command replay produces exactly one provider start outbox entry. No reader-pool limits, schema, wire, provider or client behavior changes."
     },
     {
@@ -671,10 +656,7 @@
     },
     {
       "id": "dev-runner-voice-queue-env",
-      "tests": [
-        "scripts/jones/dev-runner/voiceQueueEnv.test.ts",
-        "scripts/dev-runner.test.ts"
-      ],
+      "tests": ["scripts/jones/dev-runner/voiceQueueEnv.test.ts", "scripts/dev-runner.test.ts"],
       "scope": "The dev runner removes every inherited T3CODE_VOICE_REVIEW_* and T3CODE_WORK_QUEUE_METADATA_* variable from a dev server's environment, so a shell that carries live broker, token, identity-binding or queue-artifact values cannot point a dev server at live prompts. Either family can pass only when the home came from --home-dir (a worktree default or ambient T3CODE_HOME never qualifies) and is not the live ~/.t3 or inside ~/.t3/userdata, compared by device and inode and by canonical path for both $HOME and the account's home directory. The voice family then passes only when the token file's canonical path is inside <home>/fixture/ and the broker URL is exactly http://127.0.0.1[:port] or http://[::1][:port]; the queue family passes only when the artifact's canonical path is inside the same directory. A path through a dangling link is rejected. The three legacy identity-binding names are always removed. The runner logs removed names, never values. The accepted-shared dev runner gains one call, one log line and an optional t3HomeFromFlag input set from --home-dir; the policy lives in a Jones-owned module. No wire, server, persisted-state or installed-runtime change."
     },
     {
@@ -738,9 +720,7 @@
     },
     {
       "id": "html-preview-navigation",
-      "tests": [
-        "apps/server/src/htmlRender/HtmlRender.test.ts"
-      ],
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
       "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Pre-denying browser context permissions, target-crash propagation, navigation cancellation, and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
     },
     {
@@ -773,9 +753,7 @@
     },
     {
       "id": "anonymous-checkout",
-      "tests": [
-        "scripts/jones/ci/anonymous-checkout.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/ci/anonymous-checkout.node-test.mjs"],
       "scope": "Twenty-three public-source checkout bootstraps are byte-bound to the canonical anonymous Git helper. Exact event merge commits and explicit Preview heads retain depth, full branch/tag history, sparse selection and classifier inputs. Empty-workspace, ref and repository guards precede Git. The ref guard explicitly exits on invalid input in Apple Bash 3.2 and Linux Bash. Global, system and injected config, prompts and helpers are disabled. Synthetic unmapped gitlinks remain in the tested index on success and injected fetch/checkout failures. Metadata-only assertions verify checkout credential state is absent, native failure status is preserved, and the source stays intact. Separate API credentials and workflow triggers retain their existing behavior."
     },
     {
@@ -788,30 +766,22 @@
     },
     {
       "id": "jones-update-qualification-gates",
-      "tests": [
-        "scripts/jones/ci/update-qualification-gates.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
       "scope": "Every Jones-owned module imported by the install and update entry points selects the update qualification workflow, its macOS gate and, for the renderer fixture's imports, its Preview gate. The test parses the three path gates from the workflow and walks Jones-owned imports, stopping at listed shared infrastructure. It runs in the required Test job."
     },
     {
       "id": "jones-action-pins",
-      "tests": [
-        "scripts/jones/ci/action-pins.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/ci/action-pins.node-test.mjs"],
       "scope": "Every external action and reusable workflow referenced from .github/workflows and .github/actions is pinned to a 40-character SHA. The test checks the form only; pins name the commit an annotated tag peels to, not the tag object. Local ./ actions are exempt and docker:// images must name a sha256 digest. The test scans every uses: line and runs with the CI contract node tests in the Test job."
     },
     {
       "id": "jones-pr-cache-capacity",
-      "tests": [
-        "scripts/jones/ci/pr-cache-capacity.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
     },
     {
       "id": "jones-empty-test-runs-fail",
-      "tests": [
-        "scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"],
       "scope": "Desktop and web package test scripts no longer pass when Vitest selects no files, so an empty shard, narrowed project or moved file fails instead of reading as evidence. The contract test scans every pnpm workspace package script and every tracked source outside vendored repositories. Only scripts/check-changed.ts, a changed-file convenience runner labelled non-merge-evidence, may keep the switch, at an exact occurrence count. The web manifest edit re-binds three resolution anchors; their loaders read dependencies, not scripts."
     },
     {
@@ -827,9 +797,7 @@
     },
     {
       "id": "native-stack-projection-order",
-      "tests": [
-        "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts"
-      ],
+      "tests": ["apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts"],
       "scope": "The existing MCP projection harness verifies the reported seven-layer GitHub membership, stale saved layer lists, appended top and every native position. Runtime ordering stays in the shared upstream resolver; a test in the existing harness exercises the actual list_thread_pull_requests interface without duplicating it."
     },
     {
@@ -843,9 +811,7 @@
     },
     {
       "id": "project-favicon-search-demand",
-      "tests": [
-        "apps/web/src/jones/settings/ProjectSettingsPanel.faviconSearch.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/settings/ProjectSettingsPanel.faviconSearch.browser.test.tsx"],
       "scope": "Mount the existing favicon picker only while open and editable. The accepted-shared boolean gate in apps/web/src/components/settings/ProjectSettingsPanel.tsx needs no extraction: a separate module would duplicate upstream UI machinery. The Jones-owned browser test imports the actual panel and apps/web/test/render.tsx registry/router harness; the actual dialog, components/files/projectFilesQueryState.ts, state/queries.ts and state/query.ts remain real through the lazy synthetic search atom. Both filesystem-read and project-edit grants are present. Covers closed cold/stale demand, server/cwd targeting, typing/image selection, close/reopen and edit-permission loss/recovery; server/query/dialog behavior is unchanged."
     },
     {
@@ -925,9 +891,7 @@
     },
     {
       "id": "queue-removal",
-      "tests": [
-        "apps/web/src/jones/queue/QueuedRunRemoval.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/queue/QueuedRunRemoval.browser.test.tsx"],
       "scope": "Web and desktop queue header Clear All cancels the saved click snapshot through existing per-run commands. Independent removals reserve only their own IDs; failures retain authoritative rows and report unconfirmed removals. Send, steer, edit, reorder and imported-history review remain fenced during cancellation and until accepted cancellations leave the projection. Active queued drafts and unsaved optimistic rows disable Clear All. No server, wire, provider, mobile, MCP or scheduled-task behavior changes. QueuedRunsControl retains narrow presentation and safety hooks into Jones-owned removal logic."
     },
     {
@@ -942,16 +906,12 @@
     },
     {
       "id": "composer-quick-controls",
-      "tests": [
-        "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx"],
       "scope": "Inline M/H/E shortcuts, P for models offering persistent reasoning, and the Fast toggle share the traits persistence path. Supported Low, Max and Ultrafast choices use the status pill's 250 ms double-click window. The badge fits the current effort, holding its width only during a possible alternate double-click. Measured fit retains reasoning until 4px clearance, while Fast stays in the fixed footer width. Browser tests cover boolean Fast, Codex service tier, click timing and reversal, draft persistence and resize restoration. Native mobile and other model efforts retain existing menus."
     },
     {
       "id": "project-group-title",
-      "tests": [
-        "packages/client-runtime/src/jones/projectGroupTitle.test.ts"
-      ],
+      "tests": ["packages/client-runtime/src/jones/projectGroupTitle.test.ts"],
       "scope": "Shared saved project names take precedence over repository labels when every checkout agrees, including names equal to the repository short name. Mixed titles retain the repository fallback; group identity, environment membership and persistence stay unchanged. One shared-client hook covers web, desktop and mobile."
     },
     {
@@ -965,9 +925,7 @@
     },
     {
       "id": "vitest-scratch-cleanup",
-      "tests": [
-        "scripts/jones/test-scratch/vitest-cleanup.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/test-scratch/vitest-cleanup.node-test.mjs"],
       "scope": "Serial real Vitest pass/fail fixtures resolve through installed VitePlus, positively observe transformed SHA1 modules with filesystem caching disabled, and require removal after context close and child exit. Exact owned disk fixtures are removed only after consumers close. The scripts package registration is an accepted shared edit; no app, dependency, lockfile or runtime changes."
     },
     {
@@ -1039,10 +997,7 @@
     },
     {
       "id": "browser-api-cors-write-methods",
-      "tests": [
-        "apps/server/src/jones/httpCors.test.ts",
-        "apps/server/src/http.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
       "scope": "The shared browser CORS middleware uses Jones route classification to allow PUT for remote admission, fleet updates, and preview companion writes, plus PUT and PATCH for tokenized webhooks. Integration tests cover wildcard and credentialed dev CORS and keep the default method list for unrelated paths."
     },
     {
@@ -1259,22 +1214,16 @@
     },
     {
       "id": "voice-review-fixture",
-      "tests": [
-        "apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"
-      ]
+      "tests": ["apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"]
     },
     {
       "id": "work-queue-preview",
-      "tests": [
-        "apps/web/src/components/workQueue/WorkQueuePage.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/components/workQueue/WorkQueuePage.browser.test.tsx"],
       "scope": "Explicit sample preview components remain covered by WorkQueuePage.test.tsx. Ordinary Prompts navigation uses UnifiedQueuePage with genuine voice review and read-only durable queue metadata; integration coverage belongs to work-queue-metadata."
     },
     {
       "id": "ci-flake-census",
-      "tests": [
-        "scripts/jones/ci/flake-census.node-test.mjs"
-      ]
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"]
     },
     {
       "id": "boundary-inventory",
@@ -1395,9 +1344,7 @@
     },
     {
       "id": "workstream-appearance",
-      "tests": [
-        "packages/contracts/src/jones/environmentHttpGroups.test.ts"
-      ],
+      "tests": ["packages/contracts/src/jones/environmentHttpGroups.test.ts"],
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
@@ -1636,9 +1583,7 @@
     },
     {
       "id": "pi-prompt-acknowledgments",
-      "tests": [
-        "packages/provider-pi/src/server/adapter.test.ts"
-      ],
+      "tests": ["packages/provider-pi/src/server/adapter.test.ts"],
       "scope": "Pi's shared adapter passes live native events and idle probe results to the Jones tracker and schedules the follow-up probes it asks for. Each user message Pi reads is matched first to acknowledged offers it still owes, then to unacknowledged offers by text and queue order, so one steer's read never credits another. An unacknowledged turn completes only after Pi read every offer and stayed idle through a grace period. Each offer has a 30-second window from its send, restarted when a dialog resolves or a run settles, and a watchdog starts reconciliation when no native event does. An expired window or exhausted state probes fail the turn once. Ordinary settlement retires pending offers, and an offer Pi never read also retires its process so its input hook cannot start work in a later turn. Stop settles only after its queue clear and abort are answered. A plain abort keeps its late-ACK start barrier for up to 30 seconds from the interrupt, with a fresh window after an interactive dialog closes. ACKs within the window let the next turn use the warm process. Expiration fails the barrier and retires the process so the thread can reopen. Retired offers are never resent. The existing adapter suite retains its interrupted-turn late-ACK cases and registers the Jones regression cases against its fake Pi process."
     },
     {
@@ -1934,9 +1879,7 @@
     },
     {
       "id": "codex-late-subagent-reader",
-      "tests": [
-        "apps/server/src/jones/provider/codex/CodexLateSubagentStart.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/provider/codex/CodexLateSubagentStart.test.ts"],
       "scope": "A late child turn after ancestor terminalization schedules only its interrupt RPC in the captured producer scope, retaining mutation admission, stale-producer fencing, cancellation, the ten-second timeout and warnings. The small accepted shared adapter edit reuses private producer ownership rather than duplicating it in a Jones service. The Jones regression reuses the real replay client and protocol reader with inert filesystem dependencies: interrupt ACK and unrelated model-list response must drain without clock advancement, descendants stay terminal, and terminal ordering is preserved. No protocol-reader rewrite or global timeout change. Existing upstream tests are unchanged."
     },
     {
@@ -2214,9 +2157,7 @@
     },
     {
       "id": "pairing-exchange",
-      "tests": [
-        "apps/server/src/jones/pairingExchange.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/pairingExchange.test.ts"],
       "scope": "One-time grant consumption commits with browser session or access token issuance and applicable Connect trust writes. The accepted shared auth integration retains existing grant checks, session methods, and Connect revocation serialization. Grant and session changes publish after commit. Session replacement uses the shared session store so WebSocket revocation readers observe committed rows. Jones integration tests cover reader visibility, rollback, retry, expiry, revocation, and concurrent exchange."
     },
     {
@@ -2297,9 +2238,7 @@
     },
     {
       "id": "runtime-operation-permit",
-      "tests": [
-        "apps/server/src/jones/runtime/RuntimeOperationPermit.test.ts"
-      ]
+      "tests": ["apps/server/src/jones/runtime/RuntimeOperationPermit.test.ts"]
     },
     {
       "id": "provider-conversation-reselection",
@@ -2884,9 +2823,7 @@
     },
     {
       "id": "native-enrollment-runtime",
-      "tests": [
-        "scripts/jones/native-enrollment/sea-fixture.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/native-enrollment/sea-fixture.node-test.mjs"],
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
@@ -2899,16 +2836,12 @@
     },
     {
       "id": "composer-attachment-capacity",
-      "tests": [
-        "apps/web/src/jones/composer/attachmentCapacity.test.ts"
-      ],
+      "tests": ["apps/web/src/jones/composer/attachmentCapacity.test.ts"],
       "scope": "Composer stash and context attachments reserve the actual remaining attachment capacity before import, preserving existing drafts and bounded attachment limits."
     },
     {
       "id": "mobile-showcase-metro",
-      "tests": [
-        "scripts/jones/mobile/showcase-metro.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/mobile/showcase-metro.node-test.mjs"],
       "scope": "Showcase Metro uses a run-selected available port, preserves intentional config and environment overrides, rejects busy explicit ports, and requires child liveness, Metro status and successful bundle warming. The shared runner passes the selected port to both platforms and retains explicit reuse and keep-running modes. Jones-owned socket and child lifecycle tests cover unrelated listeners, dead children, startup errors, timeouts and cleanup isolation. The scripts package registers the focused Node tests alongside its existing Node suite; the existing showcase tests retain CLI and capture-planning coverage."
     },
     {
@@ -3099,16 +3032,12 @@
     },
     {
       "id": "incremental-typecheck",
-      "tests": [
-        "scripts/jones/incremental-typecheck/incrementalTypecheck.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/incremental-typecheck/incrementalTypecheck.node-test.mjs"],
       "scope": "Opt-in serial verified official Effect TSRS incremental checking for explicitly selected exact-launcher workspaces. V2 identity covers compiler/pins/standard libraries, workspace/dependency bindings and guarded raw JSONC inputs, without unsupported native showConfig. Every invocation executes the verified compiler; authenticated launch coordinates with patch/restore only through spawn. Legacy v1 is ignored and preserved; unsupported retained hosts fail clearly. Fresh mode bypasses retained state; private buildinfo cleanup and existing bounds remain."
     },
     {
       "id": "remote-fetch-observation",
-      "tests": [
-        "apps/server/src/jones/git/remoteFetchObservation.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/git/remoteFetchObservation.test.ts"],
       "scope": "The Git driver owns bounded in-memory evidence keyed by physical Git common directory, effective remote URL configuration and coverage. The existing status writer observes captured configured refspecs, and the worktree-base writer observes its selected branch. Driver hooks run Git with the captured physical admin directory and pinned effective remote URL, and return the branch SHA from the fetch's own result. The server-only read methods bind a fresh identity for one or multiple coverage reads. Jones tests cover alias swaps, retargeting, refspec changes, failures, timeouts, eviction and completion order with synthetic Git fixtures."
     },
     {
@@ -3121,9 +3050,7 @@
     },
     {
       "id": "full-clone-guard",
-      "tests": [
-        "apps/server/src/jones/git/fullClone.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/git/fullClone.test.ts"],
       "scope": "Project clones stay full. The source-control clone and project-root recovery clone refuse partial-clone filters, partial-clone settings passed as Git configuration and shallow-clone options before Git runs, including abbreviated long options. A read-only check reports whether an existing repository is shallow or a partial clone. Jones tests cover the refused forms, the production argument vectors and temporary Git repositories."
     },
     {
@@ -3148,16 +3075,12 @@
     },
     {
       "id": "vcs-cache-efficiency",
-      "tests": [
-        "apps/server/src/vcs/VcsStatusBroadcaster.test.ts"
-      ],
+      "tests": ["apps/server/src/vcs/VcsStatusBroadcaster.test.ts"],
       "scope": "VCS status cache updates mutate the private directory map synchronously while replacing snapshot values, preserving deduplication, remote ordering and existing retention. A small accepted shared-file edit and colocated regression preserve private cache ownership without adding an extraction interface."
     },
     {
       "id": "timeline-payload-batching",
-      "tests": [
-        "apps/server/src/jones/orchestration/threadReferenceTail.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/orchestration/threadReferenceTail.test.ts"],
       "scope": "Batch selected canonical timeline payloads into one query while retaining history wire projection, page ordering, synthetic rows and missing/decode errors. One private helper stays beside its shared SQL types and transaction callers; Jones tests cover query counts and existing tail/fork behavior."
     },
     {
@@ -3170,9 +3093,7 @@
     },
     {
       "id": "workstream-app-operations",
-      "tests": [
-        "apps/mobile/src/features/workstreams/Controls.operations.test.tsx"
-      ],
+      "tests": ["apps/mobile/src/features/workstreams/Controls.operations.test.tsx"],
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
@@ -3339,9 +3260,7 @@
     },
     {
       "id": "pr-watch-efficiency",
-      "tests": [
-        "apps/server/src/orchestration-v2/runtimeLayer.test.ts"
-      ],
+      "tests": ["apps/server/src/orchestration-v2/runtimeLayer.test.ts"],
       "scope": "Process ready watch fingerprints independently while retaining the full fingerprint cohort for host batching and four detail permits. Small shared scheduler edit and existing persisted-runtime test harness preserve grouping, rate pauses, watermarks, generation, settlement and cancellation."
     },
     {
@@ -3402,9 +3321,7 @@
     },
     {
       "id": "client-vcs-denial-efficiency",
-      "tests": [
-        "packages/client-runtime/src/state/vcs.test.ts"
-      ],
+      "tests": ["packages/client-runtime/src/state/vcs.test.ts"],
       "scope": "Suspend only the current connection's typed terminal authorization denial before transient retry, retaining cached/loading display and connection/invalidation/revision recovery. One-line shared catch and existing atom integration harness avoid disproportionate extraction; no new visible error-state contract or transport retry owner."
     },
     {
@@ -3431,16 +3348,12 @@
     },
     {
       "id": "mobile-feed-cache-acceptance",
-      "tests": [
-        "packages/client-runtime/src/work-log/threadFeed.test.ts"
-      ],
+      "tests": ["packages/client-runtime/src/work-log/threadFeed.test.ts"],
       "scope": "Focused acceptance of the existing mobile feed and presentation caches at 30, 300 and 3000 projected rows: cached and fresh displayed-value equivalence through streaming, append and prepend; bounded historical regrouping/presentation property reads with retained full-array scans; independent consumers and thread/cache switching. The existing upstream fixture is shared to preserve its projection identity and turn-boundary harness. These source tests do not qualify device lifecycle or elapsed-time performance."
     },
     {
       "id": "pele-lifecycle-acceptance",
-      "tests": [
-        "apps/web/src/jones/markdown/MermaidDiagram.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/markdown/MermaidDiagram.browser.test.tsx"],
       "scope": "Focused browser acceptance of existing Pele integration: commit-only mounting, balanced cleanup through source changes, navigation and source toggle, unchanged rerenders, chunk-load retry, invalid-source recovery, and real SVG/MathML sanitization. The real components and DOMPurify run against a controlled Pele engine; navigation uses content replacement and native core-import rejection, parsing/layout, device behavior and live performance remain unqualified. No production behavior is changed."
     },
     {
@@ -3471,9 +3384,7 @@
     },
     {
       "id": "workspace-content-search-slicing",
-      "tests": [
-        "apps/server/src/jones/workspace/contentSearchPages.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/workspace/contentSearchPages.test.ts"],
       "scope": "Enforced small native grep pages yield a cancellable Node macrotask between continuations, preserving zero-hit discovery, the original deadline after native hits, cursor/limit/truncation/fallback semantics and finder ownership. The Jones integration test imports the upstream service to prove its real mapping and typed error hook."
     },
     {
@@ -4018,9 +3929,7 @@
     },
     {
       "id": "desktop-push-compatibility",
-      "tests": [
-        "scripts/jones/ci/desktop-push-compatibility.node-test.mjs"
-      ],
+      "tests": ["scripts/jones/ci/desktop-push-compatibility.node-test.mjs"],
       "scope": "Ongoing genuine main-push desktop artifact publication for retained pre-590 push-only consumers. Frozen e85e058eb7435cab22ba4486c263067755dd098f consumer executes actual discovery, same-source CI, authenticated archive staging and event/source agreement; event-isolated concurrency preserves push publication. Each artifact retains seven-day expiry; no installed adoption or perpetual availability claim."
     },
     {
@@ -4182,16 +4091,12 @@
     },
     {
       "id": "idle-compaction-compatibility",
-      "tests": [
-        "apps/server/src/orchestration-v2/IdleCompaction.test.ts"
-      ],
+      "tests": ["apps/server/src/orchestration-v2/IdleCompaction.test.ts"],
       "scope": "Explicitly rerun the retained current idle-compaction window and service controls after composed provider/orchestrator repairs; preserve original eligible/blocked state, clock, caller and model guards without a new compaction policy or provider turn."
     },
     {
       "id": "checked-foreign-declarations",
-      "tests": [
-        "scripts/jones/analysis/foreignBindings.test.ts"
-      ],
+      "tests": ["scripts/jones/analysis/foreignBindings.test.ts"],
       "scope": "Root-selected finite foreign-contract validation for exact GJS full URI/packaged graph, bounded native command callers and verified native compiler namespace. All proofs and containing identities precede exact issue mutation; unrelated findings and full stronger workspace commands remain. No npm implementation/native hardware claim or runtime effect."
     },
     {
@@ -4268,9 +4173,7 @@
     },
     {
       "id": "workstreams-native-recorded-recovery",
-      "tests": [
-        "apps/server/src/mcp/McpSessionRegistry.test.ts"
-      ],
+      "tests": ["apps/server/src/mcp/McpSessionRegistry.test.ts"],
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
@@ -4292,9 +4195,7 @@
     },
     {
       "id": "workstreams-native-selected-member-startup",
-      "tests": [
-        "apps/server/src/environment/ServerEnvironment.test.ts"
-      ],
+      "tests": ["apps/server/src/environment/ServerEnvironment.test.ts"],
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
@@ -4410,9 +4311,7 @@
     },
     {
       "id": "active-workspace-handoff",
-      "tests": [
-        "apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts"],
       "scope": "A workspace metadata change records the existing run.interrupt before detaching a live session owned by a running run. Handoff interruption requires a live session at planning and control; its existing session-release permit remains held through confirmed native control and durable settlement. A genuine stream failure that removes the session before planning or control retains failure settlement and the provider_failure queue hold. Explicit Stop and subagent control retain their existing behavior. These shared-file hooks use existing private orchestrator, effect-worker and session lifecycle machinery rather than duplicate it. The Jones-owned fake-provider integration exercises actual handoff, session removal, ingestion and continuation, including failure before planning, before control and after lease acquisition. A separate per-runtime outcome permit orders observed stream-failure ownership before release waits against handoff settlement admission after control; settlement rechecks captured runtime identity and the current run-attempt binding. Deterministic fixtures establish this transition only, not historical cause or live native qualification."
     },
     {
@@ -4530,9 +4429,7 @@
     },
     {
       "id": "pointer-cursors",
-      "tests": [
-        "apps/web/src/jones/pointerCursors/pointerCursors.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/pointerCursors/pointerCursors.browser.test.tsx"],
       "scope": "Zero-specificity base-layer rule restores the pointer cursor on buttons, links, role-based controls and checkbox-like inputs that carry no cursor utility, after Tailwind v4 preflight stopped providing it. Disabled and aria-disabled controls are excluded, and any cursor utility, component rule or inline style still wins, so text, drag, resize and not-allowed cursors are unchanged. One accepted shared edit imports the Jones stylesheet from apps/web/src/index.css. No wire, stored data, providers, mobile or installed runtime changes."
     },
     {
@@ -4626,16 +4523,12 @@
     },
     {
       "id": "remote-file-links",
-      "tests": [
-        "apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx"],
       "scope": "Computer-qualified Markdown file references open in the web and desktop Files sidebar. The preview uses the destination client connection and its existing filesystem read permission and asset viewer."
     },
     {
       "id": "history-navigation-shortcuts",
-      "tests": [
-        "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx"],
       "scope": "The app shell dispatches matching history shortcuts before the composer can consume Command-arrow. Keybinding conditions, shortcut recording and active IME composition retain priority. The shared shell owns dispatch and the existing composer integration harness checks consecutive commands and caret movement."
     },
     {
@@ -4719,9 +4612,7 @@
     },
     {
       "id": "cloudlink-connector-readiness",
-      "tests": [
-        "apps/server/src/cloud/ManagedEndpointRuntime.test.ts"
-      ],
+      "tests": ["apps/server/src/cloud/ManagedEndpointRuntime.test.ts"],
       "scope": "CloudLink readiness supervision bounds metrics discovery and each probe, counts persistent failures toward restart, and clears the count on healthy readiness. The existing connector supervisor replaces the unhealthy child. The shared runtime test reuses its child-process and HTTP fixture to prove the replacement."
     },
     {
@@ -4785,9 +4676,7 @@
     {
       "id": "performance-health",
       "scope": "SQLite health and diagnostic readback.",
-      "tests": [
-        "apps/server/scripts/jones/sqliteHealth.test.ts"
-      ]
+      "tests": ["apps/server/scripts/jones/sqliteHealth.test.ts"]
     },
     {
       "id": "performance-diagnostics",
@@ -4832,23 +4721,17 @@
     {
       "id": "task-folder-teardown",
       "scope": "Durable receipt storage for task-folder teardown.",
-      "tests": [
-        "apps/server/src/jones/taskFolderTeardown/ReceiptStore.test.ts"
-      ]
+      "tests": ["apps/server/src/jones/taskFolderTeardown/ReceiptStore.test.ts"]
     },
     {
       "id": "auth-transport-composed",
       "scope": "Authentication and availability checks at retained server transport boundaries.",
-      "tests": [
-        "apps/server/src/jones/ws/retainedHandlers.test.ts"
-      ]
+      "tests": ["apps/server/src/jones/ws/retainedHandlers.test.ts"]
     },
     {
       "id": "assistant-citation",
       "scope": "Placement of assistant citations in transcript text.",
-      "tests": [
-        "apps/web/src/jones/assistantCitation/placement.test.ts"
-      ]
+      "tests": ["apps/web/src/jones/assistantCitation/placement.test.ts"]
     },
     {
       "id": "performance-fixtures",
@@ -4881,9 +4764,7 @@
     {
       "id": "launch-admission-shadow",
       "scope": "Dark launch-admission shadow module that nothing calls at runtime: a bounded ring of validated 1 Hz host telemetry samples, a pure and total verdict evaluator that fails closed on missing, malformed, stale or future-dated evidence, forbids tests and heavy builds on the laptop, and reads CPU, memory-pressure, swap and available-RAM ceilings from tables that must stay monotone, and a comparison row that pairs a shadow verdict with a manual baseline reading. Conformance vectors cover every band edge, the staleness cutoff and each malformed reading; seeded property tests cover monotonicity, fail-closed totality, ring capacity against a reference model and policy validation.",
-      "tests": [
-        "apps/server/src/jones/launchAdmission/launchAdmission.test.ts"
-      ]
+      "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"]
     },
     {
       "id": "settlement-journal",
@@ -4905,16 +4786,12 @@
     },
     {
       "id": "laptop-manual-install-staging",
-      "tests": [
-        "scripts/jones/updates/stage-laptop-manual-install.test.ts"
-      ],
+      "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
       "scope": "Standalone operator script stages a manual Laptop install from a verified Mac desktop artifact: descriptor, checksum, DMG and strict signature checks; helper materialized from the artifact's exact source commit; hash-bound plan built with that helper's own app digest and bundle identity. It prints the helper's inspect and apply commands and never stops, installs or launches anything. The test runs the materialized helper's real manual-install inspect against synthetic apps. No product entry point, helper, updater or installation change."
     },
     {
       "id": "macos-install-rehearsal-lab",
-      "tests": [
-        "scripts/jones/updates/rehearse-macos-lab.test.ts"
-      ],
+      "tests": ["scripts/jones/updates/rehearse-macos-lab.test.ts"],
       "scope": "Opt-in macOS manual-install rehearsal lab: a compiled, ad hoc signed stub app with its own bundle identifier, a tiny real hdiutil DMG, a real WAL SQLite database with clonefile pairs, the materialized native helper with a sandbox relaunch seam, real processes and lsof, the real staging script and the real install doctor and closeout commands, all under one private root in ~/Library/Caches. Scope guards, a live-host tripwire and owned-PID/owned-DMG teardown keep ~/.t3, /Applications and the running app untouched. No product entry point, helper, updater or installation change."
     },
     {
@@ -4928,9 +4805,7 @@
     {
       "id": "timeline-minimap-filter",
       "scope": "Filter agent-to-agent (T3M), server, scheduled-automation, guest, and idle-compaction messages out of the left-side timeline minimap rail so it only navigates the owner's own messages.",
-      "tests": [
-        "apps/web/src/jones/timelineMinimap/filter.test.ts"
-      ]
+      "tests": ["apps/web/src/jones/timelineMinimap/filter.test.ts"]
     },
     {
       "id": "workstream-routed-thread-visibility",
@@ -5078,16 +4953,12 @@
     },
     {
       "id": "native-macos-runner-gate",
-      "tests": [
-        "scripts/jones/ci-native-gate/native-gate.test.ts"
-      ],
+      "tests": ["scripts/jones/ci-native-gate/native-gate.test.ts"],
       "scope": "A Linux job reads the exact merge-base diff of a pull request before advisory native workflows start a scarce macOS runner. It skips macOS only when every matching path is a test the job does not run, a lockfile change outside the desktop install closure, or a shared thread-monitor input that the nightly run qualifies. Any uncertainty or failure selects macOS."
     },
     {
       "id": "server-test-startup",
-      "tests": [
-        "apps/server/src/jones/persistence/migrationTemplate.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/persistence/migrationTemplate.test.ts"],
       "scope": "Server Vitest workers enable Node's compile cache, and later empty SQLite databases in a test process restore the first migrated schema and seed rows instead of rerunning migrations. Each process verifies its first restore against a full fingerprint of the migrated database and falls back to real migrations on any mismatch or restore failure; migration logs are replayed. Only the server test setup sets the flag, so production migrations are unchanged. The apps/server/vite.config.ts setup-file hook refreshes its resolution anchor hashes."
     },
     {

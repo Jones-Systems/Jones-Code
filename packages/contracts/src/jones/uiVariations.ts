@@ -16,7 +16,7 @@ export const DESKTOP_UI_VARIATIONS_CHANNELS = {
   changed: "desktop:ui-variations:changed",
 } as const;
 
-export const UI_VARIATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const UI_VARIATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export const UiVariationIdSchema = Schema.String.check(Schema.isPattern(UI_VARIATION_ID_PATTERN));
 export type UiVariationId = typeof UiVariationIdSchema.Type;

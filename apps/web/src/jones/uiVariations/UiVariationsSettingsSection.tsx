@@ -6,10 +6,7 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import {
-  SettingsSection,
-  useSettingsSearchTarget,
-} from "../../components/settings/settingsLayout";
+import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
@@ -49,12 +46,7 @@ export function UiVariationsSettingsSection() {
               </Button>
             ) : null}
             {transport === "desktop" ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => void openFolder()}
-              >
+              <Button type="button" size="xs" variant="outline" onClick={() => void openFolder()}>
                 <FolderOpenIcon className="size-3.5" />
                 Open folder
               </Button>

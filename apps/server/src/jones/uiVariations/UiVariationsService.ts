@@ -86,8 +86,7 @@ const resolveVariationCandidate = Effect.fn("jones.uiVariations.resolveCandidate
   }
 
   const createdAt = trimToNull(metadata?.createdAt);
-  const updatedMs =
-    indexMtimeMs ?? Option.getOrUndefined(entryStat.mtime)?.getTime() ?? Date.now();
+  const updatedMs = indexMtimeMs ?? Option.getOrUndefined(entryStat.mtime)?.getTime() ?? Date.now();
   const entry: UiVariationEntry = {
     id,
     name: trimToNull(metadata?.name) ?? humanizeUiVariationId(id),
@@ -119,7 +118,9 @@ export const scanUiVariations = Effect.fn("jones.uiVariations.scan")(function* (
   const rootStat = yield* fs.stat(resolvedRoot).pipe(Effect.orElseSucceed(() => null));
   if (rootStat?.type !== "Directory") return [] as ReadonlyArray<UiVariationEntry>;
 
-  const names = yield* fs.readDirectory(resolvedRoot).pipe(Effect.orElseSucceed(() => [] as string[]));
+  const names = yield* fs
+    .readDirectory(resolvedRoot)
+    .pipe(Effect.orElseSucceed(() => [] as string[]));
   const validIds = names.filter(isValidUiVariationId);
   const entries = yield* Effect.forEach(
     validIds,

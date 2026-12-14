@@ -46,7 +46,7 @@ function sortTimestamp(entry: UiVariationEntry): number {
   return Number.isFinite(updatedMs) ? updatedMs : 0;
 }
 
-export function resolveDesktopUiVariationsDir(
+function resolveDesktopUiVariationsDir(
   baseDir: string,
   path: Path.Path,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -130,7 +130,9 @@ const make = Effect.gen(function* () {
     if (assetDir === null) return null;
 
     const metadataPath = path.join(entryDir, UI_VARIATIONS_MANIFEST_FILE);
-    const resolvedMetadata = yield* fs.realPath(metadataPath).pipe(Effect.orElseSucceed(() => null));
+    const resolvedMetadata = yield* fs
+      .realPath(metadataPath)
+      .pipe(Effect.orElseSucceed(() => null));
     let metadata: UiVariationMetadata | null = null;
     if (resolvedMetadata !== null && isWithinRoot(entryDir, resolvedMetadata, path.sep)) {
       metadata = yield* fs.readFileString(resolvedMetadata).pipe(
@@ -167,11 +169,9 @@ const make = Effect.gen(function* () {
       .readDirectory(resolvedRoot)
       .pipe(Effect.orElseSucceed(() => [] as string[]));
     const validIds = names.filter(isValidUiVariationId);
-    const entries = yield* Effect.forEach(
-      validIds,
-      (id) => resolveCandidate(resolvedRoot, id),
-      { concurrency: 8 },
-    );
+    const entries = yield* Effect.forEach(validIds, (id) => resolveCandidate(resolvedRoot, id), {
+      concurrency: 8,
+    });
 
     return entries
       .filter((entry): entry is UiVariationEntry => entry !== null)
@@ -233,14 +233,11 @@ const make = Effect.gen(function* () {
   const watchVariations = Effect.gen(function* () {
     const parentDir = path.dirname(variationsDir);
     const folderName = path.basename(variationsDir);
-    const parentEvents = fs
-      .watch(parentDir)
-      .pipe(
-        Stream.filter((event) => event.path === folderName),
-        Stream.catch(() => Stream.empty),
-      );
-    const childEvents = () =>
-      fs.watch(variationsDir).pipe(Stream.catch(() => Stream.empty));
+    const parentEvents = fs.watch(parentDir).pipe(
+      Stream.filter((event) => event.path === folderName),
+      Stream.catch(() => Stream.empty),
+    );
+    const childEvents = () => fs.watch(variationsDir).pipe(Stream.catch(() => Stream.empty));
 
     yield* Stream.make(null).pipe(
       Stream.concat(parentEvents),

@@ -22,12 +22,12 @@ interface Options {
   source: string;
   id: string;
   name: string;
-  description?: string;
-  home?: string;
-  variationsDir?: string;
-  branch?: string;
-  commit?: string;
-  sourceLabel?: string;
+  description?: string | undefined;
+  home?: string | undefined;
+  variationsDir?: string | undefined;
+  branch?: string | undefined;
+  commit?: string | undefined;
+  sourceLabel?: string | undefined;
   includeMaps: boolean;
 }
 
@@ -117,8 +117,14 @@ const variationsRoot = options.variationsDir
 
 NodeFS.mkdirSync(variationsRoot, { recursive: true });
 const targetDir = NodePath.join(variationsRoot, options.id);
-const stagingDir = NodePath.join(variationsRoot, `.staging-${options.id}-${process.pid}-${Date.now()}`);
-const backupDir = NodePath.join(variationsRoot, `.backup-${options.id}-${process.pid}-${Date.now()}`);
+const stagingDir = NodePath.join(
+  variationsRoot,
+  `.staging-${options.id}-${process.pid}-${Date.now()}`,
+);
+const backupDir = NodePath.join(
+  variationsRoot,
+  `.backup-${options.id}-${process.pid}-${Date.now()}`,
+);
 
 try {
   const fileCount = copyTree(options.source, stagingDir, options.includeMaps);
