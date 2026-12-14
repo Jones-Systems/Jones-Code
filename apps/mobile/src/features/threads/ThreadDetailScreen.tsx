@@ -251,6 +251,7 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { ThreadChecklistRow } from "../../jones/threadChecklist/ThreadChecklistRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -2002,6 +2003,12 @@ function ThreadDetailBody(
                         onClose={props.onCloseSideChats}
                       />
                     ) : null}
+                    {props.draftMode ? null : (
+                      <ThreadChecklistRow
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                      />
+                    )}
                     {props.onCloseBackground && backgroundLine ? (
                       <ThreadStatusLine
                         line={backgroundLine}

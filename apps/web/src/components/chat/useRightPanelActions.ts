@@ -78,6 +78,7 @@ interface RightPanelActionsInput {
   readonly supportsPullRequests: boolean;
   readonly pullRequestsSurfaceAvailable: boolean;
   readonly subagentsSurfaceAvailable: boolean;
+  readonly checklistSurfaceAvailable: boolean;
   readonly gitCwd: string | null;
   readonly activeProjectCwd: string | null;
   readonly onDiffPanelOpen: (() => void) | undefined;
@@ -118,6 +119,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     subagentsSurfaceAvailable,
+    checklistSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
     onDiffPanelOpen,
@@ -195,6 +197,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "subagents");
   };
   const addSubagentsSurfaceStable = useStableCallback(addSubagentsSurface);
+  const addChecklistSurface = () => {
+    if (!activeThreadRef || !checklistSurfaceAvailable) return;
+    useRightPanelStore.getState().open(activeThreadRef, "checklist");
+  };
+  const addChecklistSurfaceStable = useStableCallback(addChecklistSurface);
   const addDeviceSurface = () => {
     if (!activeThreadRef) return;
     if (needsDeviceSetup(readLoadedDeviceState(activeThreadRef.environmentId), serverSettings)) {
@@ -387,6 +394,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    addChecklistSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,

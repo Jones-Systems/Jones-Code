@@ -21,6 +21,7 @@ import { usePendingSends } from "../jones/pendingSends/hooks";
 import { usePendingTurn } from "../jones/pendingSends/usePendingTurn";
 import { ContinuationChoiceBanner } from "../jones/importedHistory/ContinuationChoiceBanner";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
+import { supportsThreadChecklists } from "@t3tools/client-runtime/jones/thread-checklist";
 import {
   ComposerLayout,
   ComposerLayoutLane,
@@ -2957,8 +2958,11 @@ export default function ChatView(props: ChatViewProps) {
         branchPullRequest: activeThreadShell?.branchPullRequest ?? activeThread.branchPullRequest,
       })
     : null;
+  const checklistSurfaceAvailable =
+    isServerThread && supportsThreadChecklists(serverConfig?.environment);
   const {
     activateRightPanelSurfaceStable,
+    addChecklistSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,
@@ -3000,6 +3004,7 @@ export default function ChatView(props: ChatViewProps) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
+    checklistSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
     onDiffPanelOpen,
@@ -4997,6 +5002,9 @@ export default function ChatView(props: ChatViewProps) {
                       ? { onStart: startDigestSideChat, disabledReason: digestDisabledReason }
                       : null
                   }
+                  onOpenChecklist={
+                    checklistSurfaceAvailable ? addChecklistSurfaceStable : undefined
+                  }
                   onUpdateProjectScript={updateProjectScriptStable}
                   onDeleteProjectScript={deleteProjectScriptStable}
                   usage={{
@@ -5100,6 +5108,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+          onAddChecklist={checklistSurfaceAvailable ? addChecklistSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
@@ -5110,6 +5119,7 @@ export default function ChatView(props: ChatViewProps) {
           deviceAvailable={activeThreadRef !== null}
           subagentsAvailable={subagentsSurfaceAvailable}
           subagentsStatus={subagentsTabStatus}
+          checklistAvailable={checklistSurfaceAvailable}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

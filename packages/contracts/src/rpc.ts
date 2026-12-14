@@ -14,6 +14,17 @@ import {
   GuardHoldResolveRpc,
 } from "./jones/attentionInboxRpc.ts";
 import {
+  ThreadChecklistAddItemRpc,
+  ThreadChecklistClearRpc,
+  ThreadChecklistGetRpc,
+  ThreadChecklistRemoveItemRpc,
+  ThreadChecklistReorderItemsRpc,
+  ThreadChecklistSetTitleRpc,
+  ThreadChecklistSubscribeRpc,
+  ThreadChecklistUpdateItemRpc,
+  ThreadChecklistUpsertRpc,
+} from "./jones/threadChecklistRpc.ts";
+import {
   DispatcherGetRpc,
   DispatcherGetFailoverOrderRpc,
   DispatcherSetFailoverOrderRpc,
@@ -3200,6 +3211,15 @@ export const WsRpcGroup = RpcGroup.make(
   AttentionInboxSubscribeRpc,
   GuardHoldListRpc,
   GuardHoldResolveRpc,
+  ThreadChecklistGetRpc,
+  ThreadChecklistSubscribeRpc,
+  ThreadChecklistUpsertRpc,
+  ThreadChecklistAddItemRpc,
+  ThreadChecklistUpdateItemRpc,
+  ThreadChecklistRemoveItemRpc,
+  ThreadChecklistReorderItemsRpc,
+  ThreadChecklistSetTitleRpc,
+  ThreadChecklistClearRpc,
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,
   ReadPersonalWorkstreamMembersRpc,

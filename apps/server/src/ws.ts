@@ -4,6 +4,7 @@ import {
   historyMirrorSocketLayer,
 } from "./jones/historyMirror/rpcHandlers.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
+import { threadChecklistRpcHandlers } from "./jones/threadChecklists/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { setThreadAlwaysShow } from "./jones/workstreams/personal/alwaysShowEvents.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
@@ -2900,6 +2901,7 @@ export const layerWsRpc = (
         ...(yield* dispatcherRpcHandlers),
         ...(yield* historyMirrorRpcHandlers),
         ...(yield* attentionInboxRpcHandlers(currentSession)),
+        ...(yield* threadChecklistRpcHandlers()),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
           personalWorkstreams.members(workstreamId),

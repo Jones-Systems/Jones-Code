@@ -35,6 +35,7 @@ const RIGHT_PANEL_KINDS = [
   "pull-request",
   "pull-requests",
   "subagents",
+  "checklist",
   "issue",
   "thread",
   "linked-thread",
@@ -100,6 +101,7 @@ export type RightPanelSurface =
   | { id: `remote-file:${string}`; kind: "remote-file"; href: string; target: RemoteFileReference }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
+  | { id: "checklist"; kind: "checklist" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -357,6 +359,8 @@ const singletonSurface = (
       return { id: "pull-requests", kind };
     case "subagents":
       return { id: "subagents", kind };
+    case "checklist":
+      return { id: "checklist", kind };
     case "device":
       return { id: "device", kind };
   }

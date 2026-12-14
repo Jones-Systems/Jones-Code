@@ -4,6 +4,24 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "thread-checklists",
+      "tests": [
+        "packages/contracts/src/jones/threadChecklist.test.ts",
+        "packages/client-runtime/src/jones/threadChecklist.test.ts",
+        "apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/web/src/components/chat/threadDetailsItems.test.ts",
+        "apps/web/src/rightPanelStore.test.ts",
+        "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx"
+      ],
+      "scope": "Persistent per-thread checklists stored in Jones SQLite tables, synced live over threadChecklist.* RPC subscriptions, exposed to agents via t3_thread_checklist_read and t3_thread_checklist_update MCP tools, and surfaced in web Thread Details, the right side panel, and mobile thread views."
+    },
+    {
       "id": "context-menu-shortcuts",
       "tests": [
         "apps/web/src/jones/contextMenuShortcuts/contextMenuShortcuts.test.ts",

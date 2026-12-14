@@ -26,6 +26,7 @@ const jonesRegistrations = [
   "DecisionSnapshotToolkitRegistrationLive",
   "FleetCheckpointToolkit",
   "layerThreadSelfConfigurationToolkit",
+  "ThreadChecklistTools.ThreadChecklistToolkit",
 ] as const;
 
 describe("McpHttpServer layerTools", () => {
