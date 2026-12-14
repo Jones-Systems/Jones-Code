@@ -540,8 +540,9 @@ describe("QueuedRunsControl attachments and edit mode", () => {
     expect(view.querySelector("img")?.getAttribute("src")).toBe("https://assets.test/attachment-1");
     expect(view.textContent).toContain("Queued with a screenshot");
     expect(labels(view)).toContain("Edit queued message");
-    expect(labels(view)).toContain("Reorder queued message (drag, or press the arrow keys)");
-    expect(labels(view)).not.toContain("Move queued message up");
+    // A lone queued message has nowhere to move.
+    expect(labels(view)).not.toContain("Drag to reorder queued message");
+    expect(labels(view)).not.toContain("Move up");
   });
 
   it("drops the optimistic pending row once the projection holds its message", async () => {
@@ -1009,6 +1010,7 @@ it("keeps the send shortcut without sending while editing the first queued messa
   state.workflow = {
     activeRun: { id: "run:active" },
     canPromoteToSteer: true,
+    canReorder: true,
     queuedRuns: [
       {
         run: { id: firstRunId, userMessageId: "message:first" },
@@ -1040,6 +1042,97 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await expect.element(moveDown).toBeEnabled();
   await screen.rerender(<QueuedRunsControl {...baseProps} canOperateThread={false} />);
   await expect.element(moveDown).not.toBeInTheDocument();
+});
+
+describe("QueuedRunsControl reordering", () => {
+  const queuedRun = (id: string) => ({
+    run: { id: `run:${id}`, userMessageId: `message:${id}` },
+    text: `Queued ${id}`,
+    attachments: [],
+  });
+  const reorders = () =>
+    state.promote.mock.calls.map(([request]) => (request as { input: unknown }).input);
+
+  it("moves a row with Move up and Move down and expands a collapsed queue to follow it", async () => {
+    setup();
+    using thread = threadRegistry(nativeThread);
+    state.workflow = {
+      activeRun: { id: "run:active" },
+      canReorder: true,
+      queuedRuns: ["a", "b", "c", "d"].map(queuedRun),
+    };
+    await using screen = await renderQueue({}, thread.registry);
+    const rows = () => [...screen.container.querySelectorAll("li")];
+    const rowButton = (row: Element, name: string) =>
+      row.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+
+    // Collapsed: the last visible row is b. Its Move down shows the queue so the row stays in view.
+    expect(rows()).toHaveLength(2);
+    expect(rowButton(rows()[0]!, "Move up")!.disabled).toBe(true);
+    expect(rowButton(rows()[0]!, "Drag to reorder queued message")!.tabIndex).toBe(-1);
+    await act(async () => rowButton(rows()[1]!, "Move down")!.click());
+    expect(reorders()).toEqual([{ threadId: "thread:test", runId: "run:b", beforeRunId: "run:d" }]);
+    await expect
+      .element(page.getByRole("button", { name: "Collapse queued messages" }))
+      .toHaveAttribute("aria-expanded", "true");
+    expect(rows()).toHaveLength(4);
+
+    await act(async () => rowButton(rows()[2]!, "Move up")!.click());
+    expect(reorders().at(-1)).toEqual({
+      threadId: "thread:test",
+      runId: "run:c",
+      beforeRunId: "run:b",
+    });
+    expect(rowButton(rows()[3]!, "Move down")!.disabled).toBe(true);
+  });
+
+  it("drops a row dragged by its handle before the row it lands on", async () => {
+    setup();
+    using thread = threadRegistry(nativeThread);
+    state.workflow = {
+      activeRun: { id: "run:active" },
+      canReorder: true,
+      queuedRuns: ["a", "b"].map(queuedRun),
+    };
+    await using screen = await renderQueue({}, thread.registry);
+    const [first, second] = [...screen.container.querySelectorAll("li")];
+    const dataTransfer = new DataTransfer();
+    const drag = (target: Element, type: string, clientY = 0) =>
+      target.dispatchEvent(
+        new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientY }),
+      );
+
+    // A drag that does not start on the handle is refused.
+    await act(async () => drag(second!, "dragstart"));
+    expect(dataTransfer.types).toHaveLength(0);
+
+    await act(async () => {
+      second!
+        .querySelector('button[aria-label="Drag to reorder queued message"]')!
+        .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      drag(second!, "dragstart");
+    });
+    const top = first!.getBoundingClientRect().top + 1;
+    await act(async () => drag(first!, "dragover", top));
+    await act(async () => drag(first!, "drop", top));
+    expect(reorders()).toEqual([{ threadId: "thread:test", runId: "run:b", beforeRunId: "run:a" }]);
+  });
+
+  it("offers no reorder controls when the provider cannot reorder", async () => {
+    setup();
+    using thread = threadRegistry(nativeThread);
+    state.workflow = {
+      activeRun: { id: "run:active" },
+      canReorder: false,
+      queuedRuns: ["a", "b"].map(queuedRun),
+    };
+    await using screen = await renderQueue({}, thread.registry);
+    await expect.element(page.getByText("Queued a", { exact: true })).toBeVisible();
+    const view = labels(screen.container);
+    expect(view).not.toContain("Move up");
+    expect(view).not.toContain("Move down");
+    expect(view).not.toContain("Drag to reorder queued message");
+  });
 });
 
 it("shares the hover tooltip between Remove and Edit and keeps it when Edit is disabled", async () => {
