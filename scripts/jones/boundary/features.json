@@ -4265,6 +4265,7 @@
         "apps/web/src/jones/workstreams/personalSnooze.test.ts",
         "apps/desktop/src/jones/workstreams/personalStartup.test.ts",
         "apps/mobile/src/features/workstreams/personalPresentation.test.ts",
+        "apps/server/src/jones/workstreams/personal/alwaysShowEvents.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/workstreamsLegacyHttp.test.ts",
         "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
