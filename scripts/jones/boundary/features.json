@@ -807,6 +807,11 @@
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
     },
     {
+      "id": "jones-test-economy-budget",
+      "tests": ["scripts/jones/ci/test-economy-budget.node-test.mjs"],
+      "scope": "The CI contract tests keep Jones-owned test economy within the committed ceilings in scripts/jones/ci/test-economy-budget.json for apps/server, apps/web, apps/desktop, apps/mobile and packages/client-runtime: Jones test file count, tiny test files (under 80 non-empty lines with at most 3 it/test registrations, standalone node tests and documented exceptions exempt) and the test-to-production LOC ratio, plus optional per-suite CI runtime from a timings file. Ownership follows the boundary inventory and fragments. Ceilings are a recorded main baseline plus transition headroom and cannot rise past it without a new baseline; --report shows headroom and ratchet opportunities. Fixture tests cover each breach, malformed configuration and the live repository."
+    },
+    {
       "id": "jones-empty-test-runs-fail",
       "tests": ["scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"],
       "scope": "Desktop and web package test scripts no longer pass when Vitest selects no files, so an empty shard, narrowed project or moved file fails instead of reading as evidence. The contract test scans every pnpm workspace package script and every tracked source outside vendored repositories. Only scripts/check-changed.ts, a changed-file convenience runner labelled non-merge-evidence, may keep the switch, at an exact occurrence count. The web manifest edit re-binds three resolution anchors; their loaders read dependencies, not scripts."
