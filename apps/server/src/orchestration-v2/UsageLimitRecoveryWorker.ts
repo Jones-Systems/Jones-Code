@@ -17,7 +17,7 @@ import {
 } from "../jones/orchestration/LimitResumeOutcome.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
-export { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
+export { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>

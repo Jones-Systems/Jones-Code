@@ -659,11 +659,3 @@ export const codexTransportError = (detail: string) =>
     code: 1,
     stderr: detail,
   });
-
-export const codexRpcError = (method: string, code: number, message: string, data?: unknown) =>
-  new CodexError.CodexAppServerRequestError({
-    code,
-    errorMessage: message,
-    method,
-    ...(data === undefined ? {} : { data }),
-  });
