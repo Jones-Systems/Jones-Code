@@ -11,7 +11,7 @@ import {
   HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_BATCH_CAP,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/hostStartAdmission";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
