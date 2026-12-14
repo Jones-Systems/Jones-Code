@@ -39,13 +39,14 @@ import {
   writeFocusModePreferences,
 } from "../focusMode/focusModePreferences";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
 } from "../workstreams/workstreamReferenceDrop";
 import { usePopoutSlotStore } from "./popoutSlotStore";
-import { workstreamSlot, type PopoutSlots } from "./popoutSlots";
+import { threadSlot, workstreamSlot, type PopoutSlots } from "./popoutSlots";
 import { WORKSTREAM_GUTTER_WIDE_PX } from "./WorkstreamGutterPane";
 import { setWorkstreamGutterFilter } from "./workstreamGutterFilter";
 
@@ -128,6 +129,7 @@ interface Options {
   readonly assigned?: ReadonlyArray<string>;
   readonly viewport?: number;
   readonly focusPercent?: number;
+  readonly focusLayout?: FocusModeLayoutPreference;
   readonly lifecycle?: "active" | "completed";
 }
 
@@ -217,6 +219,7 @@ async function renderGutter(options: Options = {}) {
   });
   writeFocusModePreferences({
     manualFocusModeEnabled: true,
+    focusModeLayout: options.focusLayout ?? "centered",
     ...(options.focusPercent === undefined ? {} : { focusModeWidthPercent: options.focusPercent }),
   });
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
@@ -688,4 +691,22 @@ it("starts another Workstream in the slot from the baseline filter", async () =>
   expect(
     rail()?.querySelector('[data-status-pill-segment="working"][aria-pressed="true"]'),
   ).toBeNull();
+});
+
+it("does not park a Workstream thread in the right gutter for an unmounted left slot in left-aligned mode", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({
+    viewport: 1512,
+    focusLayout: "auto",
+    slots: { left: threadSlot(ref("beta")), right: workstreamSlot(WORKSTREAM) },
+  });
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("beta");
+  expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+  await expect
+    .poll(
+      () =>
+        rail("right")?.closest<HTMLElement>("[data-jones-workstream-rail]")?.dataset
+          .jonesWorkstreamRail,
+    )
+    .toBe("docked");
 });

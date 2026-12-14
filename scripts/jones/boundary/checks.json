@@ -139,6 +139,7 @@
     {
       "id": "focus-mode-shell",
       "tests": [
+        "apps/desktop/src/jones/focusDisplay/detect.test.ts",
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
@@ -149,7 +150,7 @@
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
       "commands": [
-        "vp test run apps/web/src/jones/focusMode/resolveFocusLayout.test.ts apps/web/src/jones/focusMode/focusModeSession.test.ts apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
+        "vp test run apps/desktop/src/jones/focusDisplay/detect.test.ts apps/web/src/jones/focusMode/resolveFocusLayout.test.ts apps/web/src/jones/focusMode/focusModeSession.test.ts apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
         "vp run --filter @t3tools/web test src/jones/focusMode/FocusShell.browser.test.tsx src/jones/focusMode/FocusHeaderBreadcrumb.browser.test.tsx src/jones/focusMode/FocusShellChrome.browser.test.tsx src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx src/components/ui/toast.browser.test.tsx src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ui/sidebar.browser.test.tsx src/components/RightPanelTabs.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
