@@ -220,6 +220,10 @@
       "to": "packages/contracts/src/jones/jonesUpdates.ts"
     },
     {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx",
+      "to": "packages/client-runtime/src/jones/installPlan/index.ts"
+    },
+    {
       "from": "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",
       "to": "apps/web/src/jones/installStatus/checkFeedback.ts"
     },

@@ -3749,7 +3749,7 @@
       "commands": [
         "vp test run packages/contracts/src/jones/delegatedTaskWorkspace.test.ts packages/contracts/src/jones/orchestratorMcp.test.ts packages/provider-core/src/jones/orchestrationInstructions.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/orchestrator/tools.test.ts",
         "vp test run apps/server/src/jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.test.ts --maxWorkers=1",
-        "vp test run apps/server/src/orchestration-v2/ThreadLaunchService.test.ts -t \"cancels tracked setup\" --maxWorkers=1",
+        "vp test run apps/server/src/orchestration-v2/ThreadLaunchService.test.ts -t \"cancels tracked worktree setup\" --maxWorkers=1",
         "vp test run apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts -t \"top-level existing-worktree setup running in the background after Stop\" --maxWorkers=1",
         "vp test run apps/server/src/orchestration-v2/ThreadManagementService.test.ts apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts --maxWorkers=1",
         "vp test run apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts --maxWorkers=1",

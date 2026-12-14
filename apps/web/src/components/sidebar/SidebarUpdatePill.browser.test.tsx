@@ -1,6 +1,7 @@
 import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
+import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -322,6 +323,66 @@ describe("SidebarUpdatePill update everything", () => {
 
     await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
     expect(checkForUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("SidebarUpdatePill Install status entrypoint", () => {
+  const upToDate: DesktopUpdateState = {
+    ...nightlyUpdate([]),
+    status: "up-to-date",
+    availableVersion: null,
+  };
+
+  it("reopens a completed plan while this app is up to date", async () => {
+    const environmentId = EnvironmentId.make("laptop");
+    const last = startPlan({
+      planId: "11111111-1111-4111-8111-111111111111",
+      origin: "update-button",
+      target: {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: "a".repeat(40),
+        sourceTree: "b".repeat(40),
+        version: "0.1.2",
+      },
+      from: { version: "0.1.1" },
+      laptopEnvironmentId: environmentId,
+      select: [],
+      now: "2026-12-14T12:00:00.000Z",
+    });
+    const state: JonesInstallPlanState = {
+      schema: 1,
+      current: null,
+      last,
+      laptop: { environmentId, observedAt: "2026-12-14T12:00:00.000Z", activationBlocked: false },
+      view: { complete: false },
+    };
+    const installPlan = vi.fn(async () => ({ state }));
+    const checkForUpdate = vi.fn(async () => ({ checked: true, state: upToDate }));
+    using _bridge = stubGlobal("desktopBridge", { installPlan, checkForUpdate });
+    installStatusStore.bindDesk(installPlan);
+    installStatusStore.update({ native: state });
+    using _cleanup = {
+      [Symbol.dispose]() {
+        installStatusStore.update({ native: null, desktop: null, devices: [], open: false });
+      },
+    };
+    setup(upToDate);
+    await using screen = await render(<SidebarUpdatePill />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open Install status" }));
+
+    await vi.waitFor(() =>
+      expect(installStatusStore.get()).toMatchObject({ open: true, showLast: true }),
+    );
+    await vi.waitFor(() => expect(checkForUpdate).toHaveBeenCalledOnce());
+  });
+
+  it("stays hidden with nothing to update and no install plan", async () => {
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate: vi.fn() });
+    setup(upToDate);
+    await using screen = await render(<SidebarUpdatePill />);
+
+    expect(screen.container.querySelector("button")).toBeNull();
   });
 });
 
