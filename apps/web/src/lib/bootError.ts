@@ -1,7 +1,10 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
-const DOWNLOAD_URL = "https://t3.codes/download";
+// Jones: replaces upstream's download link. Jones Code has no public download page, and an
+// upstream build shares this app's bundle ID and would replace it. Inline: this file loads alone.
+const JONES_BOOT_RECOVERY_HELP =
+  "To reinstall or recover Jones Code, follow docs/user/updating.md and docs/user/install.md. Jones Code has no public download page. Do not install an upstream T3 Code build: it shares this app's bundle ID and would replace Jones Code.";
 const ISSUE_URL = "https://github.com/pingdotgg/t3code/issues/new";
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
@@ -358,20 +361,11 @@ export function showBootError(error: unknown) {
   issue.searchParams.set("environment", `${environment.surface}, ${environment.platform}`);
   const link = (href: string, textContent: string) =>
     element("a", { href, textContent, target: "_blank", rel: "noreferrer" });
-  const nightly = environment.channel === "nightly";
 
   const more = element("details", { open: isRepeatFailure(Date.now()) }, [
     element("summary", { textContent: "More options if it keeps failing" }),
-    ...(bridge
-      ? [
-          link(
-            nightly ? `${DOWNLOAD_URL}?channel=nightly` : DOWNLOAD_URL,
-            nightly
-              ? "Download and reinstall the latest nightly build"
-              : "Download and reinstall T3 Code",
-          ),
-        ]
-      : []),
+    // Jones: recovery help instead of upstream's download link.
+    ...(bridge ? [element("p", { textContent: JONES_BOOT_RECOVERY_HELP })] : []),
     element("div", {}, [
       element("p", {
         textContent:

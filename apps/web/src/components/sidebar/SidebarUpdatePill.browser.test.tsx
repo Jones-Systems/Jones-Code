@@ -324,3 +324,39 @@ describe("SidebarUpdatePill update everything", () => {
     expect(checkForUpdate).not.toHaveBeenCalled();
   });
 });
+
+describe("SidebarUpdatePill manual update", () => {
+  it("copies Jones update help instead of opening upstream downloads", async () => {
+    const manual: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "manual",
+      currentVersion: "0.1.9",
+      availableVersion: "0.1.10",
+    };
+    const openExternal = vi.fn(async () => true);
+    using _bridge = stubGlobal("desktopBridge", { openExternal });
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    try {
+      setup(manual, { isElectron: true });
+      await using _screen = await render(<SidebarUpdatePill />);
+
+      await userEvent.click(page.getByRole("button", { name: "Manual update required" }));
+      await expect.element(page.getByText("Update 0.1.10 available")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Open downloads" }))
+        .not.toBeInTheDocument();
+      await userEvent.click(page.getByRole("button", { name: "Copy update help" }));
+
+      await expect
+        .poll(() => writeText.mock.lastCall?.[0])
+        .toContain(
+          "Jones Code 0.1.9 found version 0.1.10, but this copy cannot install updates itself.",
+        );
+      expect(writeText.mock.lastCall?.[0]).toContain("docs/user/updating.md");
+      await expect.element(page.getByRole("button", { name: "Copied update help" })).toBeVisible();
+      expect(openExternal).not.toHaveBeenCalled();
+    } finally {
+      writeText.mockRestore();
+    }
+  });
+});

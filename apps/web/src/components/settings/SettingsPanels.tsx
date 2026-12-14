@@ -35,7 +35,7 @@ import {
   managedUpdatesDenial,
   managedUpdatesMessage,
 } from "@t3tools/client-runtime/contract-labels";
-import { desktopDownloadPage, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
@@ -47,6 +47,7 @@ import { useBoardAppearanceRestore } from "../../jones/sidebarAppearance/boardAp
 import { openInstallStatus } from "../../jones/installStatus/entrypoints";
 import { ProviderUpdateChecksDescription } from "../../jones/settings/ProviderUpdateCopy";
 import { DesktopBackgroundPreparationRow } from "../../jones/updates/DesktopBackgroundPreparation";
+import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
@@ -388,15 +389,13 @@ export function AboutVersionSection() {
       <>
         {gt`Update ${{ version: updateState.availableVersion }} available`}.{" "}
         {messages(manualUpdateGuidance)}{" "}
-        <Button
+        {/* Jones: no public download page; copy Jones update help instead of upstream's. */}
+        <CopyManualUpdateHelpButton
           size="xs"
           variant="link"
-          onClick={() =>
-            void ensureLocalApi().shell.openExternal(desktopDownloadPage(updateState.channel))
-          }
-        >
-          <T>Open downloads</T>
-        </Button>
+          appVersion={updateState.currentVersion}
+          availableVersion={updateState.availableVersion}
+        />
       </>
     ) : updateState?.enabled === false && disabledReason === null ? (
       messages(manualUpdateGuidance)

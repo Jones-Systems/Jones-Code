@@ -9,6 +9,7 @@ import {
   targetForDesktop,
 } from "../../jones/installStatus/entrypoints";
 import { useInstallPlan } from "../../jones/installStatus/useInstallPlan";
+import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
@@ -16,7 +17,6 @@ import type {
   JonesUpdateBuildList,
   JonesUpdateProvenance,
 } from "@t3tools/contracts/jones/jonesUpdates";
-import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -310,10 +310,10 @@ export async function installLocalUpdate(
 
 function ManualUpdateNotice({
   version,
-  channel,
+  currentVersion,
 }: {
   version: string;
-  channel: DesktopUpdateState["channel"];
+  currentVersion: string;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -341,12 +341,12 @@ function ManualUpdateNotice({
             <Button size="sm" variant="ghost" onClick={() => dismiss(version)}>
               <T>Dismiss</T>
             </Button>
-            <Button
+            {/* Jones: no public download page; copy Jones update help instead of upstream's. */}
+            <CopyManualUpdateHelpButton
               size="sm"
-              onClick={() => void ensureLocalApi().shell.openExternal(desktopDownloadPage(channel))}
-            >
-              <T>Open downloads</T>
-            </Button>
+              appVersion={currentVersion}
+              availableVersion={version}
+            />
           </div>
         </PopoverPopup>
       </Popover>
@@ -947,7 +947,7 @@ function SidebarUpdateControl() {
   return (
     <>
       {manualVersion && state && !run ? (
-        <ManualUpdateNotice version={manualVersion} channel={state.channel} />
+        <ManualUpdateNotice version={manualVersion} currentVersion={state.currentVersion} />
       ) : null}
       {control}
       {confirmDialog}

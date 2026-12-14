@@ -1,13 +1,9 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { getProviderClient } from "@t3tools/client-runtime/provider-clients";
 import { msg } from "gt-react";
 import {
-  isOrchestrationV2WorkActive,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItemStatus,
-  type ProviderDriverKind,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 
@@ -27,18 +23,6 @@ export function resolveEnvironmentEmoji(
 ): string | null {
   const machine = resolveMachineIdentity(label, kind);
   return { vps: "🧠", test: "🤖", laptop: "🏡", mini: "🍎", unknown: null }[machine.identity];
-}
-
-export function resolveProviderFamilyLabel(
-  driver: ProviderDriverKind | string | null | undefined,
-  fallbackDisplayName?: string | null,
-): string {
-  const registered = getProviderClient(driver)?.label;
-  if (registered) return registered;
-  const trimmedFallback = fallbackDisplayName?.trim();
-  if (trimmedFallback) return trimmedFallback;
-  const trimmedDriver = typeof driver === "string" ? driver.trim() : "";
-  return trimmedDriver || msg("Agent");
 }
 
 function isShellRunning(shell: ThreadShellLike["source"]): boolean {
@@ -198,148 +182,6 @@ export function computeDescendantTreeStats(
     nestedActiveByEnvironment,
     totalByEnvironment,
     nestedTotalByEnvironment,
-  };
-}
-
-export interface SubagentGroupMemberInfo {
-  readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-  readonly machineLabel?: string | null | undefined;
-  readonly machineKind?: EnvironmentMachineKind | null | undefined;
-  readonly providerLabel: string;
-  readonly status: OrchestrationV2TurnItemStatus;
-}
-
-export interface SubagentEnvironmentProviderCount {
-  readonly label: string;
-  readonly count: number;
-}
-
-export interface SubagentEnvironmentBreakdown {
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly emoji: string | null;
-  readonly machineKind: EnvironmentMachineKind;
-  readonly directCount: number;
-  /**
-   * Total active agents on this environment across direct + nested descendants.
-   * Only populated when nested descendants are actively running on this environment.
-   */
-  readonly descendantActiveTotal: number | null;
-  readonly workingCount: number;
-  readonly doneCount: number;
-  readonly failedCount: number;
-  readonly providers: ReadonlyArray<SubagentEnvironmentProviderCount>;
-}
-
-export interface SubagentGroupBreakdown {
-  readonly environments: ReadonlyArray<SubagentEnvironmentBreakdown>;
-  /** Total active agents across direct + nested descendants when nested agents are active. */
-  readonly totalDescendantActive: number | null;
-}
-
-export function buildSubagentGroupBreakdown(
-  members: ReadonlyArray<SubagentGroupMemberInfo>,
-  descendantStats?: DescendantTreeStats | null,
-): SubagentGroupBreakdown {
-  const buckets = new Map<
-    EnvironmentId,
-    {
-      environmentId: EnvironmentId;
-      label: string;
-      emoji: string | null;
-      machineKind: EnvironmentMachineKind;
-      directCount: number;
-      workingCount: number;
-      doneCount: number;
-      failedCount: number;
-      providers: Map<string, number>;
-    }
-  >();
-
-  let directWorkingTotal = 0;
-
-  for (const member of members) {
-    const identityLabel = member.machineLabel ?? member.environmentLabel;
-    const machine = resolveMachineIdentity(identityLabel, member.machineKind);
-    const emoji = resolveEnvironmentEmoji(identityLabel, member.machineKind);
-    let bucket = buckets.get(member.environmentId);
-    if (!bucket) {
-      bucket = {
-        environmentId: member.environmentId,
-        label: member.environmentLabel || machine.shortLabel,
-        emoji,
-        machineKind: machine.kind,
-        directCount: 0,
-        workingCount: 0,
-        doneCount: 0,
-        failedCount: 0,
-        providers: new Map(),
-      };
-      buckets.set(member.environmentId, bucket);
-    }
-
-    bucket.directCount += 1;
-    if (isOrchestrationV2WorkActive(member.status)) {
-      bucket.workingCount += 1;
-      directWorkingTotal += 1;
-    } else if (member.status === "failed") {
-      bucket.failedCount += 1;
-    } else {
-      bucket.doneCount += 1;
-    }
-
-    bucket.providers.set(
-      member.providerLabel,
-      (bucket.providers.get(member.providerLabel) ?? 0) + 1,
-    );
-  }
-
-  const environments: SubagentEnvironmentBreakdown[] = [...buckets.values()]
-    .map((bucket) => {
-      const nestedActive =
-        descendantStats?.nestedActiveByEnvironment.get(bucket.environmentId) ?? 0;
-      const totalActive =
-        nestedActive > 0
-          ? Math.max(
-              bucket.workingCount + nestedActive,
-              descendantStats?.activeByEnvironment.get(bucket.environmentId) ?? 0,
-            )
-          : null;
-
-      const providers = [...bucket.providers.entries()]
-        .map(([label, count]) => ({ label, count }))
-        .toSorted((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-
-      return {
-        environmentId: bucket.environmentId,
-        label: bucket.label,
-        emoji: bucket.emoji,
-        machineKind: bucket.machineKind,
-        directCount: bucket.directCount,
-        descendantActiveTotal: totalActive,
-        workingCount: bucket.workingCount,
-        doneCount: bucket.doneCount,
-        failedCount: bucket.failedCount,
-        providers,
-      };
-    })
-    .toSorted(
-      (a, b) =>
-        b.directCount - a.directCount ||
-        b.workingCount - a.workingCount ||
-        a.label.localeCompare(b.label),
-    );
-
-  const nestedRunning = descendantStats?.nestedRunningCount ?? 0;
-  const totalDescendantActive =
-    nestedRunning > 0
-      ? Math.max(directWorkingTotal + nestedRunning, descendantStats?.treeRunningCount ?? 0)
-      : null;
-
-  return {
-    environments,
-    totalDescendantActive,
   };
 }
 
