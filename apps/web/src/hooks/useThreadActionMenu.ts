@@ -100,8 +100,17 @@ export function useThreadActionMenu(input: {
   readonly canShareWithGuest: boolean;
   /** Only where the menu belongs to the open thread, which is what the shortcuts act on. */
   readonly shortcutLabel?: ThreadActionMenuState["shortcutLabel"];
+  readonly shortcutAccelerator?: ThreadActionMenuState["shortcutAccelerator"];
 }) {
-  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest, shortcutLabel } = input;
+  const {
+    threadRef,
+    projectCwd,
+    onStartRename,
+    onFind,
+    canShareWithGuest,
+    shortcutLabel,
+    shortcutAccelerator,
+  } = input;
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -151,7 +160,10 @@ export function useThreadActionMenu(input: {
   });
 
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
-  const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
+  const readMenu = (
+    shortcutLabel?: ThreadActionMenuState["shortcutLabel"],
+    shortcutAccelerator?: ThreadActionMenuState["shortcutAccelerator"],
+  ) => {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
@@ -195,6 +207,7 @@ export function useThreadActionMenu(input: {
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       ...(shortcutLabel ? { shortcutLabel } : {}),
+      ...(shortcutAccelerator ? { shortcutAccelerator } : {}),
     });
     const run = async (action: ThreadActionMenuSelection) => {
       const api = readLocalApi();
@@ -485,7 +498,7 @@ export function useThreadActionMenu(input: {
     void (async () => {
       const api = readLocalApi();
       if (!api || threadRef === null) return;
-      const menu = readMenu(shortcutLabel);
+      const menu = readMenu(shortcutLabel, shortcutAccelerator);
       if (!menu) {
         failureToast(
           m(msg("Thread actions unavailable")),

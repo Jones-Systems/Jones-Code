@@ -565,18 +565,38 @@ export function showContextMenuFallback<T extends string>(
 
         const label = document.createElement("span");
         label.className = "min-w-0 flex-1 truncate";
+        label.style.cssText =
+          "min-width:0;flex:1 1 0%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
         label.textContent = item.label;
         button.appendChild(label);
 
-        if (item.detail) {
-          // The comma gives screen readers a pause between label and detail.
-          button.setAttribute("aria-label", `${item.label}, ${item.detail}`);
-          const detail = document.createElement("span");
-          detail.className = "ms-auto shrink-0 ps-4 text-muted-foreground text-xs";
-          detail.style.cssText =
-            "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
-          detail.textContent = item.detail;
-          button.appendChild(detail);
+        const accelerator =
+          !hasChildren && typeof item.accelerator === "string" && item.accelerator.trim().length > 0
+            ? item.accelerator.trim()
+            : undefined;
+        const trailingText = item.detail || accelerator;
+        if (trailingText) {
+          // The comma gives screen readers a pause between label and detail or shortcut.
+          button.setAttribute("aria-label", `${item.label}, ${trailingText}`);
+          if (accelerator !== undefined) {
+            button.setAttribute("aria-keyshortcuts", accelerator);
+            const shortcut = document.createElement("kbd");
+            shortcut.dataset.slot = "menu-shortcut";
+            shortcut.className =
+              "ms-auto shrink-0 ps-4 font-medium font-sans text-secondary-label text-xs tracking-widest";
+            shortcut.style.cssText =
+              "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-secondary-label,var(--contrast-muted-foreground));font-family:var(--font-sans,system-ui,sans-serif);font-size:0.75rem;font-weight:500;letter-spacing:0.1em;text-align:right;";
+            shortcut.textContent = trailingText;
+            button.appendChild(shortcut);
+          } else {
+            const detail = document.createElement("span");
+            detail.dataset.slot = "menu-item-detail";
+            detail.className = "ms-auto shrink-0 ps-4 text-muted-foreground text-xs";
+            detail.style.cssText =
+              "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
+            detail.textContent = trailingText;
+            button.appendChild(detail);
+          }
         }
 
         if (hasChildren) {

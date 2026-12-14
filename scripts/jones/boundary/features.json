@@ -4,6 +4,16 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "context-menu-shortcuts",
+      "tests": [
+        "apps/web/src/jones/contextMenuShortcuts/contextMenuShortcuts.test.ts",
+        "apps/web/src/components/threadActionMenu.logic.test.ts",
+        "apps/web/src/contextMenuFallback.test.ts",
+        "apps/desktop/src/ipc/methods/window.test.ts"
+      ],
+      "scope": "Carries an optional Electron accelerator on ContextMenuItem so desktop native context menus display feature shortcuts right-aligned and dimmed via native menu accelerators (with registerAccelerator: false) instead of parenthesized labels, while the web context menu fallback renders shortcut rows as right-aligned dimmed kbd elements and preserves non-shortcut details like snooze preset times."
+    },
+    {
       "id": "agent-settings",
       "tests": [
         "apps/server/src/jones/cli/settings.test.ts",
