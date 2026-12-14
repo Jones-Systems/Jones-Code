@@ -1,10 +1,9 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ProgressTripwire,
-  ThreadId,
   TripwireEffectDecision,
   TripwireImpactFrame,
   TripwireKind,
-  WaitPrimary,
   deriveScopeKey,
   tripwireEpisodeKey,
   type EvaluateTripwiresInput,
@@ -19,7 +18,8 @@ import {
   type TripwireRefusalMode,
   type TripwireRepeatedEffect,
   type TripwireThreadObservations,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
+import { WaitPrimary } from "@t3tools/contracts/jones/threadWait";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Effect from "effect/Effect";

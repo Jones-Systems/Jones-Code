@@ -36,7 +36,7 @@ function boundedReply(
     Buffer.byteLength(JSON.stringify(value)) + 1 <= JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES;
   if (fits(response)) return response;
 
-  const { planId } = request.action;
+  const planId = "planId" in request.action ? request.action.planId : undefined;
   const detail = planId === undefined ? undefined : findInstallPlanResultPlan(result, planId);
   if (detail !== undefined) {
     const { schema, laptop, documentRevision, readOnly } = result.state;
@@ -102,6 +102,21 @@ export const dispatchInstallPlanCli = Effect.fn("DesktopUpdates.dispatchInstallP
   if (action.type === "read") {
     const result = action.planId === undefined ? read : yield* readExact(read, action.planId);
     return boundedReply(request, result);
+  }
+  if (action.type === "set-migration-limit") {
+    if (read.state.view.migrationLimit !== 1)
+      return installPlanCliFailure(
+        request,
+        "unsupported",
+        "This desktop cannot configure a Laptop startup limit.",
+      );
+    if (read.state.laptop.environmentId !== action.environmentId)
+      return installPlanCliFailure(
+        request,
+        "environment-mismatch",
+        "The running desktop does not match the selected Laptop.",
+      );
+    return boundedReply(request, yield* installPlan(action));
   }
   const environmentMatches = (result: JonesInstallPlanResult) => {
     const plan = findInstallPlanResultPlan(result, action.planId);

@@ -1,3 +1,4 @@
+import { localVitestWorkers } from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import * as NodeZlib from "node:zlib";
@@ -591,6 +592,7 @@ export default defineConfig(({ command, mode }) => {
     },
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      ...localVitestWorkers(),
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

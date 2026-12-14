@@ -861,9 +861,9 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
       }
       assert.isFalse(opened.isError);
       if (id === "CAP-01") {
-        const result = JSON.parse((yield* tools.call("device_screenshot", target)).text);
-        assert.equal(result.screenshot.width, 0);
-        assert.equal(result.screenshot.height, 0);
+        const result = yield* tools.call("device_screenshot", target);
+        assert.isTrue(result.isError);
+        assert.equal(result.text, "The device screenshot PNG has invalid pixel dimensions.");
         continue;
       }
       const agent = JSON.parse(opened.text).agentDevice;

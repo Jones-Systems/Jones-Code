@@ -314,8 +314,9 @@ covers browser and native app verification with isolated synthetic test state.
 Do not request per-task reconfirmation for covered testing.
 
 Use [test-t3-app](../../.agents/skills/test-t3-app/SKILL.md) and T3's Browser panel
-for seeing, clicking, typing, and inspecting the shared web/desktop renderer.
-Unavailable Preview tools do not authorize switching to a standalone browser.
+for live inspection and interaction with the shared web/desktop renderer. Use
+[Tier 1 PR screenshots](#tier-1-pr-screenshots) for automated comparisons of
+exact source revisions.
 
 Renderer checks do not establish desktop-shell or packaged-build behavior.
 When those are affected, record the native platform and packaging coverage
@@ -420,7 +421,8 @@ and blocker owner), or **No visible change** (reason). Omit the section when
 there is nothing to see; record that decision in task-local notes. If applicability
 is unclear, say so in Verification. UI changes need before/after images; motion,
 timing or sequence claims need a recording and words saying what to watch for.
-Stills never prove motion. Use a two-column table for one before/after pair;
+Stills never prove motion. Use the composed sheet for Tier 1 evidence. For
+other static evidence, use a two-column table for one before/after pair and
 stack larger sets. Phone rendering of fixed-width tables remains unverified.
 
 The body keeps one capture identity line stating its relation to the PR head,
@@ -447,6 +449,43 @@ as `.github/pr-assets/`. A chat attachment, localhost link or expiring artifact
 is not published PR evidence. Use the
 [CLI attachment workflow](../../.agents/skills/capture-ui-evidence/references/runner-output-and-limits.md#sharing-evidence)
 with existing GitHub CLI authentication before requesting browser sign-in.
+
+### Tier 1 PR screenshots
+
+[Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml) runs on
+non-draft, same-repository PRs. It plans against the exact merge base and PR
+head, then captures selected scenes with synthetic state and Chromium in both
+source revisions. The camera overlay provides the same scene to each revision.
+The bundle records the before, after and camera SHAs, frame outcomes (`paired`,
+`anchored`, `head-only`, `unchanged`), pixel deltas and coverage limits. Review
+unmapped UI warnings before drawing conclusions from the selected scenes.
+
+- Use `vp run visuals:plan --base <ref> --head <ref>` to see which scenes cover
+  a change. Use `vp run visuals:dispatch --pr <N>` to request an advisory run
+  explicitly. Add `--scenarios` or `--themes` to narrow the run.
+- For work coordinated from a laptop, use the advisory workflow or run
+  `vp run visuals:capture --before <SHA> --after <SHA> --camera <SHA> --out <dir>`
+  on a linked remote host. A laptop restriction alone does not make the PR
+  visuals **Blocked**.
+- Use `vp run visuals:pull --run <run-id>` to fetch and validate a CI bundle
+  for inspection. `vp run visuals:compare-html --bundle <dir>` regenerates
+  the viewer. Use `html_preview` and then `html_render` for in-thread review of
+  the real captured PNGs in `compare.html`. The viewer never substitutes for
+  rendered PR screenshots or counts toward **Visuals: Captured**.
+- Publish from the laptop with `vp run visuals:publish --from-run <run-id> --pr <N>`.
+  For a bundle transferred from a linked host, use `--bundle <dir>` in place
+  of `--from-run <run-id>`. CI captures and uploads the artifact only.
+
+Publish in two phases. First, upload PNGs to an evidence comment with
+`gh pr comment --attach` under existing user authentication and read back the
+hosted links. GitHub rejects the Actions `GITHUB_TOKEN` for `--attach`.
+Second, update the current PR description using those hosted URLs after
+rechecking the PR head and body. Show the composed side-by-side sheet PNG
+first, with the raw before, after and diff images in a collapsed `<details>`
+table. Link the evidence comment from the description. Run
+`vp run visuals:verify --pr <N>` to check the live PR head, rendered images and
+asset responses. Open the published images in the reader's view before calling
+the evidence **Captured**.
 
 ### Editing a published description
 
@@ -507,6 +546,7 @@ protection or ruleset enforces it today; this contract does.
 
 Every other check is advisory:
 
+- [Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml);
 - `Jones update qualification`;
 - `Server parallel qualification` (serial Linux/macOS source, bundle, Electron Node
   and installed SEA measurements; failed or unknown evidence is not qualification);
