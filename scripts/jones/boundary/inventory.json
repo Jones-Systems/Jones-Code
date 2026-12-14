@@ -2185,6 +2185,7 @@
     "apps/web/src/jones/updates/ExactSourceUpdateAction.tsx": "jones-owned",
     "apps/web/src/jones/updates/JonesBuildStatus.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/updates/JonesBuildStatus.tsx": "jones-owned",
+    "apps/web/src/jones/updates/JonesSidebarProviderUpdatePill.tsx": "jones-owned",
     "apps/web/src/jones/updates/ProductionExactSourceUpdateAction.tsx": "jones-owned",
     "apps/web/src/jones/updates/ProviderUpdateEnvironmentRows.test.tsx": "jones-owned",
     "apps/web/src/jones/updates/ProviderUpdateNotice.browser.test.tsx": "jones-owned",
@@ -2207,6 +2208,8 @@
     "apps/web/src/jones/updates/localDesktopUpdate.ts": "jones-owned",
     "apps/web/src/jones/updates/providerUpdateController.test.ts": "jones-owned",
     "apps/web/src/jones/updates/providerUpdateController.ts": "jones-owned",
+    "apps/web/src/jones/updates/providerUpdateNoticeStore.ts": "jones-owned",
+    "apps/web/src/jones/updates/providerUpdatePillView.ts": "jones-owned",
     "apps/web/src/jones/updates/systemComposerBanners.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/updates/updateDisplay.tsx": "jones-owned",
     "apps/web/src/jones/updates/useProviderUpdates.tsx": "jones-owned",
@@ -5003,6 +5006,10 @@
     {
       "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
       "to": "apps/web/src/jones/navigation/JonesSidebarUtilityMenu.tsx"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "apps/web/src/jones/updates/JonesSidebarProviderUpdatePill.tsx"
     },
     {
       "from": "apps/server/src/orchestration-v2/EffectOutboxEnqueue.ts",
