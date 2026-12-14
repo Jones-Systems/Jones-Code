@@ -2,7 +2,6 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "qualified-updates",
   "jonesOwnedPaths": [
-    "apps/server/src/jones/cloud/servicePreflightResult.test.ts",
     "apps/server/src/jones/cli/managedRuntime.ts",
     "apps/server/src/jones/cli/managedRuntime.test.ts",
     "apps/web/src/jones/updates/clientUpdateBanner.tsx",
@@ -119,7 +118,6 @@
     "apps/desktop/src/jones/updates/jonesColdDarwinLayout.ts",
     "apps/desktop/src/jones/updates/jonesColdDarwinLayout.test.ts",
     "apps/server/src/jones/cloud/capturedProcess.ts",
-    "apps/server/src/jones/cloud/capturedProcess.test.ts",
     "apps/server/src/jones/cloud/servicePreflightResult.ts",
     "apps/server/src/jones/cloud/stoppedServerOwnership.ts",
     "apps/server/src/jones/cloud/stoppedServerOwnership.test.ts",

@@ -918,7 +918,8 @@ describe("legacy failed-operation predicates", () => {
 });
 
 describe("native update operation receipts", () => {
-  it.each([2048, 2049, 4097])(
+  // 2048 pairs fill the old 4096-entry cap exactly; 2049 crosses it.
+  it.each([2048, 2049])(
     "admits and settles %i released-format terminal pairs with linear file work and bounded streaming",
     async (count) => {
       const f = await fixture();

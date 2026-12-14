@@ -309,58 +309,70 @@ it.effect(
       }),
     ),
 );
-it.effect.each([
-  "worker",
-  "attempt",
-  "claimed-at",
-  "issuer",
-  "command",
-  "thread",
-  "run",
-  "digest",
-] as const)("rejects a stale or fabricated %s before invocation", (kind) =>
+// Reserve is one transaction, so each refused candidate leaves the same accepted admission behind;
+// the genuine source still reserves afterwards, proving no rejection depended on an earlier one.
+it.effect("rejects a stale or fabricated source or issuer before invocation", () =>
   provide(
     Effect.gen(function* () {
       const { checkout } = yield* seed;
       yield* checkout.accept(acceptedInput);
-      const changed: Source = {
-        ...source,
-        ...(kind === "worker"
-          ? { workerId: "foreign" }
-          : kind === "attempt"
-            ? { attempt: 2 }
-            : kind === "claimed-at"
-              ? { claimedAt: later }
-              : kind === "command"
-                ? { commandId: "foreign" }
-                : kind === "thread"
-                  ? { threadId: "foreign" }
-                  : kind === "run"
-                    ? { runId: "foreign" }
-                    : kind === "digest"
-                      ? { requestDigest: "a".repeat(64) }
-                      : {}),
-      };
-      const candidate = {
-        ...binding,
-        source: changed,
-        operationId: operationId("admission", changed),
-        ...(kind === "issuer" ? { issuerId: "fabricated" } : {}),
-      };
-      assert.isTrue(
-        Exit.isFailure(
-          yield* Effect.exit(
-            checkout.reserve({
-              admissionId: "admission",
-              source: changed,
-              now,
-              binding: candidate,
-              evidence: evidence("active"),
-            }),
+      for (const kind of [
+        "worker",
+        "attempt",
+        "claimed-at",
+        "issuer",
+        "command",
+        "thread",
+        "run",
+        "digest",
+      ] as const) {
+        const changed: Source = {
+          ...source,
+          ...(kind === "worker"
+            ? { workerId: "foreign" }
+            : kind === "attempt"
+              ? { attempt: 2 }
+              : kind === "claimed-at"
+                ? { claimedAt: later }
+                : kind === "command"
+                  ? { commandId: "foreign" }
+                  : kind === "thread"
+                    ? { threadId: "foreign" }
+                    : kind === "run"
+                      ? { runId: "foreign" }
+                      : kind === "digest"
+                        ? { requestDigest: "a".repeat(64) }
+                        : {}),
+        };
+        const candidate = {
+          ...binding,
+          source: changed,
+          operationId: operationId("admission", changed),
+          ...(kind === "issuer" ? { issuerId: "fabricated" } : {}),
+        };
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              checkout.reserve({
+                admissionId: "admission",
+                source: changed,
+                now,
+                binding: candidate,
+                evidence: evidence("active"),
+              }),
+            ),
           ),
-        ),
-      );
-      assert.deepEqual(yield* checkout.listUnsettled(null, 10), []);
+          kind,
+        );
+        assert.deepEqual(yield* checkout.listUnsettled(null, 10), [], kind);
+      }
+      yield* checkout.reserve({
+        admissionId: "admission",
+        source,
+        now,
+        binding,
+        evidence: evidence("active"),
+      });
     }),
   ),
 );
