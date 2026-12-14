@@ -79,11 +79,8 @@ function hasDetailedJsonError(text: string): boolean {
 }
 
 /**
- * In protobuf-encoded Antigravity step blobs, a string field's single-byte varint length prefix
- * immediately precedes the status string. For 65–90 byte messages (including the 66-byte
- * `INVALID_ARGUMENT (code 400): Request contains an invalid argument.`, length `0x42` = `'B'`),
- * that length byte is an ASCII `[A-Z_]` character and gets absorbed into the captured status name.
- * Strip that leading length byte only when it immediately follows a protobuf tag control byte.
+ * Strip a protobuf length-varint byte (`[A-Z_]`, e.g. `0x42` `'B'` for a 66-byte message) glued
+ * onto a known gRPC status name, only when immediately preceded by a protobuf tag control byte.
  */
 export function normalizeAntigravityErrorStatus(
   status: string | undefined,
