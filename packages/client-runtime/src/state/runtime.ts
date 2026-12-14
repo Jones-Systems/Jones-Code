@@ -66,6 +66,18 @@ const pendingOnceSessionReplaced =
       ),
     );
 
+/**
+ * Checks each scoped request against the destination session's grants. Commands and queries
+ * both install it: without it, `RpcPermissionGuard` denies every scoped request, reads included.
+ */
+const sessionPermissionGuard = <R, ER>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+  registry: AtomRegistry.AtomRegistry,
+) => ({
+  authorize: (environmentId: EnvironmentIdType, method: string, input: unknown) =>
+    createCommandPermissions(runtime, method).authorize(registry, environmentId, input),
+});
+
 interface EnvironmentAtomOptions<Input, A, E, R> {
   readonly label: string;
   readonly execute: (input: Input) => Effect.Effect<A, E, R>;
@@ -837,7 +849,13 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                           AsyncResult.value,
                         ),
                       )
-                      .pipe(pendingOnceSessionReplaced(session.value)),
+                      .pipe(
+                        pendingOnceSessionReplaced(session.value),
+                        Effect.provideService(
+                          RpcPermissionGuard,
+                          sessionPermissionGuard(runtime, get.registry),
+                        ),
+                      ),
                   )
                 : Effect.never;
             case "connecting":
@@ -1196,10 +1214,7 @@ export function createEnvironmentRpcCommand<
           started = options.onStart?.(target, registry);
           return execute();
         }),
-        Effect.provideService(RpcPermissionGuard, {
-          authorize: (id, method, payload) =>
-            createCommandPermissions(runtime, method).authorize(registry, id, payload),
-        }),
+        Effect.provideService(RpcPermissionGuard, sessionPermissionGuard(runtime, registry)),
         Effect.tap(
           (result) => options.onSuccess?.(target, registry, result, started) ?? Effect.void,
         ),
