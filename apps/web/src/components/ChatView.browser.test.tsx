@@ -170,6 +170,11 @@ vi.mock(import("~/lib/imageCompression"), async (original) => {
   };
 });
 
+vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
+  ...(await original()),
+  trackRpcRequestSent: () => {},
+}));
+
 it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
   const style = document.createElement("style");
   style.textContent = stylesheet;

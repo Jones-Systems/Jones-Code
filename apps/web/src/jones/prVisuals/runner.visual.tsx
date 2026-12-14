@@ -26,7 +26,7 @@ vi.mock(
 );
 
 // A request-latency readout that follows live requests would differ from one run to the next.
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
