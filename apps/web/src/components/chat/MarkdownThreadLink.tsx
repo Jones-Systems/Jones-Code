@@ -121,8 +121,8 @@ export function MarkdownThreadLink(props: {
             data-markdown-copy={formatHostedThreadLink(writtenRef, title, configuredHostedAppUrl())}
           >
             <MessagesSquareIcon />
-            {isSubagent && <SubagentTag />}
             <ContextChipLabel>{title}</ContextChipLabel>
+            {isSubagent && <SubagentTag />}
           </ContextChip>
         }
         label={gt`Read the thread on ${{ label: linkedLabel }}`}

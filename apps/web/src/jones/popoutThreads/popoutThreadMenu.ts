@@ -39,15 +39,20 @@ export function withThreadPopoutMenu<T extends string>(
   threadRef: ScopedThreadRef,
 ): ReadonlyArray<ContextMenuItem<T | ThreadPopoutMenuId>> {
   const slots = usePopoutSlotStore.getState();
+  const copy = items.findIndex((item) => item.id === "copy");
+  // In the sidebar row menu, Stop thread starts its own section directly above the gutter actions.
+  const stopIndex = items.findIndex(
+    (item) => item.id === "stop-thread" && item.separatorBefore === true && item.icon === undefined,
+  );
+  const afterStop = stopIndex !== -1 && (copy === -1 || stopIndex < copy);
   const popoutItems: ReadonlyArray<ContextMenuItem<ThreadPopoutMenuId>> = (
     ["left", "right"] as const
   ).map((slot, index) => ({
     id: MENU_ID_BY_SLOT[slot],
     label: menuLabel(slot, isSameThread(popoutSlotThreadRef(slots[slot]), threadRef)),
-    ...(index === 0 ? { separatorBefore: true } : {}),
+    ...(index === 0 && !afterStop ? { separatorBefore: true } : {}),
   }));
-  const copy = items.findIndex((item) => item.id === "copy");
-  const at = copy === -1 ? items.length : copy;
+  const at = afterStop ? stopIndex + 1 : copy === -1 ? items.length : copy;
   return [...items.slice(0, at), ...popoutItems, ...items.slice(at)];
 }
 

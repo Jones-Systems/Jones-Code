@@ -16,6 +16,8 @@ import {
   RequestPersonalWorkstreamOperation,
   PutPersonalWorkstreamInput,
   PutPersonalWorkstreamResult,
+  SetPersonalWorkstreamAlwaysShowInput,
+  SetPersonalWorkstreamAlwaysShowResult,
   WorkstreamsPersonalError,
 } from "./workstreamsPersonal.ts";
 
@@ -26,6 +28,8 @@ export {
   AssignPersonalWorkstreamResult,
   PutPersonalWorkstreamInput,
   PutPersonalWorkstreamResult,
+  SetPersonalWorkstreamAlwaysShowInput,
+  SetPersonalWorkstreamAlwaysShowResult,
   WorkstreamsPersonalError,
 } from "./workstreamsPersonal.ts";
 
@@ -64,6 +68,12 @@ export const AcknowledgeRoutedPersonalWorkstreamRpc = Rpc.make(
     error: Failure,
   },
 );
+
+export const SetPersonalWorkstreamAlwaysShowRpc = Rpc.make("workstreamsPersonal.setAlwaysShow", {
+  payload: SetPersonalWorkstreamAlwaysShowInput,
+  success: SetPersonalWorkstreamAlwaysShowResult,
+  error: Failure,
+});
 
 export const ManagePersonalWorkstreamFleetInput = Schema.Union([
   Schema.Struct({

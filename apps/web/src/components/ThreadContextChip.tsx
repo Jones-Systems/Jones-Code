@@ -83,8 +83,8 @@ export function ThreadContextChip(props: {
             ) : (
               <MessagesSquareIcon />
             )}
-            {isSubagent && <SubagentTag />}
             <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
+            {isSubagent && <SubagentTag />}
           </ContextChip>
         }
       />

@@ -89,6 +89,18 @@ verification used an isolated component harness with reused dependencies;
 full app navigation and packaged native clients remain unverified. No sidebar
 behavior, telemetry collection, or provider configuration changed.
 
+### Provider account shortcuts
+
+In a wide draft, use two synthetic accounts from the same provider. Pick a
+different model on each account. Hover over the other account's
+[shortcut](../../apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx)
+and click it. If both accounts offer the current model, the tooltip and
+selection should show that model. Repeat from the same starting draft with
+the current model missing on the target account. Expect its remembered model,
+then its picker default if neither model is available.
+The [browser test](../../apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx)
+checks the label and click without sending a turn.
+
 ### Thread controls in Focus Mode gutters
 
 Open a thread from its pop-out menu or the command palette, or drag a thread
@@ -387,10 +399,10 @@ only overlays opened by the journey. Preserve state for inspection.
 | Chat to Settings                                              | Follow provider/model setup, scheduled-task or connection links described in [Settings entry paths](settings.md#entry-paths-and-journeys).                                                                                                                                                                                                      | Correct settings section and scope; use Escape/back navigation to return to the fixture thread.                                                                                                  |
 
 In a message with a top-level thread, a fork and delegated threads, check
-that only the delegated links show **sub** between the icon and title. Include
-an archived child and a child on a linked machine. Narrow the view until a
-long title truncates. The tag should remain visible. Copy the link and open
-it to verify the original title and destination. The composer and sent
+that only the delegated links show **SUB** after the title (icon, name, then
+tag). Include an archived child and a child on a linked machine. Narrow the view
+until a long title truncates. The tag should remain visible. Copy the link and
+open it to verify the original title and destination. The composer and sent
 thread references share the same chip. A title alone cannot establish
 delegation on older servers.
 

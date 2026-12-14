@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import {
+  isPersonalThreadAlwaysShow,
   isPersonalThreadRoutedUnseen,
   personalThreadKey,
   type PersonalThreadRef,
@@ -78,7 +79,11 @@ export function isInPersonalThreadWindow(index: number, window: PersonalThreadWi
 export function projectPersonalThreadWindow<T extends PersonalThreadRef>(
   threads: readonly T[],
   window: PersonalThreadWindow,
-  routed?: { readonly state: PersonalWorkstreamsState; readonly retainedThreadKey: string | null },
+  routed?: {
+    readonly state: PersonalWorkstreamsState;
+    readonly retainedThreadKey: string | null;
+    readonly includeRoutedUnseen?: boolean;
+  },
 ) {
   const visibleThreads = isInPersonalThreadWindow(threads.length - 1, window)
     ? threads
@@ -86,8 +91,10 @@ export function projectPersonalThreadWindow<T extends PersonalThreadRef>(
         (thread, index) =>
           isInPersonalThreadWindow(index, window) ||
           (routed !== undefined &&
-            (isPersonalThreadRoutedUnseen(routed.state, thread) ||
-              personalThreadKey(thread) === routed.retainedThreadKey)),
+            (isPersonalThreadAlwaysShow(routed.state, thread) ||
+              (routed.includeRoutedUnseen !== false &&
+                (isPersonalThreadRoutedUnseen(routed.state, thread) ||
+                  personalThreadKey(thread) === routed.retainedThreadKey)))),
       );
   const hiddenCount = threads.length - visibleThreads.length;
   return {
