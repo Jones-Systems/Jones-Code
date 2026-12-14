@@ -7726,6 +7726,21 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-pr-visuals",
+      "tests": [
+        "scripts/jones/pr-visuals/compare-html.node-test.mjs",
+        "scripts/jones/pr-visuals/diff-and-sheet.node-test.mjs",
+        "scripts/jones/pr-visuals/manifest.node-test.mjs",
+        "scripts/jones/pr-visuals/publish-and-verify.node-test.mjs",
+        "scripts/jones/pr-visuals/select.node-test.mjs"
+      ],
+      "commands": [
+        "node --test --test-concurrency=4 scripts/jones/pr-visuals/*.node-test.mjs",
+        "node scripts/jones/check-boundary.ts --strict",
+        "node scripts/jones/ci/test-inventory.cjs"
+      ]
     }
   ]
 }
