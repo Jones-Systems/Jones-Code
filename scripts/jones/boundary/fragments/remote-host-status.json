@@ -6,12 +6,19 @@
     "packages/client-runtime/src/jones/hostStatus/",
     "apps/web/src/components/chat/HostStatusIndicators.tsx"
   ],
-  "hookPaths": ["apps/web/src/components/SlowRpcRequestToastCoordinator.tsx"],
-  "tombstones": [],
+  "hookPaths": ["apps/web/src/appInit.tsx", "apps/web/src/connection/platform.ts"],
+  "tombstones": [
+    "apps/web/src/components/SlowRpcRequestToastCoordinator.tsx",
+    "apps/web/src/rpc/requestLatencyState.ts"
+  ],
   "allowedImports": [
     {
-      "from": "apps/web/src/components/SlowRpcRequestToastCoordinator.tsx",
-      "to": "apps/web/src/jones/hostStatus/slowRequestHosts.ts"
+      "from": "apps/web/src/appInit.tsx",
+      "to": "apps/web/src/jones/hostStatus/SlowRpcRequestToastCoordinator.tsx"
+    },
+    {
+      "from": "apps/web/src/connection/platform.ts",
+      "to": "apps/web/src/jones/hostStatus/rpcRequestObserver.ts"
     },
     {
       "from": "apps/web/src/components/chat/ChatHeader.tsx",
@@ -20,6 +27,10 @@
     {
       "from": "apps/web/src/components/chat/ChatHeader.tsx",
       "to": "apps/web/src/jones/hostStatus/useHeaderControlsClearance.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.browser.test.tsx",
+      "to": "apps/web/src/jones/hostStatus/requestLatencyState.ts"
     }
   ]
 }

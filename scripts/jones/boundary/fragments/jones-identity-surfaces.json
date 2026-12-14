@@ -1,0 +1,24 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "jones-identity-surfaces",
+  "jonesOwnedPaths": [
+    "apps/mobile/src/jones/branding/",
+    "apps/web/src/jones/updates/ManualUpdateHelp.tsx"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/branding/welcomeIdentity.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/updates/ManualUpdateHelp.tsx"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",
+      "to": "apps/web/src/jones/updates/ManualUpdateHelp.tsx"
+    }
+  ]
+}

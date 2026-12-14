@@ -3,13 +3,12 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "53b686f2133e7618f084e61ab9fcaed8216e51a5"
+    "commit": "597f909ce78fcea2bbd7081f89d66c003ceeb50a"
   },
-  "baseline": "53b686f2133e7618f084e61ab9fcaed8216e51a5",
+  "baseline": "597f909ce78fcea2bbd7081f89d66c003ceeb50a",
   "paths": {
     "scripts/jones/boundary/fragments/agent-settings.json": "jones-owned",
     "apps/server/src/environmentTheme.ts": "accepted-shared",
-    "apps/web/src/rpc/requestLatencyState.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/ContextHandoffService.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/story/ThreadCommands.ts": "accepted-shared",
     "apps/web/src/components/chat/threadDetailsItems.test.ts": "jones-tests-in-upstream",
@@ -4364,7 +4363,35 @@
     "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx": "jones-owned",
     "scripts/jones/publish-ui-variation.ts": "jones-owned",
     "docs/user/ui-variations.md": "jones-owned",
-    "scripts/jones/boundary/fragments/ui-variations.json": "jones-owned"
+    "scripts/jones/boundary/fragments/ui-variations.json": "jones-owned",
+    "apps/mobile/src/features/threads/useThreadListV2.ts": "accepted-shared",
+    "apps/mobile/src/lib/uuid.ts": "accepted-shared",
+    "apps/server/src/cli/doctor.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/Adapters/ClaudeQueryFake.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/Adapters/CodexFakeClient.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/usageLimitRecovery.ts": "accepted-shared",
+    "apps/server/src/provider/codexUsageLimits.ts": "accepted-shared",
+    "apps/web/src/lib/bootError.ts": "accepted-shared",
+    "packages/provider-acp/src/testing.ts": "accepted-shared",
+    "packages/provider-cursor/src/server/fakeCursorRunner.ts": "accepted-shared",
+    "apps/mobile/src/lib/attachmentUpload.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/Adapters/AdapterContract.test.ts": "jones-tests-in-upstream",
+    "apps/web/src/components/files/PreviewImageContent.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/lib/bootError.browser.test.ts": "jones-tests-in-upstream",
+    "packages/provider-cursor/src/server/adapterContract.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/jones/orchestration-sync-597f909c/AcpAdapterV2.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-597f909c/AcpRegistryAdapterV2.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-597f909c/AntigravityAdapterV2.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-597f909c/OpenCode2AdapterV2.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration-sync-597f909c/ThreadManagementService.test.ts": "jones-owned",
+    "packages/provider-cursor/src/jones/adapterSuite.test.ts": "jones-owned",
+    "packages/provider-muse/src/jones/adapterSuite.test.ts": "jones-owned",
+    "packages/provider-opencode/src/server/jones/adapterSuite.test.ts": "jones-owned",
+    "packages/provider-pi/src/server/jones/adapterSuite.test.ts": "jones-owned",
+    "apps/web/src/jones/remoteAgentLineage/SubagentHoverTooltip.browser.test.tsx": "jones-owned",
+    "packages/client-runtime/src/jones/threadShellTestInputs.ts": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5462,6 +5489,10 @@
     {
       "from": "apps/server/src/orchestration-v2/story/StubAdapter.ts",
       "to": "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/AdapterContract.test.ts",
+      "to": "apps/server/src/jones/orchestration/ControlAdmission.ts"
     }
   ]
 }

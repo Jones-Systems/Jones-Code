@@ -49,6 +49,10 @@
     {
       "from": "apps/server/src/serverOwnership.ts",
       "to": "apps/server/src/jones/ownershipRemedies.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopApplicationMenu.ts",
+      "to": "apps/desktop/src/jones/remedies.ts"
     }
   ]
 }

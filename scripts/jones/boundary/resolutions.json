@@ -66,7 +66,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "2590c4df556bb1da1aac407f7698d094363bc5196fe1c8c2730de64a183a4ea2"
+          "sha256": "37832492a5d31147f6cecd54c6c08e9eeb2ee87f462ad4c082792ff1c486effd"
         }
       ],
       "targets": []
@@ -86,7 +86,7 @@
     },
     {
       "from": "apps/mobile/src/features/browser/PreviewStreamWebView.tsx",
-      "sourceSha256": "77147befd37c97826031e0413c12f62729b905ede84fae54619136051b236593",
+      "sourceSha256": "629439e48dcc10fe04dff8ac5ff0a01f0e38f594c6dd0eda84e4395e20e8b71e",
       "expression": "\"@t3tools/mobile-preview-stream\"",
       "reason": "Metro supplies this generated browser-script module from the pinned generator; generated output is not read or claimed verified.",
       "anchors": [
@@ -100,7 +100,7 @@
         },
         {
           "path": "apps/mobile/src/features/browser/preview-stream.browser.ts",
-          "sha256": "b9cfebdc352f839c4278510f63fc2be6d42fb88b1114f4a108ed238e784c6ecd"
+          "sha256": "c673066decc140c200527c15ed76af535b77f973f3be0ea17df67b7071fe0f79"
         }
       ],
       "targets": [
@@ -110,7 +110,7 @@
     },
     {
       "from": "apps/mobile/src/features/files/SourceFileSurface.tsx",
-      "sourceSha256": "3d120c49111782af60ee7233e3348a10f1b3dc792ffc6c9764284f6b5554934f",
+      "sourceSha256": "532a10083973d5f050bd6b17ae44ef358d1c40d0d223b18b4a4b9a8dee6eb7be",
       "expression": "\"@t3tools/mobile-source-text\"",
       "reason": "Metro resolves this checked-in native package through the mobile manifest file dependency and the package main/types/react-native index.ts entry. The boundary resolver supports exports maps only; exact source and manifest hashes bind this entry, which still receives boundary checking.",
       "anchors": [
@@ -150,7 +150,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "22053b5612cf7358b12058b1efbf6bebe235c59e658d780ade19a5b5eab5c4fe"
+          "sha256": "5897caee2ac62d7eb24a421bae11d2c4ccd192326d1dd62455405a9a1e1a5600"
         },
         {
           "path": "scripts/package.json",
@@ -171,7 +171,7 @@
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "60936d1c9c2cc7904d4932db7688c2df626014fcfed14bd3c671534527c2ae74"
+          "sha256": "02df4bfd8bdd42f12bb19cc25b73659382921be3e9c16b2f07a19fd7342adf1d"
         }
       ],
       "targets": []
@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "5f83bac5945404f7d1fb4eec112c3d534929a715e76d8e47a5f9679ebe2e3aa0"
+          "sha256": "cd162cf290d30f63725ae233c3143f53794c59e8152ae470101396b53501e1aa"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -287,47 +287,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "8a16cc529871de037b8e87f7af06bcf42c13f8e9663c974901b3145c983fb592"
+          "sha256": "441703c67f011f6f4988a12a9f60f69a7f9207fb84b1454382bfe9cbc9e5fe6b"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "2d56cd5268e6cb96b405b828ae3644640f50ff867859eabe179f3a2d070f9156"
+          "sha256": "351472743a8b09e9ac87f6cc9e3ab63affdadd093a83147121fbb4e5fbc81bb5"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "0513cc32e386043c6816a1459e67214456de83c5b7318bfb3d7f91d583cfd817"
+          "sha256": "b489b5ee619f4e6ce9d610248d753e417f55828a3a2c5ff940c7f8f1b0677362"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "16096e41fa400e7c3892a9455410c44b7dad7c550d3e42c0cce24e672fceeb03"
+          "sha256": "b75247f3b8527cc29a6a7dd173031f3e055d2612555aa5ea43954ac6ca1dec2d"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "f2391f75236142d8f06fb7ffc60b6841897dc1960bfe55b07c734065ad096c68"
+          "sha256": "322e7ffe15b16356e9566ffaa0b47bcdd41b1d61483b67e7dc58eaea16f2a4bb"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "2d8ec85c2286bf3f83b5078d651b8b0d77ac63e496b0ced57bb90244704fc5a3"
+          "sha256": "162f446fa61acf650dcb3fa94137c4d4084193c7b63bd40dbd4db3098f55cc81"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "bbbebf798078622ac7ba61477107230582705549caeb1e2df2eedebc2e79d7e7"
+          "sha256": "d0d2adafed4219410b098e1a946fb427fb6a839c6a43c8a95a3b9bb5183604e5"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "05aa9655acb2fb93ce9e1cfa4b30773a22a1b1341e61a5323e3d9d15aafaae0b"
+          "sha256": "791da2958721648a503ab79ac4c1e88928dfc73d364529c11ebfbf84c0c6fa62"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "504ff99150bc436644d6a04128bf467da75f44976bc02553087b7468a2355328"
+          "sha256": "becab5eb8888e1dc2169fdc5438033a28593601af169ed44b5b4aa18e3c84a7c"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "e520b479027a263404fab35791949911d72a75b12a5233c939aee54d0f0f335d"
+          "sha256": "dda5b990cdd02f4d2b20caccca968dabb4a806a0f02c35e8397aadd0b2a57ab2"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "2b42c6e58c18d88f50cb6c4fd3533c7ca8127e993e083a52d0567906df4edcac"
+          "sha256": "cdb6213d06aa0d8f876481afdb920084cb5879a149a5ebafc347fad43f5076ac"
         }
       ],
       "targets": [
@@ -402,7 +402,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "22053b5612cf7358b12058b1efbf6bebe235c59e658d780ade19a5b5eab5c4fe"
+          "sha256": "5897caee2ac62d7eb24a421bae11d2c4ccd192326d1dd62455405a9a1e1a5600"
         }
       ],
       "targets": []
@@ -439,7 +439,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "22053b5612cf7358b12058b1efbf6bebe235c59e658d780ade19a5b5eab5c4fe"
+          "sha256": "5897caee2ac62d7eb24a421bae11d2c4ccd192326d1dd62455405a9a1e1a5600"
         }
       ],
       "targets": []
@@ -470,7 +470,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts",
-      "sourceSha256": "79746a6b6ca78fdd090c9e535e16f26a747f8321758d0f96db0772f4be22276e",
+      "sourceSha256": "b8bfa7f4be86ffac6f01bcecd1af2a2189f727b1cf4be993c3c82040439df580",
       "expression": "\"#nitro/T3Platform\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -598,7 +598,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3UIKit/src/SwipeActionsView.nitro.ts",
-      "sourceSha256": "5309371c51fd7d5408b6a5579c32a03431ff2e480fc8317c137ce3421c4870ba",
+      "sourceSha256": "556a4bbfe431f36e262d877f6c2400cb2b404f3c2a45da14cda7d5da8fad96e5",
       "expression": "\"#nitro/SwipeActionsView\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -614,7 +614,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3UIKit/src/T3UIKit.nitro.ts",
-      "sourceSha256": "dc6bc494ffa1b149f095a1af2597b160640e062cadedc6e597ba10402fb76c66",
+      "sourceSha256": "32cf4b477eb02da9b344b16196db8dbb614a30b0fcb109f42552084fcd020a72",
       "expression": "\"#nitro/T3UIKit\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -718,13 +718,13 @@
     },
     {
       "from": "apps/server/src/speech/synthesisAudio.ts",
-      "sourceSha256": "2457027fce8999d2cfaa98c8cf22ab06a7c7f70c9b8bcf080f137ed5737a059b",
+      "sourceSha256": "116c7306f2c2f33235bd0510a9dba3f4e5c2d923136b2336484216266b6bae14",
       "expression": "NodeURL.pathToFileURL(entry).href",
       "reason": "Upstream read-aloud loads the installed @breezystack/lamejs ES module entry by file URL resolved from its package.json, because single executables cannot import disk packages. File-URL loading is unsupported; the server package manifest binds the dependency, and the target is an installed dependency rather than tracked source.",
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "2590c4df556bb1da1aac407f7698d094363bc5196fe1c8c2730de64a183a4ea2"
+          "sha256": "37832492a5d31147f6cecd54c6c08e9eeb2ee87f462ad4c082792ff1c486effd"
         }
       ],
       "targets": []

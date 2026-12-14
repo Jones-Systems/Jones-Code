@@ -21,11 +21,11 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
       "5ca3ae0ad5560bfcc27713f35dc928d04f143d51ee63d8a10e02761606afa5cf",
     "scripts/build-desktop-artifact.ts":
-      "328fb4228e5fb4f9705a6dc70644eacb417228a326c6e363f43e3e93610b4344",
+      "46cd51480a52f3870847a9587d2d76e81daed296ff658b0987453dd5ea5237e7",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
-      "4c3ca64525fb747b8c68578d74b689d6b6cce3be41f541fa658280ca8fbe8ecf",
+      "f25bc78386ed6be81f9a2a04962600b3582f53ac5b0187594a233d183b77bb22",
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
