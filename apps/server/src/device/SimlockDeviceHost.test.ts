@@ -288,12 +288,35 @@ describe("Simlock device host", () => {
       expect([...(yield* ready.devices.screenshot({ ...catalog[1]!, id: leaseId }))]).toEqual([
         1, 2, 3,
       ]);
+      expect(pool.ran("screenshot")[0]?.args[2]).toBe("--session");
 
       yield* ready.devices.shutdown({ id: leaseId, platform: "android" });
       expect(pool.ran("close")).toHaveLength(1);
       expect((yield* ready.devices.list).devices.some((device) => device.booted)).toBe(false);
       yield* Scope.close(scope, Exit.void);
       expect(pool.ran("close")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("requests native XCTest pixels for iOS simulator screenshots", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const scope = yield* Effect.scope;
+      const host = yield* makeHost(pool, config(), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const simulator = (yield* ready.devices.list).devices.find(
+        (device) => device.platform === "ios",
+      )!;
+      const id = yield* ready.devices.boot(simulator);
+
+      yield* ready.devices.screenshot({ ...simulator, id });
+      expect(pool.ran("screenshot")[0]?.args.slice(2, 7)).toEqual([
+        "--capture-backend",
+        "runner",
+        "--scale",
+        "1",
+        "--session",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
@@ -343,7 +366,8 @@ describe("Simlock device host", () => {
         "iPhone 15 iOS 18.6:beta",
       ]);
 
-      yield* ready.devices.boot(devices.find((device) => device.physical)!);
+      const physical = devices.find((device) => device.physical)!;
+      const id = yield* ready.devices.boot(physical);
       expect(pool.ran("open")[0]?.args.slice(0, 8)).toEqual([
         "open",
         "--platform",
@@ -358,6 +382,8 @@ describe("Simlock device host", () => {
         name: "iPhone 15",
         physical: true,
       });
+      yield* ready.devices.screenshot({ ...physical, id });
+      expect(pool.ran("screenshot")[0]?.args[2]).toBe("--session");
       yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );

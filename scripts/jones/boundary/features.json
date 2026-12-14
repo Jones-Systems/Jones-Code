@@ -4,6 +4,30 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "agent-settings",
+      "tests": [
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/mcp/settings/handlers.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/mcp/registrationComposition.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/environmentTheme.test.ts",
+        "apps/server/src/serverSettings.test.ts",
+        "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/components/settings/scopedSettings.test.ts",
+        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "packages/shared/src/serverSettings.test.ts"
+      ],
+      "scope": "Agent settings classify every server key and expose local or linked MCP and CLI access. Shared hooks register tools and the command, preserve Claude read permissions, and apply validated writes under the existing persistence lock. Theme validation reuses the environment theme service and credentials remain bound to their stored destinations."
+    },
+    {
       "id": "ui-variations",
       "tests": [
         "packages/contracts/src/jones/uiVariations.test.ts",
@@ -221,6 +245,7 @@
         "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "packages/client-runtime/src/jones/historyMirror/model.test.ts",
+        "packages/client-runtime/src/jones/historyMirror/state.test.ts",
         "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
       ],
       "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it. Settings \u2192 Connections shows the controls only for a server that advertises the mirror: inbound grants (sync and offline read, retention, excluded projects), each linked environment's mirror state with sync and purge, and the offline mirror route a third peer uses."
@@ -3137,7 +3162,7 @@
         "scripts/jones/ci/local-selection.node-test.cjs",
         "scripts/jones/ci/linux-changes.diff.node-test.mjs"
       ],
-      "scope": "Consumes the unchanged upstream dependency classifier with conservative full runs for non-PR, stack, unreadable, empty or unknown changes. Jones-owned undeclared cross-workspace reads extend the dependency walk, and a differential test checks every tracked file against the static import graph so a suite that imports a changed file is never selected out. Required Check accepts a skipped job only after successful explicit selection. Linux package suites are disjoint, standalone checks remain unconditional, and native enrollment keeps its independent gate. Two web shards share the complete unit and browser test command so hosted runs finish within the 15-minute job limit without six-shard setup overhead."
+      "scope": "Consumes the unchanged upstream dependency classifier with conservative full runs for non-PR, stack, unreadable, empty or unknown changes. Jones-owned undeclared cross-workspace reads extend the dependency walk, and a differential test checks every tracked file against the static import graph so a suite that imports a changed file is never selected out. Required Check accepts a skipped job only after successful explicit selection. Linux package suites are disjoint, standalone checks remain unconditional, and native enrollment keeps its independent gate. Four web shards share the complete unit and browser test command so hosted runs finish within the 15-minute job limit without six-shard setup overhead."
     },
     {
       "id": "native-electron-workflows",
@@ -3582,6 +3607,15 @@
         "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx"
       ],
       "scope": "Durable Codex account failover follows attributed terminal usage or availability failures after native and capacity retry ownership ends. Compatible enabled accounts are traversed once per chain, preserving native conversation, captured model/options, delegated lineage and saved thread selection. Atomic switch and continuation receipts, sparse evidence and recovery tables, proved inherited queue markers, stale revision/Stop/request/runtime guards, startup catch-up and delegated-result holds prevent duplicate or stale work. Claude behavior remains unchanged. Account-specific provider-thread records preserve runtime generation ownership on explicit account return. Small adapter, event transaction, orchestration and startup hooks connect Jones-owned services. Mobile offline outbox and shared command preparation preserve explicit versus inherited selection intent, including later draft edits and legacy omission. Synthetic production-adapter acceptance and focused service/policy/client tests cover cascade, exhaustion and recovery; synthetic fixtures do not prove live provider retention or browser interaction."
+    },
+    {
+      "id": "ios-native-device-screenshots",
+      "tests": [
+        "apps/server/src/device/SimlockDeviceHost.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "evals/mcp-tool-use/run.test.ts"
+      ],
+      "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
     },
     {
       "id": "xcode-device-readiness",
@@ -4570,13 +4604,33 @@
       "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does. A reshaped item/completed is recovered the same way: the item id, type, text or command result and completion fields this build can read are kept, an unreadable status becomes failed, an unreadable completion time becomes the receive time, and an unknown item type or a missing required field is still dropped. The recovered notification must pass the strict schema before the adapter sees it."
     },
     {
+      "id": "provider-silence-continuation",
+      "tests": [
+        "apps/server/src/jones/provider/silenceSleepGuard.test.ts",
+        "apps/server/src/jones/provider/codex/CodexSilenceRecovery.test.ts",
+        "apps/server/src/jones/provider/silenceContinuation/continuation.integration.test.ts",
+        "packages/provider-acp/src/jones/inactivityRetirement.test.ts",
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "packages/provider-acp/src/server/adapter.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts"
+      ],
+      "scope": "Codex reconciles bounded turn and item pages through native bookkeeping and serialized item application, retains interrupted terminals for Stop and fences unresolved writers per binding. Real progress renews wake protection. Claude measures silence and its ceiling monotonically and drains query cleanup even if a result wins. Codex, Claude and ACP require prompt delivery and writer shutdown before automatic continuation. RunExecutionService and Orchestrator check durable eligibility at enqueue and probe start refusal at dispatch. Start retries retain the preference override. Story Runner can defer effects after a committed event to test Stop, delegation, intervening messages and restart. Adapter cases use private upstream harnesses for live delivery and exit observations."
+    },
+    {
       "id": "codex-turn-silence",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
         "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
       ],
-      "scope": "A Codex turn that app-server acknowledged and then went completely quiet no longer keeps its thread busy forever. When the native thread sends no frame for 10 minutes, including frames this build cannot decode, the turn fails with codex_turn_silent and the actionable message to send the message again or restart Codex, and a best-effort turn/interrupt asks Codex to stop it. Every frame on the thread restarts the window. The window is held, never spent, while a server request waits on an approval or user answer, while a tool, command or unknown item is open, while a provider retry owns the turn's deadline, and while Stop is in progress; it restarts when the hold ends. A turn queued behind another on the thread is watched from its acknowledgement, and a subagent turn is not watched. The guard lives in a Jones module; the upstream adapter only feeds it frames, wraps server-request handlers and arms it when a root turn registers. The upstream adapter test that asserted an hour of silence left a turn open now expects the failed turn."
+      "scope": "A Codex root turn silent for ten minutes probes the captured native thread. Frames restart its window and open work, pending answers, Stop or provider retries hold it. Missing terminals are reconciled before requesting an interrupt. Unconfirmed shutdown fails locally without continuation."
     },
     {
       "id": "claude-limit-notice",
@@ -5044,6 +5098,11 @@
         "scripts/jones/pr-visuals/select.node-test.mjs"
       ],
       "scope": "Capture exact revisions with synthetic renderer fixtures or full-app scenarios, normalize existing UI captures, report bounded pixel comparisons and optional recordings, and publish verified hosted evidence using the current PR body and head."
+    },
+    {
+      "id": "antigravity-transient-invalid-argument",
+      "tests": ["apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts"],
+      "scope": "Antigravity's Google backend intermittently aborts mid-turn streaming responses with a bare HTTP 400 INVALID_ARGUMENT (Request contains an invalid argument.) and no structured error details. Once the model has already answered in the current turn (including across a mid-turn steer), AntigravityTurnOutcome classifies that bare 400 as retryable with resumeWith='continue' via apps/server/src/jones/provider/antigravityTransientInvalidArgument.ts so AcpAdapterV2 auto-resumes once on the reusable session. Pre-model 400s, specific messages, and responses with structured error details stay non-retryable."
     }
   ]
 }
