@@ -3486,8 +3486,10 @@
         "apps/web/src/jones/threadMonitor/MonitorUI.browser.test.tsx",
         "apps/web/src/jones/threadMonitor/actions.test.ts",
         "apps/web/src/jones/threadMonitor/answers.test.ts",
+        "apps/web/src/jones/threadMonitor/cohort.test.ts",
         "apps/web/src/jones/threadMonitor/peerStore.test.ts",
         "apps/web/src/jones/threadMonitor/planFollowUp.test.ts",
+        "apps/web/src/jones/threadMonitor/snapshots.test.ts",
         "apps/web/src/jones/threadMonitor/store.test.ts",
         "apps/web/src/jones/threadMonitor/viewState.test.ts",
         "packages/client-runtime/src/jones/threadMonitor/guardedSettle.test.ts",
@@ -4930,6 +4932,14 @@
         "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx"
       ],
       "scope": "Jones code opens environment subscriptions through a live-subscription adapter that maps never-completing streams to connecting, live or failed states with no waiting flag, and rejects completion options at the type level. Two lint rules keep Jones modules on the adapter and reject waiting gates read from open raw subscriptions. The plugin index registers them."
+    },
+    {
+      "id": "desktop-thread-keep-alive",
+      "tests": [
+        "apps/web/src/jones/desktopKeepAlive/selection.test.ts",
+        "apps/web/src/state/threads.test.ts"
+      ],
+      "scope": "The desktop keep-alive tracks all running threads on each local backend. Unchanged running IDs and shell reordering reuse the same membership without revisiting detail mounts."
     },
     {
       "id": "open-stream-loading-gates",

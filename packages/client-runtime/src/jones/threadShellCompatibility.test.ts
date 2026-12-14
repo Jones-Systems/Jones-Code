@@ -252,6 +252,171 @@ describe("delegated requests remain reachable", () => {
     delegatedFrom: { environmentId: originId, threadId: parent.id, title: parent.title },
   });
 
+  it("skips unchanged host rows on ticks and separates remote work from requests", () => {
+    const { registry, catalogValueAtom, snapshotAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+    ]);
+    const connectionPhaseAtom = Atom.family((_id: EnvironmentId) =>
+      Atom.make<"connected" | "offline">("connected"),
+    );
+    const threads = createEnvironmentThreadShellAtoms({
+      catalogValueAtom,
+      snapshotAtom,
+      connectionPhaseAtom,
+      hiddenThreadTagsAtom: () => Atom.make(null),
+      threadGroupsEnabledAtom: () => Atom.make(true),
+    });
+    // A local child catches both a full scan and a repeated request rollup on this host.
+    const lineage = {
+      rootThreadId: v2ThreadShell.id,
+      parentThreadId: v2ThreadShell.id,
+      relationshipToParent: "subagent" as const,
+    };
+    let reads = 0;
+    const unrelated = {
+      ...v2ThreadShell,
+      id: ThreadId.make("unrelated"),
+      get delegatedFrom() {
+        reads++;
+        return undefined;
+      },
+      get lineage() {
+        reads++;
+        return lineage;
+      },
+    };
+    const task = {
+      ...delegate(environmentId, v2ThreadShell),
+      latestRunId: RunId.make("remote-run"),
+      activeRunId: RunId.make("remote-run"),
+      pendingRuntimeRequest: approval,
+    };
+    const publish = (...rows: OrchestrationV2ThreadShell[]) =>
+      registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: rows });
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [v2ThreadShell, unrelated],
+    });
+    publish(task);
+    const parent = threads.threadShellAtom({ environmentId, threadId: v2ThreadShell.id });
+    const stopParent = registry.mount(parent);
+    const stopMembership = registry.mount(threads.delegatedUnderParentAtom);
+    const inputs = threads.childThreadInputsAtom({ environmentId, threadId: v2ThreadShell.id });
+    const stopInputs = registry.mount(inputs);
+    try {
+      const before = registry.get(parent);
+      const membership = registry.get(threads.delegatedUnderParentAtom);
+      expect(before?.remoteWorking).toBe(true);
+      expect(before?.pendingSubagentRequest).toBe("approval");
+      expect(membership.size).toBe(1);
+      const pending = registry.get(inputs);
+      expect(pending.map((row) => row.id)).toEqual([task.id]);
+      expect(reads).toBeGreaterThan(0);
+      reads = 0;
+      for (const itemCount of [2, 3, 4]) {
+        publish({ ...task, itemCount });
+        expect(registry.get(parent)).toBe(before);
+        expect(registry.get(threads.delegatedUnderParentAtom)).toBe(membership);
+        expect(registry.get(inputs)).toBe(pending);
+      }
+      expect(reads).toBe(0);
+      publish({ ...task, title: "Updated while waiting" });
+      expect(registry.get(inputs).map((row) => row.title)).toEqual(["Updated while waiting"]);
+
+      registry.set(connectionPhaseAtom(remoteEnvironmentId), "offline");
+      expect(registry.get(parent)?.remoteWorking).toBe(false);
+      expect(registry.get(parent)?.pendingSubagentRequest).toBe("approval");
+      registry.set(connectionPhaseAtom(remoteEnvironmentId), "connected");
+      expect(registry.get(parent)?.remoteWorking).toBe(true);
+      publish({ ...task, blockedOnThreadWait: true });
+      expect(registry.get(parent)?.remoteWorking).toBe(false);
+      publish(task);
+      expect(registry.get(parent)?.remoteWorking).toBe(true);
+      publish();
+      expect(registry.get(parent)?.remoteWorking).toBe(false);
+      expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+      expect(registry.get(threads.delegatedUnderParentAtom).size).toBe(0);
+      expect(registry.get(inputs)).toEqual([]);
+    } finally {
+      stopInputs();
+      stopMembership();
+      stopParent();
+      registry.dispose();
+    }
+  });
+
+  it("moves an incoming approval when a local subagent changes parent without asking itself", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const other = { ...v2ThreadShell, id: ThreadId.make("other") };
+    const owner = { ...v2ThreadShell, id: ThreadId.make("owner") };
+    const reparent = (parentThreadId: ThreadId) =>
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [
+          v2ThreadShell,
+          other,
+          {
+            ...owner,
+            lineage: {
+              rootThreadId: parentThreadId,
+              parentThreadId,
+              relationshipToParent: "subagent",
+            },
+          },
+        ],
+      });
+    reparent(v2ThreadShell.id);
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...delegate(environmentId, owner), pendingRuntimeRequest: approval }],
+    });
+    const requests = threads.pendingSubagentRequestsAtom(environmentId);
+    const stop = registry.mount(requests);
+    try {
+      expect(registry.get(requests).get(v2ThreadShell.id)).toBe("approval");
+      reparent(other.id);
+      expect(registry.get(requests).has(v2ThreadShell.id)).toBe(false);
+      expect(registry.get(requests).get(other.id)).toBe("approval");
+    } finally {
+      stop();
+      registry.dispose();
+    }
+  });
+
+  it("propagates approval precedence around a cross-host cycle and clears both badges", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const a = { ...v2ThreadShell, id: ThreadId.make("a") };
+    const b = { ...delegate(environmentId, a), id: ThreadId.make("b") };
+    const back = { ...delegate(remoteEnvironmentId, b), id: a.id };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...back, pendingRuntimeRequest: approval }],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...b, pendingRuntimeRequest: { ...approval, kind: "user_input" } }],
+    });
+    const local = threads.pendingSubagentRequestsAtom(environmentId);
+    const remote = threads.pendingSubagentRequestsAtom(remoteEnvironmentId);
+    const stopLocal = registry.mount(local);
+    const stopRemote = registry.mount(remote);
+    try {
+      expect(registry.get(local).get(a.id)).toBe("approval");
+      expect(registry.get(remote).get(b.id)).toBe("approval");
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [back] });
+      expect(registry.get(local).get(a.id)).toBe("user_input");
+      expect(registry.get(remote).get(b.id)).toBe("user_input");
+      registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [b] });
+      expect(registry.get(local).size).toBe(0);
+      expect(registry.get(remote).size).toBe(0);
+    } finally {
+      stopRemote();
+      stopLocal();
+      registry.dispose();
+    }
+  });
+
   it.each([
     [environmentId, remoteEnvironmentId],
     [remoteEnvironmentId, environmentId],
