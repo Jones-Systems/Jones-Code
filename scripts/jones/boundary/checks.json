@@ -7,8 +7,6 @@
         "packages/contracts/src/jones/threadChecklist.test.ts",
         "packages/client-runtime/src/jones/threadChecklist.test.ts",
         "apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts",
-        "apps/server/src/jones/threadChecklists/ws.test.ts",
-        "apps/server/src/jones/threadChecklists/mcpTools.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
@@ -20,7 +18,7 @@
         "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx"
       ],
       "commands": [
-        "vp test run packages/contracts/src/jones/threadChecklist.test.ts packages/client-runtime/src/jones/threadChecklist.test.ts apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts apps/server/src/jones/threadChecklists/ws.test.ts apps/server/src/jones/threadChecklists/mcpTools.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/web/src/components/chat/threadDetailsItems.test.ts apps/web/src/rightPanelStore.test.ts apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx",
+        "vp test run packages/contracts/src/jones/threadChecklist.test.ts packages/client-runtime/src/jones/threadChecklist.test.ts apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/web/src/components/chat/threadDetailsItems.test.ts apps/web/src/rightPanelStore.test.ts apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

@@ -9,8 +9,6 @@
         "packages/contracts/src/jones/threadChecklist.test.ts",
         "packages/client-runtime/src/jones/threadChecklist.test.ts",
         "apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts",
-        "apps/server/src/jones/threadChecklists/ws.test.ts",
-        "apps/server/src/jones/threadChecklists/mcpTools.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",

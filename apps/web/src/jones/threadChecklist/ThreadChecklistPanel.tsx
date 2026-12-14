@@ -140,18 +140,18 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
     const trimmed = editText.trim();
     if (!trimmed || saving) return;
     setSaving(true);
-    try {
-      const ok = await props.onSaveEdit({
+    // Avoid try/finally so React Compiler optimizes this component cleanly.
+    const ok = await props
+      .onSaveEdit({
         text: trimmed,
         status: editStatus,
         section: editSection.trim() || null,
         note: editNote.trim() || null,
-      });
-      if (ok) {
-        props.onCancelEdit();
-      }
-    } finally {
-      setSaving(false);
+      })
+      .catch(() => false);
+    setSaving(false);
+    if (ok) {
+      props.onCancelEdit();
     }
   };
 
@@ -455,21 +455,21 @@ export function ThreadChecklistPanelView(props: {
     const trimmed = newText.trim();
     if (!trimmed || !state.canEdit || submitting) return;
     setSubmitting(true);
-    try {
-      const ok = await callbacks.onAddItem({
+    // Avoid try/finally so React Compiler optimizes this component cleanly.
+    const ok = await callbacks
+      .onAddItem({
         text: trimmed,
         status: newStatus,
         ...(newSection.trim() ? { section: newSection.trim() } : {}),
         ...(newNote.trim() ? { note: newNote.trim() } : {}),
-      });
-      if (!ok) return;
-      setNewText("");
-      setNewStatus("open");
-      setNewNote("");
-      addInputRef.current?.focus();
-    } finally {
-      setSubmitting(false);
-    }
+      })
+      .catch(() => false);
+    setSubmitting(false);
+    if (!ok) return;
+    setNewText("");
+    setNewStatus("open");
+    setNewNote("");
+    addInputRef.current?.focus();
   };
 
   const handleToggleItem = async (item: ThreadChecklistItem) => {

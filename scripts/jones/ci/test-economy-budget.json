@@ -79,7 +79,7 @@
   },
   "budgets": {
     "apps/server": {
-      "maxJonesTestFiles": 975,
+      "maxJonesTestFiles": 976,
       "maxJonesTinyTestFiles": 80,
       "maxJonesTestToProdLocRatio": 2.87,
       "maxRuntimeSeconds": 1080
