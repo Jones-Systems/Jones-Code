@@ -1041,11 +1041,8 @@ export function createReviewController(
               item,
             ]),
           );
-          // Only a launch's creation result is a "thread created" notification. A message
-          // delivery or other operation result belongs to its request, never to this feed.
-          // Every non-held item still updates `resolvedItems` (and a matching `selectedItem`)
-          // so pinned approval toasts and Requests rows show the observed outcome instead of
-          // falling back to a generic resolved placeholder.
+          // Only launch creation results enter `results`; all non-held items update `resolvedItems`
+          // and any matching `selectedItem` so pinned rows show their observed outcome.
           const resolvedItems = rememberResolved(state.resolvedItems, batch.results);
           const uncertain = new Set(state.uncertain);
           let uncertainChanged = false;

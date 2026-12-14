@@ -154,8 +154,7 @@ export function resolvedOutcomeDetail(item: Item, resolve: MessageResolver = m):
     return detail;
   }
   if (!item.dispatchResult || item.dispatchResult.outcome === "success") return null;
-  const raw =
-    item.dispatchResult.message?.trim() || item.dispatchResult.reasonCode?.trim() || null;
+  const raw = item.dispatchResult.message?.trim() || item.dispatchResult.reasonCode?.trim() || null;
   if (!raw) return null;
   const formatted = formatOutcomeReason(raw, resolve);
   if (item.dispatchResult.outcome === "unknown" && formatted === unconfirmedFallback) return null;

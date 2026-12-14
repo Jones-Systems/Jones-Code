@@ -384,7 +384,8 @@ describe("Recheck", () => {
 
 it("keeps prior evaluator hold reasons out of resolved notification details while surfacing dispatch failures", async () => {
   const heldReasonRecord = (status: "dispatched" | "denied") => ({
-    ...sendRecord(status),
+    ...sendRecord(),
+    status,
     category: "evaluation_unavailable" as const,
     reason: "Evaluator service unavailable",
   });

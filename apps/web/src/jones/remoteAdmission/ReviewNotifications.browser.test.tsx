@@ -669,7 +669,7 @@ it("shows failed, unknown, and denied outcomes clearly without misstating multi-
   const second = makeSend("send-deny", "b");
   let live = [first, second];
   f.setRecords(live);
-  f.client.mutate = vi.fn(async (input) => {
+  f.client.mutate = vi.fn<ReviewClient["mutate"]>(async (input) => {
     if (input.action !== "decide") return {};
     if (input.input.id === first.record.id) {
       live = live.filter((entry) => entry.record.id !== first.record.id);

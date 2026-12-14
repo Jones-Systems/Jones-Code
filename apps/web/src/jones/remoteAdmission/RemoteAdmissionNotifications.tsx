@@ -377,7 +377,9 @@ function IncomingStatusIcon({
       />
     );
   }
-  const tones = resolvedItems.filter((item): item is Item => item !== null).map(requestTone);
+  const tones = resolvedItems
+    .filter((item): item is Item => item !== null)
+    .map((item) => requestTone(item));
   if (tones.includes("error")) {
     return (
       <CircleAlertIcon
