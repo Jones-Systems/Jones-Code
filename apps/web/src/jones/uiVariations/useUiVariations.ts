@@ -38,9 +38,8 @@ export function useUiVariations(): UseUiVariationsResult {
       setSnapshot(result.snapshot);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : loadErrorFallback);
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial variations snapshot and subscribes to host folder updates
@@ -78,9 +77,8 @@ export function useUiVariations(): UseUiVariationsResult {
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt`Could not switch UI variation.`);
-    } finally {
-      setSelectingId(null);
     }
+    setSelectingId(null);
   };
 
   const openFolder = async () => {
