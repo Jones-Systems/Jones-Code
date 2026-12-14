@@ -7,6 +7,7 @@ import {
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import * as Schema from "effect/Schema";
 import {
+  EnvironmentId,
   WorkQueueMetadata as MetadataSchema,
   type VoiceReviewRecentEntry,
 } from "@t3tools/contracts";
@@ -21,7 +22,9 @@ import {
   PromptFacts,
 } from "./PromptDetail";
 import { PromptProgress } from "./PromptProgress";
+import { PromptWorkstreams } from "./PromptWorkstreamDetails";
 import { promptProgressSteps } from "./promptPresentation";
+import type { PromptWorkstreamLine } from "./promptWorkstreams";
 
 const decodeMetadata = Schema.decodeUnknownSync(MetadataSchema);
 const formatTime = (ms: number) => `at ${ms}`;
@@ -279,5 +282,45 @@ describe("prompt detail", () => {
     expect(steps.at(-1)!.textContent).toContain("Finished");
     expect(steps.at(-1)!.textContent).toContain("Not tracked");
     expect(fact(container, "Example")).toEqual(["value"]);
+  });
+});
+
+const line: PromptWorkstreamLine = {
+  key: "from_thread:mini:docs",
+  filterKey: "mini:docs",
+  id: "docs",
+  name: "Docs",
+  color: "#123456",
+  provenance: "from_thread",
+  summary: null,
+  threadId: null,
+  assignedAutomatically: true,
+};
+
+describe("Prompt Workstream details", () => {
+  it("shows automatic assignment evidence beside distinct queue provenance", async () => {
+    await using screen = await renderScreen(
+      <PromptWorkstreams
+        environmentId={EnvironmentId.make("mini")}
+        namesUnavailable
+        lines={[
+          line,
+          {
+            ...line,
+            key: "queue_id:mini:docs",
+            name: null,
+            color: null,
+            provenance: "queue_id",
+            assignedAutomatically: false,
+          },
+        ]}
+      />,
+      { router: false },
+    );
+    expect(screen.container.textContent).toContain("Workstream names unavailable.");
+    expect(screen.container.textContent).toContain("from thread · assigned automatically");
+    expect(screen.container.textContent).toContain("queue ID");
+    expect(screen.container.querySelectorAll("li")).toHaveLength(2);
+    expect(screen.container.querySelector("li .font-mono")?.textContent).toBe("docs");
   });
 });

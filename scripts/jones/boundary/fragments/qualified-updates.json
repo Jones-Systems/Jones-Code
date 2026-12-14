@@ -131,7 +131,6 @@
     "apps/web/src/jones/updates/ProductionExactSourceUpdateAction.tsx",
     "apps/web/src/jones/updates/fixtures/exact-source-fixture.tsx",
     "apps/web/src/jones/updates/installedSourceComparison.ts",
-    "apps/web/src/jones/updates/installedSourceComparison.test.ts",
     "apps/server/src/jones/updates/sourceRelation.ts",
     "apps/server/src/jones/updates/sourceRelation.test.ts",
     "apps/web/src/jones/updates/installedSourceObservation.ts",

@@ -777,56 +777,56 @@ describe("personal Workstreams native presentation", () => {
     await userEvent.click(page.getByRole("button", { name: "Create “Second group” and move" }));
     expect(controller.createAndAssign).toHaveBeenCalledWith(thread, "Second group");
   });
-  it.each([240, 320])(
-    "keeps the Icon picker within the name field and uses the supplied project order at %s px",
-    async (width) => {
-      using setup = fixture();
-      const projects = ["Zulu", "Alpha"].map((name) => ({
-        projectKey: name,
-        displayName: name,
-        environmentId: env,
-        workspaceRoot: `/synthetic/${name}`,
-        title: name,
-        faviconPath: null,
-        projectIcon: { kind: "emoji" as const, emoji: "🟪" },
-      }));
-      await using screen = await render(
-        <div style={{ width }}>
-          <WorkstreamCreateForm
-            controller={setup.controller}
-            canSetNameIcon
-            nameIconProjects={projects}
-            open
-            onClose={() => {}}
-            onPendingChange={() => {}}
-          />
-        </div>,
-      );
-      const name = screen.getByRole("textbox", { name: "Workstream name" });
-      const picker = screen.getByRole("combobox", { name: "Icon", exact: true });
-      const inputRect = name
-        .element()
-        .closest('[data-slot="input-control"]')!
-        .getBoundingClientRect();
-      const pickerRect = picker.element().getBoundingClientRect();
-      expect(pickerRect.top).toBeGreaterThanOrEqual(inputRect.bottom);
-      expect(pickerRect.right).toBeCloseTo(inputRect.right, 0);
-      expect(pickerRect.width).toBeLessThanOrEqual(inputRect.width);
-      expect(pickerRect.width).toBeGreaterThan(50);
-      await userEvent.click(picker);
-      const options = page.getByRole("option");
-      await expect.element(options.nth(0)).toHaveTextContent("None");
-      await expect.element(options.nth(1)).toHaveAccessibleName("Zulu");
-      await expect.element(options.nth(2)).toHaveAccessibleName("Alpha");
-      await userEvent.click(options.nth(1));
-      await userEvent.fill(name, "New group");
-      await userEvent.click(screen.getByRole("button", { name: "Create", exact: true }));
-      expect(setup.controller.create).toHaveBeenCalledWith({
-        name: "New group",
-        nameIconProjectKey: "Zulu",
-      });
-    },
-  );
+  // The narrowest supported form width is the binding containment case; order and creation
+  // do not depend on width.
+  it("keeps the Icon picker within the name field and uses the supplied project order at 240 px", async () => {
+    const width = 240;
+    using setup = fixture();
+    const projects = ["Zulu", "Alpha"].map((name) => ({
+      projectKey: name,
+      displayName: name,
+      environmentId: env,
+      workspaceRoot: `/synthetic/${name}`,
+      title: name,
+      faviconPath: null,
+      projectIcon: { kind: "emoji" as const, emoji: "🟪" },
+    }));
+    await using screen = await render(
+      <div style={{ width }}>
+        <WorkstreamCreateForm
+          controller={setup.controller}
+          canSetNameIcon
+          nameIconProjects={projects}
+          open
+          onClose={() => {}}
+          onPendingChange={() => {}}
+        />
+      </div>,
+    );
+    const name = screen.getByRole("textbox", { name: "Workstream name" });
+    const picker = screen.getByRole("combobox", { name: "Icon", exact: true });
+    const inputRect = name
+      .element()
+      .closest('[data-slot="input-control"]')!
+      .getBoundingClientRect();
+    const pickerRect = picker.element().getBoundingClientRect();
+    expect(pickerRect.top).toBeGreaterThanOrEqual(inputRect.bottom);
+    expect(pickerRect.right).toBeCloseTo(inputRect.right, 0);
+    expect(pickerRect.width).toBeLessThanOrEqual(inputRect.width);
+    expect(pickerRect.width).toBeGreaterThan(50);
+    await userEvent.click(picker);
+    const options = page.getByRole("option");
+    await expect.element(options.nth(0)).toHaveTextContent("None");
+    await expect.element(options.nth(1)).toHaveAccessibleName("Zulu");
+    await expect.element(options.nth(2)).toHaveAccessibleName("Alpha");
+    await userEvent.click(options.nth(1));
+    await userEvent.fill(name, "New group");
+    await userEvent.click(screen.getByRole("button", { name: "Create", exact: true }));
+    expect(setup.controller.create).toHaveBeenCalledWith({
+      name: "New group",
+      nameIconProjectKey: "Zulu",
+    });
+  });
   it("adds, changes and clears the icon from the ordered Workstream submenu", async () => {
     using setup = fixture();
     const { registry, controller, initial, state } = setup;
