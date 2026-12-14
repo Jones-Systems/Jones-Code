@@ -15,9 +15,11 @@ import * as IpcChannels from "./ipc/channels.ts";
 import * as CompanionChannels from "./jones/previewCompanion/channels.ts";
 import { createSuperwhisperBridge } from "./jones/superwhisper/preloadBridge.ts";
 import { createJarvisStatusBridge } from "./jones/jarvis/preloadBridge.ts";
+import { createUiVariationsBridge } from "./jones/uiVariations/preloadBridge.ts";
 import { createDesktopUpdateBridge } from "./jones/updates/updateBridge.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
 import { createAttentionPanelBridge } from "./jones/attentionPanel/bridge.ts";
+import { createFocusDisplayBridge } from "./jones/focusDisplay/bridge.ts";
 import { createThreadMonitorMainBridge } from "./jones/threadMonitor/mainBridge.ts";
 
 declare const __T3CODE_BUILD_CONNECT_CONFIG__: NonNullable<DesktopBridge["connectConfig"]> | null;
@@ -114,6 +116,7 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 // Its own global, so the shared desktop bridge contract stays unchanged.
 if (process.isMainFrame) {
   contextBridge.exposeInMainWorld("jonesAttentionPanel", createAttentionPanelBridge());
+  contextBridge.exposeInMainWorld("jonesFocusDisplay", createFocusDisplayBridge());
 }
 
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
@@ -131,6 +134,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     : {}),
   superwhisper: createSuperwhisperBridge(ipcRenderer),
   jarvisStatus: createJarvisStatusBridge(ipcRenderer),
+  uiVariations: createUiVariationsBridge(ipcRenderer),
   previewCompanion: {
     getState: () => ipcRenderer.invoke(CompanionChannels.GET_STATE),
     configure: (input) => ipcRenderer.invoke(CompanionChannels.CONFIGURE, input),

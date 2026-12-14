@@ -14,6 +14,7 @@ import { inspectMigrationHistory } from "../jones/persistence/migrationHistory.t
 import { inspectJonesMigrations } from "../jones/persistence/JonesMigrationGuard.ts";
 import { reconciledV2PreviewHistory } from "./reconcileV2PreviewMigration.ts";
 import * as JonesMigrations from "../jones/persistence/JonesMigrations.ts";
+import * as MigrationTiming from "../jones/updates/migrationTiming.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration0002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -384,15 +385,17 @@ const inspectPendingMigrations = Effect.fn("inspectPendingMigrations")(function*
   return {
     pendingUpstream: result.pending,
     pendingJones,
-    preview: recorded.some(
+    previewId: recorded.find(
       ({ id, name }) => (id === 53 || id === 54) && name === "OrchestrationV2",
-    ),
+    )?.id,
   };
 });
 
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
   const plan = yield* inspectPendingMigrations();
-  return plan.preview || plan.pendingUpstream.length > 0 || plan.pendingJones.length > 0;
+  return (
+    plan.previewId !== undefined || plan.pendingUpstream.length > 0 || plan.pendingJones.length > 0
+  );
 });
 
 const run = Migrator.make({});
@@ -409,14 +412,13 @@ export interface RunMigrationsOptions {
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
-  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   // The desktop waits past its readiness budget until the finished line follows this one.
   const plan = yield* inspectPendingMigrations(
     toMigrationInclusive !== undefined,
     toMigrationInclusive,
   );
   const hasPending =
-    plan.preview ||
+    plan.previewId !== undefined ||
     plan.pendingUpstream.some(
       (id) => toMigrationInclusive === undefined || id <= toMigrationInclusive,
     ) ||
@@ -424,8 +426,28 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
+  const preview = includesV2 && plan.previewId !== undefined;
+  const migrations = executeMigrations(toMigrationInclusive, hasPending, includesV2, preview);
+  if (!hasPending) return yield* migrations;
+  return yield* MigrationTiming.observe(
+    {
+      ...plan,
+      previewRepairs: preview ? (plan.previewId === 53 ? [53, 54] : [54]) : [],
+    },
+    migrations,
+  );
+});
+
+const executeMigrations = Effect.fn("executeMigrations")(function* (
+  toMigrationInclusive: number | undefined,
+  hasPending: boolean,
+  includesV2: boolean,
+  preview: boolean,
+) {
+  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
+  const timing = yield* MigrationTiming.CurrentObserver;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && plan.preview ? yield* reconcileV2PreviewMigration() : [];
+  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }
@@ -462,7 +484,11 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
           }),
         );
       }
-      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+      const migration = run({ loader: makeMigrationLoader(id) });
+      const ran = yield* timing
+        ? timing.measure("upstream", id, migration, (rows) => rows.some(([ranId]) => ranId === id))
+        : migration;
+      executedMigrations.push(...ran);
     }
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),

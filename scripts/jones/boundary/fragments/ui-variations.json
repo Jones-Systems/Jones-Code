@@ -1,0 +1,63 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "ui-variations",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/uiVariations/UiVariationsService.ts",
+    "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
+    "apps/server/src/jones/uiVariations/staticOverride.ts",
+    "apps/server/src/jones/uiVariations/http.ts",
+    "apps/server/src/jones/uiVariations/http.test.ts",
+    "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.ts",
+    "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+    "apps/desktop/src/jones/uiVariations/ipcMethods.ts",
+    "apps/desktop/src/jones/uiVariations/index.ts",
+    "apps/desktop/src/jones/uiVariations/preloadBridge.ts",
+    "apps/desktop/src/jones/uiVariations/menuItems.ts",
+    "apps/web/src/jones/uiVariations/client.ts",
+    "apps/web/src/jones/uiVariations/useUiVariations.ts",
+    "apps/web/src/jones/uiVariations/UiVariationsSettingsSection.tsx",
+    "apps/web/src/jones/uiVariations/SidebarUiVariationsButton.tsx",
+    "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx",
+    "docs/user/ui-variations.md"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/uiVariations.ts"
+    },
+    {
+      "from": "packages/contracts/src/ipc.ts",
+      "to": "packages/contracts/src/jones/uiVariations.ts"
+    },
+    {
+      "from": "apps/server/src/http.ts",
+      "to": "apps/server/src/jones/uiVariations/staticOverride.ts"
+    },
+    {
+      "from": "apps/desktop/src/main.ts",
+      "to": "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.ts"
+    },
+    {
+      "from": "apps/desktop/src/ipc/DesktopIpcHandlers.ts",
+      "to": "apps/desktop/src/jones/uiVariations/index.ts"
+    },
+    {
+      "from": "apps/desktop/src/preload.ts",
+      "to": "apps/desktop/src/jones/uiVariations/preloadBridge.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopApplicationMenu.ts",
+      "to": "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopApplicationMenu.ts",
+      "to": "apps/desktop/src/jones/uiVariations/menuItems.ts"
+    },
+    {
+      "from": "apps/desktop/src/app/DesktopApp.test.ts",
+      "to": "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.ts"
+    }
+  ]
+}

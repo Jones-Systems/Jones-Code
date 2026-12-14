@@ -103,140 +103,166 @@ function setup(
 }
 
 describe("SidebarUpdatePill update everything", () => {
-  it("binds install choices to one review and sends only the confirmed selection", async () => {
-    const laptopId = EnvironmentId.make("laptop");
-    const peer = EnvironmentId.make("mini");
-    const build: JonesUpdateProvenance = {
-      repository: "Jones-Systems/Jones-Code",
-      sourceSha: "a".repeat(40),
-      sourceTree: "b".repeat(40),
-      version: "0.1.2",
-      workflow: "artifact-desktop-mac.yml",
-      runId: 1,
-      runAttempt: 1,
-      artifactId: 101,
-      artifactDigest: "c".repeat(64),
-      platform: "darwin",
-      architecture: "arm64",
-    };
-    const reissued = { ...build, artifactId: 102 };
-    const update: DesktopUpdateState = {
-      ...nightlyUpdate([]),
-      availableVersion: build.version!,
-      jones: {
-        source: "jones-actions",
-        channel: "jones-main",
-        phase: "available",
-        capability: { check: true, download: true, install: true },
-        provenance: build,
-      },
-    };
-    const device: InstallStatusDevice = {
-      environmentId: peer,
-      label: "Mini",
-      canOperate: true,
-      fleetStatus: null,
-      observation: {
-        freshness: "fresh",
-        state: {
-          ...update.jones!,
-          environmentId: peer,
-          currentVersion: "0.1.1",
-          installedSource: {
-            repository: build.repository,
-            sha: "d".repeat(40),
-            tree: "e".repeat(40),
+  it.each([true, false])(
+    "binds install choices to one review and sends only the confirmed selection (seconds %s)",
+    async (numeric) => {
+      const laptopId = EnvironmentId.make("laptop");
+      const peer = EnvironmentId.make("mini");
+      const build: JonesUpdateProvenance = {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: "a".repeat(40),
+        sourceTree: "b".repeat(40),
+        version: "0.1.2",
+        workflow: "artifact-desktop-mac.yml",
+        runId: 1,
+        runAttempt: 1,
+        artifactId: 101,
+        artifactDigest: "c".repeat(64),
+        platform: "darwin",
+        architecture: "arm64",
+      };
+      const reissued = { ...build, artifactId: 102 };
+      const update: DesktopUpdateState = {
+        ...nightlyUpdate([]),
+        availableVersion: build.version!,
+        jones: {
+          source: "jones-actions",
+          channel: "jones-main",
+          phase: "available",
+          capability: { check: true, download: true, install: true },
+          provenance: build,
+        },
+      };
+      const device: InstallStatusDevice = {
+        environmentId: peer,
+        label: "Mini",
+        canOperate: true,
+        fleetStatus: null,
+        observation: {
+          freshness: "fresh",
+          state: {
+            ...update.jones!,
+            environmentId: peer,
+            currentVersion: "0.1.1",
+            installedSource: {
+              repository: build.repository,
+              sha: "d".repeat(40),
+              tree: "e".repeat(40),
+            },
+            capability: { ...update.jones!.capability, operations: 1, exactSource: true },
           },
-          capability: { ...update.jones!.capability, operations: 1, exactSource: true },
         },
-      },
-    };
-    const state: JonesInstallPlanState = {
-      schema: 1,
-      last: null,
-      current: null,
-      laptop: {
-        environmentId: laptopId,
-        observedAt: "2026-11-12T15:00:00Z",
-        activationBlocked: false,
-      },
-      view: { complete: false, laptopAutoInstall: 1, autoInstall: 1 },
-    };
-    const select = vi.fn(async () => true);
-    const installPlan = async () => ({ state });
-    using _bridge = stubGlobal("desktopBridge", {
-      installPlan,
-      selectJonesUpdateBuild: select,
-      listJonesUpdateBuilds: async () => ({ builds: [build, reissued], unavailable: false }),
-    });
-    installStatusStore.bindDesk(installPlan);
-    installStatusStore.update({ devices: [device] });
-    using _cleanup = {
-      [Symbol.dispose]() {
-        installStatusStore.update({ native: null, desktop: null, devices: [] });
-      },
-    };
-    const row = {
-      environmentId: peer,
-      label: "Mini",
-      app: null,
-      providers: ["Codex"],
-      skipped: null,
-      jonesHandoffNotice: "Install status",
-    };
-    setup(update, { hasUpdates: true, rows: [row] });
-    mocks.run.mockClear();
-    await using screen = await render(<SidebarUpdatePill />);
-    const open = screen.getByRole("button", { name: /^Review Jones Code/ });
-    const all = page.getByRole("checkbox", { name: "Auto-install on all selected machines" });
-    const laptop = page.getByRole("checkbox", { name: "Auto-install on Laptop" });
-    const mini = page.getByRole("checkbox", { name: "Auto-install on Mini" });
-    const migration = page.getByRole("checkbox", { name: /Allow 30 minutes/ });
-    await open.click();
-    await expect.element(laptop).not.toBeChecked();
-    await all.click();
-    await expect.element(mini).toBeChecked();
-    await migration.click();
-    await page.getByRole("button", { name: "Cancel" }).click();
-    expect(select).not.toHaveBeenCalled();
-    expect(mocks.run).not.toHaveBeenCalled();
-    await open.click();
-    await expect.element(laptop).not.toBeChecked();
-    await expect.element(migration).not.toBeChecked();
-    await all.click();
-    await migration.click();
-    await userEvent.selectOptions(page.getByRole("combobox", { name: "Jones Code build" }), "102");
-    await expect.element(mini).not.toBeChecked();
-    await expect.element(migration).not.toBeChecked();
-    await laptop.click();
-    await act(() => {
-      mocks.rows = [];
-      mocks.notify();
-    });
-    await expect.element(laptop).not.toBeChecked();
-    await act(() => {
-      mocks.rows = [row];
-      mocks.notify();
-    });
-    await all.click();
-    await page.getByRole("checkbox", { name: "Include Mini" }).click();
-    await expect.element(page.getByText("Codex")).toBeVisible();
-    await expect.element(page.getByText(/interrupt running threads/)).toBeVisible();
-    await migration.click();
-    await page.getByRole("button", { name: "Download and auto-install" }).click();
-    await vi.waitFor(() =>
-      expect(mocks.run).toHaveBeenCalledExactlyOnceWith({
-        reviewedBuild: reissued,
-        installOptions: {
-          laptopId,
-          selected: new Set([laptopId]),
-          autoInstall: new Set([laptopId]),
-          extendedMigration: true,
+      };
+      const state: JonesInstallPlanState = {
+        schema: 1,
+        last: null,
+        current: null,
+        laptop: {
+          environmentId: laptopId,
+          observedAt: "2026-11-12T15:00:00Z",
+          activationBlocked: false,
         },
-      }),
-    );
-    expect(select).toHaveBeenCalledExactlyOnceWith(reissued);
-  });
+        view: {
+          complete: false,
+          laptopAutoInstall: 1,
+          autoInstall: 1,
+          ...(numeric ? { migrationLimit: 1 } : {}),
+        },
+      };
+      const select = vi.fn(async () => true);
+      const installPlan = async () => ({ state });
+      using _bridge = stubGlobal("desktopBridge", {
+        installPlan,
+        selectJonesUpdateBuild: select,
+        listJonesUpdateBuilds: async () => ({ builds: [build, reissued], unavailable: false }),
+      });
+      installStatusStore.bindDesk(installPlan);
+      installStatusStore.update({ devices: [device] });
+      using _cleanup = {
+        [Symbol.dispose]() {
+          installStatusStore.update({ native: null, desktop: null, devices: [] });
+        },
+      };
+      const row = {
+        environmentId: peer,
+        label: "Mini",
+        app: null,
+        providers: ["Codex"],
+        skipped: null,
+        jonesHandoffNotice: "Install status",
+      };
+      setup(update, { hasUpdates: true, rows: [row] });
+      mocks.run.mockClear();
+      await using screen = await render(<SidebarUpdatePill />);
+      const open = screen.getByRole("button", { name: /^Review Jones Code/ });
+      const all = page.getByRole("checkbox", { name: "Auto-install on all selected machines" });
+      const laptop = page.getByRole("checkbox", { name: "Auto-install on Laptop" });
+      const mini = page.getByRole("checkbox", { name: "Auto-install on Mini" });
+      const migration = page.getByRole("checkbox", { name: /Allow 30 minutes/ });
+      const seconds = page.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+      const changeLimit = () => (numeric ? seconds.fill("624") : migration.click());
+      const expectDefault = () =>
+        numeric
+          ? expect.element(seconds).toHaveValue(900)
+          : expect.element(migration).not.toBeChecked();
+      await open.click();
+      if (numeric) {
+        await seconds.fill("1801");
+        await expect
+          .element(page.getByRole("button", { name: "Download selected build" }))
+          .toBeDisabled();
+        await seconds.fill("900");
+      }
+      await expect.element(laptop).not.toBeChecked();
+      await all.click();
+      await expect.element(mini).toBeChecked();
+      await changeLimit();
+      await page.getByRole("button", { name: "Cancel" }).click();
+      expect(select).not.toHaveBeenCalled();
+      expect(mocks.run).not.toHaveBeenCalled();
+      await open.click();
+      await expect.element(laptop).not.toBeChecked();
+      await expectDefault();
+      await all.click();
+      await changeLimit();
+      await userEvent.selectOptions(
+        page.getByRole("combobox", { name: "Jones Code build" }),
+        "102",
+      );
+      await expect.element(mini).not.toBeChecked();
+      await expectDefault();
+      await laptop.click();
+      await act(() => {
+        mocks.rows = [];
+        mocks.notify();
+      });
+      await expect.element(laptop).not.toBeChecked();
+      await act(() => {
+        mocks.rows = [row];
+        mocks.notify();
+      });
+      await all.click();
+      await page.getByRole("checkbox", { name: "Include Mini" }).click();
+      await expect.element(page.getByText("Codex")).toBeVisible();
+      await expect.element(page.getByText(/interrupt running threads/)).toBeVisible();
+      await changeLimit();
+      await page.getByRole("button", { name: "Download and auto-install" }).click();
+      await vi.waitFor(() =>
+        expect(mocks.run).toHaveBeenCalledExactlyOnceWith({
+          reviewedBuild: reissued,
+          installOptions: {
+            laptopId,
+            selected: new Set([laptopId]),
+            autoInstall: new Set([laptopId]),
+            ...(numeric
+              ? { migrationSeconds: 624, migrationReviewKey: expect.any(String) }
+              : { extendedMigration: true }),
+          },
+        }),
+      );
+      expect(select).toHaveBeenCalledExactlyOnceWith(reissued);
+    },
+  );
 
   it("checks this app too when it has no update on offer", async () => {
     const upToDate: DesktopUpdateState = {

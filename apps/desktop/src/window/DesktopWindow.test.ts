@@ -53,6 +53,12 @@ vi.mock("../jones/attentionPanel/attach.ts", () => ({
   }),
 }));
 
+vi.mock("../jones/focusDisplay/attach.ts", () => ({
+  attachFocusDisplay: () => ({
+    dispose: vi.fn(),
+  }),
+}));
+
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";

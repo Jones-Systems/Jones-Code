@@ -2,6 +2,7 @@ import type { ContextMenuItem, ContextMenuSource, ScopedThreadRef } from "@t3too
 import { msg } from "gt-react";
 
 import { m } from "../../i18n/messages";
+import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
@@ -45,13 +46,17 @@ export function withThreadPopoutMenu<T extends string>(
     (item) => item.id === "stop-thread" && item.separatorBefore === true && item.icon === undefined,
   );
   const afterStop = stopIndex !== -1 && (copy === -1 || stopIndex < copy);
-  const popoutItems: ReadonlyArray<ContextMenuItem<ThreadPopoutMenuId>> = (
-    ["left", "right"] as const
-  ).map((slot, index) => ({
-    id: MENU_ID_BY_SLOT[slot],
-    label: menuLabel(slot, isSameThread(popoutSlotThreadRef(slots[slot]), threadRef)),
-    ...(index === 0 && !afterStop ? { separatorBefore: true } : {}),
-  }));
+  const availableSlots: ReadonlyArray<PopoutSlotName> =
+    useFocusModeSessionStore.getState().activeArrangement === "left-aligned"
+      ? ["right"]
+      : ["left", "right"];
+  const popoutItems: ReadonlyArray<ContextMenuItem<ThreadPopoutMenuId>> = availableSlots.map(
+    (slot, index) => ({
+      id: MENU_ID_BY_SLOT[slot],
+      label: menuLabel(slot, isSameThread(popoutSlotThreadRef(slots[slot]), threadRef)),
+      ...(index === 0 && !afterStop ? { separatorBefore: true } : {}),
+    }),
+  );
   const at = afterStop ? stopIndex + 1 : copy === -1 ? items.length : copy;
   return [...items.slice(0, at), ...popoutItems, ...items.slice(at)];
 }

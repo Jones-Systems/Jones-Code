@@ -1,7 +1,40 @@
 import { defineConfig } from "vite-plus";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
+import "vite-plus/test/config";
 import packageJson from "./package.json" with { type: "json" };
+
+// Keep the database module mock and fake clock in fresh forks.
+const isolatedTests = ["src/Cache.test.ts", "src/telemetryAuth.test.ts"];
+
+const maxWorkers = 3;
 
 export default defineConfig({
   run: { tasks: { "tsrs:typecheck": typecheckTask(packageJson.scripts["typecheck:native"]) } },
+  test: {
+    allowOnly: !process.env.CI,
+    // Generated cached tasks already specify an exact file list.
+    projects:
+      process.env.T3_CACHED_TEST_INCLUDE === "1"
+        ? [{ extends: "../../vite.config.ts", test: { name: "task-cache" } }]
+        : [
+            {
+              extends: "../../vite.config.ts",
+              test: { name: "task-cache-isolated", isolate: true, maxWorkers },
+              // Vite concatenates include arrays. Replace the inherited glob
+              // so only the files excluded from the shared workers run here.
+              plugins: [
+                {
+                  name: "task-cache-isolated-tests",
+                  config(config) {
+                    if (config.test) config.test.include = isolatedTests;
+                  },
+                },
+              ],
+            },
+            {
+              extends: "../../vite.config.ts",
+              test: { name: "task-cache", exclude: isolatedTests, isolate: false, maxWorkers },
+            },
+          ],
+  },
 });

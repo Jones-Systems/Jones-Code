@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, assert } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OrchestratorMcpFailure,
@@ -28,6 +28,11 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as GoalControl from "./GoalControl.ts";
 import * as GoalStart from "./GoalStartDispatch.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { nativeConversationMustBePreserved } from "./preserveGoalConversation.ts";
+import type * as CodexClient from "effect-codex-app-server/client";
+import { controlCodexGoal } from "./CodexGoalControl.ts";
+import type { OrchestrationV2Run } from "@t3tools/contracts";
+import { hasRetainedGoalStopTarget } from "./stopTarget.ts";
 
 const threadId = ThreadId.make("goal-thread");
 const instanceId = ProviderInstanceId.make("codex");
@@ -779,4 +784,243 @@ describe("agent goal controls", () => {
       expect(f.counts()).toEqual({ mutations: 0, starts: 0 });
     }).pipe(Effect.provide(f.layer));
   });
+});
+
+describe("goal conversation preservation", () => {
+  const codex = { driver: "codex", nativeThreadRef: null };
+  const message = (text: string, attachments: ReadonlyArray<unknown> = []) => ({
+    text,
+    attachments,
+  });
+
+  it.each(
+    [undefined, null].flatMap((goal) => ["existing", null].map((nativeId) => ({ goal, nativeId }))),
+  )("preserves native conversation evidence with an unproved goal: %o", ({ goal, nativeId }) => {
+    expect(
+      nativeConversationMustBePreserved(
+        { ...codex, nativeThreadRef: { nativeId }, goal },
+        message("Continue", [{}]),
+      ),
+    ).toBe(true);
+  });
+
+  it.each(["active", "paused", "complete", "blocked", "usage_limited", "budget_limited"])(
+    "retained %s goal requires its native conversation even with attachments",
+    (status) => {
+      expect(
+        nativeConversationMustBePreserved(
+          { ...codex, goal: { status } },
+          message("Continue", [{}]),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it.each(["/compact", " /COMPACT ", "/goal resume", "  /goal   RESUME  "])(
+    "requires existing native identity for maintenance: %s",
+    (text) => expect(nativeConversationMustBePreserved(codex, message(text))).toBe(true),
+  );
+
+  it.each(["Continue", "/goal", "/goal pause", "/compact extra", "/goal resume extra"])(
+    "permits initial native creation for a new conversation: %s",
+    (text) => expect(nativeConversationMustBePreserved(codex, message(text))).toBe(false),
+  );
+
+  it("treats an attachment-bearing command as ordinary initial input", () => {
+    expect(nativeConversationMustBePreserved(codex, message("/compact", [{}]))).toBe(false);
+    expect(nativeConversationMustBePreserved(codex, message("/goal resume", [{}]))).toBe(false);
+  });
+
+  it("leaves other providers' continuation policy unchanged", () => {
+    expect(
+      nativeConversationMustBePreserved(
+        {
+          driver: "claudeAgent",
+          nativeThreadRef: { nativeId: "existing" },
+          goal: { status: "active" },
+        },
+        message("/compact"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("codex goal control", () => {
+  const providerThread = {
+    nativeThreadRef: { nativeId: "native", driver: "codex" },
+  } as OrchestrationV2ProviderThread;
+  const nativeGoal = (status = "active", objective = "Original") => ({
+    threadId: "native",
+    status,
+    objective,
+    tokensUsed: 42,
+    tokenBudget: 1000,
+    timeUsedSeconds: 17,
+    createdAt: 10,
+    updatedAt: 20,
+  });
+  function fixture(
+    options: {
+      status?: string;
+      lostAck?: boolean;
+      failedReadback?: boolean;
+      stale?: boolean;
+      mismatch?: boolean;
+    } = {},
+  ) {
+    let goal: ReturnType<typeof nativeGoal> | null = nativeGoal(options.status);
+    let mutated = false;
+    let observed: OrchestrationV2ProviderGoal | null = null;
+    const requests: Array<{ method: string; params: unknown }> = [];
+    const request = (method: string, params: { status?: string; objective?: string }) =>
+      Effect.suspend(() => {
+        requests.push({ method, params });
+        if (method === "thread/goal/get") {
+          if (mutated && options.failedReadback) return Effect.fail("unavailable");
+          return Effect.succeed({
+            goal: options.mismatch && goal ? { ...goal, threadId: "foreign" } : goal,
+          });
+        }
+        mutated = true;
+        if (method === "thread/goal/clear") goal = null;
+        else goal = { ...goal!, ...params };
+        return options.lostAck ? Effect.fail("ack lost") : Effect.succeed({ goal });
+      });
+    return {
+      run: (action: "read" | "pause" | "clear" | "replace", objective?: string) =>
+        controlCodexGoal(
+          {
+            providerThread,
+            action,
+            ...(objective === undefined ? {} : { objective }),
+            revalidate: Effect.sync(() => !(options.stale && mutated)),
+          },
+          {
+            client: { request } as unknown as Pick<
+              CodexClient.CodexAppServerClient["Service"],
+              "request"
+            >,
+            current: Effect.succeed(true),
+            beforeMutation: () => Effect.void,
+            observe: (value) =>
+              Effect.sync(() => {
+                observed = value;
+              }),
+          },
+        ),
+      requests,
+      observed: () => observed,
+    };
+  }
+
+  describe("native goal control", () => {
+    it.effect.each(["active", "paused", "complete", "blocked", "budgetLimited", "usageLimited"])(
+      "replaces a %s objective in place without resetting usage or starting a turn",
+      (status) =>
+        Effect.gen(function* () {
+          const f = fixture({ status });
+          expect(yield* f.run("replace", "Full accepted objective")).toMatchObject({
+            outcome: "applied",
+            goal: {
+              objective: "Full accepted objective",
+              status:
+                status === "budgetLimited"
+                  ? "budget_limited"
+                  : status === "usageLimited"
+                    ? "usage_limited"
+                    : status,
+              tokensUsed: 42,
+              timeUsedSeconds: 17,
+            },
+          });
+          expect(f.requests.map((r) => r.method)).toEqual([
+            "thread/goal/get",
+            "thread/goal/set",
+            "thread/goal/get",
+          ]);
+          expect(f.requests[1]?.params).toEqual({
+            threadId: "native",
+            objective: "Full accepted objective",
+          });
+        }),
+    );
+    it.effect("clear reads back null without interrupting", () =>
+      Effect.gen(function* () {
+        const f = fixture();
+        expect(yield* f.run("clear")).toMatchObject({ outcome: "applied", goal: null });
+        expect(f.requests.map((r) => r.method)).toEqual([
+          "thread/goal/get",
+          "thread/goal/clear",
+          "thread/goal/get",
+        ]);
+      }),
+    );
+    it.effect("reconciles a lost mutation acknowledgement through readback", () =>
+      Effect.gen(function* () {
+        const f = fixture({ lostAck: true });
+        expect(yield* f.run("pause")).toMatchObject({
+          outcome: "applied",
+          reason: "reconciled_after_lost_acknowledgement",
+          goal: { status: "paused" },
+        });
+        expect(f.requests.filter((r) => r.method === "thread/goal/set")).toHaveLength(1);
+      }),
+    );
+    it.effect("failed readback remains unknown", () =>
+      Effect.gen(function* () {
+        const f = fixture({ failedReadback: true });
+        expect(yield* f.run("pause")).toMatchObject({
+          outcome: "unknown",
+          reason: "readback_failed",
+        });
+      }),
+    );
+    it.effect("a binding changed during mutation never reports applied", () =>
+      Effect.gen(function* () {
+        const f = fixture({ stale: true });
+        expect(yield* f.run("pause")).toMatchObject({
+          outcome: "unknown",
+          reason: "binding_changed_after_mutation",
+        });
+      }),
+    );
+    it.effect("a foreign native goal is refused before mutation", () =>
+      Effect.gen(function* () {
+        const f = fixture({ mismatch: true });
+        expect(yield* f.run("clear")).toMatchObject({ outcome: "stale" });
+        expect(f.requests).toHaveLength(1);
+      }),
+    );
+  });
+});
+
+describe("goal stop target", () => {
+  const id = ProviderThreadId.make("goal-owner");
+  const run = { providerThreadId: id, status: "completed" } as OrchestrationV2Run;
+  const owner = {
+    id,
+    driver: ProviderDriverKind.make("codex"),
+    providerSessionId: ProviderSessionId.make("goal-session"),
+    nativeThreadRef: { nativeId: "native-goal", driver: ProviderDriverKind.make("codex") },
+  } as OrchestrationV2ProviderThread;
+
+  it("retains Stop delivery to the current native goal owner after turn completion", () => {
+    assert.isTrue(hasRetainedGoalStopTarget(run, [owner], id));
+  });
+  it("does not infer a goal owner from a sibling, unloaded binding, or another provider", () => {
+    assert.isFalse(hasRetainedGoalStopTarget(undefined, [owner], id));
+    assert.isFalse(hasRetainedGoalStopTarget(run, [owner], ProviderThreadId.make("sibling")));
+    assert.isFalse(hasRetainedGoalStopTarget(run, [{ ...owner, providerSessionId: null }], id));
+    assert.isFalse(hasRetainedGoalStopTarget(run, [{ ...owner, nativeThreadRef: null }], id));
+    assert.isFalse(
+      hasRetainedGoalStopTarget(run, [{ ...owner, driver: ProviderDriverKind.make("claude") }], id),
+    );
+  });
+
+  it.each(["queued", "preparing", "starting"] as const)(
+    "does not revive a historical provider turn for a %s run",
+    (status) => {
+      assert.isFalse(hasRetainedGoalStopTarget({ ...run, status }, [owner], id));
+    },
+  );
 });

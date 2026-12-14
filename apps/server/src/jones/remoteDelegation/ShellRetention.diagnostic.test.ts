@@ -1,4 +1,3 @@
-import * as Arr from "effect/Array";
 // oxlint-disable effecttsgo/node-builtin-import -- Explicit synthetic diagnostic emits JSON for its invoking harness.
 import * as NodeConsole from "node:console";
 import { expect, it } from "@effect/vitest";
@@ -30,9 +29,8 @@ import { now, parent } from "./ShellRetention.testkit.ts";
 
 const shellId = (index: number) => ThreadId.make(`retention-cost:${index}`);
 
-const seed = Effect.fn("ShellRetentionDiagnostic.seed")(function* (rows: number) {
+const seedShells = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
-  const sql = yield* SqlClient.SqlClient;
   for (let index = 0; index < 2_000; index++) {
     const id = shellId(index);
     yield* store.apply({
@@ -49,43 +47,49 @@ const seed = Effect.fn("ShellRetentionDiagnostic.seed")(function* (rows: number)
       },
     });
   }
-  // Every remote task owner ever recorded, and the subset that is still active.
+});
+
+// Only the initial 2,000 shells are identical. Each measurement gets its own file, WAL and workers.
+const shells = Layer.effectDiscard(seedShells).pipe(
+  Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+  // The file-backed layer must run its own setup to enable the WAL reader.
+  Layer.fresh,
+);
+
+const seedTasks = Effect.fn("ShellRetentionDiagnostic.seedTasks")(function* (rows: number) {
+  const sql = yield* SqlClient.SqlClient;
+  // Generate the same ordered task rows in SQLite instead of binding 15 values per row
+  // across the writer worker boundary. Keep the expected owner calculation independent.
+  yield* sql`
+    WITH RECURSIVE tasks(i) AS (
+      SELECT 0 WHERE ${rows} > 0
+      UNION ALL SELECT i + 1 FROM tasks WHERE i + 1 < ${rows}
+    )
+    INSERT INTO orchestration_v2_projection_subagents (
+      subagent_id, thread_id, run_id, parent_node_id, provider, driver, provider_instance_id,
+      provider_thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at,
+      payload_json
+    )
+    SELECT 'retention-cost:task:' || i, 'retention-cost:' || (i % 2400), NULL, 'node:' || i,
+      'codex', CASE WHEN i % 3 = 0 THEN 'remote' ELSE 'codex' END, 'codex',
+      NULL, NULL, 'app_owned',
+      CASE (i / 3) % 3 WHEN 0 THEN 'running' WHEN 1 THEN 'completed' ELSE 'failed' END,
+      NULL, NULL, ${DateTime.formatIso(now)},
+      CASE WHEN i % 2 = 0 THEN json_object('remoteChild', json_object('threadId', 'destination:' || i))
+        ELSE '{}' END
+    FROM tasks
+  `;
   const historical = new Set<string>();
   const expected = new Set<string>();
-  // Some tasks reference missing or archived owners; retention leaves those out of the set.
-  for (let offset = 0; offset < rows; offset += 100) {
-    const batch = Arr.makeBy(Math.min(100, rows - offset), (batchIndex) => {
-      const index = offset + batchIndex;
-      const remote = index % 3 === 0;
-      const bound = index % 2 === 0;
-      const owner = index % 2_400;
-      const id = shellId(owner);
-      if (remote && bound) {
-        historical.add(id);
-        // Owners 2000 and up were never created; every tenth owner is archived.
-        if (owner < 2_000 && owner % 10 !== 0) expected.add(id);
-      }
-      return {
-        subagent_id: `retention-cost:task:${index}`,
-        thread_id: id,
-        run_id: null,
-        parent_node_id: `node:${index}`,
-        provider: "codex",
-        driver: remote ? "remote" : "codex",
-        provider_instance_id: "codex",
-        provider_thread_id: null,
-        child_thread_id: null,
-        origin: "app_owned",
-        status: ["running", "completed", "failed"][Math.floor(index / 3) % 3]!,
-        started_at: null,
-        completed_at: null,
-        updated_at: DateTime.formatIso(now),
-        payload_json: JSON.stringify(
-          bound ? { remoteChild: { threadId: `destination:${index}` } } : {},
-        ),
-      };
-    });
-    yield* sql`INSERT INTO orchestration_v2_projection_subagents ${sql.insert(batch)}`;
+  for (let index = 0; index < rows; index++) {
+    const remote = index % 3 === 0;
+    const bound = index % 2 === 0;
+    if (!remote || !bound) continue;
+    const owner = index % 2_400;
+    const id = shellId(owner);
+    historical.add(id);
+    // Owners 2000 and up were never created; every tenth owner is archived.
+    if (owner < 2_000 && owner % 10 !== 0) expected.add(id);
   }
   return { expected, historical };
 });
@@ -101,8 +105,8 @@ const scenario = Effect.fn("ShellRetentionDiagnostic.scenario")(function* (
   rows: number,
   fileBacked: boolean,
 ) {
-  const { expected, historical } = yield* seed(rows);
   const sql = yield* SqlClient.SqlClient;
+  const { expected, historical } = yield* seedTasks(rows);
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const measurements: Measurement[] = [];
   for (let repeat = 0; repeat < 7; repeat++) {
@@ -267,22 +271,21 @@ const scenario = Effect.fn("ShellRetentionDiagnostic.scenario")(function* (
 });
 
 // Synthetic file-backed diagnostic; timing values are observations, never pass/fail thresholds.
-it.live.each([1_000, 10_000, 100_000])("remote retention: %i task rows and 2k shells", (rows) =>
-  Effect.scoped(
+it.layer(Layer.merge(NodeServices.layer, shells), { excludeTestServices: true })((it) => {
+  it.effect.each([1_000, 10_000, 100_000])("remote retention: %i task rows and 2k shells", (rows) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const template = yield* SqlClient.SqlClient;
       // This exact scoped directory owns the SQLite file and WAL/SHM; connections close before removal.
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-shell-retention-" });
+      const filename = path.join(directory, "synthetic.sqlite");
+      yield* template`VACUUM INTO ${filename}`;
       yield* scenario(rows, true).pipe(
         Effect.provide(
-          ProjectionStore.layer.pipe(
-            Layer.provideMerge(
-              SqlitePersistence.layerFromPath(path.join(directory, "synthetic.sqlite")),
-            ),
-          ),
+          ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerFromPath(filename))),
         ),
       );
-    }),
-  ).pipe(Effect.provide(NodeServices.layer)),
-);
+    }).pipe(Effect.scoped),
+  );
+});

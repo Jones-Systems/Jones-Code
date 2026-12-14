@@ -195,6 +195,9 @@ it.effect("registers the device tools and returns the screenshot as image conten
       expect(openedContent.quickStart).toContain(
         `${openedContent.agentDevice.command} snapshot -i`,
       );
+      expect(openedContent.quickStart).toContain(
+        `${openedContent.agentDevice.command} screenshot /tmp/shot.png --pixel-density <native-density> --scale 1 --json`,
+      );
       // The launcher selects the device by agent-device's id for it, not T3's.
       expect(openedContent.agentDevice.command).toBe(
         "/state/device/targets/thread-device/--platform_ios_--udid_SIM-UDID_--config_/host.json_--session_thread-device/agent-device",
@@ -630,6 +633,22 @@ describe("device targeting across hosts", () => {
       }),
     ),
   );
+
+  it.effect("reports a screenshot failure when the PNG has no valid pixel dimensions", () => {
+    const invalidPng = png.slice();
+    new DataView(invalidPng.buffer).setUint32(16, 0);
+    return run(
+      [openSession],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_screenshot", {});
+          expect(result.isError).toBe(true);
+          expect(text(result)).toContain("invalid pixel dimensions");
+          expect(result.content.map((entry) => entry.type)).toEqual(["text"]);
+        }),
+      { screenshot: () => Effect.succeed({ device, png: invalidPng }) },
+    );
+  });
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>
     run([session("mac-mini", "MAC-UDID", "ios")], ({ closed, call }) =>

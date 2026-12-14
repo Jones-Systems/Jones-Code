@@ -8,6 +8,7 @@ import {
   acquireStoppedServerOwnership,
   withStoppedServerOwnership,
 } from "./stoppedServerOwnership.ts";
+import { runCapturedProcess } from "./capturedProcess.ts";
 
 async function fixture(body: (base: string) => Promise<void>) {
   const base = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-state-ownership-test-"));
@@ -77,3 +78,28 @@ it("keeps a live legacy owner and an unreadable legacy runtime record closed to 
     const release = acquireStoppedServerOwnership(base);
     release();
   }));
+
+it("stops only its captured child, escalating after grace, and settles once it is reaped", async () => {
+  const flood = await runCapturedProcess({
+    command: "/bin/sh",
+    args: ["-c", "while :; do echo flood; done"],
+    deadlineMs: 10_000,
+    outputLimit: 1024,
+  });
+  expect(flood.outcome).toBe("output-limit");
+  // A child that ignores SIGTERM is killed after the grace period and reaped.
+  const stubborn = await runCapturedProcess({
+    command: "/bin/sh",
+    args: ["-c", "trap '' TERM; while :; do :; done"],
+    deadlineMs: 100,
+    outputLimit: 1024,
+  });
+  expect([stubborn.outcome, stubborn.signal]).toEqual(["deadline", "SIGKILL"]);
+  const missing = await runCapturedProcess({
+    command: "/nonexistent/jones-probe",
+    args: [],
+    deadlineMs: 1_000,
+    outputLimit: 1024,
+  });
+  expect(missing.outcome).toBe("spawn-failed");
+});
