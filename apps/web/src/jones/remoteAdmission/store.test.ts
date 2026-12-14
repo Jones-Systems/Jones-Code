@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   actionableAdmissions,
@@ -262,6 +261,7 @@ it.each([403, 404])(
   },
 );
 
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones runtime failure test */
 const run = vi.hoisted(() => vi.fn());
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   createRuntimeCommand: () => ({}),
@@ -288,6 +288,8 @@ it.each(["unauthorized", "unsupported", "transient", "other"] as const)(
     expect(store.getSnapshot().snapshot).toEqual(admissionSnapshot());
   },
 );
+
+/* oxlint-enable t3code/no-mock-soup-in-tests */
 
 it("persists dismissal for only the immutable client receiver/binding/attempt key", () => {
   const values = new Map<string, string>();
