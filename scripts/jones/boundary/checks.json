@@ -7579,6 +7579,18 @@
       ]
     },
     {
+      "id": "jones-desktop-thread-keep-alive",
+      "tests": [
+        "apps/web/src/jones/desktopKeepAlive/selection.test.ts",
+        "apps/web/src/state/threads.test.ts"
+      ],
+      "commands": [
+        "vp run --filter @t3tools/web test src/jones/desktopKeepAlive/selection.test.ts src/state/threads.test.ts",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-open-stream-loading-gates",
       "tests": [
         "apps/mobile/src/state/projectClones.test.ts",
