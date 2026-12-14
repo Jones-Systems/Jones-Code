@@ -450,6 +450,18 @@ it.effect.each([false, true])(
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const effectId = `effect:${row.commandId}:provider-turn.start:${row.successorRunId}`;
         if (claimedBeforeRestart) {
+          // The failed run captures its rollback checkpoint first, ahead of its successor.
+          const capture = yield* outbox.claimNext({
+            workerId: "checkpoint-worker",
+            excludeTitleGeneration: true,
+          });
+          expect(Option.getOrUndefined(capture)?.id).toBe(`effect:checkpoint.capture:${failed.id}`);
+          expect(
+            yield* outbox.succeed({
+              effectId: capture.pipe(Option.getOrThrow).id,
+              workerId: "checkpoint-worker",
+            }),
+          ).toBe(true);
           const claimed = yield* outbox.claimNext({
             workerId: "worker-lost-at-offer",
             excludeTitleGeneration: true,

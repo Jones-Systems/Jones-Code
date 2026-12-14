@@ -24,7 +24,7 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-14 by the write mode of `ToolCatalog.golden.test.ts`
-from `d56e2e349b` with persistent thread checklists. This adds the input schemas
+from `f0a896aed0` with persistent thread checklists. This adds the input schemas
 for `t3_thread_checklist_read` and `t3_thread_checklist_update`.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the

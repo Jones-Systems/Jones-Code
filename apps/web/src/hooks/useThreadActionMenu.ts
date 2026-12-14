@@ -46,6 +46,9 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { popOutThread } from "../threadPopoutActions";
+import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
+import { buildThreadRouteParams } from "../threadRoutes";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -100,8 +103,17 @@ export function useThreadActionMenu(input: {
   readonly canShareWithGuest: boolean;
   /** Only where the menu belongs to the open thread, which is what the shortcuts act on. */
   readonly shortcutLabel?: ThreadActionMenuState["shortcutLabel"];
+  readonly shortcutAccelerator?: ThreadActionMenuState["shortcutAccelerator"];
 }) {
-  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest, shortcutLabel } = input;
+  const {
+    threadRef,
+    projectCwd,
+    onStartRename,
+    onFind,
+    canShareWithGuest,
+    shortcutLabel,
+    shortcutAccelerator,
+  } = input;
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -135,6 +147,7 @@ export function useThreadActionMenu(input: {
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const threadPopoutWindowsEnabled = useClientSettings((s) => s.threadPopoutWindowsEnabled);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onError: (error) => failureToast(m(msg("Failed to copy path")), error),
   });
@@ -151,7 +164,10 @@ export function useThreadActionMenu(input: {
   });
 
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
-  const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
+  const readMenu = (
+    shortcutLabel?: ThreadActionMenuState["shortcutLabel"],
+    shortcutAccelerator?: ThreadActionMenuState["shortcutAccelerator"],
+  ) => {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
@@ -168,10 +184,15 @@ export function useThreadActionMenu(input: {
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const groups = joinableGroups([thread]);
+    // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
+    const wasPoppedOut = isThreadPoppedOut(threadRef);
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
+      // With Labs off, an open window still offers its way back.
+      canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+      isPoppedOut: wasPoppedOut,
       canRename: onStartRename !== undefined,
       ...(groups ? { grouped: !!thread.group, groups } : {}),
       branch: thread.branch ?? null,
@@ -195,6 +216,7 @@ export function useThreadActionMenu(input: {
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       ...(shortcutLabel ? { shortcutLabel } : {}),
+      ...(shortcutAccelerator ? { shortcutAccelerator } : {}),
     });
     const run = async (action: ThreadActionMenuSelection) => {
       const api = readLocalApi();
@@ -265,6 +287,19 @@ export function useThreadActionMenu(input: {
           return;
         case "find":
           onFind?.(threadRef);
+          return;
+        case "popout":
+          if (!wasPoppedOut) {
+            popOutThread(threadRef);
+            return;
+          }
+          closeThreadPopout(threadRef);
+          // The thread comes into view in the main window. Chosen in the pop-out, its router
+          // also brings that window to the front.
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          });
           return;
         case "project-settings": {
           const project = projects.find(
@@ -485,7 +520,7 @@ export function useThreadActionMenu(input: {
     void (async () => {
       const api = readLocalApi();
       if (!api || threadRef === null) return;
-      const menu = readMenu(shortcutLabel);
+      const menu = readMenu(shortcutLabel, shortcutAccelerator);
       if (!menu) {
         failureToast(
           m(msg("Thread actions unavailable")),

@@ -1,3 +1,5 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Jones settlement coverage kept from the Jones
+// version; its fixtures predate this rule and stub only boundary services.
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";

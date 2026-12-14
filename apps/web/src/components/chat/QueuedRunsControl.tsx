@@ -18,7 +18,10 @@ import {
 } from "@t3tools/client-runtime/jones/imported-history/continuation";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { deriveThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  deriveThreadQueueWorkflowState,
+  queuedRunMoves,
+} from "@t3tools/client-runtime/state/thread-workflows";
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
@@ -44,6 +47,7 @@ import {
   ArrowUpIcon,
   CalendarClockIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
   MessagesSquareIcon,
   PencilIcon,
   XIcon,
@@ -115,6 +119,7 @@ export function QueuedRunsControl({
   ...props
 }: {
   readonly ref?: Ref<QueuedRunsControlHandle>;
+  readonly canOperateThread: boolean;
   readonly steerShortcut?: KeybindingShortcut | null;
   readonly editShortcutLabel?: string | null;
   readonly environmentId: EnvironmentId;
@@ -351,8 +356,9 @@ export function QueuedRunsControl({
     })),
   ];
 
-  const move = async (runId: RunId, beforeRunId: RunId | null) => {
+  const move = async (runId: RunId, beforeRunId: RunId | null, expand = false) => {
     if (queueBusy || steerInFlightRef.current || removals.isBusy()) return;
+    if (expand) setShowAll(true);
     steerInFlightRef.current = true;
     setBusyRunId(runId);
     await Promise.resolve()
@@ -509,9 +515,17 @@ export function QueuedRunsControl({
               );
           const rowRunId = item.runId;
           const rowServerIndex = item.serverIndex;
-          const rowDraggable =
-            rowRunId !== null && rowServerIndex !== null && canReorder && !queueBusy;
+          const lastCollapsedRow = collapsible && !showAll && position === visibleItems.length - 1;
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
+          // One gate for the drag handle and the Move up/down buttons.
+          const rowReorderable =
+            props.canOperateThread &&
+            canReorder &&
+            rowRunId !== null &&
+            rowServerIndex !== null &&
+            queued.length > 1 &&
+            !isEditing;
+          const rowDraggable = rowReorderable && !queueBusy;
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
           const movesCommandFirst = isSlashCommand(sentText) && parseGoalCommand(sentText) === null;
@@ -556,7 +570,6 @@ export function QueuedRunsControl({
                 event.preventDefault();
                 completeDrag(dragState.runId, dragState.insertIndex);
               }}
-
               key={item.key}
               aria-label={gt`Queued message ${{ position: position + 1 }} of ${{ total: items.length }}, not sent`}
               aria-posinset={position + 1}
@@ -574,26 +587,49 @@ export function QueuedRunsControl({
                 onOpenThread={props.onOpenThread}
                 onImageExpand={props.onImageExpand}
               >
-                {canReorder && rowRunId !== null && rowServerIndex !== null ? (
+                {rowReorderable ? (
+                  <span className="flex opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
+                    {queuedRunMoves(queued, rowServerIndex, messages).map(
+                      ({ id, title, beforeRunId }) => (
+                        <SharedTooltipTrigger
+                          key={id}
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={title}
+                              disabled={
+                                busyRunId !== null || queueBusy || beforeRunId === undefined
+                              }
+                              onClick={() => {
+                                if (beforeRunId === undefined) return;
+                                void move(
+                                  rowRunId,
+                                  beforeRunId,
+                                  id === "moveDown" && lastCollapsedRow,
+                                );
+                              }}
+                            />
+                          }
+                          label={title}
+                        >
+                          {id === "moveUp" ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                        </SharedTooltipTrigger>
+                      ),
+                    )}
+                  </span>
+                ) : null}
+                {rowReorderable ? (
+                  // Pointer-only: Move up and Move down cover keyboard and touch.
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label="Reorder queued message (drag, or press the arrow keys)"
+                    aria-label={gt`Drag to reorder queued message`}
+                    tabIndex={-1}
                     className="cursor-grab active:cursor-grabbing disabled:cursor-default"
                     disabled={queueBusy}
                     onPointerDown={() => {
                       dragArmedRunIdRef.current = rowRunId;
-                    }}
-                    onKeyDown={(event) => {
-                      if (queueBusy || steerInFlightRef.current || removals.isBusy()) return;
-                      if (event.key === "ArrowUp" && rowServerIndex > 0) {
-                        event.preventDefault();
-                        void move(rowRunId, queued[rowServerIndex - 1]?.run.id ?? null);
-                      }
-                      if (event.key === "ArrowDown" && rowServerIndex < queued.length - 1) {
-                        event.preventDefault();
-                        void move(rowRunId, queued[rowServerIndex + 2]?.run.id ?? null);
-                      }
                     }}
                   >
                     <GripVerticalIcon />

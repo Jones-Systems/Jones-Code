@@ -1,6 +1,7 @@
 import type { UsageProviderKind, UsageTokenTotals } from "@t3tools/contracts";
 import {
   isModelCostUnknown,
+  splitOutputTokens,
   type CategoryCost,
   type DailyTotals,
   type HourlyTotals,
@@ -87,9 +88,8 @@ export function costTypeSegments(cost: CategoryCost): readonly ShareSegment[] {
   ];
 }
 
-export function tokenTypeSegments(
-  tokens: Omit<UsageTokenTotals, "reasoningTokens">,
-): readonly ShareSegment[] {
+export function tokenTypeSegments(tokens: UsageTokenTotals): readonly ShareSegment[] {
+  const { thinking, otherOutput } = splitOutputTokens(tokens);
   return [
     {
       label: msg({ context: "input tokens" })`Input`,
@@ -103,7 +103,12 @@ export function tokenTypeSegments(
       color: TYPE_COLORS.cacheWrite,
       zeroLabel: "0 reported",
     },
-    { label: msg("Output"), value: tokens.outputTokens, color: TYPE_COLORS.output },
+    { label: msg("Thinking"), value: thinking, color: TYPE_COLORS.other },
+    {
+      label: thinking > 0 ? msg("Other output") : msg("Output"),
+      value: otherOutput,
+      color: TYPE_COLORS.output,
+    },
   ];
 }
 

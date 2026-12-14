@@ -200,7 +200,13 @@ describe("Jones install handoff in the composed update dialog", () => {
       servers: [],
       jonesMachines: [{ environmentId: laptop, label: "Laptop" }],
       providerMachines: mixed
-        ? [{ environmentId: laptop, label: "Laptop", providers: ["Codex · personal"] }]
+        ? [
+            {
+              environmentId: laptop,
+              label: "Laptop",
+              candidates: [{ driver: ProviderDriverKind.make("codex") }],
+            },
+          ]
         : [],
       skipped: [],
     });
@@ -225,14 +231,12 @@ describe("Jones install handoff in the composed update dialog", () => {
       )
       .toBeVisible();
     if (mixed) {
-      await expect.element(dialog.getByText("Codex · personal", { exact: true })).toBeVisible();
+      await expect.element(dialog.getByText("Codex", { exact: true })).toBeVisible();
       await expect.element(dialog.getByText("1 provider update", { exact: true })).toBeVisible();
       await dialog.getByRole("button", { name: "Update providers only" }).click();
       expect(updateProviders).toHaveBeenCalledOnce();
     } else {
-      await expect
-        .element(dialog.getByText("Codex · personal", { exact: true }))
-        .not.toBeInTheDocument();
+      await expect.element(dialog.getByText("Codex", { exact: true })).not.toBeInTheDocument();
       await expect
         .element(dialog.getByRole("button", { name: "Update providers only" }))
         .not.toBeInTheDocument();

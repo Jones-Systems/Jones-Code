@@ -16,6 +16,7 @@ import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
 import * as DesktopUiVariationsService from "../jones/uiVariations/DesktopUiVariationsService.ts";
 import { buildUiVariationsMenuItem } from "../jones/uiVariations/menuItems.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
+import * as JonesRemedies from "../jones/remedies.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
@@ -99,6 +100,30 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       ),
       buttons: [m(msg("OK"))],
     });
+  } else if (updateState.status === "manual" && updateState.availableVersion) {
+    const { response } = yield* electronDialog.showMessageBox({
+      type: "info",
+      title: m(msg("Manual update required")),
+      message: m(msg`T3 Code ${{ version: updateState.availableVersion }} is available.`),
+      detail: m(
+        msg(
+          "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
+        ),
+      ),
+      // Jones: no public download page; copy Jones update help instead of opening upstream's.
+      buttons: ["Copy update help", m(msg("Later"))],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) {
+      const shell = yield* ElectronShell.ElectronShell;
+      yield* shell.copyText(
+        JonesRemedies.manualUpdateHelpDetails({
+          appVersion: updateState.currentVersion,
+          availableVersion: updateState.availableVersion,
+        }),
+      );
+    }
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({
       type: "info",

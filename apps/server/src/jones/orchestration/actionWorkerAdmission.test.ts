@@ -225,13 +225,16 @@ it.effect("CORE-A4 does not poll claims for due titles on the reserved worker", 
     yield* f.start(2, 10_000);
     assert.equal(yield* Queue.take(f.started), titles[0]!.id);
     yield* TestClock.adjust("0 millis");
-    assert.deepEqual(yield* Ref.get(f.attempts), { urgent: 0, action: 1, mixed: 1 });
+    // Upstream: a claimed title releases its mixed slot: the mixed lane claims
+    // once more, finds the title cap reached, and idles like the reserved worker.
+    assert.deepEqual(yield* Ref.get(f.attempts), { urgent: 0, action: 1, mixed: 2 });
 
     yield* TestClock.adjust("9999 millis");
-    assert.deepEqual(yield* Ref.get(f.attempts), { urgent: 0, action: 1, mixed: 1 });
+    assert.deepEqual(yield* Ref.get(f.attempts), { urgent: 0, action: 1, mixed: 2 });
     assert.equal(Option.getOrThrow(yield* f.outbox.get(titles[1]!.id)).attemptCount, 0);
     yield* TestClock.adjust("1 millis");
-    assert.deepEqual(yield* Ref.get(f.attempts), { urgent: 0, action: 2, mixed: 1 });
+    assert.deepEqual(yield* Ref.get(f.attempts), { urgent: 0, action: 2, mixed: 3 });
+    assert.equal(Option.getOrThrow(yield* f.outbox.get(titles[1]!.id)).attemptCount, 0);
   }).pipe(Effect.scoped, Effect.provide(layerOutbox.pipe(Layer.provideMerge(TestClock.layer())))),
 );
 

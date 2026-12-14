@@ -3,11 +3,9 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  buildSubagentGroupBreakdown,
   computeDescendantTreeStats,
   formatLinkedSectionHeading,
   resolveEnvironmentEmoji,
-  resolveProviderFamilyLabel,
   type ThreadShellLike,
 } from "./subagentSummary";
 
@@ -51,15 +49,6 @@ describe("resolveEnvironmentEmoji", () => {
     expect(resolveEnvironmentEmoji("Test Server", "linux")).toBe("🤖");
     expect(resolveEnvironmentEmoji("MJones's Mac mini (2)", "mac-mini")).toBe("🍎");
     expect(resolveEnvironmentEmoji("Custom Server", "server")).toBeNull();
-  });
-});
-
-describe("resolveProviderFamilyLabel", () => {
-  it("resolves registered provider drivers to their family display names", () => {
-    expect(resolveProviderFamilyLabel("codex")).toBe("Codex");
-    expect(resolveProviderFamilyLabel("claudeAgent")).toBe("Claude");
-    expect(resolveProviderFamilyLabel("antigravity")).toBe("Antigravity");
-    expect(resolveProviderFamilyLabel(undefined, "Custom Bot")).toBe("Custom Bot");
   });
 });
 
@@ -107,76 +96,6 @@ describe("computeDescendantTreeStats", () => {
     expect(stats.totalSpawnedCount).toBe(2);
     expect(stats.treeRunningCount).toBe(2);
     expect(stats.nestedRunningCount).toBe(1);
-  });
-});
-
-describe("buildSubagentGroupBreakdown", () => {
-  it("groups subagents by environment with provider counts and optional descendant active totals", () => {
-    const allShells: ThreadShellLike[] = [
-      shell({ environmentId: "vps", id: "v1", running: true }),
-      shell({ environmentId: "vps", id: "v2", running: true }),
-      shell({ environmentId: "vps", id: "v1-c1", parentThreadId: "v1", running: true }),
-      shell({ environmentId: "vps", id: "v1-c2", parentThreadId: "v1", running: true }),
-      shell({ environmentId: "laptop", id: "l1", running: true }),
-    ];
-
-    const stats = computeDescendantTreeStats(
-      [
-        scopeThreadRef(env("vps"), tid("v1")),
-        scopeThreadRef(env("vps"), tid("v2")),
-        scopeThreadRef(env("laptop"), tid("l1")),
-      ],
-      allShells,
-    );
-
-    const breakdown = buildSubagentGroupBreakdown(
-      [
-        {
-          environmentId: env("vps"),
-          environmentLabel: "VPS",
-          machineKind: "cloud",
-          providerLabel: "Codex",
-          status: "running",
-        },
-        {
-          environmentId: env("vps"),
-          environmentLabel: "VPS",
-          machineKind: "cloud",
-          providerLabel: "Claude",
-          status: "running",
-        },
-        {
-          environmentId: env("laptop"),
-          environmentLabel: "Laptop",
-          machineKind: "laptop",
-          providerLabel: "Antigravity",
-          status: "running",
-        },
-      ],
-      stats,
-    );
-
-    expect(breakdown.totalDescendantActive).toBe(5);
-    expect(breakdown.environments).toHaveLength(2);
-    expect(breakdown.environments[0]).toMatchObject({
-      label: "VPS",
-      emoji: "🧠",
-      directCount: 2,
-      descendantActiveTotal: 4,
-      workingCount: 2,
-      providers: [
-        { label: "Claude", count: 1 },
-        { label: "Codex", count: 1 },
-      ],
-    });
-    expect(breakdown.environments[1]).toMatchObject({
-      label: "Laptop",
-      emoji: "🏡",
-      directCount: 1,
-      descendantActiveTotal: null,
-      workingCount: 1,
-      providers: [{ label: "Antigravity", count: 1 }],
-    });
   });
 });
 

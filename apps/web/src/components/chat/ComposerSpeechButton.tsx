@@ -78,6 +78,7 @@ export function StopGlyph() {
 
 type SpeechControlsProps = {
   state: VoiceInputState;
+  rawAudio?: boolean | undefined;
   shortcutLabel?: string | null | undefined;
   disabled?: boolean | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -91,6 +92,8 @@ type SpeechControlsProps = {
   download?: DownloadProgress | undefined;
   onStart(): void;
   onStop(): void;
+  /** Called when the pointer or focus reaches the idle mic, so the model loads before a press. */
+  onPrewarm?: (() => void) | undefined;
 };
 
 /**
@@ -102,23 +105,28 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
   const m = useMessages();
   const { phase } = props.state;
   if (phase === "error" && !props.floatingStatus) return null;
-  const download = props.download ?? null;
+  const download = props.rawAudio ? null : (props.download ?? null);
   const recording = phase === "recording";
   // With its notice floating, a failed dictation leaves the mic ready to record again.
   const idle = (phase === "idle" || phase === "error") && download === null;
   // A failed transcription keeps its audio, so the next press retries it instead of recording.
-  const retries = phase === "error" && props.state.errorCode === "transcription-failed";
+  const retries =
+    !props.rawAudio && phase === "error" && props.state.errorCode === "transcription-failed";
   const label = idle
     ? retries
       ? gt`Retry transcription`
-      : gt`Start voice input`
+      : props.rawAudio
+        ? gt`Record audio`
+        : gt`Start voice input`
     : recording
       ? gt`Stop voice input`
-      : (resolveSpeechPresentation(
-          download ? { ...props.state, phase: "preparing" } : props.state,
-          download,
-          m,
-        ).status ?? "");
+      : phase === "transcribing" && props.rawAudio
+        ? gt`Saving…`
+        : (resolveSpeechPresentation(
+            download ? { ...props.state, phase: "preparing" } : props.state,
+            download,
+            m,
+          ).status ?? "");
   const showsShortcut = (idle || recording) && props.shortcutLabel;
   const onClick = () => {
     if (recording) props.onStop();
@@ -137,6 +145,8 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
           aria-disabled={!idle && !recording ? true : undefined}
           disabled={idle && props.disabled}
           onPointerDown={keepFocus}
+          onPointerEnter={idle ? props.onPrewarm : undefined}
+          onFocus={idle ? props.onPrewarm : undefined}
           onClick={onClick}
           className="shrink-0"
         />
@@ -207,8 +217,8 @@ function ComposerSpeechDownload(props: {
     props.progress,
     m,
   );
-  const content = (
-    <>
+  return (
+    <VoiceInputPill>
       <SharedTooltipTrigger
         render={
           <Button
@@ -229,9 +239,8 @@ function ComposerSpeechDownload(props: {
         <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
         <span className="min-w-0 truncate text-sm text-muted-foreground">{status}</span>
       </div>
-    </>
+    </VoiceInputPill>
   );
-  return <VoiceInputPill>{content}</VoiceInputPill>;
 }
 
 /**
@@ -241,10 +250,10 @@ function ComposerSpeechDownload(props: {
 export function ComposerDictationLevel(props: {
   ownerKey: string;
   live: boolean;
-  /** `row` fills an empty draft; `pill` is the short meter that floats above a draft with text. */
-  size?: "row" | "pill";
+  /** `row` fills an empty draft; `pill` is the short meter that floats above a draft with text. `compact` shares the controls row. */
+  size?: "row" | "pill" | "compact";
 }) {
-  const session = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
+  const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
   const { levels } = useVoiceInputSessionActivity(session, props.ownerKey);
   // After Stop the bars hold their last shape, dimmed, until the transcript takes their place.
   return (
@@ -254,7 +263,11 @@ export function ComposerDictationLevel(props: {
       fadeEdges
       className={cn(
         "text-foreground",
-        props.size === "pill" ? "h-5 w-40 shrink-0" : "h-8 w-full",
+        props.size === "pill"
+          ? "h-5 w-40 shrink-0"
+          : props.size === "compact"
+            ? "h-5 min-w-6 flex-1"
+            : "h-8 w-full",
         !props.live && "opacity-50",
       )}
     />
@@ -352,5 +365,9 @@ export function ComposerSpeechNotice(props: {
       </VoiceInputPill>
     ) : null;
   // The capsules are translucent; this backs them so text under the notice does not show through.
-  return content ? <div className="rounded-full bg-popover shadow-lg">{content}</div> : null;
+  return content ? (
+    <div className="absolute end-0 bottom-full z-20 mb-2 w-max max-w-[min(22rem,100%)] rounded-full bg-popover shadow-lg">
+      {content}
+    </div>
+  ) : null;
 }

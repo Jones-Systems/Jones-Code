@@ -75,14 +75,17 @@ vi.mock(import("../../state/shell"), async (original) => {
 });
 vi.mock(import("../../state/threads"), async (original) => {
   const actual = await original();
+  const threadShellAtom = ({ environmentId, threadId }: ScopedThreadRef) => {
+    const source = state.threadShells.get(threadId);
+    return Atom.make(source ? scopeThreadShell(environmentId, source) : null);
+  };
   return {
     ...actual,
     environmentThreadShells: {
       ...actual.environmentThreadShells,
-      threadShellAtom: ({ environmentId, threadId }) => {
-        const source = state.threadShells.get(threadId);
-        return Atom.make(source ? scopeThreadShell(environmentId, source) : null);
-      },
+      threadShellAtom,
+      // Thread links and chips read the quiet shell, which ignores streaming ticks.
+      quietThreadShellAtom: threadShellAtom,
     },
     threadFamilies: { ...actual.threadFamilies, familyAtom: () => state.familyAtom! },
   };

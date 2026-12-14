@@ -4,6 +4,7 @@ import {
   isDelegatedAppThread,
   OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
+  ProviderRequestKind,
   type OrchestrationV2Run,
   RunId,
 } from "@t3tools/contracts";
@@ -1035,6 +1036,50 @@ export const makeMemoryLayer = (
             archivedThreads: visible.filter((thread) => thread.archivedAt !== null),
           };
         }),
+        applyStoredEvents: (events) =>
+          Effect.forEach(events, ({ event }) => service.apply(event), { discard: true }),
+        getPendingHandoffSnapshot: Effect.fn("ProjectionStore.getPendingHandoffSnapshot")(
+          function* () {
+            const projections = [...(yield* Ref.get(replayState)).projections.values()];
+            return {
+              threadIds: projections
+                .filter(
+                  ({ thread }) =>
+                    thread.deletedAt === null &&
+                    thread.archivedAt === null &&
+                    (thread.handoff?.state === "pending" || thread.handoff?.state === "departing"),
+                )
+                .toSorted(
+                  (left, right) =>
+                    DateTime.toEpochMillis(left.thread.updatedAt) -
+                      DateTime.toEpochMillis(right.thread.updatedAt) ||
+                    left.thread.id.localeCompare(right.thread.id),
+                )
+                .map(({ thread }) => thread.id),
+              snapshotSequence: yield* Ref.get(sequence),
+            };
+          },
+        ),
+        findWelcomeThreadId: Effect.fn("ProjectionStore.findWelcomeThreadId")(
+          function* (projectId) {
+            const [first] = [...(yield* Ref.get(replayState)).projections.values()]
+              .filter(
+                ({ thread }) =>
+                  thread.projectId === projectId &&
+                  thread.deletedAt === null &&
+                  thread.archivedAt === null &&
+                  thread.lineage.relationshipToParent !== "subagent" &&
+                  thread.lineage.sideChat !== true,
+              )
+              .toSorted(
+                (left, right) =>
+                  DateTime.toEpochMillis(left.thread.updatedAt) -
+                    DateTime.toEpochMillis(right.thread.updatedAt) ||
+                  left.thread.id.localeCompare(right.thread.id),
+              );
+            return first?.thread.id ?? null;
+          },
+        ),
         listActiveSubagentThreadIds: Effect.fn("ProjectionStore.listActiveSubagentThreadIds")(
           function* () {
             const existing = (yield* Ref.get(replayState)).projections;
@@ -1430,24 +1475,50 @@ export const makeMemoryLayer = (
           },
         ),
         getUnreadableThreadIds: () => Effect.succeed([]),
-        getPendingNativeUserInputs: Effect.fn("ProjectionStore.getPendingNativeUserInputs")(
-          function* (threadId, providerTurnId) {
+        getPendingNativeRequests: Effect.fn("ProjectionStore.getPendingNativeRequests")(
+          function* (threadId, providerTurnId, retained) {
             const projection = (yield* Ref.get(replayState)).projections.get(threadId);
             if (projection === undefined) return { runtimeRequests: [], nodes: [], turnItems: [] };
+            const kept = new Set(retained);
+            const subagentIds = new Set(projection.subagents.map((subagent) => subagent.id));
+            const nestedApproval = new Set(
+              projection.nodes
+                .filter(
+                  (node) =>
+                    node.kind === "approval_request" &&
+                    node.parentNodeId !== null &&
+                    subagentIds.has(node.parentNodeId),
+                )
+                .map((node) => node.id),
+            );
             const runtimeRequests = projection.runtimeRequests.filter(
               (request) =>
                 request.providerTurnId === providerTurnId &&
-                request.kind === "user_input" &&
                 request.status === "pending" &&
-                request.responseCapability.type !== "message",
+                (request.kind === "user_input" ||
+                  (ProviderRequestKind.literals as ReadonlyArray<string>).includes(request.kind)) &&
+                !nestedApproval.has(request.nodeId) &&
+                request.responseCapability.type !== "message" &&
+                !kept.has(request.id),
             );
+            if (runtimeRequests.length === 0) return { runtimeRequests, nodes: [], turnItems: [] };
             const requestIds = new Set(runtimeRequests.map((request) => request.id));
             const nodeIds = new Set(runtimeRequests.map((request) => request.nodeId));
             return {
               runtimeRequests,
-              nodes: projection.nodes.filter((node) => nodeIds.has(node.id)),
+              nodes: projection.nodes.filter(
+                (node) =>
+                  nodeIds.has(node.id) &&
+                  (node.kind === "approval_request" || node.kind === "user_input_request"),
+              ),
               turnItems: projection.turnItems.filter(
-                (item) => item.type === "user_input_request" && requestIds.has(item.requestId),
+                (item) =>
+                  item.providerTurnId === providerTurnId &&
+                  (item.status === "pending" ||
+                    item.status === "running" ||
+                    item.status === "waiting") &&
+                  (item.type === "user_input_request" || item.type === "approval_request") &&
+                  requestIds.has(item.requestId),
               ),
             };
           },
@@ -1614,6 +1685,7 @@ export const makeMemoryLayer = (
               ),
               subagents: projection.subagents,
               providerThreads: projection.providerThreads,
+              turnItems: projection.turnItems,
               runsFloor: undefined,
             };
           },
