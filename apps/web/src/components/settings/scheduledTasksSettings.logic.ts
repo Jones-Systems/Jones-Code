@@ -324,7 +324,12 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
 function workspaceDraft(strategy: ScheduledTask["workspaceStrategy"]) {
   return {
     workspaceMode: strategy.type,
-    baseRef: strategy.type === "worktree" ? strategy.baseRef : "",
+    // Jones: an "auto" strategy keeps its optional branch and base ref.
+    ...(strategy.type === "auto" && strategy.branch !== undefined
+      ? { autoBranch: strategy.branch }
+      : {}),
+    baseRef:
+      strategy.type === "worktree" || strategy.type === "auto" ? (strategy.baseRef ?? "") : "",
     startFromOrigin: strategy.type === "worktree" ? (strategy.startFromOrigin ?? false) : true,
     existingWorktreePath: strategy.type === "existing_worktree" ? strategy.worktreePath : "",
   } satisfies Partial<DraftState>;

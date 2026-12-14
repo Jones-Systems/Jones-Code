@@ -665,6 +665,7 @@ export function buildThreadActionMenuItems(
       : [];
   const organizeLead = [...assignment, ...groupItems];
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...environmentAccessItems(state),
     // The way back leads a popped-out thread's menu.
     ...(state.canPopout && state.isPoppedOut
       ? [
@@ -675,26 +676,8 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
-    ...(state.canFind
-      ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
-      : []),
-    ...(state.canPopout && !state.isPoppedOut
-      ? [
-          {
-            id: "popout" as const,
-            label: resolve(msg("Pop out into window")),
-            icon: "square-arrow-out-up-right",
-          },
-        ]
-      : []),
-    ...(state.branch
-      ? [
-          {
-            id: "new-thread-on-branch" as const,
-            label: resolve(msg`New thread on ${{ branch: state.branch }}`),
-            icon: "message-square-plus",
-          },
-        ]
+    ...(state.hasCompletedRun && !state.isRunning
+      ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
       : []),
     ...(state.supports.pinning
       ? [
@@ -830,19 +813,13 @@ export function buildThreadActionMenuItems(
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),
     // Labs OS-window pop-out. Jones's gutter pop-outs ("Open in Left/Right Gutter") follow it.
-    ...(state.canPopout
+    ...(state.canPopout && !state.isPoppedOut
       ? [
-          state.isPoppedOut
-            ? {
-                id: "popout" as const,
-                label: resolve(msg("Return to main window")),
-                icon: "square-arrow-down-left",
-              }
-            : {
-                id: "popout" as const,
-                label: resolve(msg("Pop out into window")),
-                icon: "square-arrow-out-up-right",
-              },
+          {
+            id: "popout" as const,
+            label: resolve(msg("Pop out into window")),
+            icon: "square-arrow-out-up-right",
+          },
         ]
       : []),
     {

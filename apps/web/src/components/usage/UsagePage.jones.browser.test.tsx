@@ -20,7 +20,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { saveUsagePagePreferences } from "./usagePagePreferences";
 import type { UsageView } from "../../state/usage";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
-import { UsageLimitsPooled } from "./UsageLimitsPooled";
+import { collectLimitAccounts, collectLimitPools } from "@t3tools/shared/usageLimits";
+import { UsageLimitLedger } from "./UsageLimitLedger";
 
 const testState = vi.hoisted(() => ({
   useUsage: vi.fn(),
@@ -112,44 +113,27 @@ vi.mock("./usageProviders", async (importOriginal) => {
 
 import { UsagePage } from "./UsagePage";
 
-it("renders one Antigravity legend row and meter segment per bucket across three hosts", async () => {
+it("lists every Antigravity bucket in one limit ledger across three hosts", async () => {
+  const pools = collectLimitPools(
+    collectLimitAccounts(antigravityLimitPresentations()),
+    limitPresentationNow,
+  );
+  const antigravity = pools.find((pool) => pool.driver === "antigravity");
+  expect(antigravity).toBeDefined();
   await using _screen = await render(
-    <UsageLimitsPooled
-      presentations={antigravityLimitPresentations()}
-      now={limitPresentationNow}
-    />,
+    <UsageLimitLedger pool={antigravity!} now={limitPresentationNow} showMachine />,
     { router: "/usage" },
   );
-  const pool = (name: string) => {
-    const heading = [...document.querySelectorAll("h2")].find(
-      (element) => element.textContent === name,
-    );
-    expect(heading).toBeDefined();
-    return heading!.closest("section")!;
-  };
-  const antigravity = pool("Antigravity");
+  const table = document.querySelector<HTMLElement>('[role="table"]');
+  expect(table).not.toBeNull();
   const buckets = [
     "Gemini · 5-hour",
     "Gemini · Weekly",
     "Claude and GPT · 5-hour",
     "Claude and GPT · Weekly",
   ];
-  for (const bucket of buckets) expect(antigravity.textContent).toContain(bucket);
-  const segments = [...antigravity.querySelectorAll<HTMLButtonElement>("button[aria-label]")];
-  expect(segments).toHaveLength(4);
-  expect(segments.map((segment) => segment.getAttribute("aria-label"))).toEqual(
-    expect.arrayContaining([expect.stringContaining("Google account fixture: 40% left")]),
-  );
-  for (const segment of segments) {
-    const buttons = [...segment.parentElement!.querySelectorAll("button")];
-    expect(buttons).toHaveLength(2);
-    expect(buttons.find((button) => button !== segment)?.textContent).toContain(
-      "Google account fixture",
-    );
-  }
-  const codex = pool("Codex");
-  expect(codex.querySelectorAll("button[aria-label]")).toHaveLength(3);
-  expect(codex.querySelectorAll("button")).toHaveLength(6);
+  for (const bucket of buckets) expect(table!.textContent).toContain(bucket);
+  expect(table!.textContent).toContain("Google account fixture");
 });
 
 const environments = [

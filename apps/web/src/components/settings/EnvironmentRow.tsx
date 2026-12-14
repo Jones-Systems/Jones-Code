@@ -99,7 +99,14 @@ export function EnvironmentRow({
   readonly children?: ReactNode;
 }) {
   const header = below !== undefined;
-  const name = <p className="min-w-0 truncate text-sm font-medium text-foreground">{label}</p>;
+  const name = (
+    <p
+      className="min-w-0 truncate text-left text-sm font-medium text-foreground"
+      dir={textDirection(label)}
+    >
+      {label}
+    </p>
+  );
   const line = <div className="truncate text-xs text-muted-foreground">{subtitle}</div>;
   return (
     <div
@@ -115,17 +122,22 @@ export function EnvironmentRow({
         kind={kind}
         className={cn("size-4 text-muted-foreground", dimmed && "opacity-60")}
       />
-      <div className={cn("min-w-0", dimmed && "opacity-60")}>
-        <p
-          className="truncate text-left text-sm font-medium text-foreground"
-          dir={textDirection(label)}
-        >
-          {label}
-        </p>
-        <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
-        {below}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">{children}</div>
+      {header ? (
+        <div className={cn("min-w-0", dimmed && "opacity-60")}>{name}</div>
+      ) : (
+        <div className={cn("min-w-0", dimmed && "opacity-60")}>
+          {name}
+          {line}
+        </div>
+      )}
+      {/* Reserve at least the name's line height, and let taller controls push the subtitle below. */}
+      <div className={cn("flex shrink-0 items-center gap-1", header && "min-h-5")}>{children}</div>
+      {header ? (
+        <div className={cn("col-span-2 col-start-2 min-w-0", dimmed && "opacity-60")}>
+          {line}
+          {below}
+        </div>
+      ) : null}
       {detail ? <div className="col-span-2 col-start-2 min-w-0">{detail}</div> : null}
     </div>
   );

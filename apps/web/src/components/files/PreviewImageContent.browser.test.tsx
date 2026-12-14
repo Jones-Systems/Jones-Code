@@ -106,7 +106,8 @@ it("zooms the image on a trackpad pinch instead of the whole app", async () => {
   );
   const image = host.querySelector("img")!;
   await vi.waitFor(() => expect(image.getBoundingClientRect().width).toBeCloseTo(468));
-  await expect.element(screen.getByText("29%")).toBeVisible();
+  // Jones's ZoomableImage measures zoom from the fitted size.
+  await expect.element(screen.getByRole("textbox", { name: "Zoom percentage" })).toHaveValue("100");
 
   // A desktop thread pop-out creates wheel events in its own window, not this one.
   const popOut = document.createElement("iframe");

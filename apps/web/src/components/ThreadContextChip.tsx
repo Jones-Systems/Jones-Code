@@ -8,6 +8,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
 
+import { SubagentTag } from "~/jones/remoteAgentLineage/SubagentTag";
+import { useLinkedThreadWorkstreamMenu } from "~/jones/workstreams/useLinkedThreadWorkstreamMenu";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { textDirection } from "~/textDirection";
@@ -41,6 +43,11 @@ export function ThreadContextChip(props: {
   const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
   const title = shell?.title?.trim() || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
+  const resolved = shell !== null || metadata != null;
+  const isSubagent = shell ? isDelegatedAppThread(shell) : metadata?.isSubagent === true;
+  const workstream = useLinkedThreadWorkstreamMenu(
+    resolved && !props.unreadable ? { environmentId, id: threadId } : null,
+  );
   const view = useOwnerWindow();
   return (
     <Tooltip>

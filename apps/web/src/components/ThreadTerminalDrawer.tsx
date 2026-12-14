@@ -1416,8 +1416,8 @@ function TerminalSessionViewport({
   };
   const findTotal = find.matches.length;
 
-  return (
-    <div className="relative h-full w-full">
+  const viewport = (
+    <div className={cn("relative h-full w-full", showCopyButton && "min-h-0 flex-1")}>
       <div
         ref={attachContainer}
         tabIndex={-1}

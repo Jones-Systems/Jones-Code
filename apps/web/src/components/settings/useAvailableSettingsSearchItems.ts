@@ -29,20 +29,15 @@ export function useHasSecretProvidersEnvironment() {
   );
 }
 
-/** Keep Tools reachable after removal so the user can turn an agent's server back on. */
-export function useHasMcpGatewayEnvironment() {
+/**
+ * Gates the Tools page, nav and search on any environment that offers MCP tools; the Labs gateway
+ * setting is not part of availability. Failures keep Tools reachable so the user can turn an
+ * agent's server back on.
+ */
+export function useHasMcpToolsEnvironment() {
   const { environments } = useEnvironments();
   const hasFailures = useAtomValue(hasMcpFailuresAtom);
-  return (
-    hasFailures ||
-    environments.some(
-      ({ serverConfig }) =>
-        serverConfig !== null &&
-        (serverConfig.settings.mcpGatewayEnabled ||
-          serverConfig.settings.disabledAgentMcpServers.length > 0 ||
-          Object.keys(serverConfig.settings.mcpServers).length > 0),
-    )
-  );
+  return hasFailures || environments.some(environmentOffersMcpTools);
 }
 
 export function useAvailableSettingsSearchItems() {

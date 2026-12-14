@@ -6,6 +6,7 @@ import {
   isUserAuthoredReviewComment,
   resolveReviewCommentSectionTitle,
 } from "@t3tools/shared/reviewCommentFormat";
+import { isThreadContextAvailable } from "@t3tools/shared/composerContextReferences";
 import { ReadOnlySourcePreview } from "./files/AttachmentFilePreview";
 import type {
   ChatAttachment,

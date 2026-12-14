@@ -177,7 +177,10 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return;
     }
     if (!input.enabled || isCommandPaletteOpen(view)) return;
-    const inSideChatPane = sideChatOwnerFor(event.target) !== null;
+    const sideChat = sideChatOwnerFor(event.target);
+    const inSideChatPane = sideChat !== null;
+    // Jones: a gutter pop-out's side chat keeps its own shortcuts.
+    if (sideChat?.closest("[data-jones-popout-slot]")) return;
     const terminalFocusOwner = getTerminalFocusOwner(doc);
     if (event.defaultPrevented && terminalFocusOwner === null) return;
     let cachedShortcutContext: ReturnType<ChatShortcutsInput["getShortcutContext"]> | undefined;
@@ -273,15 +276,37 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
     if (event.defaultPrevented || isCommandPaletteOpen(view)) return;
-    if (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target)) return;
+    const owner = sideChatOwnerFor(event.target);
+    // Jones: a gutter pop-out slot owns the panel chords of the side chat nested in it.
+    const ownsPanel = owner?.closest("[data-jones-popout-slot]") === pane;
+    if (owner !== pane && !ownsPanel) return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       matchCommand: (candidate) =>
-        SIDE_CHAT_OWN_COMMANDS.has(candidate) || COMPOSER_SHORTCUT_COMMANDS.has(candidate),
+        SIDE_CHAT_OWN_COMMANDS.has(candidate) ||
+        COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
+        (ownsPanel &&
+          (candidate === "rightPanel.toggle" ||
+            candidate === "rightPanel.close" ||
+            (owner === pane && candidate === "terminal.toggle"))),
       readContext: () => input.getShortcutContext(event.target),
     });
-    if (!ownBarePage && !isSideChatCommandTarget(event.target)) return;
+    if (!isSideChatCommandTarget(event.target)) return;
     let run: ChatShortcutHandler | undefined;
-    if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
+    // A nested side chat keeps its own composer and delegates panel chords to this gutter.
+    const popoutControl =
+      ownsPanel &&
+      (command === "rightPanel.toggle" ||
+        command === "rightPanel.close" ||
+        (owner === pane && command === "terminal.toggle"));
+    if (!popoutControl && owner !== pane) return;
+    if (
+      popoutControl &&
+      (isRightPanelShortcutBlockedByContextMenu(command) ||
+        pane.ownerDocument.querySelector(OPEN_LAYER))
+    )
+      return;
+    if (command && (SIDE_CHAT_OWN_COMMANDS.has(command) || popoutControl))
+      run = input.commands[command];
     else if (
       command &&
       (isInsideComposerFloatingLayer(event.target) ||

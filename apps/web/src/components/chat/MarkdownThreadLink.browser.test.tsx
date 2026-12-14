@@ -29,6 +29,10 @@ const state = vi.hoisted(() => ({
   connected: [] as Array<string>,
 }));
 vi.mock(import("../../state/entities"), () => ({
+  useQuietThreadProjection: (ref) =>
+    ref === HERE && state.remoteChild
+      ? ({ projection: { subagents: [{ remoteChild: state.remoteChild }] } } as never)
+      : null,
   useQuietThreadShell: ((ref: { environmentId: string } | null) =>
     ref?.environmentId === "remote"
       ? state.remote

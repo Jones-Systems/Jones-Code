@@ -163,29 +163,6 @@ function BoringSidebarRow() {
   );
 }
 
-function ThreadGroupsRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("thread-groups")}
-      settingKeys={["threadGroupsEnabled"]}
-      description={gt`In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.`}
-      control={
-        <ScopedSwitch
-          settingKeys={["threadGroupsEnabled"]}
-          checked={settings.threadGroupsEnabled}
-          onCheckedChange={(checked) => updateSettings({ threadGroupsEnabled: Boolean(checked) })}
-          aria-label={gt`Thread groups`}
-        />
-      }
-    />
-  );
-}
-
 function BoringSidebarMultilineRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();

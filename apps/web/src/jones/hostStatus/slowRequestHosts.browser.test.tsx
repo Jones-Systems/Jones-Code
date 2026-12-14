@@ -2,9 +2,9 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
-import { startSlowRpcRequestToasts } from "../../components/SlowRpcRequestToastCoordinator";
+import { startSlowRpcRequestToasts } from "./SlowRpcRequestToastCoordinator";
 import { ToastProvider } from "../../components/ui/toast";
-import { acknowledgeRpcRequest, trackRpcRequestSent } from "../../rpc/requestLatencyState";
+import { acknowledgeRpcRequest, trackRpcRequestSent } from "./requestLatencyState";
 
 it("names only the machines with outstanding slow requests before expanding the warning", async () => {
   await using _screen = await render(<ToastProvider>{null}</ToastProvider>);

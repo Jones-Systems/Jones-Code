@@ -162,7 +162,9 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
               const shouldFocusChat = isPointerClick && closeFromPanelByPointer.current;
               closeFromPanelByPointer.current = false;
               onToggleRightPanel();
-              if (shouldFocusChat) requestWorkspaceContentFocus(ownerDocument);
+              if (showWorkspaceControls && shouldFocusChat) {
+                requestWorkspaceContentFocus(ownerDocument);
+              }
             }}
             aria-label={gt`Toggle right panel`}
             data-right-panel-toggle={showWorkspaceControls || undefined}

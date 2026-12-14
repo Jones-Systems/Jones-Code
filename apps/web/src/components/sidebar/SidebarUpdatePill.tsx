@@ -1,8 +1,22 @@
+import { classifiedCheckFeedback } from "../../jones/installStatus/checkFeedback";
+import {
+  JonesInstallChoices,
+  useJonesBulkReview,
+} from "../../jones/installStatus/BulkInstallChoices";
+import {
+  canOpenInstallStatusPill,
+  routeInstallStatusPill,
+  targetForDesktop,
+} from "../../jones/installStatus/entrypoints";
+import { useInstallPlan } from "../../jones/installStatus/useInstallPlan";
+import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
-import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
+import type {
+  JonesUpdateBuildList,
+  JonesUpdateProvenance,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -296,10 +310,10 @@ export async function installLocalUpdate(
 
 function ManualUpdateNotice({
   version,
-  channel,
+  currentVersion,
 }: {
   version: string;
-  channel: DesktopUpdateState["channel"];
+  currentVersion: string;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -327,12 +341,12 @@ function ManualUpdateNotice({
             <Button size="sm" variant="ghost" onClick={() => dismiss(version)}>
               <T>Dismiss</T>
             </Button>
-            <Button
+            {/* Jones: no public download page; copy Jones update help instead of upstream's. */}
+            <CopyManualUpdateHelpButton
               size="sm"
-              onClick={() => void ensureLocalApi().shell.openExternal(desktopDownloadPage(channel))}
-            >
-              <T>Open downloads</T>
-            </Button>
+              appVersion={currentVersion}
+              availableVersion={version}
+            />
           </div>
         </PopoverPopup>
       </Popover>
@@ -464,7 +478,17 @@ function SidebarUpdateControl() {
   );
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
-  const runsEverything = everything.hasUpdates && !isDownloading;
+  const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  const offeredBuild =
+    action === "download" &&
+    state?.jones?.provenance?.version !== undefined &&
+    bridge?.installPlan !== undefined &&
+    bridge.listJonesUpdateBuilds !== undefined &&
+    bridge.selectJonesUpdateBuild !== undefined
+      ? state.jones.provenance
+      : undefined;
+  const hasUpdates = everything.hasUpdates || offeredBuild !== undefined;
+  const runsEverything = hasUpdates && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
@@ -700,7 +724,7 @@ function SidebarUpdateControl() {
       version={everything.version}
       serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
-      rows={everything.rows}
+      rows={review?.remainingRows ?? everything.rows}
       notes={
         manualVersion
           ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
@@ -923,7 +947,7 @@ function SidebarUpdateControl() {
   return (
     <>
       {manualVersion && state && !run ? (
-        <ManualUpdateNotice version={manualVersion} channel={state.channel} />
+        <ManualUpdateNotice version={manualVersion} currentVersion={state.currentVersion} />
       ) : null}
       {control}
       {confirmDialog}

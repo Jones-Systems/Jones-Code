@@ -355,6 +355,8 @@ it("isolates pending sidebar commits and preserves permission and delegated visi
     snapshotAtom,
     catalogValueAtom,
     connectionPhaseAtom: () => Atom.make(undefined),
+    shellStateAtom: () => Atom.make({ status: "live" as const, removedAt: new Map() }),
+    threadFamilyAtom: () => Atom.make(AsyncResult.initial()),
     hiddenThreadTagsAtom: () => Atom.make(null),
     threadGroupsEnabledAtom: () => Atom.make(false),
   });

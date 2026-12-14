@@ -252,7 +252,8 @@ export type ProviderUpdateRunOutcome =
       readonly driver: ProviderDriverKind;
       readonly message: string | null;
     }
-  | { readonly status: "failed"; readonly line: string };
+  | { readonly status: "failed"; readonly line: string }
+  | { readonly status: "unchanged"; readonly line: string };
 
 export function getProviderUpdateRunOutcome(
   run: ProviderUpdateRun,

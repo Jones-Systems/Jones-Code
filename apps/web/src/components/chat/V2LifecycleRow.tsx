@@ -61,7 +61,6 @@ import {
 } from "lucide-react";
 
 import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   applyProviderInstanceSettings,
@@ -606,20 +605,29 @@ function SubagentTimelineLink(props: {
     ),
   };
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          open === null ? (
-            <WorkLogRow {...row} tabIndex={0} />
-          ) : (
-            <WorkLogButton
-              {...row}
-              aria-label={gt`Open ${{ title: props.title }}`}
-              {...trigger(open, { panel })}
-            />
-          )
-        }
+    <SubagentHoverTooltip
+      triggerKey={open === null ? "static" : "interactive"}
+      trigger={
+        open === null ? (
+          <WorkLogRow {...row} tabIndex={0} />
+        ) : (
+          <WorkLogButton
+            {...row}
+            aria-label={gt`Open ${{ title: props.title }}`}
+            {...trigger(open, { panel })}
+          />
+        )
+      }
+    >
+      <SubagentTimelineTooltip
+        {...props}
+        remote={remote}
+        elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
+        model={agent?.model ?? null}
+        modelSelection={agent?.modelSelection}
+        status={liveStatus}
+        result={agent?.result ?? props.result}
+        progress={agent?.progress ?? props.progress}
       />
     </SubagentHoverTooltip>
   );

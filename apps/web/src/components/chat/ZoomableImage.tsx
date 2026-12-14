@@ -19,6 +19,7 @@ import {
 } from "../../lib/windowControlsOverlay";
 
 import { AttachmentImage } from "../media/AttachmentImage";
+import { useGT } from "gt-react";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 
 const MIN_ZOOM = 0.6;
@@ -113,6 +114,8 @@ export function ZoomableImage({
     top: number;
   } | null>(null);
   const suppressClickRef = useRef(false);
+  // Safari reports a pinch as gesture events with a cumulative scale.
+  const gestureScaleRef = useRef(1);
   const [dragging, setDragging] = useState(false);
   // In short windows, move the image down to make room for the toolbar without shrinking it as much.
   const toolbarSpace = overlay && viewerSize.width < 768 ? 128 : 0;
@@ -214,6 +217,7 @@ export function ZoomableImage({
 
   const attachViewport = (viewport: HTMLDivElement | null) => {
     viewportRef.current = viewport;
+    if (!viewport) return;
     setMounted(true);
     // Trackpad pinch arrives as a ctrlKey wheel; plain wheels pan through native overflow scrolling.
     // React's onWheel is passive and cannot stop the browser's own page zoom.
@@ -228,9 +232,20 @@ export function ZoomableImage({
         y: event.clientY,
       });
     };
+    const gesture = (event: Event) => {
+      event.preventDefault();
+      const scale = (event as Event & { scale?: number }).scale;
+      if (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) return;
+      if (event.type === "gesturechange") changeZoom(zoom * (scale / gestureScaleRef.current));
+      gestureScaleRef.current = scale;
+    };
     viewport.addEventListener("wheel", wheel, { passive: false });
+    viewport.addEventListener("gesturestart", gesture, { passive: false });
+    viewport.addEventListener("gesturechange", gesture, { passive: false });
     return () => {
       viewport.removeEventListener("wheel", wheel);
+      viewport.removeEventListener("gesturestart", gesture);
+      viewport.removeEventListener("gesturechange", gesture);
       viewportRef.current = null;
     };
   };
@@ -304,23 +319,18 @@ export function ZoomableImage({
         ref={attachSizing}
         className={layout === "panel" ? "relative min-h-0 min-w-0 flex-1" : undefined}
       >
-        <AttachmentImage
-          ref={cancelDetachedImage}
-          name={name}
-          mimeType={mimeType}
-          // A discarded render never attaches the ref that cancels the download.
-          src={mounted ? src : undefined}
-          alt={name}
-          draggable={false}
-          className="block max-w-none select-none"
-          style={
-            naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }
-          }
-          onLoad={(event) => {
-            setNaturalSize({
-              width: event.currentTarget.naturalWidth,
-              height: event.currentTarget.naturalHeight,
-            });
+        <div
+          ref={attachViewport}
+          role="region"
+          aria-label={`${name}, zoomable image`}
+          aria-description="Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to cycle zoom, plus or minus to zoom, and 0 to fit."
+          tabIndex={0}
+          className={`${layout === "panel" ? "absolute inset-0 min-h-0 min-w-0" : "max-w-[var(--media-width)]"} overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring`}
+          style={{
+            width: layout === "panel" ? undefined : width || undefined,
+            height: layout === "panel" ? undefined : height || undefined,
+            maxHeight: layout === "panel" ? undefined : maxHeight,
+            cursor: dragging ? "grabbing" : zoom >= 1.5 ? "zoom-out" : "zoom-in",
           }}
           onClick={(event) => {
             // Pointer capture also produces a click after dragging; leave the image zoomed.
@@ -391,9 +401,11 @@ export function ZoomableImage({
         >
           <div style={layout === "panel" ? { minHeight: "100%", display: "flex" } : undefined}>
             <AttachmentImage
+              ref={cancelDetachedImage}
               name={name}
               mimeType={mimeType}
-              src={src}
+              // A discarded render never attaches the ref that cancels the download.
+              src={mounted ? src : undefined}
               allowLargeFile={allowLargeFile}
               alt={name}
               draggable={false}

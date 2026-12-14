@@ -47,7 +47,7 @@ export async function confirmTerminalClose(
                 msg`This stops their running processes and clears their histories: ${{ labels: labels.map((label) => `"${label}"`).join(", ") }}.`,
               ),
             ].join("\n"),
-        { variant: "destructive" },
+        { variant: "destructive", initialFocus: "confirm-destructive" },
         view,
       )) ?? false
     );

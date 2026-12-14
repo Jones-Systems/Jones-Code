@@ -29,7 +29,6 @@ it("initializes React refresh before a shared UI chunk runs in bundled dev", asy
     for (const file of [
       "index.html",
       "src/bootstrap.ts",
-      "src/env.ts",
       "src/lib/bootError.ts",
       "src/lib/chunkReloadGuard.ts",
     ]) {
@@ -42,19 +41,7 @@ it("initializes React refresh before a shared UI chunk runs in bundled dev", asy
     await NodeFSP.writeFile(
       NodePath.join(root, "src/main.tsx"),
       `import { Shared } from "./shared";
-export const startup = Promise.resolve().then(() =>
-  globalThis.onStarted({ entry: "main", renderedElement: Shared() }),
-);`,
-    );
-
-    await NodeFSP.writeFile(
-      NodePath.join(root, "src/hostedPairing.ts"),
-      "export function isHostedStaticApp() { return true; }",
-    );
-    await NodeFSP.writeFile(
-      NodePath.join(root, "src/workQueuePreview.tsx"),
-      `import { Shared } from "./shared";
-globalThis.onStarted({ entry: "queue", renderedElement: Shared() });`,
+export const startup = Promise.resolve().then(() => globalThis.onStarted(Shared()));`,
     );
 
     server = await createServer({
@@ -112,8 +99,7 @@ globalThis.onStarted({ entry: "queue", renderedElement: Shared() });`,
       `import assert from "node:assert/strict";
 const started = Promise.withResolvers();
 globalThis.window = globalThis;
-globalThis.window.location = new URL(process.argv[2], "https://preview.example.com");
-globalThis.window.addEventListener = () => {};
+globalThis.addEventListener = () => {};
 globalThis.document = {
   createElement: () => ({ relList: { supports: () => true } }),
   getElementById: () => null,
@@ -126,24 +112,15 @@ globalThis.__rolldown_runtime__ = {
 globalThis.onStarted = started.resolve;
 console.error = (_message, error) => started.reject(error);
 await import("./assets/index.js");
-const { entry, renderedElement } = await started.promise;
-assert.equal(entry, process.argv[3]);
-assert.equal(renderedElement.props.children, "ready");
+const element = await started.promise;
+assert.equal(element.props.children, "ready");
 assert.equal(typeof window.$RefreshReg$, "function");
 console.log("App started with React refresh ready.");`,
     );
-    for (const [pathname, expectedEntry] of [
-      ["/", "main"],
-      ["/work-queue", "queue"],
-    ] as const) {
-      const result = await execFile("node", [runner, pathname, expectedEntry]);
-      expect(result.stdout).toContain("App started with React refresh ready.");
-    }
+    const result = await execFile("node", [runner]);
+    expect(result.stdout).toContain("App started with React refresh ready.");
   } finally {
-    try {
-      await server?.close();
-    } finally {
-      await NodeFSP.rm(root, { recursive: true, force: true });
-    }
+    await server?.close();
+    await NodeFSP.rm(root, { recursive: true, force: true });
   }
 });

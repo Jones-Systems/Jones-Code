@@ -66,8 +66,8 @@ export interface SettingsSearchItem {
   readonly windowsOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly secretProvidersOnly?: boolean;
-  /** Shown when Tools is available on a connected environment. */
-  readonly mcpGatewayOnly?: boolean;
+  /** Shown only where some environment can manage MCP servers, whether or not the Labs MCP gateway is on. */
+  readonly mcpToolsOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -204,7 +204,8 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 
 /**
  * Sidebar groups. Secrets shows only when some environment's server enables secret providers, and
- * Tools when an environment has MCP servers to manage or the Labs gateway on.
+ * Tools only when some environment's server config is known: MCP server management does not
+ * need the Labs MCP gateway, which only governs T3-held sign-ins.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
@@ -647,17 +648,6 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",
     searchTerms: [msg("beta folders project tree classic sidebar")],
-  },
-  {
-    id: "thread-groups",
-    title: msg("Thread groups"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "beta group related threads sidebar machines add to group move to group organize by topic projects forks subagents",
-      ),
-    ],
   },
   {
     id: "boring-sidebar-multiline",

@@ -21,6 +21,7 @@ import {
   composerImageDedupKey,
   rememberComposerImageBytes,
 } from "./components/chat/composerAttachmentFiles";
+import { serializeComposerImages } from "./components/chat/composerImagePersistence";
 import {
   clearComposerDraftHistory,
   clearComposerDraftHistoryWhere,
@@ -2643,13 +2644,17 @@ function migratePersistedComposerDraftStoreState(
   };
 }
 
-function serializeComposerThreadDraft(draft: ComposerThreadDraftState, keepEmpty = false) {
+function serializeComposerThreadDraft(
+  draft: ComposerThreadDraftState,
+  keepEmpty = false,
+  attachments: ComposerThreadDraftState["persistedAttachments"] = draft.persistedAttachments,
+) {
   const hasModelData =
     Object.keys(draft.modelSelectionByProvider).length > 0 || draft.activeProvider !== null;
   if (
     !keepEmpty &&
     draft.prompt.length === 0 &&
-    draft.persistedAttachments.length === 0 &&
+    attachments.length === 0 &&
     draft.files.length === 0 &&
     draft.terminalContexts.length === 0 &&
     draft.previewAnnotations.length === 0 &&
@@ -2666,7 +2671,7 @@ function serializeComposerThreadDraft(draft: ComposerThreadDraftState, keepEmpty
   }
   const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
     prompt: draft.prompt,
-    attachments: draft.persistedAttachments.map((attachment) =>
+    attachments: attachments.map((attachment) =>
       attachment.autoLaunchRecovery ? { ...attachment, dataUrl: "" } : attachment,
     ),
     ...(draft.files.length > 0
@@ -2787,92 +2792,12 @@ export function partializeComposerDraftStoreState(
         attachments = draft.images.flatMap(({ id }) => byId.get(id) ?? []);
       }
     }
-    const hasModelData =
-      Object.keys(draft.modelSelectionByProvider).length > 0 || draft.activeProvider !== null;
-    if (
-      draft.prompt.length === 0 &&
-      attachments.length === 0 &&
-      draft.files.length === 0 &&
-      draft.terminalContexts.length === 0 &&
-      draft.previewAnnotations.length === 0 &&
-      draft.reviewComments.length === 0 &&
-      draft.threadContexts.length === 0 &&
-      draft.environmentContexts.length === 0 &&
-      draft.replyTo === null &&
-      !hasModelData &&
-      draft.runtimeMode === null &&
-      draft.interactionMode === null
-    ) {
-      continue;
-    }
-    const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
-      prompt: draft.prompt,
+    const persistedDraft = serializeComposerThreadDraft(
+      draft,
+      state.draftThreadsByThreadKey[threadKey]?.retained === true,
       attachments,
-      ...(draft.files.length > 0
-        ? {
-            files: draft.files.map((file) => ({
-              id: file.id,
-              name: file.name,
-              mimeType: file.mimeType,
-              sizeBytes: file.sizeBytes,
-              ...(file.source ? { source: file.source } : {}),
-              ...(file.uploadedAttachmentId && file.uploadEnvironmentId
-                ? {
-                    attachmentId: file.uploadedAttachmentId,
-                    environmentId: file.uploadEnvironmentId,
-                  }
-                : {}),
-            })),
-          }
-        : {}),
-      ...(draft.terminalContexts.length > 0
-        ? {
-            terminalContexts: draft.terminalContexts.map((context) => ({
-              id: context.id,
-              threadId: context.threadId,
-              createdAt: context.createdAt,
-              terminalId: context.terminalId,
-              terminalLabel: context.terminalLabel,
-              lineStart: context.lineStart,
-              lineEnd: context.lineEnd,
-              text: context.text,
-            })),
-          }
-        : {}),
-      ...(draft.previewAnnotations.length > 0
-        ? {
-            previewAnnotations: draft.previewAnnotations.map(
-              (annotation) => ({ ...annotation }) as DeepMutable<PreviewAnnotationPayload>,
-            ),
-          }
-        : {}),
-      ...(draft.reviewComments.length > 0
-        ? {
-            reviewComments: draft.reviewComments.map((comment) => ({ ...comment })),
-          }
-        : {}),
-      ...(draft.threadContexts.length > 0
-        ? { threadContexts: draft.threadContexts.map((record) => ({ ...record })) }
-        : {}),
-      ...(draft.environmentContexts.length > 0
-        ? { environmentContexts: draft.environmentContexts.map((record) => ({ ...record })) }
-        : {}),
-      ...(draft.replyTo
-        ? { replyTo: { ...draft.replyTo } as DeepMutable<ResponseContextRecord> }
-        : {}),
-      ...(hasModelData
-        ? {
-            modelSelectionByProvider: compactModelSelectionByProvider(
-              draft.modelSelectionByProvider,
-            ),
-            activeProvider: draft.activeProvider,
-            ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
-          }
-        : {}),
-      ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
-      ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
-    };
-    persistedDraftsByThreadKey[threadKey] = persistedDraft;
+    );
+    if (persistedDraft) persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
   const persistedDraftThreadsByThreadKey: DeepMutable<
     PersistedComposerDraftStoreState["draftThreadsByThreadKey"]
@@ -3029,7 +2954,9 @@ function verifyPersistedAttachments(
     const imageIdSet = new Set(current.images.map((image) => image.id));
     const savedUrls = new Map(saved.map(({ id, dataUrl }) => [id, dataUrl]));
     const persistedAttachments = current.persistedAttachments.filter(
-      ({ id, dataUrl }) => imageIdSet.has(id) && savedUrls.get(id) === dataUrl,
+      // Jones: an auto-launch recovery attachment persists without its bytes.
+      ({ id, dataUrl, autoLaunchRecovery }) =>
+        autoLaunchRecovery || (imageIdSet.has(id) && savedUrls.get(id) === dataUrl),
     );
     const persistedIdSet = new Set(persistedAttachments.map(({ id }) => id));
     const nonPersistedImageIds: string[] = [];

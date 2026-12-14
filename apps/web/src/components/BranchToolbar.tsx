@@ -1,7 +1,13 @@
 import { environmentServerConfigsAtom } from "../state/server";
-import { useAtomValue } from "@effect/atom-react";
 import { MachineIcon, MachineOrigin } from "../jones/remoteAgentLineage/MachineIdentity";
-import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { contextMenuSourceOf } from "../contextMenuSource";
+import {
+  ClipboardApiUnavailableError,
+  ClipboardWriteError,
+  writeTextToClipboard,
+} from "../hooks/useCopyToClipboard";
+import * as Schema from "effect/Schema";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -23,6 +29,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { useAtomValue } from "@effect/atom-react";
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import {
   handleHighlightedPinKeyDown,
@@ -165,6 +172,7 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
 }
 
 interface RunContextSelectorProps {
+  origin?: ReactNode;
   mode?: "toolbar" | "machine" | "workspace";
   workspaceRoot?: string;
   forceNewWorktree: boolean;
@@ -190,6 +198,7 @@ interface RunContextSelectorProps {
 }
 
 const RunContextSelector = memo(function RunContextSelector({
+  origin,
   mode = "toolbar",
   workspaceRoot,
   forceNewWorktree: requestedForceNewWorktree,
@@ -212,8 +221,8 @@ const RunContextSelector = memo(function RunContextSelector({
   addTargets,
   onAddToMachine,
 }: RunContextSelectorProps) {
-  const m = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const conversationAvailable =
     useAtomValue(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
       .conversationWorkspace === true;
@@ -230,6 +239,7 @@ const RunContextSelector = memo(function RunContextSelector({
   const activeEnvironment =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
   const activeDisplayLabel = activeEnvironment?.displayLabel ?? activeEnvironment?.label;
+  // A folder no worktree can come from runs threads in place, whatever mode was requested.
   const forceNewWorktree = offersWorkspaceModes && requestedForceNewWorktree;
   const effectiveEnvMode = offersWorkspaceModes ? requestedEnvMode : "local";
   const WorkspaceIcon =
@@ -242,9 +252,11 @@ const RunContextSelector = memo(function RunContextSelector({
     ? resolveEnvModeLabel("worktree", m)
     : envModeLocked
       ? resolveLockedWorkspaceLabel(activeWorktreePath, effectiveEnvMode, m)
-      : effectiveEnvMode === "worktree"
-        ? resolveEnvModeLabel("worktree", m)
-        : resolveCurrentWorkspaceLabel(activeWorktreePath, m);
+      : effectiveEnvMode === "auto"
+        ? resolveEnvModeLabel("auto", m)
+        : effectiveEnvMode === "worktree"
+          ? resolveEnvModeLabel("worktree", m)
+          : resolveCurrentWorkspaceLabel(activeWorktreePath, m);
   const isPanel = mode !== "toolbar";
   const showMachineMenu = mode !== "workspace" && (showEnvironmentPicker || addTargets.length > 0);
   const showWorkspaceMenu =
@@ -252,7 +264,7 @@ const RunContextSelector = memo(function RunContextSelector({
   const isLocked =
     envLocked || (mode === "machine" ? !showMachineMenu : envModeLocked || !showWorkspaceMenu);
   const showEnvironmentIndicator = mode === "machine" || (mode === "toolbar" && showToolbarMachine);
-  const machineLabel = autoEnvironmentLabel ?? activeEnvironment?.label ?? gt`Run on`;
+  const machineLabel = autoEnvironmentLabel ?? activeDisplayLabel ?? gt`Run on`;
   const context = showEnvironmentIndicator ? machineLabel : workspaceLabel;
   const panelLabel = isPanel ? gt`Run context: ${{ context }}` : undefined;
   const workspacePath =
@@ -287,9 +299,16 @@ const RunContextSelector = memo(function RunContextSelector({
           className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : "size-3 shrink-0"}
           aria-hidden="true"
         />
+      ) : isPanel ? (
+        <MachineIcon
+          label={activeEnvironment?.label}
+          kind={activeEnvironment?.machine}
+          className={THREAD_DETAILS_PANEL_ICON_CLASS}
+        />
       ) : (
         <EnvironmentMachineIcon
           kind={activeEnvironment?.machine ?? "server"}
+          label={activeEnvironment?.label}
           // Wide machine glyphs need a little more box to match the square row icons.
           className={
             isPanel ? cn(THREAD_DETAILS_PANEL_ICON_CLASS, "-mx-px size-4.5") : "size-3 shrink-0"
@@ -312,6 +331,7 @@ const RunContextSelector = memo(function RunContextSelector({
         )}
       </ComposerContextLabel>
       {mode === "machine" && !offersWorkspaceModes ? workspaceIcon : null}
+      {mode === "machine" ? origin : null}
     </>
   );
 
@@ -424,9 +444,16 @@ const RunContextSelector = memo(function RunContextSelector({
                         closeOnClick
                       >
                         <span className="flex w-full min-w-0 items-center gap-1.5">
-                          <EnvironmentMachineIcon kind={env.machine} className="size-3 shrink-0" />
-                          <span className="min-w-0 flex-1 truncate" dir={textDirection(env.label)}>
-                            {env.label}
+                          <EnvironmentMachineIcon
+                            kind={env.machine}
+                            label={env.label}
+                            className="size-3 shrink-0"
+                          />
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            dir={textDirection(env.displayLabel ?? env.label)}
+                          >
+                            {env.displayLabel ?? env.label}
                           </span>
                           <ProjectPinButton
                             name={env.label}
@@ -457,9 +484,16 @@ const RunContextSelector = memo(function RunContextSelector({
                         onClick={() => onAddToMachine(target.environmentId)}
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
-                          <EnvironmentMachineIcon kind={target.machine} className="size-3" />
-                          <span className="min-w-0 truncate" dir={textDirection(target.label)}>
-                            {target.label}
+                          <EnvironmentMachineIcon
+                            kind={target.machine}
+                            label={target.label}
+                            className="size-3"
+                          />
+                          <span
+                            className="min-w-0 truncate"
+                            dir={textDirection(target.displayLabel ?? target.label)}
+                          >
+                            {target.displayLabel ?? target.label}
                           </span>
                         </span>
                       </MenuItem>
@@ -836,7 +870,13 @@ export const BranchToolbar = memo(function BranchToolbar({
       <div className="flex w-full flex-col" data-thread-panel-run-context>
         {panelSection !== "branch" ? (
           <>
-            {showMachine ? <RunContextSelector {...runContextProps} mode="machine" /> : null}
+            {showMachine ? (
+              <RunContextSelector
+                {...runContextProps}
+                mode="machine"
+                origin={<MachineOrigin environmentId={environmentId} threadId={threadId} />}
+              />
+            ) : null}
             {showGitControls || !showMachine ? (
               <RunContextSelector {...runContextProps} mode="workspace" />
             ) : null}

@@ -116,7 +116,12 @@ const [group] = buildSidebarProjectSnapshots({
 it("shows Boring sidebar device preferences read-only while a project is selected", async () => {
   await ensureClientSettingsHydrated();
   await persistClientSettingsPatch(
-    { boringSidebarEnabled: true, boringSidebarMultilineRows: false },
+    {
+      // Labs now asks once per device before showing its settings.
+      labsWarningAccepted: true,
+      boringSidebarEnabled: true,
+      boringSidebarMultilineRows: false,
+    },
     async () => {},
   );
   await using screen = await render(
