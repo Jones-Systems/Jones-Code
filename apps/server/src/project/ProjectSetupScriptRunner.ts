@@ -963,19 +963,16 @@ export const make = Effect.gen(function* () {
     let commandSkipped = false;
     const write = (shell: "ready" | "quiet") =>
       Effect.suspend(() => {
-        // Keep the captured bytes for owned setup. A ready interactive POSIX
-        // shell can receive ordinary multiline setup as a single bracketed paste.
-        const command =
-          !owned &&
-          shell === "ready" &&
-          selectedCompletionShell === "posix" &&
-          commandLine.includes("\r")
-            ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
-            : commandLine;
+        // Keep the captured bytes for owned setup. A live line editor takes the whole
+        // line as one paste, so line-editor plugins (zsh-autopair) cannot rewrite typed
+        // keys and macOS zsh cannot garble long multiline input.
         const writeInput = {
           threadId: input.threadId,
           terminalId,
-          data: projectScriptTerminalInput(command),
+          data:
+            !owned && shell === "ready" && selectedCompletionShell === "posix"
+              ? `\x1b[200~ ${commandLine.replaceAll("\r", "\n")}\x1b[201~\r`
+              : projectScriptTerminalInput(commandLine),
         };
         const action: Effect.Effect<
           void,
@@ -1033,28 +1030,18 @@ export const make = Effect.gen(function* () {
             )
     ).pipe(
       Effect.flatMap(
-        Effect.fnUntraced(function* (shell) {
-          if (shell === "exited" || commandLine === null) return false;
-          const writeInput = {
-            threadId: input.threadId,
-            terminalId,
-            // A shell that exited before this write would otherwise drop it without an error.
-            ...(shellPid === null ? {} : { expectedPid: shellPid }),
-            // A live line editor takes the whole line as one paste, so line-editor plugins
-            // (zsh-autopair) cannot rewrite typed keys and macOS zsh cannot garble long multiline input.
-            data:
-              shell === "ready" && completionShell === "posix"
-                ? `\x1b[200~ ${commandLine.replaceAll("\r", "\n")}\x1b[201~\r`
-                : projectScriptTerminalInput(commandLine),
-          };
-          if (input.canWriteCommand === undefined) {
-            yield* terminalManager.write(writeInput);
-            return true;
-          }
-          const written = yield* terminalManager.writeAuthorized(writeInput, input.canWriteCommand);
-          if (!written) yield* observed?.abandon(true) ?? Effect.void;
-          return written;
-        }),
+        (
+          shell,
+        ): Effect.Effect<
+          void,
+          | ProjectSetupScriptTerminalExitedError
+          | TerminalError
+          | TerminalManager.LegacyTerminalControlError
+          | NativeSetup.NativeSetupControlError
+        > =>
+          shell === "exited"
+            ? Effect.fail(new ProjectSetupScriptTerminalExitedError())
+            : write(shell),
       ),
       Effect.mapError(
         (cause) =>

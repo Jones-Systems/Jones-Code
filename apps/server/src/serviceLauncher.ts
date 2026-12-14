@@ -1998,7 +1998,7 @@ export class Launcher {
     return true;
   }
 
-  async #withCurrentSelection<A>(operation: () => Promise<A>): Promise<A> {
+  async #withCurrentSelection<A>(operation: () => Promise<A>, next?: ServiceState): Promise<A> {
     const release = await this.#recoveryIO.selectionLock(this.#statePath);
     try {
       const selected = await readServiceState(this.#statePath);
@@ -2006,7 +2006,7 @@ export class Launcher {
       // A local install that deferred its restart selects its version and leaves the marker;
       // an update to exactly that version takes over the restart with the usual trial.
       const takesOverDeferredInstall =
-        next.update?.status === "pending" &&
+        next?.update?.status === "pending" &&
         selected.update === undefined &&
         selected.activeVersion === next.update.targetVersion &&
         (await NodeFSP.readFile(restartPending, "utf8").catch(() => undefined))?.trim() ===
@@ -2017,15 +2017,16 @@ export class Launcher {
         !takesOverDeferredInstall &&
         (selected.activeVersion !== this.#state.activeVersion ||
           selected.update?.id !== this.#state.update?.id ||
-          selected.update?.status !== this.#state.update?.status)
+          selected.update?.status !== this.#state.update?.status ||
+          !NodeUtil.isDeepStrictEqual(selected.update, this.#state.update))
       ) {
         throw new Error("Service selection changed. Restart the service before updating.");
       }
-      await writeServiceState(this.#statePath, next);
-      this.#state = next;
+      const result = await operation();
       if (takesOverDeferredInstall) {
         await NodeFSP.rm(restartPending, { force: true }).catch(() => undefined);
       }
+      return result;
     } finally {
       release();
     }
@@ -2040,7 +2041,7 @@ export class Launcher {
       beforeWrite?.();
       await writeState(this.#statePath, next);
       this.#state = next;
-    });
+    }, next);
   }
 
   async #recover(): Promise<void> {
@@ -3440,9 +3441,11 @@ export class Launcher {
     throw new Error(`Active child exited unexpectedly (${String(code ?? signal ?? "unknown")}).`);
   }
 
-  // Stay idle until the lock frees to avoid supervisor restart loops. A pending update resumes its
-  // trial, since the other owner may have migrated the database past fromVersion. Exit 78 comes
-  // before the child opens the database. Retire the backup so a retry cannot undo the owner's writes.
+  /**
+   * Another server owns the home. Every retained record waits for it, then resumes the selected
+   * version; `#startChild` still gates an `intervening-writer` hold on its compatibility readback.
+   * A qualified refusal keeps its snapshot as a failed attempt.
+   */
   async #idleWhileStateDirOwned(): Promise<void> {
     this.#clearTimer();
     const pending = this.#state.update;

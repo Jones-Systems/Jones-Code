@@ -13,6 +13,7 @@ import * as Statement from "effect/sql/Statement";
 import * as Tracer from "effect/Tracer";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as LegacyV1ThreadImporter from "../../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
+import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -57,6 +58,10 @@ it.effect("coherent reference hydrates on writer before entering reader transact
       });
       const serviceLayer = ThreadManagement.layerWithLegacyImporter.pipe(
         Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        // Reads attach no live command output.
+        Layer.provide(
+          Layer.mock(CommandOutputHub.CommandOutputHub)({ withLiveOutput: Effect.succeed }),
+        ),
         // Timeline reads never restore a worktree; a restore here dies.
         Layer.provide(Layer.mock(ThreadWorktreeRestore)({})),
         Layer.provide(
@@ -152,6 +157,10 @@ it.effect.each(["hydration", "projection"] as const)(
       let reads = 0;
       const serviceLayer = ThreadManagement.layerWithLegacyImporter.pipe(
         Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        // Reads attach no live command output.
+        Layer.provide(
+          Layer.mock(CommandOutputHub.CommandOutputHub)({ withLiveOutput: Effect.succeed }),
+        ),
         // Timeline reads never restore a worktree; a restore here dies.
         Layer.provide(Layer.mock(ThreadWorktreeRestore)({})),
         Layer.provide(

@@ -3542,19 +3542,19 @@ export const layer = Layer.effect(
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = pendingBackgroundTasksNeedStamps(
-                event.payload.pendingBackgroundTasks ?? [],
-              )
-                ? yield* readProjectionRow(
-                    writes,
-                    sql<PayloadRow>`
+              const existingRows =
+                event.payload.unconfirmedBackgroundTasks !== undefined ||
+                pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? [])
+                  ? yield* readProjectionRow(
+                      writes,
+                      sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${event.payload.id}
                     LIMIT 1
                   `,
-                  )
-                : [];
+                    )
+                  : [];
               const existing = existingRows[0];
               const payloadJson = yield* encodeProviderThreadPayload(
                 attributePendingBackgroundTasks(
@@ -3607,7 +3607,13 @@ export const layer = Layer.effect(
                 first_run_ordinal = excluded.first_run_ordinal,
                 last_run_ordinal = excluded.last_run_ordinal,
                 updated_at = excluded.updated_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE
+                  WHEN json_type(excluded.payload_json, '$.unconfirmedBackgroundTasks') IS NULL
+                    AND json_type(orchestration_v2_projection_provider_threads.payload_json, '$.unconfirmedBackgroundTasks') = 'array'
+                  THEN json_set(excluded.payload_json, '$.unconfirmedBackgroundTasks',
+                    json_extract(orchestration_v2_projection_provider_threads.payload_json, '$.unconfirmedBackgroundTasks'))
+                  ELSE excluded.payload_json
+                END
             `);
               if (
                 event.payload.appThreadId !== null &&
@@ -6858,6 +6864,8 @@ export const layer = Layer.effect(
           readonly exclude?: ReadonlyArray<string>;
         },
       ) {
+        const discardRecovery =
+          kind === "unread-steers" ? yield* discardedSteerBatches.recoveryUnion : sql``;
         // The outer IN deduplicates candidates before ordering threads for recovery.
         const candidates = (() => {
           switch (kind) {
@@ -10239,10 +10247,11 @@ export const layer = Layer.effect(
             const withWork = workMode !== undefined;
             const withTurnFoldMeta =
               (workMode === "deferred" && deferWorkMode === "turn") || isDeferredTurnWork;
-            // A jump to a target entry selects from the whole index.
-            const local =
-              (workMode === "work") === (throughEntryId !== undefined)
-                ? yield* openLocalTimeline(threadId, withWork, true)
+            // Legacy local cursor pages use the indexed reader's bounded run and attempt reads.
+            // Work and turn folding still use the upstream window; targeted jumps use its full index.
+            const directThread =
+              !withWork && !withTurnFoldMeta && throughEntryId === undefined
+                ? yield* getThread(threadId)
                 : null;
             if (directThread !== null && directThread.deletedAt !== null)
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
@@ -10262,9 +10271,11 @@ export const layer = Layer.effect(
                     directPolicy,
                   ).pipe(Effect.provideService(SqlClient.SqlClient, sql))
                 : null;
+            // Upstream: a fork's older local history (and its folded groups) reads the
+            // fork's own window, which may inherit parent rows, instead of the full index.
             const local =
-              withWork && (workMode === "work") === (throughEntryId !== undefined)
-                ? yield* openLocalTimeline(threadId, withWork)
+              direct === null && (workMode === "work") === (throughEntryId !== undefined)
+                ? yield* openLocalTimeline(threadId, withWork, true)
                 : null;
             const full =
               direct === null && local === null
@@ -11084,82 +11095,23 @@ export const layer = Layer.effect(
       };
     });
 
-    const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            // With crossed bounds or a zero-size backward page the two flags use different cursors.
-            const { afterPosition = -1, beforePosition } = options;
-            const local =
-              options.attachmentId === undefined &&
-              Number.isSafeInteger(options.limit) &&
-              options.limit >= 0 &&
-              Number.isSafeInteger(afterPosition) &&
-              afterPosition >= -1 &&
-              (beforePosition === undefined ||
-                (options.limit > 0 &&
-                  beforePosition > afterPosition &&
-                  (beforePosition === Number.POSITIVE_INFINITY ||
-                    Number.isSafeInteger(beforePosition))))
-                ? yield* openLocalTimeline(threadId)
-                : null;
-            const whole = Effect.gen(function* () {
-              const index = yield* readSnapshotTimelineIndex(threadId, false);
-              const attachmentOwners =
-                options.attachmentId === undefined
-                  ? undefined
-                  : new Set(
-                      (yield* sql<{ thread_id: string; turn_item_id: string }>`
-          SELECT item.thread_id, item.turn_item_id
-          FROM orchestration_v2_projection_turn_items AS item,
-            json_each(item.payload_json, '$.attachments') AS attachment
-          WHERE item.thread_id IN ${sql.in([...new Set(index.visible.map((row) => row.sourceThreadId))])}
-            AND item.type = 'user_message'
-            AND json_extract(attachment.value, '$.id') = ${options.attachmentId}`).map(
-                        (row) => `${row.thread_id}:${row.turn_item_id}`,
-                      ),
-                    );
-              const inView = index.visible
-                .map((row, position) => ({ ...row, position }))
-                .filter((row) =>
-                  options.itemId === undefined
-                    ? options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type)
-                    : row.sourceItemId === options.itemId,
-                )
-                .filter(
-                  (row) =>
-                    attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true,
-                );
-              const before = options.beforePosition ?? Number.POSITIVE_INFINITY;
-              const matching =
-                options.itemId === undefined
-                  ? inView.filter(
-                      (row) =>
-                        row.position > (options.afterPosition ?? -1) && row.position < before,
-                    )
-                  : inView;
-              const page =
-                options.beforePosition === undefined
-                  ? matching.slice(0, options.limit)
-                  : matching.slice(Math.max(0, matching.length - options.limit));
-              const pageStart = page[0]?.position ?? (options.afterPosition ?? -1) + 1;
-              return {
-                page,
-                totalItems: index.visible.length,
-                hasMore:
-                  options.beforePosition === undefined
-                    ? matching.length > page.length
-                    : (inView.at(-1)?.position ?? -1) >= before,
-                hasEarlier: (inView[0]?.position ?? Number.POSITIVE_INFINITY) < pageStart,
-              };
-            });
-            const { page, totalItems, hasMore, hasEarlier } =
-              local === null ? yield* whole : yield* readLocalTimelinePage(local, options);
-            const sources = yield* encodeTimelineSources(
-              page
-                .filter((row) => row.synthetic === undefined)
-                .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
+    const selectTimelinePage = Effect.fn("ProjectionStore.selectTimelinePage")(function* (
+      index: TimelineIndex,
+      options: ProjectionTimelinePageOptions,
+    ) {
+      const attachmentOwners =
+        options.attachmentId === undefined
+          ? undefined
+          : new Set(
+              (yield* sql<{ thread_id: string; turn_item_id: string }>`
+  SELECT item.thread_id, item.turn_item_id
+  FROM orchestration_v2_projection_turn_items AS item,
+    json_each(item.payload_json, '$.attachments') AS attachment
+  WHERE item.thread_id IN ${sql.in([...new Set(index.visible.map((row) => row.sourceThreadId))])}
+    AND item.type = 'user_message'
+    AND json_extract(attachment.value, '$.id') = ${options.attachmentId}`).map(
+                (row) => `${row.thread_id}:${row.turn_item_id}`,
+              ),
             );
       const inView = index.visible
         .map((row, position) => ({ ...row, position }))
@@ -11183,9 +11135,9 @@ export const layer = Layer.effect(
         options.beforePosition === undefined
           ? matching.slice(0, options.limit)
           : matching.slice(Math.max(0, matching.length - options.limit));
-      const pageStart =
-        page[0]?.position ??
-        (options.beforePosition === undefined ? (options.afterPosition ?? -1) + 1 : before);
+      // With crossed bounds or a zero-size backward page the two flags use different
+      // cursors; this must match the windowed reader.
+      const pageStart = page[0]?.position ?? (options.afterPosition ?? -1) + 1;
       return {
         page,
         totalItems: index.visible.length,
@@ -11198,7 +11150,7 @@ export const layer = Layer.effect(
     });
 
     const readTimelinePagePayloads = Effect.fn("ProjectionStore.readTimelinePagePayloads")(
-      function* (pages: ReadonlyArray<ReadonlyArray<TimelineIndexRow>>) {
+      function* (pages: ReadonlyArray<ReadonlyArray<Omit<TimelineIndexRow, "item">>>) {
         const sources = new Map<string, { threadId: ThreadId; id: TurnItemId }>();
         for (const page of pages) {
           for (const row of page) {
@@ -11228,7 +11180,7 @@ export const layer = Layer.effect(
 
     const hydrateTimelinePage = Effect.fn("ProjectionStore.hydrateTimelinePage")(function* (
       threadId: ThreadId,
-      page: ReadonlyArray<TimelineIndexRow & { readonly position: number }>,
+      page: ReadonlyArray<Omit<TimelineIndexRow, "item"> & { readonly position: number }>,
       byIdentity: ReadonlyMap<string, string>,
     ) {
       const items = yield* Effect.forEach(page, (row) =>
@@ -11943,6 +11895,25 @@ export const layer = Layer.effect(
       }
     `;
 
+    const selectShellPendingTurnItemRows = (
+      threadIds?: ReadonlyArray<ThreadId>,
+      activeRunIds: ReadonlyArray<string> = [],
+    ) =>
+      selectShellPendingTurnItemRowsWithDelivery(threadIds, activeRunIds).pipe(
+        // A full shell read can show real items without the optional delivery roster.
+        // Trimmed reads still fail closed in their independent retention query.
+        Effect.catchIf(
+          (error) => {
+            const cause = error.reason.cause;
+            return (
+              cause instanceof Error &&
+              cause.message === "no such table: orchestration_v2_projection_subagents"
+            );
+          },
+          () => selectShellPendingTurnItemRowsWithDelivery(threadIds, activeRunIds, false),
+        ),
+      );
+
     const shellForkCounts = Effect.fn("ProjectionStore.shellForkCounts")(function* (
       forks: ReadonlyArray<ShellForkRow>,
       runs: ReadonlyArray<ShellForkRunRow>,
@@ -12363,6 +12334,7 @@ export const layer = Layer.effect(
       /* Runs once per shell row; the enclosing snapshot or thread read owns the span. */
       Effect.fnUntraced(function* (input: {
         readonly row: ShellThreadRow;
+        readonly dependenciesByThreadId: ReturnType<typeof dependencyRosterByThread>;
         readonly itemCount: number;
         readonly providerThreadsByThreadId: ReadonlyMap<
           ThreadId,
@@ -12457,6 +12429,11 @@ export const layer = Layer.effect(
             latestRunId = RunId.make(row.blocking_run_id);
             latestRunStopRequested = row.blocking_run_stop_requested === 1;
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
+            latestRunProviderSettlement =
+              row.blocking_run_attempt_payload_json === null
+                ? undefined
+                : (yield* decodeRunAttemptPayload(row.blocking_run_attempt_payload_json))
+                    .providerSettlement;
             latestRunQuiet = false;
             latestRunStatus = "failed";
             latestRunRequestedAt =
@@ -12591,6 +12568,10 @@ export const layer = Layer.effect(
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
+        // A single-thread read needs only that thread's dependency roster.
+        dependencyRows: yield* resultDependencies.dependencies(
+          threadIds.length === 1 ? threadIds[0] : undefined,
+        ),
       };
     });
 
@@ -12598,7 +12579,11 @@ export const layer = Layer.effect(
       rows: Effect.Success<ReturnType<typeof readShellRows>>,
     ) {
       if (rows === null) return [];
+      // Let the server run pending I/O between a large capture and its decode.
+      // Both the rows and their sequence were fixed by the capture transaction.
+      if (rows.threadRows.length > 256) yield* Effect.yieldNow;
       const forkCounts = yield* shellForkCounts(rows.forkRows, rows.runRows);
+      const dependenciesByThreadId = dependencyRosterByThread(rows.dependencyRows);
       const itemCounts = new Map(
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
@@ -12607,6 +12592,7 @@ export const layer = Layer.effect(
       for (const row of rows.threadRows) {
         const state = yield* shellThreadStateFromRow({
           row,
+          dependenciesByThreadId,
           itemCount: itemCounts.get(row.thread_id) ?? 0,
           ...background,
         });
@@ -13348,15 +13334,20 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const [first] = selections;
             if (first === undefined) return [];
+            // With crossed bounds or a zero-size backward page the two flags use different cursors.
+            const { afterPosition = -1, beforePosition } = first;
             const local =
               selections.length === 1 &&
               first.attachmentId === undefined &&
               Number.isSafeInteger(first.limit) &&
               first.limit >= 0 &&
-              Number.isSafeInteger(first.afterPosition ?? -1) &&
-              (first.beforePosition === undefined ||
-                first.beforePosition === Number.POSITIVE_INFINITY ||
-                Number.isSafeInteger(first.beforePosition))
+              Number.isSafeInteger(afterPosition) &&
+              afterPosition >= -1 &&
+              (beforePosition === undefined ||
+                (first.limit > 0 &&
+                  beforePosition > afterPosition &&
+                  (beforePosition === Number.POSITIVE_INFINITY ||
+                    Number.isSafeInteger(beforePosition))))
                 ? yield* openLocalTimeline(threadId)
                 : null;
             // A batch uses one uncached index at the same SQL snapshot as its payloads and cursor.
@@ -13430,6 +13421,8 @@ export const layer = Layer.effect(
         return writes;
       }),
       applyStoredEvents,
+      getOperatingCountsCandidates: readOnReader(getOperatingCountsCandidates),
+      getTimelinePages: readOnReader(getTimelinePages),
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),

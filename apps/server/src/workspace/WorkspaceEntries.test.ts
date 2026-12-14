@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as LayerMap from "effect/LayerMap";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as RcMap from "effect/RcMap";
 import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 

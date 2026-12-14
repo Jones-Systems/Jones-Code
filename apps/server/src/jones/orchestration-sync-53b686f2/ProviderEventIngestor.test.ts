@@ -1208,9 +1208,10 @@ layer("ProviderEventIngestorV2", (it) => {
           2,
         );
         assert.deepEqual(
-          (yield* projectionStore.getPendingNativeUserInputs(
+          (yield* projectionStore.getPendingNativeRequests(
             threadId,
             providerTurnId,
+            [],
           )).runtimeRequests.map((request) => request.id),
           retainedRuntimeRequestIds,
         );

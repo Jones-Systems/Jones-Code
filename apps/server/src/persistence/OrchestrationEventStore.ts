@@ -16,6 +16,7 @@ import {
   ProjectId,
   StoredProjectIcon,
   ThreadId,
+  type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -595,11 +596,17 @@ const makeEventStore = Effect.gen(function* () {
     return { statement, promptKey, hint, event, payloadJson };
   });
 
-  const appendAgentEvents: OrchestrationEventStore["Service"]["appendAgentEvents"] =
+  const appendPublicAgentEvents: (input: {
+    readonly commandId?: CommandId;
+    readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+  }) => Effect.Effect<
+    ReadonlyArray<OrchestrationV2RecordedStoredEvent>,
+    OrchestrationEventStoreError
+  > =
     /* Each append runs under the EventStoreV2.append span. */
     Effect.fnUntraced(
       function* (input) {
-        const stored: Array<OrchestrationV2StoredEvent> = [];
+        const stored: Array<OrchestrationV2RecordedStoredEvent> = [];
         let index = 0;
         while (index < input.events.length) {
           const group = [];
@@ -643,6 +650,26 @@ const makeEventStore = Effect.gen(function* () {
         ),
       ),
     );
+
+  const appendAgentEvents: OrchestrationEventStore["Service"]["appendAgentEvents"] = (input) => {
+    const events: Array<OrchestrationV2DomainEvent> = [];
+    for (const event of input.events) {
+      if (
+        event.type === "legacy-bootstrap.preflight-intent" ||
+        event.type === "legacy-bootstrap.preflight-outcome"
+      ) {
+        // Refuse the whole append: no event before it may commit without the rest.
+        return Effect.fail(
+          toPersistenceSqlError("OrchestrationEventStore.appendAgentEvents:private-preflight")(
+            new Error("Fresh preflight events require Jones private storage."),
+          ),
+        );
+      }
+      // The public storage schema omits private thread and run fields while retaining full event bodies.
+      events.push(event as OrchestrationV2DomainEvent);
+    }
+    return appendPublicAgentEvents({ ...input, events });
+  };
 
   const readAgentEvents: OrchestrationEventStore["Service"]["readAgentEvents"] = (input) => {
     const totalLimit =

@@ -3,8 +3,14 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
+import {
+  decodeServicePreflightResult,
+  type ServicePreflightResult,
+} from "../jones/cloud/servicePreflightResult.ts";
+import { jonesMigrationEntries } from "../jones/persistence/JonesMigrations.ts";
+import { readMigrationPlan, type MigrationPlanResult } from "../jones/updates/migrationPlan.ts";
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { checkMigrationHistory } from "../persistence/Migrations.ts";
+import { checkMigrationHistory, migrationManifest } from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,

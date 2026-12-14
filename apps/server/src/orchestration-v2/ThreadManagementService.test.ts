@@ -76,16 +76,24 @@ const makeLayer = (options?: {
   );
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDb));
   const layerMgmt = Layer.fresh(ThreadManagementService.layerWithLegacyImporter).pipe(
+    // Jones: the replay harness narrows its outputs, so the importer and a no-op
+    // restore come from here instead of leaking from the harness.
     Layer.provide(
-      options?.worktreeRestore === undefined
-        ? Layer.mergeAll(layerCore, layerReceipts, layerSettings)
-        : Layer.mergeAll(
-            layerCore,
-            layerReceipts,
-            layerSettings,
-            LegacyV1ThreadImporter.layer.pipe(Layer.provide(Layer.mergeAll(layerCore, layerDb))),
-            options.worktreeRestore,
-          ),
+      Layer.mergeAll(
+        layerCore,
+        layerReceipts,
+        layerSettings,
+        LegacyV1ThreadImporter.layer.pipe(Layer.provide(Layer.mergeAll(layerCore, layerDb))),
+        options?.worktreeRestore ??
+          Layer.succeed(ThreadWorktreeRestore, {
+            restore: () => Effect.void,
+            restoreLeased: () => Effect.void,
+            markSetupPending: () => Effect.void,
+            pendingSetup: () => Effect.undefined,
+            setupDone: () => Effect.void,
+            runSetupOnce: (_worktreePath, setup) => setup,
+          }),
+      ),
     ),
   );
   const base = Layer.mergeAll(layerCore, layerReceipts, layerSettings, layerMgmt).pipe(

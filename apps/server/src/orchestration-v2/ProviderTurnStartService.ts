@@ -115,7 +115,7 @@ import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
 } from "./Adapters/ClaudeAdapterV2.ts";
-import { withTurnStartLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
+import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -637,12 +637,34 @@ export const layer: Layer.Layer<
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
+    const checkoutRecovery = yield* CheckoutRecovery.make;
+    const classifyManagedWorktreePath = yield* makeClassifyManagedWorktreePath;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
     );
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const selectionTransitions = yield* Effect.serviceOption(
+      ProviderSwitchService.ProviderSwitchServiceV2,
+    );
+    const plannedContinuity = yield* Effect.serviceOption(
+      PlannedUpdateContinuity.PlannedUpdateContinuity,
+    );
+    const conversations = yield* Effect.serviceOption(ConversationPolicy.ConversationPolicy);
+    const instanceRegistry = yield* Effect.serviceOption(
+      ProviderInstanceRegistry.ProviderInstanceRegistry,
+    );
+    const admissionService = yield* Effect.serviceOption(StartAdmission.StartAdmission);
+    const continuityService = yield* Effect.serviceOption(GoalContinuity.GoalContinuity);
+    const environmentService = yield* Effect.serviceOption(
+      ServerEnvironment.ServerEnvironmentIdentity,
+    );
+    const controlService = yield* Effect.serviceOption(ControlAdmission.ControlAdmission);
+    const restartPreparation = yield* Effect.serviceOption(RestartPreparation.RestartPreparation);
+    const startRefusals = yield* Effect.serviceOption(StartRefusals.StartRefusals);
+    const captureProvenance = yield* WorkspaceProvenance.optionalCapture;
+    const currentSettings = yield* ServerSettings.ServerSettingsService;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
-    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const serverSettings = currentSettings;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -835,6 +857,34 @@ export const layer: Layer.Layer<
       };
     };
 
+    const writeWithStartClaim = Effect.fn("ProviderTurnStartService.writeWithStartClaim")(
+      function* (input: Parameters<typeof eventSink.writeIfRunCurrent>[0], checkStop = false) {
+        const write = Effect.andThen(
+          checkStop
+            ? eventSink.assertRuntimeStopStartAllowed({
+                threadId: input.threadId,
+                runId: input.runId,
+              })
+            : Effect.void,
+          eventSink.writeIfRunCurrent(input),
+        );
+        const claim = yield* Effect.serviceOption(CurrentEffectClaim);
+        if (Option.isNone(claim)) return yield* write;
+        return yield* claim.value.use((captured) => {
+          const request = captured.request;
+          if (
+            captured.threadId !== input.threadId ||
+            (request.type !== "provider-turn.start" && request.type !== "provider-turn.restart") ||
+            request.runId !== input.runId
+          )
+            return Effect.fail(new EffectClaimLost({ effectId: captured.id }));
+          // The second custody read shares the write transaction, so another
+          // worker cannot reclaim the effect between this check and commit.
+          return eventSink.withProviderBatch(claim.value.check.pipe(Effect.andThen(write)));
+        });
+      },
+    );
+
     const writeBeforeStart = Effect.fn("orchestrationV2.providerTurnStart.writeBeforeStart")(
       function* (input: {
         readonly run: OrchestrationV2Run;
@@ -863,6 +913,13 @@ export const layer: Layer.Layer<
           | "continuity_held"
           | "control_held";
         readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
+        readonly checkoutRecovery?: {
+          readonly node: OrchestrationV2ExecutionNode;
+          readonly item: OrchestrationV2TurnItem;
+          readonly request: OrchestrationV2RuntimeRequest;
+        };
+        readonly requireStartClaim?: true;
+        readonly startFailureCause?: unknown;
         /** Checked right before the write; false leaves the run as it is. */
         readonly beforeWrite?: Effect.Effect<boolean>;
         readonly additionalEvents?: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -898,7 +955,16 @@ export const layer: Layer.Layer<
                 { type: "run.updated", payload: { ...run, status, ...started, completedAt: now } },
                 {
                   type: "run-attempt.updated",
-                  payload: { ...attempt, status, ...started, completedAt: now },
+                  payload: {
+                    ...attempt,
+                    status,
+                    ...started,
+                    completedAt: now,
+                    ...(input.startRefusalReason === undefined ||
+                    attempt.providerSettlement !== undefined
+                      ? {}
+                      : { providerSettlement: null }),
+                  },
                 },
                 {
                   type: "node.updated",
@@ -947,12 +1013,25 @@ export const layer: Layer.Layer<
         );
         if (input.beforeWrite !== undefined && !(yield* input.beforeWrite))
           return "unused" as const;
-        const written = yield* eventSink.writeIfRunCurrent({
+        const written = yield* (
+          input.requireStartClaim === true || input.startRefusalReason !== undefined
+            ? writeWithStartClaim
+            : eventSink.writeIfRunCurrent
+        )({
           threadId: run.threadId,
           runId,
           activeAttemptId: attempt.id,
           expectedStatus: "starting",
           events: [...events, ...(input.additionalEvents ?? [])],
+          ...(status === "failed" && !terminalStartFailure(input.startFailureCause)
+            ? { deferRecoveryFailureForAncestorStop: true as const }
+            : {}),
+          ...(input.startRefusalReason === undefined
+            ? {}
+            : {
+                startRefusalReason: input.startRefusalReason,
+                effects: [],
+              }),
         });
         // A steering restart that cannot start still ends a run whose earlier turns counted.
         if (!written.committed) return "stopped" as const;
@@ -1421,7 +1500,7 @@ export const layer: Layer.Layer<
         const notice = refusalNotice(reason, cause);
         return DateTime.now.pipe(
           Effect.flatMap((now) =>
-            settleRunBeforeStart({
+            writeBeforeStart({
               run,
               rootNode,
               attempt,
@@ -1435,6 +1514,7 @@ export const layer: Layer.Layer<
               item: { type: "error", title: notice.title, failure: notice.failure },
             }),
           ),
+          Effect.asVoid,
         );
       };
       if (Option.isNone(restartPreparation) || Option.isNone(startRefusals))
@@ -1571,7 +1651,7 @@ export const layer: Layer.Layer<
         continuation._tag === "Failure" ||
         (continuation.success !== undefined && nativeForkTransfer !== undefined)
       ) {
-        yield* settleRunBeforeStart({
+        yield* writeBeforeStart({
           run,
           rootNode,
           attempt,
@@ -1831,6 +1911,17 @@ export const layer: Layer.Layer<
           readonly message?: string;
           readonly code?: string;
         }) {
+          // Jones: a run-state read that could not complete and a real selection
+          // change keep their receiving copy and reader-admission failure code.
+          const nestedCause = "cause" in failed.error ? failed.error.cause : undefined;
+          const unavailable = isExecutionSessionRevalidationUnavailable(failed.error)
+            ? failed.error
+            : isExecutionSessionRevalidationUnavailable(nestedCause)
+              ? nestedCause
+              : undefined;
+          const changed =
+            isExecutionSessionRevalidationError(failed.error) ||
+            isExecutionSessionRevalidationError(nestedCause);
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -2016,7 +2107,7 @@ export const layer: Layer.Layer<
           nativeGuarded: input.nativeCreationGuard !== undefined,
           settle: (notice) =>
             Effect.flatMap(DateTime.now, (now) =>
-              settleRunBeforeStart({
+              writeBeforeStart({
                 run,
                 rootNode,
                 attempt,
@@ -2027,7 +2118,7 @@ export const layer: Layer.Layer<
                 providerInstanceId: run.providerInstanceId,
                 itemProviderThreadId: preSessionProviderThreadId,
                 item: { type: "error", title: notice.title, failure: notice.failure },
-              }),
+              }).pipe(Effect.asVoid),
             ),
         });
       const preparedCheckoutRequired = capturedAdmission.revalidateCheckout !== undefined;
@@ -2195,7 +2286,7 @@ export const layer: Layer.Layer<
               providerTurnId: null,
             });
             if ("error" in record) return yield* admissionError(record.error);
-            yield* settleRunBeforeStart({
+            yield* writeBeforeStart({
               run,
               rootNode,
               attempt,
@@ -2976,143 +3067,15 @@ export const layer: Layer.Layer<
           ),
       };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      // A compaction carries no inline history, so with a full summary still pending the native
-      // session holds none of the conversation: compacting it would summarize nothing.
-      if (
-        session.injectHistory === undefined &&
-        providerMessage.attachments.length === 0 &&
-        providerMessage.text.trim().toLowerCase() === "/compact" &&
-        handoffs.some(
-          (handoff) =>
-            handoff.strategy === "full_thread_summary" &&
-            (providerThread.nativeThreadRef === null ||
-              handoff.delivery?.nativeThreadId !== providerThread.nativeThreadRef.nativeId ||
-              handoff.delivery.status === "pending"),
-        )
-      ) {
-        const now = yield* DateTime.now;
-        yield* writeBeforeStart({
-          run,
-          rootNode,
-          attempt,
-          turnItems: projection.turnItems,
-          signal: "empty-compaction",
-          status: "failed",
-          now,
-          startedAt: now,
-          providerInstanceId: run.providerInstanceId,
-          itemProviderThreadId: providerThread.id,
-          item: {
-            type: "compaction",
-            title: "Nothing to compact yet",
-            driver: session.driver,
-            summary:
-              "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
-          },
-          providerThreadUpdate: {
-            ...providerThread,
-            status:
-              providerThread.status === "error"
-                ? "error"
-                : providerThread.nativeThreadRef === null
-                  ? "not_loaded"
-                  : "idle",
-            updatedAt: now,
-          },
-        });
-        return;
-      }
-      const cutTurn = unsettledStoppedProviderTurn(
-        { runs: projection.runs, providerTurns },
-        run,
-        providerThread,
-      );
-      // A cut turn the provider did not keep may itself have carried an earlier stopped request,
-      // which is lost with it, so keep asking back to a turn the provider kept.
-      const droppedCutTurns: Array<NonNullable<typeof cutTurn>> = [];
-      for (
-        let candidate = cutTurn;
-        candidate !== undefined &&
-        session.nativeTurnKept !== undefined &&
-        !(yield* (
-          session
-            .nativeTurnKept({ providerThread, nativeTurnId: candidate.nativeTurnId })
-            // As when the turn ends: an unknown answer resends the request rather than losing it.
-            .pipe(Effect.orElseSucceed(() => false))
-        ));
-        candidate = unsettledStoppedProviderTurn(
-          { runs: projection.runs, providerTurns },
-          candidate.run,
-          providerThread,
-        )
-      ) {
-        droppedCutTurns.push(candidate);
-      }
-      const earliestCutTurn = droppedCutTurns.at(-1);
-      if (earliestCutTurn !== undefined) {
-        // Settle them as a Stop would: mark each request dropped and take back their inline
-        // context, so this turn resends all of it. Starting again reads the settled state.
-        const occurredAt = yield* DateTime.now;
-        const allocateEventId = () =>
-          idAllocator.allocate.event({ threadId: projection.thread.id });
-        // Its attempt starts before it delivers anything, so later inline deliveries are its own,
-        // including handoffs carried from an earlier run that they still target.
-        const cutStartedAt =
-          projection.attempts.find(
-            (candidate) => candidate.id === earliestCutTurn.run.activeAttemptId,
-          )?.startedAt ?? earliestCutTurn.run.startedAt;
-        const settled = yield* eventSink.writeIfRunCurrent({
-          threadId: projection.thread.id,
-          runId: run.id,
-          activeAttemptId: attempt.id,
-          expectedStatus: "starting",
-          events: [
-            ...(yield* Effect.forEach(droppedCutTurns, (dropped) =>
-              Effect.map(allocateEventId(), (id) => ({
-                id,
-                type: "provider-turn.updated" as const,
-                threadId: projection.thread.id,
-                runId: dropped.run.id,
-                nodeId: dropped.turn.nodeId,
-                providerInstanceId: dropped.run.providerInstanceId,
-                occurredAt,
-                payload: { ...dropped.turn, promptDropped: true as const },
-              })),
-            )),
-            ...(yield* Effect.forEach(
-              projection.contextHandoffs.filter(
-                (handoff) =>
-                  handoff.delivery?.status === "inline" &&
-                  handoff.delivery.nativeThreadId === providerThread.nativeThreadRef?.nativeId &&
-                  (droppedCutTurns.some((dropped) => handoff.targetRunId === dropped.run.id) ||
-                    (cutStartedAt !== null &&
-                      DateTime.isGreaterThanOrEqualTo(handoff.updatedAt, cutStartedAt))),
-              ),
-              ({ delivery: _delivery, ...handoff }) => {
-                const owner =
-                  droppedCutTurns.find((dropped) => handoff.targetRunId === dropped.run.id) ??
-                  earliestCutTurn;
-                return Effect.map(allocateEventId(), (id) => ({
-                  id,
-                  type: "context-handoff.updated" as const,
-                  threadId: projection.thread.id,
-                  runId: owner.run.id,
-                  providerInstanceId: owner.run.providerInstanceId,
-                  occurredAt,
-                  payload: { ...handoff, updatedAt: occurredAt },
-                }));
-              },
-            )),
-          ],
-        });
-        if (!settled.committed) return;
-        // The restarted start captures the same baseline; never let the two write at once.
-        yield* baseline;
-        return CUT_TURN_SETTLED;
-      }
+      // Upstream prepared compaction: a session compacted in the background moves
+      // to its compacted native thread before this turn, then the start reruns.
       const preparedCompaction =
         session.applyPreparedCompaction === undefined ||
-        cutTurn !== undefined ||
+        unsettledStoppedProviderTurn(
+          { runs: projection.runs, providerTurns },
+          run,
+          providerThread,
+        ) !== undefined ||
         abandonedTurn !== undefined ||
         nativeForkTransfer !== undefined ||
         handoffs.length > 0 ||
@@ -3185,26 +3148,6 @@ export const layer: Layer.Layer<
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
       const slashCommand = isSlashCommandMessage(providerMessage);
-      const messageText =
-        manualResume && unsentResumeMessage === undefined
-          ? ""
-          : slashCommand
-            ? providerMessage.text
-            : (conversationTurn === null ? "" : `${conversationTurn.context}\n\n`) +
-              workModeProviderPrompt(
-                withMessageSenderNote(
-                  providerMessage,
-                  projectComposerContextForProvider({
-                    text: providerMessage.text,
-                    records: providerMessage.context?.records ?? [],
-                  }),
-                ),
-              );
-      const goalDriver =
-        session.driver === "codex" ||
-        session.driver === "claudeAgent" ||
-        session.providerSession.capabilities.turns.supportsNativeGoals === true;
-      const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
         attempt,
         attempts: projection.attempts,
@@ -3212,11 +3155,25 @@ export const layer: Layer.Layer<
         manualResume,
         supportsReceipts: session.supportsRestartSteerReceipts?.() === true,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
+      const messageText =
+        manualResume && unsentResumeMessage === undefined
+          ? ""
+          : slashCommand
+            ? providerMessage.text
+            : (conversationTurn === null ? "" : `${conversationTurn.context}\n\n`) +
+              // Upstream: carried restart steers precede this message, each with its sender note.
+              workModeProviderPrompt(promptText);
+      const goalDriver =
+        session.driver === "codex" ||
+        session.driver === "claudeAgent" ||
+        session.providerSession.capabilities.turns.supportsNativeGoals === true;
+      const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const outputSuffix =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-          ? promptText
-          : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+          ? ""
+          : `\n\n${outputInstructions(run.outputSchema)}`;
+      const userText = messageText + outputSuffix;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
@@ -4446,7 +4403,7 @@ export const layer: Layer.Layer<
         )
       ) {
         const now = yield* DateTime.now;
-        yield* settleRunBeforeStart({
+        yield* writeBeforeStart({
           run,
           rootNode,
           attempt,
@@ -5552,43 +5509,27 @@ export const layer: Layer.Layer<
             (yield* projects
               .getById(thread.projectId, { includeDeleted: true })
               .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
-          // Settling a turn a restart cut off, or moving to a compacted session, changes what a
-          // start reads, so it starts again; each can happen once.
-          const startSettled = start(input, captureStartingRun).pipe(
-            Effect.filterOrElse(
-              (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
-            ),
-            Effect.filterOrElse(
-              (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
-            ),
-            Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
-          );
-          const providerTurn = yield* cwd === undefined
-            ? startSettled
-            : withTurnStartReservation(
-                fileSystem,
-                path,
-                path.resolve(cwd),
-                thread.worktreePath === null
-                  ? startSettled
-                  : withTurnStartLease(path.resolve(thread.worktreePath), startSettled),
-              );
-          if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
-            yield* providerTurn.worktreeSetup;
-          } else if (providerTurn !== undefined) {
-            // Run execution owns finalization after the running write. A later
-            // failure must not settle a replacement attempt committed by steering.
-            yield* providerTurn.pipe(
-              Effect.catchCauseIf(
-                (cause) => !Cause.hasInterruptsOnly(cause),
-                (cause) =>
-                  Effect.logWarning(
-                    "Run execution failed after starting",
-                    { runId: input.runId },
-                    cause,
-                  ),
+          // Jones: the turn duty keeps this checkout from retirement for the whole
+          // turn, and turn claims let checkout recreation rebind its hold.
+          yield* CheckoutRecreation.withTurnClaims(
+            input.runId,
+            WorkspaceDuty.withDuty(
+              thread.worktreePath,
+              "turn",
+              input.runId,
+              Effect.gen(function* () {
+                // Settling a turn a restart cut off, or moving to a compacted session, changes what a
+                // start reads, so it starts again; each can happen once.
+                const restartSettled = () =>
+                  Effect.suspend(() => {
+                    const expectedAttemptId = startingRun?.activeAttemptId;
+                    return expectedAttemptId == null
+                      ? Effect.undefined
+                      : start({ ...input, expectedAttemptId }, captureStartingRun);
+                  });
+                const startSettled = start(input, captureStartingRun).pipe(
+                  Effect.filterOrElse((started) => started !== CUT_TURN_SETTLED, restartSettled),
+                  Effect.filterOrElse((started) => started !== CUT_TURN_SETTLED, restartSettled),
                   Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
                 );
                 const providerTurn = yield* cwd === undefined
@@ -5682,7 +5623,7 @@ export const layer: Layer.Layer<
           });
         return (cause: unknown) =>
           Effect.gen(function* () {
-            yield* settleRunBeforeStart({
+            yield* writeBeforeStart({
               run,
               attempt,
               rootNode,

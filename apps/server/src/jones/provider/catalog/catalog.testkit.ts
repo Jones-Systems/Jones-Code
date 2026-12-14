@@ -24,6 +24,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as ModelManifest from "../../../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 export const driverKind = ProviderDriverKind.make("opencode");
 export const instanceA = ProviderInstanceId.make("catalog-a");
@@ -153,6 +154,8 @@ export const makeCatalogHarness = Effect.fn("CatalogTest.makeHarness")(function*
   const path = yield* Path.Path;
   const services = yield* Layer.build(
     ProviderRegistry.layer.pipe(
+      // Upstream reads whether provider update checks are enabled.
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.succeed(
           ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,

@@ -97,6 +97,7 @@ import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
@@ -476,6 +477,8 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImp
       layerCommandReceiptStoreProvided,
       layerProviderSessionManagerProvided,
       layerThreadWorktreeRestore,
+      // Memoized: the same hub the session manager and the runtime export.
+      layerCommandOutputHubProvided,
     ),
   ),
 );
@@ -653,14 +656,28 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   ),
 );
 
-/**
- * The orchestration graph over the services it reads and drives but does not own: provider
- * adapters and their continuation queue, runtime policy, projections, command output, text
- * generation, and worktree restore.
- * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
- */
-export const layerCore = Layer.mergeAll(
+export const layer = Layer.mergeAll(
   BackgroundCompactionService.layer,
+  layerGoalContinuity,
+  layerStores,
+  layerEventSink,
+  layerStartAdmission,
+  layerPlannedUpdateContinuityProvided,
+  currentRuntimeStopProvided,
+  providerConversationReselectionProvided,
+  ThreadSelfConfiguration.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerEventSink,
+        ProjectionStore.layer,
+        layerProviderSessionManagerProvided,
+        ThreadCommandExecutor.layer,
+        layerProviderSwitchServiceProvided,
+        layerOrchestratorProvided,
+      ),
+    ),
+  ),
+  layerCommandOutputHubProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,

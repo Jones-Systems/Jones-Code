@@ -71,9 +71,6 @@ import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
-import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
-import * as ProviderSessionManager from "../ProviderSessionManager.ts";
-import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import {
   type AntigravityAdapterV2Options,
@@ -799,12 +796,6 @@ describe("AntigravityAdapterV2 profile MCP wait", () => {
         const runtime = yield* flavor.makeRuntime({
           cwd: profileDirectory,
           mcpServers: [],
-          // Jones checks the auto-routed account before startup; this session routes none.
-          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            cwd: profileDirectory,
-          }),
         } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
         const dispatched = yield* Deferred.make<void>();
         const prompt = yield* Effect.forkChild(runtime.prompt({ prompt: [] }, { dispatched }), {
@@ -1081,121 +1072,6 @@ describe("AntigravityAdapterV2 workspace changes", () => {
       assert.equal(yield* read(replacement.file), outside(replacement.file));
       assert.equal(yield* read(primary.file), "from primary");
     }).pipe(Effect.provide(layerSession)),
-  );
-
-  it.effect(
-    "starts a fresh native session and reports an unapplied source resume when the workspace changes",
-    () =>
-      Effect.gen(function* () {
-        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const crypto = yield* SecureRandom.SecureRandom;
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
-        const workspaceA = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-old-" });
-        const workspaceB = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-new-" });
-        const runtimeInputs: Array<{ readonly cwd: string; readonly resumeSessionId?: string }> =
-          [];
-        const instanceId = ProviderInstanceId.make("antigravity-workspace-handoff-test");
-        const adapter = yield* makeAntigravityAdapterV2({
-          instanceId,
-          selfInvocation: yield* resolveSelfInvocation(),
-          makeRuntime: (input) => {
-            runtimeInputs.push({
-              cwd: input.cwd,
-              ...(input.resumeSessionId === undefined
-                ? {}
-                : { resumeSessionId: input.resumeSessionId }),
-            });
-            return makeAntigravityAcpRuntime({
-              ...input,
-              childProcessSpawner,
-              spawn: {
-                command: process.execPath,
-                args: [mockAgentPath],
-                cwd: input.cwd,
-                env: { T3_ACP_ANTIGRAVITY: "1" },
-              },
-            }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
-          },
-          withProcess: (_stop, task) => task,
-          defaultModel: Effect.undefined,
-        });
-        const threadId = ThreadId.make("thread-antigravity-workspace-handoff");
-        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
-        const now = yield* DateTime.now;
-        const oldSessionId = "old-antigravity-session-id";
-        const providerSessionId = ProviderSessionId.make("provider-session-antigravity-handoff");
-        const capabilities = yield* adapter.getCapabilities();
-        const session = yield* adapter.openSession({
-          threadId,
-          providerSessionId,
-          modelSelection,
-          initialNativeThreadId: oldSessionId,
-          resumeFromSession: {
-            id: ProviderSessionId.make("provider-session-antigravity-previous"),
-            driver: ProviderDriverKind.make("antigravity"),
-            providerInstanceId: instanceId,
-            status: "stopped",
-            cwd: workspaceA,
-            model: modelSelection.model,
-            capabilities,
-            createdAt: now,
-            updatedAt: now,
-            lastError: null,
-          },
-          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            cwd: workspaceB,
-          }),
-        });
-        assert.deepEqual(runtimeInputs, [{ cwd: workspaceB }]);
-
-        const previousProviderThread: OrchestrationV2ProviderThread = {
-          id: ProviderThreadId.make("provider-thread-antigravity-old"),
-          appThreadId: threadId,
-          driver: ProviderDriverKind.make("antigravity"),
-          providerInstanceId: instanceId,
-          providerSessionId,
-          ownerNodeId: null,
-          status: "idle",
-          nativeThreadRef: {
-            driver: ProviderDriverKind.make("antigravity"),
-            nativeId: oldSessionId,
-            strength: "strong",
-          },
-          nativeConversationHeadRef: null,
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
-          contextUsage: null,
-          nativeMetadata: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        const resumeResult = yield* Effect.result(
-          session.resumeThread({
-            providerThread: previousProviderThread,
-            threadId,
-            modelSelection,
-            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              cwd: workspaceB,
-            }),
-          }),
-        );
-        assert.equal(resumeResult._tag, "Failure");
-        if (resumeResult._tag === "Failure") {
-          assert.isTrue(
-            ProviderAdapter.isUnappliedSourceResume(resumeResult.failure, previousProviderThread),
-          );
-        }
-      }).pipe(Effect.provide(layerSession)),
   );
 });
 

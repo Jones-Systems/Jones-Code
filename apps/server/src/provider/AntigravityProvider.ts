@@ -225,6 +225,7 @@ function isMissingInstallation(
 interface AntigravityProviderState {
   readonly draft: ServerProviderDraft;
   readonly authRevision: number;
+  readonly usageGeneration: number;
   readonly supportsAudioInput: boolean;
 }
 
@@ -323,6 +324,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const metadata = yield* SubscriptionRef.make<AntigravityProviderState>({
     draft: initialDraft,
     authRevision: 0,
+    usageGeneration: 0,
     supportsAudioInput: false,
   });
   // Skills from the registry's last scan of each folder. A folder without them stays pending so it is scanned.
@@ -399,27 +401,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     lastUsageReadAt = now;
     yield* FiberHandle.run(
       usageRead,
-      withUsageAccess(usageAccess, options.probeUsage).pipe(
-        Effect.flatMap((result: AntigravityUsageResult) =>
-          SubscriptionRef.update(metadata, (state) => {
-            const { cliEmail, ...probed } = result;
-            const { draft } = state;
-            const cliRead = "cliEmail" in result && draft.auth.status !== "unauthenticated";
-            return {
-              ...state,
-              // An older health check or session must not relabel these windows.
-              authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
-              draft: {
-                ...draft,
-                auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,
-                usageLimits: cliRead
-                  ? probed
-                  : resolveUsageLimitsAfterProbe({
-                      published: draft.usageLimits,
-                      probed,
-                    }),
-              },
-            };
+      withUsageAccess(usageAccess, probeUsage).pipe(
+        Effect.flatMap(({ cliEmail: _cliEmail, ...probed }: AntigravityUsageResult) =>
+          SubscriptionRef.modifySome(metadata, (state) => {
+            if (state.usageGeneration !== started.usageGeneration) return [false, Option.none()];
+            const usageLimits = resolveAntigravityUsageObservation(state.draft.usageLimits, probed);
+            return [true, Option.some({ ...state, draft: { ...state.draft, usageLimits } })];
           }),
         ),
         // Enrichment cannot change published limits; a health check publishes them.
@@ -455,6 +442,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
   const resetUsage = <A>(
     clearDraft: (draft: ServerProviderDraft) => readonly [A, ServerProviderDraft],
+    options?: { readonly signedOut?: boolean },
   ) =>
     usageLifecycle.withPermits(1)(
       Effect.gen(function* () {
@@ -465,6 +453,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             {
               authRevision: state.authRevision + 1,
               usageGeneration: state.usageGeneration + 1,
+              // A signed-out instance has no session to report audio input.
+              supportsAudioInput: options?.signedOut ? false : state.supportsAudioInput,
               draft: { ...draft, usageLimits: undefined },
             },
           ] as const;
@@ -631,7 +621,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
-    enrichSnapshot: ({ snapshot, publishSnapshot }) =>
+    enrichSnapshot: ({ snapshot, getSnapshot: getPublishedSnapshot, publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),
         Stream.mapEffect(options.snapshotInputChanges ?? Stream.empty, () =>
@@ -683,7 +673,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const supportedRuntimeModes = antigravityRuntimeModes(started.sessionSetupResult);
     const sessionEmail = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft.auth.email, sessionEmail);
-    if (accountChanged) yield* resetUsage;
+    if (accountChanged) yield* abandonUsageRead;
     const storeSession = SubscriptionRef.modify(metadata, (state) => {
       if (
         state.authRevision !== before.authRevision &&
@@ -831,13 +821,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
     if (!settings.enabled) return yield* clearUsageObservation;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
-    const previousModes = yield* resetUsage((draft) => [
-      draft.supportedRuntimeModes,
-      {
-        authRevision: state.authRevision + 1,
-        supportsAudioInput: false,
-        draft: {
-          ...state.draft,
+    const previousModes = yield* resetUsage(
+      (draft) => [
+        draft.supportedRuntimeModes,
+        {
+          ...draft,
           auth: {
             status: "unauthenticated",
             ...(usesCredentials ? options.auth : {}),
@@ -851,19 +839,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           workspaceSnapshots: [],
           supportedRuntimeModes: RUNTIME_MODES_WITHOUT_AUTO,
           supportsTextGeneration: false,
-          usageLimits: undefined,
         },
-        status: "warning",
-        message: signInMessage,
-        checkedAt: updatedAt,
-        models: [],
-        slashCommands: [],
-        skills: [],
-        workspaceSnapshots: [],
-        supportedRuntimeModes: RUNTIME_MODES_WITHOUT_AUTO,
-        supportsTextGeneration: false,
-      },
-    ]);
+      ],
+      { signedOut: true },
+    );
     yield* rememberRuntimeModes(previousModes, RUNTIME_MODES_WITHOUT_AUTO);
     // Enrichment keeps published limits, so only a health check removes the old account's.
     yield* Deferred.await(republish).pipe(

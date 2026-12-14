@@ -141,8 +141,6 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
-import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -263,6 +261,7 @@ import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as BuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import { ThreadWorktreeRestore } from "./workspace/restoreMissingWorktree.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
 const makeConfigDiscoveryRpc = Effect.fn(function* (
   discoveries: {

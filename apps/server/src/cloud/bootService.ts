@@ -852,6 +852,7 @@ export type BootServiceError =
   | BootServicePrerequisiteError
   | BootServiceUpdatePendingError
   | BootServiceDowngradeRefusedError
+  | BootServiceBootstrapRequiredError
   | PinnedRuntimePreflightBlockedError;
 
 export interface BootServiceStatus {
@@ -1557,37 +1558,42 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }
     }
 
-    yield* ensurePinnedRuntimeInstalled({
-      ...(options?.onProgress === undefined ? {} : { onProgress: options.onProgress }),
-      baseDir: input.baseDir,
-      version: input.cliVersion,
-      fs,
-      path,
-      runner,
-      httpClient,
-      platform,
-      arch,
-      releaseBaseUrl,
-      validate: (runtime) =>
-        runStagedServicePreflight({
-          runner,
-          runtime,
-          targetVersion: input.cliVersion,
-          databasePath: dbPath,
-        }),
-    }).pipe(
-      Effect.mapError((error) =>
-        error._tag === "PinnedRuntimeInstallError"
-          ? new BootServiceCommandError({
-              step: error.step,
-              exitCode: error.exitCode,
-              stdoutLength: error.stdoutLength,
-              stderrLength: error.stderrLength,
-              cause: error,
-            })
-          : error,
-      ),
-    );
+    // Prepare every immutable artifact before stopping the installed unit.
+    if (!privateRuntime) {
+      yield* ensurePinnedRuntimeInstalled({
+        ...(options?.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+        baseDir: input.baseDir,
+        version: input.cliVersion,
+        fs,
+        path,
+        runner,
+        httpClient,
+        platform,
+        arch,
+        releaseBaseUrl,
+        validate: (runtime) =>
+          runStagedServicePreflight({
+            runner,
+            runtime,
+            targetVersion: input.cliVersion,
+            databasePath: dbPath,
+          }),
+      }).pipe(
+        Effect.mapError((error) =>
+          error._tag === "PinnedRuntimeInstallError"
+            ? new BootServiceCommandError({
+                step: error.step,
+                exitCode: error.exitCode,
+                stdoutLength: error.stdoutLength,
+                stderrLength: error.stderrLength,
+                cause: error,
+              })
+            : error._tag === "JonesRuntimePolicyError"
+              ? new BootServiceInstallError({ cause: error, reason: error.message })
+              : error,
+        ),
+      );
+    }
     const installed = yield* fs
       .exists(unitPath)
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));

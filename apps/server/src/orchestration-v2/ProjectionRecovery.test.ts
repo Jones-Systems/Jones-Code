@@ -437,7 +437,9 @@ it.effect("selects unfinished recovery work without reading settled thread histo
           .pipe(Effect.provideService(Statement.CurrentTransformer, observe)),
         expected,
       );
-      const [query, params] = statements[0]!;
+      // Jones: unread-steer recovery first probes sqlite_master for its own table.
+      const [query, params] =
+        statements.find(([statement]) => !statement.includes("sqlite_master")) ?? statements[0]!;
       const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
       for (const index of indexes) {
         assert.isTrue(

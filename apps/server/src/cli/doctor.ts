@@ -180,7 +180,12 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     // Report the repair before restarting, which can fail independently.
     yield* service.withStopped(
       lockServerHome(paths).pipe(
-        Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
+        Effect.andThen(
+          // Jones: lockServerHome holds the ownership lock that compact would otherwise take.
+          maintenance
+            .compact(databasePath, status, reportStep)
+            .pipe(Effect.provideService(DatabaseMaintenance.OwnershipLockHeld, true)),
+        ),
         Effect.tap((result) =>
           Clock.monotonicTimeNanos.pipe(
             Effect.flatMap((now) =>

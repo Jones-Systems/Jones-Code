@@ -19,13 +19,14 @@ import * as NodeURL from "node:url";
 import type * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as SettlementCompactionPreflight from "../jones/persistence/settlementCompactionPreflight.ts";
+import { JonesForeignHistoryMaintenanceBlockedError } from "../jones/persistence/historyMaintenancePreflight.ts";
 import { checkMigrations, checkDatabaseFile, isDatabaseBusy } from "./Migrations.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
-import * as ServerOwnership from "../serverOwnership.ts";
 
 export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingError>()(
   "DatabaseMissingError",
@@ -160,6 +161,13 @@ export const ReclaimOnExit = Context.Reference<Deferred.Deferred<ReclaimRequest>
   { defaultValue: () => null },
 );
 
+// Jones: a caller that already holds the server ownership lock says so, because the
+// lock is not reentrant and maintenance otherwise takes it itself.
+export const OwnershipLockHeld = Context.Reference<boolean>(
+  "jones/persistence/DatabaseMaintenance/OwnershipLockHeld",
+  { defaultValue: () => false },
+);
+
 export type DatabaseCompactStep = "prune-events" | "vacuum" | "rebuild-search" | "checkpoint";
 
 export class DatabaseMaintenance extends Context.Service<
@@ -198,6 +206,8 @@ export class DatabaseMaintenance extends Context.Service<
       | DatabaseInsufficientSpaceError
       | DatabaseCompactError
       | Migrator.MigrationError
+      | JonesForeignHistoryMaintenanceBlockedError
+      | SettlementCompactionPreflight.JonesSettlementProofMigrationRequiredError
     >;
     /** Deletes only the pre-0.1.0 database; earlier versions still use it. */
     readonly removeLegacyDatabase: (
@@ -221,6 +231,12 @@ const isDomainError = Schema.is(
     DiskSpaceCheckError,
     DatabaseInsufficientSpaceError,
   ]),
+);
+const isJonesSettlementProofMigrationRequired = Schema.is(
+  SettlementCompactionPreflight.JonesSettlementProofMigrationRequiredError,
+);
+const isJonesForeignHistoryMaintenanceBlocked = Schema.is(
+  JonesForeignHistoryMaintenanceBlockedError,
 );
 
 export const readStorage = Effect.gen(function* () {
@@ -343,6 +359,7 @@ const make = Effect.gen(function* () {
   const holdMaintenanceOwner = Effect.fn("DatabaseMaintenance.holdOwner")(function* (
     databasePath: string,
   ) {
+    if (yield* OwnershipLockHeld) return;
     // The same released lock serializes participating maintenance BEFORE any
     // application connection opens. SQLite exclusion remains an additional guard.
     yield* ServerOwnership.holdServerOwnershipLock(
@@ -366,6 +383,7 @@ const make = Effect.gen(function* () {
       if (!sameDatabase(target.file, file)) {
         return yield* new DatabaseRepairChangedError({ path: databasePath });
       }
+      yield* holdMaintenanceOwner(databasePath);
       yield* checkBeforeMaintenance(resolved);
       // Never create an empty database if the inspected file disappears before open.
       const filename = `${NodeURL.pathToFileURL(resolved).href}?mode=rw`;
@@ -391,6 +409,7 @@ const make = Effect.gen(function* () {
         }
         const rewrite = Effect.gen(function* () {
           const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* SettlementCompactionPreflight.requireSettlementProofsBeforeCompaction;
           yield* onStep("prune-events");
           const summary = yield* maintenance.pruneEventStore();
           yield* onStep("vacuum");
@@ -408,6 +427,7 @@ const make = Effect.gen(function* () {
       }).pipe(
         Effect.provide(
           ProjectionMaintenance.layer.pipe(
+            Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
             Layer.provideMerge(NodeSqliteClient.layer({ filename })),
           ),
         ),
@@ -426,7 +446,10 @@ const make = Effect.gen(function* () {
       effect.pipe(
         Effect.scoped,
         Effect.mapError((cause) =>
-          isDomainError(cause) || cause._tag === "MigrationError"
+          isDomainError(cause) ||
+          cause._tag === "MigrationError" ||
+          isJonesSettlementProofMigrationRequired(cause) ||
+          isJonesForeignHistoryMaintenanceBlocked(cause)
             ? cause
             : new DatabaseCompactError({ path: databasePath, cause }),
         ),
@@ -437,6 +460,7 @@ const make = Effect.gen(function* () {
     function* (databasePath: string) {
       const legacy = legacyPath(databasePath);
       if (!(yield* fs.exists(legacy))) return;
+      yield* holdMaintenanceOwner(databasePath);
       yield* checkBeforeMaintenance(databasePath);
       yield* checkBeforeMaintenance(legacy);
       // Delete the database before WAL to preserve commits if unlink fails.
@@ -496,7 +520,12 @@ const runRequestedReclaim = Effect.fn("DatabaseMaintenance.runRequestedReclaim")
         ServerAlreadyRunningError: (cause) =>
           Effect.fail(new DatabaseInUseError({ path: paths.dbPath, cause })),
       }),
-      Effect.andThen(maintenance.compact(paths.dbPath, request)),
+      Effect.andThen(
+        // Jones: this scope holds the ownership lock that compact would otherwise take.
+        maintenance
+          .compact(paths.dbPath, request)
+          .pipe(Effect.provideService(OwnershipLockHeld, true)),
+      ),
       Effect.scoped,
       // Worker threads and agent processes can hold the file for a moment after the server stops.
       Effect.retry({

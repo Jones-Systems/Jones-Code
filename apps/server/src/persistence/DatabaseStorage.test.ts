@@ -33,11 +33,18 @@ const freePages = Effect.map(
   (rows) => rows[0]?.freelist_count ?? 0,
 );
 
+// ProjectionMaintenance reads and prunes the event and projection stores, so tests that use the real
+// maintenance service also provide the real stores over the same database.
+const projectionMaintenanceLayer = ProjectionMaintenance.layer.pipe(
+  Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+);
+
 const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-storage-" });
 
-const storageLayer = (file: boolean) =>
+// Upstream paces reclaim between batches and also runs it over a file database.
+const fileStorageLayer = (file: boolean) =>
   DatabaseStorage.layer.pipe(
-    Layer.provide(ProjectionMaintenance.layer),
+    Layer.provide(projectionMaintenanceLayer),
     Layer.provideMerge(file ? Sqlite.layerConfig : Sqlite.layerMemory),
     Layer.provideMerge(testConfig),
     Layer.provide(NodeServices.layer),
@@ -82,7 +89,7 @@ it.effect.each([false, true])("returns freed pages online without losing data (f
     assert.equal(yield* freePages, 0);
     assert.equal(spans[1]?.attributes.get("db.reclaimed_pages"), before - 1024);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
-  }).pipe(Effect.provide(storageLayer(file))),
+  }).pipe(Effect.provide(fileStorageLayer(file))),
 );
 
 const compactionLayer = (
@@ -238,6 +245,7 @@ const reclaimLayer = (
   autoVacuum: "NONE" | "FULL" | "INCREMENTAL" = "NONE",
 ) =>
   DatabaseStorage.layer.pipe(
+    // Jones: the maintenance service also needs the real stores over the same database.
     Layer.provide(projectionMaintenanceLayer),
     Layer.provide(Layer.succeed(DatabaseStorage.ServerRestart, restart)),
     Layer.provide(

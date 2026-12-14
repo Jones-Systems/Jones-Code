@@ -454,7 +454,7 @@ function selectSubscriberThreads(
   index: ReadonlyArray<ActiveShellIndexEntry>,
   options: ShellSubscriberOptions,
 ) {
-  const facts = shellTrimFacts(index);
+  const facts = shellTrimFacts(index, options.retainedThreadIds);
   const keptSubagentIds = subagentChainIds(
     index,
     (entry) =>
@@ -508,10 +508,17 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
     const read = yield* input.sql
       .withTransaction(
         Effect.gen(function* () {
+          const retainedThreadIds = yield* (
+            input.readRetainedThreadIds ?? Effect.succeed(new Set<string>())
+          );
           const selection = trims
-            ? selectSubscriberThreads(yield* input.listShellIndex, input.options)
+            ? selectSubscriberThreads(yield* input.listShellIndex, {
+                ...input.options,
+                retainedThreadIds,
+              })
             : undefined;
           return {
+            retainedThreadIds,
             facts: selection?.facts,
             decodeThreads: yield* input.readThreads(selection?.ids),
             projects: yield* input.listProjects,
@@ -525,7 +532,7 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
       threads: yield* read.decodeThreads,
       snapshotSequence: read.snapshotSequence,
     });
-    const facts = read.facts ?? shellTrimFacts(base.threads);
+    const facts = read.facts ?? shellTrimFacts(base.threads, read.retainedThreadIds);
     return {
       snapshot: trimShellSnapshot(base, facts, { ...input.options, now: yield* DateTime.now }),
       // Jones change refreshes clear stale copies using the bounded rows actually captured.
@@ -645,7 +652,8 @@ const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
 export function isSubagentTranscriptEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
   switch (event.type) {
     case "turn-item.updated":
-      return !turnItemCanChangeUserWait(event.payload);
+      // A secret request reaches the shell even from a subagent.
+      return !turnItemCanChangeUserWait(event.payload) && event.payload.type !== "secret_request";
     // A provider-native subagent's runless root turn is its shell activity.
     case "node.updated":
       return event.payload.kind !== "root_turn" || event.payload.runId !== null;

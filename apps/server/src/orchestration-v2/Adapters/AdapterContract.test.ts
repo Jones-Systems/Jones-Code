@@ -36,6 +36,7 @@ import {
   makeFakeCodexClient,
   type FakeCodexClientOptions,
 } from "./CodexFakeClient.ts";
+import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
 
 const GENERIC_ACP_DRIVER = ProviderDriverKind.make("acpRegistry");
 
@@ -199,6 +200,8 @@ AdapterContract.suite("ClaudeAdapterV2", {
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 
 const codexExtraLayer = Layer.mergeAll(
+  // Jones: Codex admits provider control through the shared control-admission ledger.
+  ControlAdmission.layer,
   PortScanner.layerTest,
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-contract-" }),
 );

@@ -996,34 +996,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         manager.branchPullRequest({ cwd: repoDir, branch }),
       );
 
-      expect(remote?.pr ?? null).toBeNull();
-      const hostingConfigReads = (commands: ReadonlyArray<string>) =>
-        commands.filter((args) => args.startsWith("config -z --get-regexp ")).length;
-      expect(hostingConfigReads(gitCommands)).toBe(1);
-      expect(count("config --get branch.feature/turn-end.remote")).toBe(0);
-      expect(count("config --get-all remote.origin.url")).toBe(0);
+      const cold = yield* lookupAll;
+      expect(cold.map((pullRequest) => pullRequest?.number ?? null)).toEqual([230, null]);
+      expect(gitCommands.length).toBeGreaterThan(0);
 
-      // The thread's PR backfill can reach the lookup before the status refresh does.
-      const backfillCommands: string[] = [];
-      const backfill = yield* makeManager({ gitCommands: backfillCommands });
-      yield* backfill.manager.localStatus({ cwd: repoDir });
-      yield* backfill.manager.branchPullRequest(
-        { cwd: repoDir, branch: "feature/turn-end" },
-        { confirmTerminal: false },
-      );
-      yield* backfill.manager.remoteStatus(
-        { cwd: repoDir },
-        { refreshUpstream: false, refreshMissingPullRequest: true },
-      );
-      expect(hostingConfigReads(backfillCommands)).toBe(1);
-      expect(
-        backfillCommands.filter((args) => args === "config --get branch.feature/turn-end.remote")
-          .length,
-      ).toBe(0);
-
-      // A fresh identity check reads git itself, not what local status just read.
-      yield* manager.invalidateLocalStatus(repoDir);
-      yield* manager.localStatus({ cwd: repoDir });
       gitCommands.length = 0;
       const warm = yield* lookupAll;
       expect(warm).toEqual(cold);

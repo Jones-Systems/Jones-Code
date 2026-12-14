@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
@@ -6,6 +7,7 @@ import {
   type DispatcherDegradation,
   type EnvironmentId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
   type Project,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -74,11 +76,28 @@ function eventThreadId(event: OrchestrationV2DomainEvent): ThreadId {
   return event.threadId;
 }
 
-function shouldPublishAgentAwarenessEvent(
-  event: OrchestrationV2DomainEvent,
-  foreground: boolean,
+function isTurnItemPayload(
+  payload: unknown,
+): payload is Pick<OrchestrationV2TurnItem, "type" | "status"> {
+  return (
+    typeof payload === "object" && payload !== null && "type" in payload && "status" in payload
+  );
+}
+
+export function shouldPublishAgentAwarenessEvent(
+  event: {
+    readonly type: OrchestrationV2DomainEvent["type"] | "provider-session.detach-requested";
+    readonly payload?: unknown;
+  },
+  foreground = false,
 ): boolean {
-  if (event.type === "thread.created" && event.payload.historyOrigin === "v1_import") {
+  if (
+    event.type === "thread.created" &&
+    typeof event.payload === "object" &&
+    event.payload !== null &&
+    "historyOrigin" in event.payload &&
+    event.payload.historyOrigin === "v1_import"
+  ) {
     return false;
   }
   switch (event.type) {
@@ -128,8 +147,9 @@ function shouldPublishAgentAwarenessEvent(
       return false;
     case "turn-item.updated":
       return (
-        turnItemCanChangeUserWait(event.payload) ||
-        (!foreground && turnItemUpdateCanEndBackgroundWork(event.payload))
+        isTurnItemPayload(event.payload) &&
+        (turnItemCanChangeUserWait(event.payload) ||
+          (!foreground && turnItemUpdateCanEndBackgroundWork(event.payload)))
       );
     case "provider-session.detach-requested":
     case "message.updated":

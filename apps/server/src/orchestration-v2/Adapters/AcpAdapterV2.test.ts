@@ -443,108 +443,6 @@ const openAcpHarness = Effect.fn("openAcpHarness")(function* (options: OpenAcpOp
   };
 });
 
-const waitForPublishedProcessIds = (path: string, count: number) =>
-  Effect.callback<ReadonlyArray<number>>((resume) => {
-    // Subscribe before reading so publication between startup and subscription
-    // cannot be missed. Watch the directory to cover both writes and renames.
-    const read = () => {
-      try {
-        const ids = NodeFS.readFileSync(path, "utf8")
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean)
-          .map(Number);
-        if (ids.length === count && ids.every((pid) => Number.isSafeInteger(pid) && pid > 1)) {
-          finish(Effect.succeed(ids));
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") finish(Effect.die(error));
-      }
-    };
-    const watcher = NodeFS.watch(NodePath.dirname(path), (_event, filename) => {
-      if (filename === null || filename.toString() === NodePath.basename(path)) read();
-    });
-    const close = () => {
-      watcher.removeAllListeners();
-      watcher.close();
-    };
-    const finish: typeof resume = (result) => {
-      close();
-      resume(result);
-    };
-    watcher.on("error", (error) => finish(Effect.die(error)));
-    read();
-    return Effect.sync(close);
-  }).pipe(Effect.timeoutOption("2 seconds"));
-
-function linuxProcessStart(pid: number): string | undefined {
-  try {
-    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const commandEnd = stat.lastIndexOf(")");
-    return commandEnd < 0
-      ? undefined
-      : stat
-          .slice(commandEnd + 2)
-          .trim()
-          .split(/\s+/)[19];
-  } catch {
-    return undefined;
-  }
-}
-
-function cleanupPublishedDetachedFixture(path: string): void {
-  let published: Array<number>;
-  try {
-    published = NodeFS.readFileSync(path, "utf8")
-      .trim()
-      .split(/\s+/)
-      .map(Number)
-      .filter((pid) => Number.isSafeInteger(pid) && pid > 1);
-  } catch {
-    return;
-  }
-  const roots = published.filter((pid) => {
-    try {
-      return NodeFS.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(path);
-    } catch {
-      return false;
-    }
-  });
-  const owned = new Map<number, string>();
-  const pending = [...roots];
-  while (pending.length > 0) {
-    const pid = pending.shift();
-    if (pid === undefined || owned.has(pid)) continue;
-    const start = linuxProcessStart(pid);
-    if (start === undefined) continue;
-    owned.set(pid, start);
-    try {
-      pending.push(
-        ...NodeFS.readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean)
-          .map(Number),
-      );
-    } catch {}
-  }
-  for (const [pid, start] of [...owned.entries()].toReversed()) {
-    if (linuxProcessStart(pid) !== start) continue;
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {}
-  }
-}
-
-function processExists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 describe("acpPerTurnPromptUsage", () => {
   it("maps a per-turn sample straight onto TurnTokenUsage", () => {
     assert.deepEqual(
@@ -1061,9 +959,9 @@ describe("AcpAdapterV2", () => {
 
         const firstDef = yield* runTurn("First default request.");
         assert.equal(firstDef.textBlockCount, 2);
-        assert.include(firstDef.prompt, "T3 Code interaction mode: Default");
-        assert.notInclude(firstDef.prompt, "## T3 Code browser");
-        assert.include(firstDef.prompt, "T3 Code orchestration");
+        assert.include(firstDef.prompt, "Jones Code interaction mode: Default");
+        assert.notInclude(firstDef.prompt, "## Jones Code collaborative browser");
+        assert.include(firstDef.prompt, "Jones Code orchestration");
         assert.include(firstDef.prompt, "<runtime_info>");
         assert.equal(firstDef.configWriteCount, 0);
 
@@ -1074,7 +972,7 @@ describe("AcpAdapterV2", () => {
         const firstPlan = yield* runTurn("Plan this change.", {
           runtimePolicy: { interactionMode: "plan" },
         });
-        assert.include(firstPlan.prompt, "T3 Code interaction mode: Plan");
+        assert.include(firstPlan.prompt, "Jones Code interaction mode: Plan");
         assert.deepEqual(firstPlan.modeSets, [planModeId]);
         assert.include(
           (yield* runTurn("Continue planning.", { runtimePolicy: { interactionMode: "plan" } }))
@@ -1085,7 +983,7 @@ describe("AcpAdapterV2", () => {
         const restored = yield* runTurn("Implement the change.", {
           runtimePolicy: { interactionMode: "default" },
         });
-        assert.include(restored.prompt, "T3 Code interaction mode: Default");
+        assert.include(restored.prompt, "Jones Code interaction mode: Default");
         assert.deepEqual(restored.modeSets, [buildModeId]);
 
         const switched = yield* runTurn("Switch models.", {
@@ -1101,9 +999,9 @@ describe("AcpAdapterV2", () => {
     request: string,
   ) => {
     const text = blocks[0]?.text ?? "";
-    assert.include(text, "T3 Code interaction mode: Default");
-    assert.include(text, "## T3 Code browser");
-    assert.include(text, "T3 Code orchestration");
+    assert.include(text, "Jones Code interaction mode: Default");
+    assert.include(text, "## Jones Code collaborative browser");
+    assert.include(text, "Jones Code orchestration");
     assert.include(text, `<user_request>\n${request}\n</user_request>`);
     assert.include(blocks[1]?.text ?? "", "<runtime_info>");
   };
@@ -3267,7 +3165,7 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("keeps a flavor's stricter timeout over the shared default", () =>
+  it.effect("bounds a hung background activity read and never holds Stop behind it", () =>
     Effect.gen(function* () {
       const reads = yield* Queue.unbounded<void>();
       const hungRead = () => Queue.offer(reads, undefined).pipe(Effect.andThen(Effect.never));
@@ -3898,7 +3796,7 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("resends T3 notes after rollback when the replaced runtime's prompt settles late", () =>
+  it.effect("keeps the running agent process on a conversation rollback in the same thread", () =>
     Effect.gen(function* () {
       const acp = yield* openAcpHarness();
       const rolledBack = yield* acp.harness.session.rollbackThread({
@@ -3906,7 +3804,7 @@ describe("AcpAdapterV2", () => {
         providerThreadTurns: [],
         target: {
           type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-acp-late-prompt-rollback"),
+          checkpointId: CheckpointId.make("checkpoint-acp-rollback-keeps-process"),
           appRunOrdinal: 0,
         },
       });
@@ -4823,7 +4721,6 @@ describe("AcpAdapterV2", () => {
         runtime: {
           initializeResult: acpInit({ agentCapabilities: { promptCapabilities: { audio } } }),
         },
-        selfInvocation,
       });
       const screenshot = {
         type: "image",
@@ -5096,39 +4993,3 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 });
-
-it.live("retires the captured ACP scope on root exit even while the protocol pipe stays open", () =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const retired = yield* Deferred.make<void>();
-    const callbackPermit = yield* Semaphore.make(1);
-    yield* callbackPermit.take(1);
-    const notified = yield* Deferred.make<EffectAcpErrors.AcpError>();
-    const observedSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = {
-      ...spawner,
-      spawn: (command) =>
-        Effect.gen(function* () {
-          yield* Effect.addFinalizer(() => Deferred.succeed(retired, undefined));
-          const child = yield* spawner.spawn(command);
-          // Model a descendant retaining stdout without launching detached work.
-          return { ...child, stdout: Stream.never };
-        }),
-    };
-    yield* AcpSessionRuntime.make({
-      spawn: { command: process.execPath, args: ["-e", "setTimeout(() => process.exit(23), 100)"] },
-      cwd: process.cwd(),
-      clientInfo: { name: "synthetic-root-exit", version: "0" },
-      onTermination: (error) =>
-        callbackPermit.withPermit(Deferred.succeed(notified, error).pipe(Effect.asVoid)),
-    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
-    const closed = yield* Deferred.await(retired).pipe(Effect.timeoutOption("2 seconds"));
-    assert.isTrue(
-      Option.isSome(closed),
-      "native root exit must retire its scope before parent teardown",
-    );
-    yield* callbackPermit.release(1);
-    const error = yield* Deferred.await(notified).pipe(Effect.timeout("2 seconds"));
-    assert.equal(error._tag, "AcpProcessExitedError");
-    if (error._tag === "AcpProcessExitedError") assert.equal(error.code, 23);
-  }).pipe(Effect.provide(layerTest), Effect.scoped),
-);

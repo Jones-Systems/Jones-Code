@@ -206,6 +206,10 @@ const seedCompaction = Effect.fnUntraced(function* () {
   ) SELECT n * 2, 'command-' || n, 'thread', 'imported', '2026-10-17', 0, 'accepted', 'legacy' FROM history`;
 });
 
+const workerStatements = vi.hoisted(
+  (): Array<{ readonly readOnly: boolean; readonly sql: string }> => [],
+);
+
 it.effect("discovers on the reader worker and deletes on the writer", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -479,7 +483,7 @@ it.effect(
           occurredAt: DateTime.add(now, { minutes: 1 }),
         };
         const write = (event: typeof first) =>
-          sink.write({ events: [event], skipUnchangedNode: true });
+          sink.write({ events: [event], skipUnchangedProviderNodes: true });
         assert.deepEqual(yield* write(repeat), []);
         const acquired = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();

@@ -2880,31 +2880,12 @@ it.layer(
           )?.[0];
           if (prompt) p.emitData(prompt);
         }
-        const shell = ptyAdapter.processes[0]!;
-        const killed = yield* Deferred.make<void>();
-        shell.onKill = () => {
-          shell.emitExit({ exitCode: 0, signal: 0 });
-          Deferred.doneUnsafe(killed, Effect.void);
-        };
-        shell.emitData(`${firstWrite}${lastWrite}`);
-        yield* Deferred.await(written);
-        const sentinel = String(shell.writes[0]).match(/__T3_SETUP_DONE___[a-f0-9]+:/)?.[0];
-        let redrawEnded = false;
-        const endRedraw = Effect.suspend(() => {
-          if (redrawEnded) return Effect.void;
-          redrawEnded = true;
-          shell.emitData(lastWrite);
-          return Deferred.await(redrawSeen);
-        });
-        duringCheck = endRedraw;
-        shell.emitData(`\x1b[?2004l\r\n\r\n${sentinel}0\r\n`);
-        shell.emitData(firstWrite);
-        const done = yield* result.completion.pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("500 millis");
-        yield* endRedraw;
-
-        expect(yield* Fiber.join(done)).toMatchObject({ exitCode: 0 });
-        yield* Deferred.await(killed);
+        // The first idle observation can come at open, so expiry may fall due at thirty minutes.
+        yield* TestClock.adjust("29 minutes");
+        expiryWindow = true;
+        yield* TestClock.adjust("3 minutes");
+        expect(checks).toBeGreaterThanOrEqual(2);
+        expect(ptyAdapter.processes[0]!.killed).toBe(false);
       }).pipe(Effect.provide(TestClock.layer())),
   );
 

@@ -149,11 +149,20 @@ export const make = Effect.gen(function* () {
 
   // Subagents refresh after their own runs, so sweeps can skip their payloads.
   const readThreadSnapshot = ({ threadId, backfill }: RefreshRequest) =>
-    orchestrator.getPullRequestSnapshot(
-      threadId === null
-        ? { excludeSubagents: true, unsettledOnly: !(backfill || pendingBackfill.size > 0) }
-        : { threadId },
-    );
+    threadId === null
+      ? metadata
+          .list({
+            location: "active",
+            excludeSubagents: true,
+            unsettledOnly: !(backfill || pendingBackfill.size > 0),
+          })
+          .pipe(NodeSqliteClient.readOnly)
+      : Effect.gen(function* () {
+          // Read sequence first so guarded sync rejects intervening changes.
+          const snapshotSequence = yield* orchestrator.getThreadEventSequence(threadId);
+          const { threads } = yield* metadata.list({ threadIds: [threadId] });
+          return { snapshotSequence, threads };
+        });
 
   // The tracked repositories a thread changed each have their own branch, so an open pull
   // request there is linked like one the thread opened. Only a thread's own events ask: the
@@ -232,7 +241,13 @@ export const make = Effect.gen(function* () {
   const synchronize = Effect.fn("ThreadPullRequestServiceV2.synchronize")(function* (
     request: RefreshRequest,
   ) {
-    const { threads: snapshotThreads, snapshotSequence } = yield* readThreadSnapshot(request);
+    const { threads: readThreads, snapshotSequence } = yield* readThreadSnapshot(request);
+    // Jones: subagent children refresh after their own runs; filter here too, because not
+    // every metadata reader applies `excludeSubagents`.
+    const snapshotThreads =
+      request.threadId === null
+        ? readThreads.filter((thread) => thread.lineage.relationshipToParent !== "subagent")
+        : readThreads;
     const requested =
       request.threadId === null
         ? undefined

@@ -1,5 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
 import * as NodeFSP from "node:fs/promises";
+import * as NetAddress from "effect/net/NetAddress";
+import type {
+  QualifiedTrialReceipt,
+  QualifiedTrialRuntimeWitness,
+} from "../jones/cloud/qualifiedStartup.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

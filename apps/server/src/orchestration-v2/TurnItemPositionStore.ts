@@ -65,7 +65,10 @@ export function preparePosition(
   }>`SELECT ordinal FROM orchestration_v2_turn_item_positions
     WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}`;
   const lo = sql`(SELECT COALESCE(base,0) FROM bounds)`;
-  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+999999`;
+  // A runless item normally precedes run history. A thread-end notice follows all runs.
+  const threadEnd = placement === "thread_end";
+  const hi = threadEnd ? sql`${Number.MAX_SAFE_INTEGER}` : sql`${lo}+999999`;
+  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${hi}`;
   const last = sql`(SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE ${range})`;
   const next = sql`COALESCE(${last},${lo})+1`;
   const allocate =
@@ -80,7 +83,9 @@ export function preparePosition(
       WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId} AND ${
         moveToEnd
           ? sql`ordinal IS NOT ${last}`
-          : sql`ordinal NOT BETWEEN (SELECT base FROM bounds) AND (SELECT base+999999 FROM bounds)`
+          : sql`ordinal NOT BETWEEN (SELECT base FROM bounds) AND ${
+              threadEnd ? sql`${Number.MAX_SAFE_INTEGER}` : sql`(SELECT base+999999 FROM bounds)`
+            }`
       }`);
   }
   writes.push(sql`${bounds} INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)

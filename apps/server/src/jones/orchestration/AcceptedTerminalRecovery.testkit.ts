@@ -30,6 +30,7 @@ import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -219,6 +220,7 @@ export function registerAcceptedTerminalRecoveryTests(
         }),
         layerIdAllocatorWithRandom,
         ThreadCommandExecutor.layer,
+        ThreadViewers.layer,
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       );
       return Effect.gen(function* () {
