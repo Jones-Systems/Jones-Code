@@ -4,6 +4,8 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/jones/provider-updates";
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import type { ProviderUpdateSidebarPillSnapshot } from "./providerUpdateNoticeStore";
 import type {
   CompletedProviderUpdate,
@@ -76,25 +78,28 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
     const { drivers, labels } = collectActiveDriversAndLabels(groups);
     const title =
       drivers.length === 1
-        ? `Updating ${driverDisplayName(drivers[0]!)}`
+        ? m(msg`Updating ${{ provider: driverDisplayName(drivers[0]!) }}`)
         : drivers.length > 1
-          ? `Updating ${drivers.length} providers`
+          ? m(msg`Updating ${{ count: drivers.length }} providers`)
           : input.activeCount === 1
-            ? "Updating provider"
-            : "Updating providers";
-    const where = labels.length > 0 ? ` on ${formatList(labels)}` : "";
+            ? m(msg("Updating provider"))
+            : m(msg("Updating providers"));
+    const where = labels.length > 0 ? formatList(labels) : null;
     const subject =
       drivers.length > 0
         ? formatList(drivers.map(driverDisplayName))
         : input.activeCount === 1
-          ? "Provider"
-          : "Provider updates";
+          ? m(msg("Provider"))
+          : m(msg("Provider updates"));
     return {
       key,
       phase,
       tone: "loading",
       title,
-      description: `${subject} updating${where}. Click for details.`,
+      description:
+        where !== null
+          ? m(msg`${{ subject }} updating on ${{ where }}. Click for details.`)
+          : m(msg`${{ subject }} updating. Click for details.`),
       dismissible: false,
     };
   }
@@ -113,12 +118,12 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
       ];
       title =
         versions.length === 1
-          ? `${driverName} updated: ${formatVersion(versions[0]!)}`
-          : `${driverName} updated`;
+          ? m(msg`${{ provider: driverName }} updated: ${{ version: formatVersion(versions[0]!) }}`)
+          : m(msg`${{ provider: driverName }} updated`);
     } else if (drivers.length > 1) {
-      title = `${drivers.length} providers updated`;
+      title = m(msg`${{ count: drivers.length }} providers updated`);
     } else {
-      title = completed === 1 ? "Provider updated" : "Providers updated";
+      title = completed === 1 ? m(msg("Provider updated")) : m(msg("Providers updated"));
     }
     return {
       key,
@@ -127,8 +132,8 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
       title,
       description:
         completed === 1
-          ? "New sessions will use the updated provider. Click for details."
-          : "New sessions will use the updated providers. Click for details.",
+          ? m(msg("New sessions will use the updated provider. Click for details."))
+          : m(msg("New sessions will use the updated providers. Click for details.")),
       dismissible: false,
       dismissAfterVisibleMs: successDismissMs,
     };
@@ -146,29 +151,32 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
         const onlyKind = [...kinds][0]!;
         title =
           onlyKind === "failed"
-            ? `${driverName} update failed`
+            ? m(msg`${{ provider: driverName }} update failed`)
             : onlyKind === "unchanged"
-              ? `${driverName} update could not be verified`
+              ? m(msg`${{ provider: driverName }} update could not be verified`)
               : onlyKind === "interrupted"
-                ? `${driverName} update interrupted`
-                : `${driverName} restart required`;
+                ? m(msg`${{ provider: driverName }} update interrupted`)
+                : m(msg`${{ provider: driverName }} restart required`);
       } else {
-        title = `${driverName} update needs attention`;
+        title = m(msg`${{ provider: driverName }} update needs attention`);
       }
     } else if (kinds.size === 1 && kinds.has("failed")) {
-      title = `${drivers.length} provider updates failed`;
+      title = m(msg`${{ count: drivers.length }} provider updates failed`);
     } else if (kinds.size === 1 && kinds.has("unchanged")) {
-      title = `${drivers.length} provider updates could not be verified`;
+      title = m(msg`${{ count: drivers.length }} provider updates could not be verified`);
     } else {
-      title = "Provider updates need attention";
+      title = m(msg("Provider updates need attention"));
     }
-    const where = labels.length > 0 ? ` on ${formatList(labels)}` : "";
+    const where = labels.length > 0 ? formatList(labels) : null;
     return {
       key,
       phase,
       tone: hasFailed ? "error" : "warning",
       title,
-      description: `${title}${where}. Click for details.`,
+      description:
+        where !== null
+          ? m(msg`${{ title }} on ${{ where }}. Click for details.`)
+          : m(msg`${{ title }}. Click for details.`),
       dismissible: true,
     };
   }
@@ -181,15 +189,18 @@ export function buildProviderUpdateSidebarPillSnapshot(input: {
   );
   const title =
     availableDrivers.length === 1
-      ? `${driverDisplayName(availableDrivers[0]!)} update available`
-      : "Provider updates available";
-  const where = availableLabels.length > 0 ? ` on ${formatList(availableLabels)}` : "";
+      ? m(msg`${{ provider: driverDisplayName(availableDrivers[0]!) }} update available`)
+      : m(msg("Provider updates available"));
+  const where = availableLabels.length > 0 ? formatList(availableLabels) : null;
   return {
     key,
     phase,
     tone: "available",
     title,
-    description: `${title}${where}. Click to review and update.`,
+    description:
+      where !== null
+        ? m(msg`${{ title }} on ${{ where }}. Click to review and update.`)
+        : m(msg`${{ title }}. Click to review and update.`),
     dismissible: true,
   };
 }

@@ -2,7 +2,7 @@
 import { act, render as renderTest, fakeTimers } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
-import { describe, expect, it, vi, beforeEach } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -91,10 +91,6 @@ import { UpdateEverythingDialog } from "~/components/sidebar/UpdateEverythingDia
 import { JonesBuildReview } from "~/components/sidebar/SidebarUpdatePill";
 import { describeUpdateEverything } from "~/components/sidebar/updateEverything.logic";
 
-beforeEach(() => {
-  providerUpdateNoticeUi.resetForTests();
-});
-
 const wsl = EnvironmentId.make("ui-update-wsl");
 const laptop = EnvironmentId.make("ui-update-laptop");
 
@@ -104,6 +100,7 @@ async function render(
   ui: Parameters<typeof renderTest>[0],
   options?: Parameters<typeof renderTest>[1],
 ) {
+  providerUpdateNoticeUi.resetForTests();
   const style = document.createElement("style");
   style.textContent =
     "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
@@ -116,11 +113,13 @@ async function render(
         try {
           await screen[Symbol.asyncDispose]();
         } finally {
+          providerUpdateNoticeUi.resetForTests();
           style.remove();
         }
       },
     };
   } catch (error) {
+    providerUpdateNoticeUi.resetForTests();
     style.remove();
     throw error;
   }
