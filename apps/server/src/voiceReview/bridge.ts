@@ -963,6 +963,8 @@ export const makeVoiceReviewBridge = (
         await request(
           trusted,
           `/v1/prompt-review/drafts?scope=${scope}&limit=${checkedLimit(limit)}&source_id=${encodeURIComponent(trusted.source_id)}`,
+          undefined,
+          { reportForbidden: true },
         ),
       );
       const drafts = list.drafts.flatMap((raw) => {

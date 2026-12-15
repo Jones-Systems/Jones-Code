@@ -3,7 +3,7 @@ import {
   type CapabilityGate,
   type DegradedDecodeItem,
   type PeerSchemaDescriptor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/fallback";
 import { describe, expect, it } from "@effect/vitest";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";

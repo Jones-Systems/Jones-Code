@@ -62,7 +62,6 @@ async function overlayFixture(viewport: number) {
   const original = { width: window.innerWidth, height: window.innerHeight };
   const reset = () => {
     setMainWorkspaceInsets("focus-mode", null);
-    setMainWorkspaceInsets("windowed-popout-dock", null);
     setMainWorkspaceInsets("sidebar", null);
     localStorage.removeItem(FOCUS_MODE_PREFERENCES_KEY);
     localStorage.removeItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY);
@@ -108,10 +107,10 @@ describe("overlays over the main workspace", () => {
     const toastInset = rightGap(viewport);
     expect(toastInset).toBeGreaterThan(0);
 
-    setMainWorkspaceInsets("windowed-popout-dock", { left: 0, right: 420 });
+    setMainWorkspaceInsets("focus-mode", { left: 0, right: 420 });
     await expect.poll(() => rightGap(viewport)).toBe(toastInset + 420);
 
-    setMainWorkspaceInsets("windowed-popout-dock", null);
+    setMainWorkspaceInsets("focus-mode", null);
     await expect.poll(() => rightGap(viewport)).toBe(toastInset);
   });
 
@@ -248,10 +247,11 @@ describe("overlays over the main workspace", () => {
     expect(rightGap(dock)).toBe(rem);
   });
 
-  it("stacks an inline right panel with the windowed pop-out dock and updates when either closes", async () => {
+  it("adds no right-edge pop-out dock inset outside Focus Mode even when pop-out slots are occupied", async () => {
     await using _fixture = await overlayFixture(VIEWPORT);
     localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
-    usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-popout"));
+    usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-popout-left"));
+    usePopoutSlotStore.getState().openThreadInSlot("right", threadRef("thread-popout-right"));
 
     const view = (panelOpen: boolean) => (
       <FocusShell>
@@ -272,23 +272,12 @@ describe("overlays over the main workspace", () => {
     );
 
     await using screen = await render(view(true));
-    const popoutWidth = () => rectOf("[data-jones-popout-dock]").width;
-    await expect
-      .poll(() => rootProperty(MAIN_RIGHT_INSET_PROPERTY))
-      .toBe(`${Math.round(popoutWidth() + 400)}px`);
-
-    // Closing the windowed pop-out dock shifts the right panel right and drops the inset to 400px.
-    await act(() => {
-      usePopoutSlotStore.setState({ left: null, right: null });
-    });
+    expect(document.querySelector("[data-jones-popout-dock]")).toBeNull();
+    expect(document.querySelector("[data-jones-popout-slot]")).toBeNull();
     await expect.poll(() => rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("400px");
 
-    // Reopening the dock and closing the right panel leaves only the dock's inset.
-    await act(() => {
-      usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-popout"));
-    });
     await screen.rerender(view(false));
-    await expect.poll(() => rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe(`${popoutWidth()}px`);
+    await expect.poll(() => rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
   });
 
   it("ignores inline right panels mounted inside kept-alive background or hidden threads", async () => {

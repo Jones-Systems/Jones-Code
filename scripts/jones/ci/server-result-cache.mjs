@@ -3,6 +3,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { caseResults } from "./server-result-cases.mjs";
+import { serverLanes } from "./server-hosted-lanes.mjs";
 import {
   cachedTestReportPath,
   cachedTestTaskName,
@@ -10,6 +12,8 @@ import {
   readRunSummary,
   testResultDirectory,
 } from "../../lib/cached-tests.ts";
+
+export { caseResults };
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const server = NodePath.join(root, "apps/server");
@@ -22,45 +26,6 @@ const alwaysFresh = [
 const schema = "jones.server-result-cache-pilot/v1";
 const digest = (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 const readJson = (file) => JSON.parse(NodeFS.readFileSync(file, "utf8"));
-
-export function caseResults(report, projectRoot) {
-  if (
-    report.success !== true ||
-    report.numFailedTests !== 0 ||
-    !Array.isArray(report.testResults)
-  ) {
-    throw new Error("Expected a passing Vitest JSON report");
-  }
-  const files = new Map();
-  for (const module of report.testResults) {
-    const file = NodePath.relative(projectRoot, NodePath.resolve(projectRoot, module.name));
-    if (
-      !file ||
-      file.startsWith("../") ||
-      NodePath.isAbsolute(file) ||
-      files.has(file) ||
-      !Array.isArray(module.assertionResults)
-    ) {
-      throw new Error("Invalid or duplicate test module " + module.name);
-    }
-    const cases = module.assertionResults.map((test) => {
-      if (
-        !Array.isArray(test.ancestorTitles) ||
-        !test.ancestorTitles.every((title) => typeof title === "string") ||
-        typeof test.title !== "string" ||
-        !["passed", "pending", "skipped", "todo", "disabled"].includes(test.status)
-      ) {
-        throw new Error("Invalid test case result in " + file);
-      }
-      return JSON.stringify([test.ancestorTitles, test.title, test.status]);
-    });
-    files.set(file, { cases: cases.length, caseDigest: digest(JSON.stringify(cases.sort())) });
-  }
-  if ([...files.values()].reduce((total, file) => total + file.cases, 0) !== report.numTotalTests) {
-    throw new Error("Vitest report case totals do not reconcile");
-  }
-  return files;
-}
 
 function sameCases(left, right) {
   return left?.cases === right?.cases && left?.caseDigest === right?.caseDigest && left != null;
@@ -164,8 +129,27 @@ function runWithReports(operation) {
 }
 
 function collectResults(files, request, taskEnv, verifyHit, onReport = () => {}) {
+  const records = new Map();
+  const hits = [];
+  for (const lane of serverLanes(files, server, taskEnv)) {
+    // vp overwrites last-summary.json on each run. Verify this lane before
+    // starting the next one, with a distinct run marker for each summary.
+    const plan = {
+      ...request,
+      run: NodeCrypto.randomUUID(),
+      files: lane.files.map((file) => "apps/server/" + file),
+    };
+    const env = { ...taskEnv, T3_CACHED_TESTS: JSON.stringify(plan) };
+    const result = collectLane(lane, plan, env, verifyHit, onReport);
+    for (const [file, record] of result.records) records.set(file, record);
+    hits.push(...result.hits);
+  }
+  return { records, hits };
+}
+
+function collectLane({ files, workers }, request, taskEnv, verifyHit, onReport) {
   const config = cachedTestTasks(taskEnv.T3_CACHED_TESTS, root);
-  runTasks(["--concurrency-limit", "1", "test-cache"], taskEnv);
+  runTasks(["--concurrency-limit", String(workers), "test-cache"], taskEnv);
   const summary = readRunSummary(taskEnv.VITE_CACHE_PATH, request.run);
   if (!summary) throw new Error("Missing task summary for the current run");
   const summaries = new Map(summary.tasks.map((task) => [task.task_name, task]));
@@ -367,7 +351,10 @@ export function rolloutCacheKeys(shard, fingerprint, env) {
   } = env;
   const pr = /^refs\/pull\/([1-9][0-9]*)\/merge$/.exec(GITHUB_REF)?.[1];
   const main =
-    env.GITHUB_EVENT_NAME === "push" && GITHUB_REF === "refs/heads/main" && shard === "1/8";
+    env.GITHUB_EVENT_NAME === "push" &&
+    GITHUB_REF === "refs/heads/main" &&
+    positiveInteger.test(env.JONES_RESULT_CACHE_SHARDS ?? "") &&
+    shard === "1/" + env.JONES_RESULT_CACHE_SHARDS;
   if (
     GITHUB_REPOSITORY !== "Jones-Systems/Jones-Code" ||
     (!main && (!pr || env.GITHUB_EVENT_NAME !== "pull_request")) ||
@@ -400,6 +387,8 @@ function fingerprintInputs() {
     "apps/server/vite.config.ts",
     "scripts/lib/cached-tests.ts",
     "scripts/lib/sharded-tests.ts",
+    "scripts/jones/ci/server-hosted-lanes.mjs",
+    "scripts/jones/ci/server-result-cases.mjs",
     "scripts/jones/ci/server-result-cache.mjs",
     "scripts/jones/ci/server-result-cache.vitest.mjs",
   ];
@@ -456,6 +445,11 @@ export function validateArchive(archive, matchedKey, prefix, seedKey) {
   return new Map(Object.entries(archive.files));
 }
 
+const seedByteLimit = 4 * 1024 * 1024;
+// Native input traces dominated an 8 MiB, 48-file replay. Allow 180 KiB per
+// task up front and still check the entire archive before asking CI to save it.
+const seedFileLimit = Math.floor(seedByteLimit / (180 * 1024));
+
 // Charge collection and imports, as the weights aggregator does. The limits
 // here bound duplicate work on the first main run for a new runner/toolchain.
 export function seedFiles(events) {
@@ -475,10 +469,23 @@ export function seedFiles(events) {
   const files = [];
   for (const { file, ms } of candidates.sort((a, b) => a.ms - b.ms)) {
     cost += ms;
-    if (files.length >= 48 || cost > 30_000) break;
+    if (files.length >= seedFileLimit || cost > 30_000) break;
     files.push(file);
   }
   return files.sort();
+}
+
+export function finishMainSeed(env, fileCount) {
+  const size = NodeFS.readdirSync(env.VITE_CACHE_PATH, { recursive: true }).reduce(
+    (sum, path) => sum + NodeFS.lstatSync(NodePath.join(env.VITE_CACHE_PATH, path)).size,
+    0,
+  );
+  if (size > seedByteLimit) {
+    console.log(`Skipping main seed save (${fileCount} files, ${size} > ${seedByteLimit} bytes).`);
+    return;
+  }
+  NodeFS.appendFileSync(env.GITHUB_OUTPUT, "save_cache=true\n");
+  console.log(`Verified ${fileCount} main seed files (${size} bytes) against the fresh shard.`);
 }
 
 async function seedMain(env) {
@@ -506,14 +513,17 @@ async function seedMain(env) {
     header.event !== "push" ||
     header.ref !== "refs/heads/main" ||
     header.shardIndex !== 1 ||
-    header.shardCount !== 8 ||
+    header.shardCount !== Number(env.JONES_RESULT_CACHE_SHARDS) ||
     end.reason !== "passed" ||
     end.unhandledErrorCount !== 0
   )
     throw new Error("Expected an empty cache and fresh main shard evidence");
 
   const files = seedFiles(events);
-  if (files.length < 16 || end.elapsedMs > 20 * 60_000) return;
+  if (files.length < 16 || end.elapsedMs > 20 * 60_000) {
+    console.log(`Skipping main seed replay (${files.length} eligible files, ${end.elapsedMs} ms).`);
+    return;
+  }
   if (files.some((file) => !cases.has(file))) throw new Error("Seed file absent from fresh shard");
   const producer = { commit: receipt.commit, run: receipt.run, attempt: receipt.attempt };
   const { request, taskEnv } = taskPlan(files, env, env.JONES_RESULT_CACHE_DIR);
@@ -534,16 +544,7 @@ async function seedMain(env) {
       NodePath.join(env.VITE_CACHE_PATH, "server-result-receipt.json"),
       JSON.stringify(archive),
     );
-    const size = NodeFS.readdirSync(env.VITE_CACHE_PATH, { recursive: true }).reduce(
-      (sum, path) => sum + NodeFS.lstatSync(NodePath.join(env.VITE_CACHE_PATH, path)).size,
-      0,
-    );
-    if (size <= 4 * 1024 * 1024) {
-      NodeFS.appendFileSync(env.GITHUB_OUTPUT, "save_cache=true\n");
-      console.log(
-        `Verified ${files.length} main seed files (${size} bytes) against the fresh shard.`,
-      );
-    }
+    finishMainSeed(env, files.length);
   });
 }
 

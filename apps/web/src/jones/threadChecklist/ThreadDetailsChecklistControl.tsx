@@ -1,0 +1,88 @@
+import type { ScopedThreadRef, ThreadChecklistSummary } from "@t3tools/contracts";
+import { T, useGT } from "gt-react";
+import { ListChecksIcon } from "lucide-react";
+
+import { ThreadDetailsControl } from "../../components/chat/ThreadDetailsControl";
+import {
+  THREAD_DETAILS_PANEL_ICON_CLASS,
+  THREAD_DETAILS_PANEL_LABEL_CLASS,
+} from "../../components/chat/threadDetailsPanelStyles";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { cn } from "../../lib/utils";
+import { useThreadChecklist } from "./atoms";
+
+export function ThreadDetailsChecklistControlView(props: {
+  readonly summary: ThreadChecklistSummary;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const { total, done, waiting, blocked } = props.summary;
+  const hasItems = total > 0;
+  const allDone = hasItems && done === total;
+  const hasAttention = blocked > 0 || waiting > 0;
+
+  const tooltipParts: Array<string> = [];
+  if (hasItems) {
+    tooltipParts.push(gt`${{ done }} of ${{ total }} completed`);
+    if (blocked > 0) tooltipParts.push(gt`${{ blocked }} blocked`);
+    if (waiting > 0) tooltipParts.push(gt`${{ waiting }} waiting`);
+    tooltipParts.push(gt`Open checklist in side panel.`);
+  } else {
+    tooltipParts.push(gt`Create or open a persistent checklist for this thread.`);
+  }
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ThreadDetailsControl
+            data-testid="thread-details-checklist-button"
+            onClick={props.onOpen}
+          />
+        }
+      >
+        <ListChecksIcon
+          aria-hidden
+          className={cn(THREAD_DETAILS_PANEL_ICON_CLASS, allDone && "text-success")}
+        />
+        <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
+          <T>Checklist</T>
+          {hasItems ? (
+            <>
+              <span aria-hidden className="text-muted-foreground/60">
+                {" · "}
+              </span>
+              <span
+                className={cn(
+                  "tabular-nums",
+                  allDone ? "text-success-foreground" : "text-muted-foreground",
+                )}
+              >
+                {done}/{total}
+              </span>
+            </>
+          ) : null}
+        </span>
+        {hasItems && hasAttention ? (
+          <span
+            aria-hidden
+            className={cn(
+              "ml-auto size-1.5 shrink-0 rounded-full",
+              blocked > 0 ? "bg-destructive" : "bg-warning",
+            )}
+          />
+        ) : null}
+      </TooltipTrigger>
+      <TooltipPopup side="left">{tooltipParts.join(" · ")}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function ThreadDetailsChecklistControl(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onOpen: () => void;
+}) {
+  const state = useThreadChecklist(props.threadRef, true);
+  if (!state.supported) return null;
+  return <ThreadDetailsChecklistControlView summary={state.summary} onOpen={props.onOpen} />;
+}

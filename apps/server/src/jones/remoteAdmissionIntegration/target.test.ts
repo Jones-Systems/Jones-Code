@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   type Project,
@@ -11,6 +11,8 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ScheduledTasks from "../../scheduledTasks/ScheduledTaskService.ts";
 import { resolveTarget } from "./target.ts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import { originalReturnBinding } from "./returnBinding.ts";
 
 it.effect(
   "resolved project and thread configuration changes are observable without dispatch",
@@ -134,3 +136,64 @@ it.effect(
     }).pipe(Effect.provide(Layer.mergeAll(projects, projections, scheduler)));
   },
 );
+
+describe("original return binding", () => {
+  const envelope: RemoteAdmissionRecord["envelope"] = {
+    identity: { clientId: "receiver-session", linkId: "receiver-session" },
+    operation: "t3_thread_launch",
+    target: {
+      projectId: "project",
+      threadId: null,
+      runtimeMode: "auto",
+      interactionMode: "default",
+    },
+    receiverPolicy: { enabled: false, revision: "initial", modelSelection: null },
+    payload: {
+      params: {
+        clientRequestId: "forwarded-key",
+        rootObservationKey: "untrusted",
+        returnRouteKey: "untrusted",
+      },
+      invocation: {
+        environmentId: "receiver",
+        requestNamespace: "untrusted:namespace",
+        client: {
+          sessionId: "receiver-session",
+          linked: true,
+          remoteOrigin: {
+            linkSessionId: "receiver-session",
+            thread: { threadId: "trusted-origin" },
+          },
+        },
+      },
+    },
+  };
+  it("derives the exact origin root from receiver identity and forwarded key; ignores caller roots/namespaces", () => {
+    expect(originalReturnBinding({ envelope })).toEqual({
+      rootObservationKey: "origin:receiver:forwarded-key",
+      returnRouteKey: "origin:receiver:forwarded-key",
+      originThreadId: "trusted-origin",
+    });
+  });
+  it("never binds a root from a foreign session or non-linked metadata", () => {
+    expect(
+      originalReturnBinding({
+        envelope: { ...envelope, identity: { clientId: "different", linkId: "different" } },
+      }),
+    ).toBeNull();
+    expect(
+      originalReturnBinding({
+        envelope: {
+          ...envelope,
+          payload: {
+            params: { clientRequestId: "key" },
+            invocation: {
+              environmentId: "receiver",
+              client: { sessionId: "receiver-session", linked: false },
+            },
+          },
+        },
+      }),
+    ).toBeNull();
+  });
+});

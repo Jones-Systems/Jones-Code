@@ -10,7 +10,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { WorkQueueMetadata, WORK_QUEUE_METADATA_MAX_BYTES } from "@t3tools/contracts";
+import {
+  WorkQueueMetadata,
+  WORK_QUEUE_METADATA_MAX_BYTES,
+} from "@t3tools/contracts/jones/workQueueMetadata";
 import * as Service from "./WorkQueueMetadataService.ts";
 import { workQueueMetadataConfig, type WorkQueueMetadataConfig } from "./config.ts";
 

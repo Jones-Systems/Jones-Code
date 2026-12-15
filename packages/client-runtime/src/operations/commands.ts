@@ -223,6 +223,7 @@ interface StartThreadBootstrap {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
+    readonly plainProjectBaseBranch?: string;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
     readonly repositories?: ReadonlyArray<{ readonly path: string }>;
@@ -262,6 +263,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly allowQueuedToolBoundaryDelivery?: boolean;
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
+  /** Jones: optional ingress provenance forwarded on V2 `message.dispatch` when the server advertises support. */
+  readonly ingressProvenance?: import("@t3tools/contracts").IngressProvenance;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
   /**
@@ -313,6 +316,7 @@ export interface ForkSideChatInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly title?: string;
+  readonly digestOnly?: boolean;
 }
 
 export interface MergeThreadBackInput extends CommandMetadata {
@@ -962,6 +966,7 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
   if (
     prepareWorktree !== undefined &&
     prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.plainProjectBaseBranch === undefined &&
     prepareWorktree.baseFreshness === undefined &&
     input.serverResolvesWorktreeBase !== true
   ) {
@@ -996,6 +1001,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
                 : { baseRef: prepareWorktree.baseBranch }),
+              ...(prepareWorktree.plainProjectBaseBranch === undefined
+                ? {}
+                : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
               ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
               ...(prepareWorktree.baseFreshness === undefined
                 ? {}
@@ -1047,6 +1055,12 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
 
   const requestedMode = input.dispatchMode ?? "auto";
   if (requestedMode === "start") {
+    const startIngressProvenance =
+      input.ingressProvenance !== undefined &&
+      (yield* getInitialServerConfig()).environment.capabilities
+        .supportsMessageIngressProvenance === true
+        ? input.ingressProvenance
+        : undefined;
     return freezePreparedTurnRequest({
       method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
       payload: {
@@ -1056,6 +1070,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
+        ...(startIngressProvenance === undefined
+          ? {}
+          : { ingressProvenance: startIngressProvenance }),
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
@@ -1158,6 +1175,10 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
+      ...(input.ingressProvenance !== undefined &&
+      capabilities.supportsMessageIngressProvenance === true
+        ? { ingressProvenance: input.ingressProvenance }
+        : {}),
       ...(serverResolvesCommandContext && requestedMode !== "queue"
         ? { deliveryIntent: requestedMode }
         : {}),
@@ -1431,7 +1452,7 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
 });
 
 /**
- * Forks the thread's latest stable point into a hidden side chat; works while it runs. A fork
+ * Opens a hidden side chat with recent activity or the latest stable context. A fork
  * lost to the socket is resent, so a retry cannot leave the first, empty side chat behind.
  */
 export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(function* (
@@ -1445,7 +1466,7 @@ export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(functi
       creationSource: input.creationSource ?? "web",
       sourceThreadId: input.sourceThreadId,
       targetThreadId: input.targetThreadId,
-      sourcePoint: { type: "latest_stable" },
+      sourcePoint: input.digestOnly ? { type: "side_chat_digest" } : { type: "latest_stable" },
       sideChat: true,
       ...(input.title === undefined ? {} : { title: input.title }),
     }),

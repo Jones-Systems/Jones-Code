@@ -1,5 +1,6 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
 
 export interface ProviderMaintenanceCapabilities {
   readonly provider: ProviderDriverKind;
@@ -12,6 +13,14 @@ export interface ProviderMaintenanceCapabilities {
    * `latestVersion`, then npm.
    */
   readonly lookupLatestVersion?: Effect.Effect<string | null>;
+  /**
+   * Fetches the installer metadata `lookupLatestVersion` reads. It writes to the host, so only an
+   * explicit update check runs it, once per `key` for lookups that share an installation.
+   */
+  readonly refreshLatestVersionSource?: {
+    readonly key: string;
+    readonly run: Effect.Effect<void>;
+  };
   /** Separates installer release channels that share an update command. */
   readonly latestVersionCacheKey?: string;
   /** Fail closed when the live version lookup cannot verify what an unpinned updater would install. */
@@ -23,6 +32,7 @@ export interface ProviderMaintenanceCapabilities {
   readonly manualCommand?: string;
   /** Updates a runtime T3 Code installed itself, used when there is no `update` command. */
   readonly managedUpdate?: ProviderMaintenanceManagedAction;
+  readonly lookupLatestVersionWithHttp?: Effect.Effect<string | null, never, HttpClient.HttpClient>;
 }
 
 export interface ProviderMaintenanceManagedAction {

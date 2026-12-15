@@ -66,11 +66,17 @@ export function useJonesProviderUpdates() {
   const machines = environmentGroupsWithUpdates(groups).filter((machine) =>
     permitted.has(machine.environmentId),
   );
-  const updateEnvironment = (environmentId: EnvironmentId) => {
+  const updateEnvironment = (environmentId: EnvironmentId, instanceIds?: ReadonlySet<string>) => {
     const machine =
       machines.find((entry) => entry.environmentId === environmentId) ??
       attempts.get(environmentId)?.machine;
-    return machine ? controller.start(machine, updateProvider) : Promise.resolve([]);
+    if (!machine) return Promise.resolve([]);
+    const candidates = instanceIds
+      ? machine.candidates.filter((candidate) => instanceIds.has(candidate.instanceId))
+      : machine.candidates;
+    return candidates.length > 0
+      ? controller.start({ ...machine, candidates }, updateProvider)
+      : Promise.resolve([]);
   };
   const noticeGroups = groups.flatMap((group) => {
     const candidates = collectProviderUpdateCandidates(group.providers);

@@ -4,7 +4,6 @@
   "jonesOwnedPaths": [
     "apps/web/src/jones/questionAnswer/answerProgress.ts",
     "apps/web/src/jones/questionAnswer/displacedAnswer.ts",
-    "apps/web/src/jones/questionAnswer/displacedAnswer.test.ts",
     "apps/mobile/src/jones/questionAnswer/composerDispatch.test.ts",
     "apps/mobile/src/jones/questionAnswer/composerDispatch.ts",
     "apps/mobile/src/jones/questionAnswer/composerLayout.test.ts",

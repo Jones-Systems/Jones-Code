@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   Duration,
   Item,
@@ -63,6 +63,7 @@ export function ReviewControls({
   approveDisabled,
   grantSupported,
   reserveStatusSpace = true,
+  statusContent,
   mutate,
 }: {
   item: Item;
@@ -70,6 +71,7 @@ export function ReviewControls({
   approveDisabled?: string | null | undefined;
   grantSupported: boolean;
   reserveStatusSpace?: boolean;
+  statusContent?: ReactNode;
   mutate: (input: Mutation) => void;
 }) {
   const [duration, setDuration] = useState("86400");
@@ -130,7 +132,11 @@ export function ReviewControls({
           </Button>
         </div>
       </div>
-      {statusMessage || reserveStatusSpace ? (
+      {statusContent ? (
+        <div role="status" className={reserveStatusSpace ? "min-h-8" : undefined}>
+          {statusContent}
+        </div>
+      ) : statusMessage || reserveStatusSpace ? (
         <Tooltip>
           <TooltipTrigger
             render={

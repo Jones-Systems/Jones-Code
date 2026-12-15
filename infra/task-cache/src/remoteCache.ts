@@ -2,13 +2,20 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { cleanClientEndpoint, isJonesClient } from "../jones/clientEndpoint.ts";
 
 export function remoteCacheUrl(root: string, env = process.env, home = NodeOS.homedir()) {
-  if (env.VP_REMOTE_CACHE_URL) return env.VP_REMOTE_CACHE_URL;
+  // The Jones client never puts credentials in the URL (it is the OIDC audience); see clientEndpoint.ts.
+  if (env.VP_REMOTE_CACHE_URL)
+    return isJonesClient(env)
+      ? cleanClientEndpoint(env.VP_REMOTE_CACHE_URL)
+      : env.VP_REMOTE_CACHE_URL;
   try {
-    const { endpoint } = JSON.parse(
+    const { endpoint, profile } = JSON.parse(
       NodeFS.readFileSync(NodePath.join(root, ".task-cache.json"), "utf8"),
     );
+    if (isJonesClient(env, profile))
+      return typeof endpoint === "string" ? cleanClientEndpoint(endpoint) : undefined;
     const credentials = JSON.parse(
       NodeFS.readFileSync(NodePath.join(home, ".config/t3-task-cache/credentials.json"), "utf8"),
     );

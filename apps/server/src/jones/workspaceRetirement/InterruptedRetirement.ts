@@ -3,9 +3,16 @@ import * as DateTime from "effect/DateTime";
 import { ThreadId, type WorkspaceRetirementOutcome } from "@t3tools/contracts";
 import type * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import type * as Registry from "../workspaceLifecycle/RegistryCli.ts";
-import { Receipts, layer, RetirementError, type RetirementReceipt } from "./Receipts.ts";
+import {
+  agentReceiptPrefix,
+  Receipts,
+  layer,
+  RetirementError,
+  type RetirementReceipt,
+} from "./Receipts.ts";
 import { forgetWorktreeOutputs } from "./OutputFinalization.ts";
 import {
+  findInterrupted,
   finishInterrupted,
   interruptedCheckoutAbsent,
   interruptedCheckoutUnregistered,
@@ -45,7 +52,7 @@ const detail = (
  * A checkout removed before a restart cannot be bound, so the ordinary evaluation fails before the
  * executor can reconcile its interrupted receipt. This settles only that exact receipt, and only on
  * the owner's Retire; every other request reads it and holds without changing state.
- * Returns null when no interrupted intent receipt holds an absent checkout at this path.
+ * Agent receipts remain excluded regardless of checkout presence. Only ordinary intents can be resumed.
  */
 export const interruptedRetirement = Effect.fn("WorkspaceRetirement.interruptedRetirement")(
   function* (
@@ -54,15 +61,41 @@ export const interruptedRetirement = Effect.fn("WorkspaceRetirement.interruptedR
     registry: Registry.LifecycleRegistry["Service"] | null,
     projections: Projections.ProjectionStoreV2["Service"],
   ) {
+    const stale = yield* findInterrupted(request.worktree).pipe(
+      Effect.provideService(Receipts, store),
+    );
+    if (!stale) return null;
+    if (stale.receipt.id.startsWith(agentReceiptPrefix)) {
+      const reason = "earlier_retirement_unresolved";
+      const outcome: WorkspaceRetirementOutcome = {
+        state: "held",
+        reasonCodes: [reason],
+        receiptId: stale.receipt.id,
+        fingerprint: null,
+        paths: [],
+        details: [
+          detail(
+            request,
+            reason,
+            "An interrupted agent retirement still holds this checkout.",
+            "Inspect the original receipt and checkout. Settings cannot resume the agent's approval.",
+          ),
+        ],
+        outputObligations: [],
+      };
+      return { state: "held" as const, reasons: [reason], target: request.worktree, outcome };
+    }
     const absent = yield* interruptedCheckoutAbsent(request.worktree).pipe(
       Effect.provideService(Receipts, store),
     );
-    const stale =
+    const recoverable =
       absent ??
       (yield* interruptedCheckoutUnregistered(request.worktree, request.projectRoot).pipe(
         Effect.provideService(Receipts, store),
       ));
-    if (!stale) return null;
+    if (recoverable === null) return null;
+    if (recoverable.receipt.id !== stale.receipt.id)
+      return yield* new RetirementError({ reason: "retiring", target: request.worktree });
     const heldReason = absent ? INTERRUPTED_CHECKOUT_ABSENT : INTERRUPTED_CHECKOUT_UNREGISTERED;
     // The receipt id is the proposal token, so Retire settles only the receipt the owner was shown.
     const owner =

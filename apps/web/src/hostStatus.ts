@@ -116,15 +116,27 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
       tooltipLines,
     } as const;
   }
-  const cpuHealth = utilizationHealth(host.cpuUsagePercent);
+  const cpuDemandPercent = host.cpuDemandPercent;
+  const roundedBusy = Math.round(host.cpuUsagePercent);
+  const roundedDemand = cpuDemandPercent === undefined ? undefined : Math.round(cpuDemandPercent);
+  const overloadedDemand =
+    cpuDemandPercent !== undefined && roundedDemand !== undefined && roundedDemand > 100;
+  const cpuHealth = utilizationHealth(overloadedDemand ? cpuDemandPercent : host.cpuUsagePercent);
   const storageHealth = storageFreeHealth(
     host.id,
     host.availableStorageBytes,
     host.totalStorageBytes,
   );
-  const cpu = `${Math.round(host.cpuUsagePercent)}%`;
+  const cpu = `${overloadedDemand ? roundedDemand : roundedBusy}%`;
   const availableMemoryBytes = host.availableMemoryBytes;
   const formatGB = (bytes: number) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
+  const coreUnit = host.logicalCpuCount === 1 ? "core" : "cores";
+  const cpuTooltipLine =
+    roundedDemand === undefined
+      ? `CPU ${roundedBusy}% of total cores`
+      : overloadedDemand
+        ? `CPU ${roundedBusy}% busy · ${roundedDemand}% demand (+${roundedDemand - 100}% over ${host.logicalCpuCount} ${coreUnit})`
+        : `CPU ${roundedBusy}% busy · ${roundedDemand}% demand (${host.logicalCpuCount} ${coreUnit})`;
   const storageLabel =
     host.storageMountPoint &&
     host.storageMountPoint !== "/" &&
@@ -132,7 +144,12 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
       ? `Storage (${host.storageMountPoint})`
       : "Storage";
   const tooltipLines = [
-    `CPU ${cpu} of total cores`,
+    cpuTooltipLine,
+    ...(host.cpuWaitPercent === undefined
+      ? []
+      : [
+          `CPU wait ${(host.cpuWaitPercent / 10).toFixed(1)}s / 10s (${Math.round(host.cpuWaitPercent)}%)`,
+        ]),
     `RAM ${availableMemoryBytes === undefined ? "unavailable" : `${formatGB(availableMemoryBytes)} available of ${formatGB(host.totalMemoryBytes)}`}`,
     ...(host.id === "mini" || host.id === "home"
       ? [

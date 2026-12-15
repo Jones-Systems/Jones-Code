@@ -1,7 +1,12 @@
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeEvents from "node:events";
-import { EndpointTrace, assertCrossover, assertPinRouting } from "./support/endpoint-trace.mjs";
+import {
+  EndpointTrace,
+  assertCrossover,
+  assertPinRouting,
+  catalogCredentialProbe,
+} from "./support/endpoint-trace.mjs";
 
 const A = "http://127.0.0.1:43773",
   B = "http://127.0.0.1:43774";
@@ -9,12 +14,22 @@ const expected = { 0: { a: "a-fingerprint", b: "b-fingerprint" } };
 const request = (origin, authFp) => ({ generation: 0, kind: "request", origin, authFp });
 const ticket = (origin, ticketFp) => ({ generation: 0, kind: "websocket", origin, ticketFp });
 
-function pendingRequest(url) {
+function pendingRequest(url, provisional = {}) {
   const headers = Promise.withResolvers();
   return {
-    request: { url: () => url, method: () => "GET", allHeaders: () => headers.promise },
+    request: {
+      url: () => url,
+      method: () => "GET",
+      headers: () => provisional,
+      allHeaders: () => headers.promise,
+    },
     headers,
   };
+}
+
+// Playwright emits `response` once a request has an answer; its sent headers exist from then.
+function respond(page, request) {
+  page.emit("response", { request: () => request });
 }
 
 function observeRequest(page, request) {
@@ -42,11 +57,13 @@ NodeTest.test(
     closed.emit("close");
     trace.attach(detached);
     detached.emit("request", abandoned.request);
+    respond(detached, abandoned.request);
     trace.detach();
     detached.emit("close");
     detached.emit("requestfailed", abandoned.request);
     trace.attach(current);
     current.emit("request", live.request);
+    respond(current, live.request);
     current.emit("request", asset.request);
     current.emit("requestfailed", asset.request);
     const drain = NodeAssert.rejects(trace.flush(), /renderer-trace-drain-timeout/);
@@ -59,6 +76,7 @@ NodeTest.test(
     NodeAssert.equal(summary.drainTimeoutMs, 1000);
     NodeAssert.equal(summary.pendingDiagnosticsAtTimeout.currentGeneration, 2);
     NodeAssert.equal(summary.pendingDiagnosticsAtTimeout.omittedCount, 0);
+    NodeAssert.equal(summary.pendingDiagnosticsAtTimeout.awaitingResponseCount, 0);
     const samples = summary.pendingDiagnosticsAtTimeout.samples;
     NodeAssert.deepEqual(
       samples.map(
@@ -67,6 +85,7 @@ NodeTest.test(
           generation,
           originClass,
           headerState,
+          responded,
           requestFinished,
           requestFailed,
           pageClosed,
@@ -76,6 +95,7 @@ NodeTest.test(
           generation,
           originClass,
           headerState,
+          responded,
           requestFinished,
           requestFailed,
           pageClosed,
@@ -88,6 +108,7 @@ NodeTest.test(
           generation: 0,
           originClass: "A",
           headerState: "pending",
+          responded: false,
           requestFinished: true,
           requestFailed: false,
           pageClosed: true,
@@ -98,6 +119,7 @@ NodeTest.test(
           generation: 1,
           originClass: "B",
           headerState: "pending",
+          responded: true,
           requestFinished: false,
           requestFailed: false,
           pageClosed: false,
@@ -108,6 +130,7 @@ NodeTest.test(
           generation: 2,
           originClass: "B",
           headerState: "pending",
+          responded: true,
           requestFinished: false,
           requestFailed: false,
           pageClosed: false,
@@ -118,6 +141,7 @@ NodeTest.test(
           generation: 2,
           originClass: "packaged",
           headerState: "pending",
+          responded: false,
           requestFinished: false,
           requestFailed: true,
           pageClosed: false,
@@ -139,8 +163,16 @@ NodeTest.test(
     );
     for (const sample of samples) NodeAssert.ok(Number.isFinite(sample.ageMs) && sample.ageMs >= 0);
     NodeAssert.ok(samples[0].ageMs >= samples[3].ageMs);
-    NodeAssert.deepEqual(trace.entries, []);
-    NodeAssert.equal(summary.localAssetRequests, 0);
+    // Each request was recorded as it started, from the headers the page set.
+    NodeAssert.deepEqual(
+      trace.entries.map(({ sequence, origin, authFp }) => ({ sequence, origin, authFp })),
+      [
+        { sequence: 0, origin: A, authFp: null },
+        { sequence: 1, origin: B, authFp: null },
+        { sequence: 2, origin: B, authFp: null },
+      ],
+    );
+    NodeAssert.equal(summary.localAssetRequests, 1);
     for (const page of [closed, detached, current]) NodeAssert.deepEqual(page.eventNames(), []);
   },
 );
@@ -165,14 +197,16 @@ NodeTest.test(
     const emit = (page, type) => {
       const pending = pendingRequest(A);
       held.push(pending);
-      pending.observed = observeRequest(page, {
+      const request = {
         ...pending.request,
         resourceType: () => type,
         allHeaders: () => {
           headerReads++;
           return pending.headers.promise;
         },
-      });
+      };
+      pending.observed = observeRequest(page, request);
+      respond(page, request);
     };
     trace.attach(first);
     emit(first, "fetch");
@@ -248,13 +282,16 @@ NodeTest.test(
       fingerprints++;
       return "invalid";
     };
+    const entries = trace.entries;
+    NodeAssert.equal(entries.length, 4);
     for (const pending of held) pending.headers.resolve({ authorization: "Bearer private-header" });
     await Promise.all(held.map((pending) => pending.observed));
     NodeAssert.deepEqual(trace.summary().pendingDiagnosticsAtTimeout, saved);
     NodeAssert.equal(trace.summary().pending, 0);
     NodeAssert.equal(trace.summary().pendingAtTimeout, 4);
     NodeAssert.equal(fingerprints, 0);
-    NodeAssert.deepEqual(trace.entries, []);
+    NodeAssert.deepEqual(trace.entries, entries);
+    NodeAssert.equal(trace.summary().failure, "renderer-trace-drain-timeout");
     NodeAssert.deepEqual(first.eventNames(), []);
     NodeAssert.deepEqual(second.eventNames(), []);
     await NodeAssert.rejects(trace.checkpoint(), /renderer-trace-drain-timeout/);
@@ -311,7 +348,7 @@ NodeTest.test(
     let headerReads = 0;
     for (const [url, type] of cases) {
       const pending = pendingRequest(url);
-      page.emit("request", {
+      const request = {
         ...pending.request,
         resourceType:
           type === undefined
@@ -324,7 +361,9 @@ NodeTest.test(
           headerReads++;
           return pending.headers.promise;
         },
-      });
+      };
+      page.emit("request", request);
+      respond(page, request);
     }
     NodeAssert.equal(trace.summary().failure, null);
     const drain = NodeAssert.rejects(trace.flush(), /renderer-trace-drain-timeout/);
@@ -345,7 +384,7 @@ NodeTest.test(
       })),
     );
     NodeAssert.equal(JSON.stringify(summary).includes("private-"), false);
-    NodeAssert.deepEqual(trace.entries, []);
+    NodeAssert.ok(trace.entries.every(({ authFp }) => authFp === null));
   },
 );
 
@@ -382,14 +421,19 @@ NodeTest.test(
       const page = new NodeEvents.EventEmitter();
       trace.attach(page);
       let headerReads = 0;
-      const emit = () =>
-        page.emit("request", {
+      const emit = () => {
+        const request = {
           url: () => A,
+          method: () => "GET",
+          headers: () => ({}),
           allHeaders: () => {
             headerReads++;
             return new Promise(() => {});
           },
-        });
+        };
+        page.emit("request", request);
+        respond(page, request);
+      };
       if (eventFirst) emit();
       let reloadCalls = 0;
       NodeAssert.equal(
@@ -420,7 +464,7 @@ NodeTest.test(
           requestObservedRelativeToReloadStartMs: delta,
         });
       NodeAssert.equal(JSON.stringify(summary).includes("private-"), false);
-      NodeAssert.deepEqual(trace.entries, []);
+      NodeAssert.equal(trace.entries.length, extraRequest ? 2 : 1);
       trace.dispose();
     }
   },
@@ -448,13 +492,15 @@ NodeTest.test(
     let headerReads = 0;
     for (const [url] of urls) {
       const pending = pendingRequest(url);
-      page.emit("request", {
+      const request = {
         ...pending.request,
         allHeaders: () => {
           headerReads++;
           return pending.headers.promise;
         },
-      });
+      };
+      page.emit("request", request);
+      respond(page, request);
     }
     const drain = NodeAssert.rejects(trace.flush(), /drain-timeout/);
     t.mock.timers.tick(1000);
@@ -480,13 +526,17 @@ NodeTest.test(
       trace.attach(page);
       let headerReads = 0;
       for (let i = 0; i < count; i++) {
-        page.emit("request", {
+        const request = {
           url: () => A,
+          method: () => "GET",
+          headers: () => ({}),
           allHeaders: () => {
             headerReads++;
             return new Promise(() => {});
           },
-        });
+        };
+        page.emit("request", request);
+        respond(page, request);
       }
       const expectedPending = Math.min(count, 5000);
       NodeAssert.equal(headerReads, expectedPending);
@@ -527,6 +577,8 @@ NodeTest.test(
       observeRequest(page, fulfilled.request),
       observeRequest(page, rejected.request),
     ];
+    respond(page, fulfilled.request);
+    page.emit("requestfinished", rejected.request);
     const lateClose = page.listeners("close");
     const lateFinished = page.listeners("requestfinished");
     const drain = NodeAssert.rejects(trace.flush(), /drain-timeout/);
@@ -547,6 +599,7 @@ NodeTest.test(
     for (const close of lateClose) close();
     for (const finished of lateFinished) finished(fulfilled.request);
     page.emit("requestfailed", rejected.request);
+    const entries = trace.entries;
     trace.dispose();
     await Promise.all(observations);
     const after = trace.summary();
@@ -557,7 +610,14 @@ NodeTest.test(
     NodeAssert.equal(after.incomplete, true);
     NodeAssert.equal(fingerprints, 0);
     NodeAssert.equal(JSON.stringify(after).includes("private-"), false);
-    NodeAssert.deepEqual(trace.entries, []);
+    NodeAssert.deepEqual(
+      entries.map(({ origin, authFp }) => ({ origin, authFp })),
+      [
+        { origin: B, authFp: null },
+        { origin: A, authFp: null },
+      ],
+    );
+    NodeAssert.deepEqual(trace.entries, entries);
     NodeAssert.deepEqual(page.eventNames(), []);
     await NodeAssert.rejects(trace.checkpoint(), /drain-timeout/);
   },
@@ -569,7 +629,9 @@ NodeTest.test("overlapping drains preserve the first timeout's lifecycle snapsho
   t.after(() => trace.dispose());
   const page = new NodeEvents.EventEmitter();
   trace.attach(page);
-  page.emit("request", pendingRequest(A).request);
+  const { request: held } = pendingRequest(A);
+  page.emit("request", held);
+  respond(page, held);
   const first = NodeAssert.rejects(trace.flush(), /drain-timeout/);
   t.mock.timers.tick(500);
   const second = NodeAssert.rejects(trace.flush(), /drain-timeout/);
@@ -591,19 +653,29 @@ NodeTest.test(
     const first = new NodeEvents.EventEmitter(),
       second = new NodeEvents.EventEmitter();
     const fingerprints = { a: trace.fingerprint("Bearer a"), b: trace.fingerprint("Bearer b") };
-    const old = pendingRequest(`${A}/api`);
+    const old = pendingRequest(`${A}/api`, { authorization: "Bearer a" });
     trace.attach(first);
     await trace.catalog({ evaluate: async () => fingerprints }, "b");
     first.emit("request", old.request);
+    respond(first, old.request);
     first.emit("close");
     trace.attach(second);
     await trace.catalog({ evaluate: async () => fingerprints }, "b");
-    second.emit("request", {
+    const current = {
       url: () => B,
       method: () => "GET",
+      headers: () => ({ authorization: "Bearer b" }),
       allHeaders: async () => ({ authorization: "Bearer b" }),
-    });
-    second.emit("request", { url: () => "t3code://app/asset", allHeaders: async () => ({}) });
+    };
+    second.emit("request", current);
+    respond(second, current);
+    const asset = {
+      url: () => "t3code://app/asset",
+      headers: () => ({}),
+      allHeaders: async () => ({}),
+    };
+    second.emit("request", asset);
+    second.emit("requestfinished", asset);
     old.headers.resolve({ authorization: "Bearer a" });
     NodeAssert.deepEqual(await trace.checkpoint(), { ok: true });
     NodeAssert.deepEqual(
@@ -621,6 +693,8 @@ NodeTest.test(
       failure: null,
       incomplete: false,
       pending: 0,
+      awaitingResponse: 0,
+      closedBeforeHeaders: 0,
       pendingAtTimeout: null,
       drainTimeoutMs: 1000,
       pendingDiagnosticsAtTimeout: null,
@@ -643,19 +717,131 @@ NodeTest.test(
       trace.dispose();
     });
     trace.attach(page);
-    page.emit("request", {
+    const finished = {
       url: () => A,
+      method: () => "GET",
+      headers: () => ({}),
       allHeaders: () => new Promise(() => {}),
-    });
+    };
+    page.emit("request", finished);
+    // A finished request has sent headers; never reading them is a failure.
+    page.emit("requestfinished", finished);
     await NodeAssert.rejects(trace.flush(), /renderer-trace-drain-timeout/);
     await NodeAssert.rejects(trace.flush(), /renderer-trace-drain-timeout/);
     await NodeAssert.rejects(trace.checkpoint(), /renderer-trace-drain-timeout/);
     NodeAssert.equal(trace.summary().incomplete, true);
     NodeAssert.equal(trace.summary().pendingAtTimeout, 1);
     NodeAssert.equal(page.listenerCount("request"), 0);
-    NodeAssert.deepEqual(trace.entries, []);
+    NodeAssert.equal(trace.entries.length, 1);
   },
 );
+
+NodeTest.test(
+  "an unanswered long-poll is fingerprinted at once without holding the drain",
+  { timeout: 250 },
+  async (t) => {
+    const trace = new EndpointTrace("t", { key: Buffer.alloc(32, 5), drainTimeoutMs: 10 });
+    t.after(() => trace.dispose());
+    const page = new NodeEvents.EventEmitter();
+    trace.attach(page);
+    const fingerprints = { a: trace.fingerprint("Bearer a"), b: trace.fingerprint("DPoP b") };
+    await trace.catalog({ evaluate: async () => fingerprints }, "b");
+    // Chromium reports sent headers only with a response, which a held long-poll lacks.
+    const poll = pendingRequest(`${A}/api/jones/updates/state?after=private-cursor`, {
+      authorization: "Bearer a",
+    });
+    const observed = observeRequest(page, poll.request);
+    NodeAssert.deepEqual(
+      trace.entries.map(({ kind, origin, authFp }) => ({ kind, origin, authFp })),
+      [{ kind: "request", origin: A, authFp: fingerprints.a }],
+    );
+    NodeAssert.deepEqual(await trace.checkpoint(), { ok: true });
+    NodeAssert.equal(trace.summary().pending, 1);
+    NodeAssert.equal(trace.summary().awaitingResponse, 1);
+    // Once it answers, its sent headers are read and checked before the next checkpoint passes.
+    respond(page, poll.request);
+    NodeAssert.equal(trace.summary().awaitingResponse, 0);
+    const checkpoint = trace.checkpoint();
+    poll.headers.resolve({ authorization: "Bearer a" });
+    NodeAssert.deepEqual(await checkpoint, { ok: true });
+    await observed;
+    NodeAssert.equal(trace.summary().pending, 0);
+
+    // A misplaced credential is caught while the long-poll is still unanswered.
+    const misplaced = pendingRequest(`${A}/api/worktree-publish/requests`, {
+      authorization: "DPoP b",
+    });
+    page.emit("request", misplaced.request);
+    await NodeAssert.rejects(trace.checkpoint(), /renderer-credential-crossover/);
+  },
+);
+
+NodeTest.test("sent headers that differ from the page's headers fail the trace", async (t) => {
+  for (const [provisional, sent] of [
+    [{}, { authorization: "Bearer injected" }],
+    [{ authorization: "Bearer a" }, {}],
+    [{ authorization: "Bearer a" }, { authorization: "Bearer other" }],
+  ]) {
+    const trace = new EndpointTrace("t");
+    t.after(() => trace.dispose());
+    const page = new NodeEvents.EventEmitter();
+    trace.attach(page);
+    const request = pendingRequest(A, provisional);
+    page.emit("request", request.request);
+    respond(page, request.request);
+    request.headers.resolve(sent);
+    await NodeAssert.rejects(trace.flush(), /^Error: renderer-header-mismatch$/);
+    NodeAssert.equal(trace.summary().failure, "renderer-header-mismatch");
+  }
+});
+
+NodeTest.test(
+  "a closed page's unread headers are counted, while an open page's rejection fails",
+  async (t) => {
+    const closedError = Object.assign(
+      new Error("Target page, context or browser has been closed"),
+      {
+        name: "TargetClosedError",
+      },
+    );
+    for (const [close, error, expected] of [
+      [true, new Error("private-browser-error"), null],
+      [false, closedError, null],
+      [false, new Error("private-browser-error"), "renderer-network-unobservable"],
+    ]) {
+      const trace = new EndpointTrace("t");
+      t.after(() => trace.dispose());
+      const page = new NodeEvents.EventEmitter();
+      trace.attach(page);
+      const request = pendingRequest(B, { authorization: "Bearer b" });
+      const observed = observeRequest(page, request.request);
+      if (close) page.emit("close");
+      request.headers.reject(error);
+      await observed;
+      NodeAssert.equal(trace.summary().failure, expected);
+      NodeAssert.equal(trace.summary().closedBeforeHeaders, expected === null ? 1 : 0);
+      NodeAssert.equal(trace.entries.length, 1);
+      if (expected) await NodeAssert.rejects(trace.flush(), new RegExp(expected));
+      else await trace.flush();
+      NodeAssert.equal(JSON.stringify(trace.summary()).includes("private-"), false);
+    }
+  },
+);
+
+NodeTest.test("summary counts name only the two endpoint origins", async (t) => {
+  const trace = new EndpointTrace("t");
+  t.after(() => trace.dispose());
+  const page = new NodeEvents.EventEmitter();
+  trace.attach(page);
+  for (const url of [`${A}/api`, `${B}/api`, "https://private-host/api"])
+    page.emit("request", pendingRequest(url).request);
+  NodeAssert.deepEqual(trace.summary().counts, {
+    [`0 ${A} request `]: 1,
+    [`0 ${B} request `]: 1,
+    "0 other request ": 1,
+  });
+  NodeAssert.throws(() => assertCrossover(trace.entries, expected), /unexpected-origin/);
+});
 
 NodeTest.test("late headers cannot append or fingerprint after timeout or disposal", async () => {
   for (const finish of ["timeout", "dispose"]) {
@@ -663,17 +849,21 @@ NodeTest.test("late headers cannot append or fingerprint after timeout or dispos
     const trace = new EndpointTrace("t", { drainTimeoutMs: 10 });
     let resolve;
     trace.attach(page);
-    const observed = observeRequest(page, {
+    const late = {
       url: () => `${B}/api?token=private`,
       method: () => "GET",
+      headers: () => ({}),
       allHeaders: () =>
         new Promise((done) => {
           resolve = done;
         }),
-    });
+    };
+    const observed = observeRequest(page, late);
+    respond(page, late);
     if (finish === "timeout") await NodeAssert.rejects(trace.flush(), /drain-timeout/);
     trace.dispose();
     const before = trace.summary();
+    const entries = trace.entries;
     let fingerprints = 0;
     trace.fingerprint = () => {
       fingerprints++;
@@ -681,7 +871,7 @@ NodeTest.test("late headers cannot append or fingerprint after timeout or dispos
     };
     resolve({ authorization: "Bearer late-secret" });
     await observed;
-    NodeAssert.deepEqual(trace.entries, []);
+    NodeAssert.deepEqual(trace.entries, entries);
     NodeAssert.equal(fingerprints, 0);
     NodeAssert.deepEqual(trace.summary().fingerprints, before.fingerprints);
     NodeAssert.equal(trace.summary().failure, before.failure);
@@ -796,6 +986,7 @@ NodeTest.test(
     page.emit("request", {
       url: () => `${B}/api/orchestration/shell?secret=hidden-query`,
       method: () => "GET",
+      headers: () => ({ authorization: "Bearer private-bearer" }),
       allHeaders: async () => ({ authorization: "Bearer private-bearer" }),
     });
     page.emit("websocket", socket);
@@ -862,14 +1053,38 @@ NodeTest.test(
     const page = new NodeEvents.EventEmitter(),
       trace = new EndpointTrace("t");
     trace.attach(page);
-    page.emit("request", {
+    const unanswered = {
       url: () => A,
+      method: () => "GET",
+      headers: () => ({}),
       allHeaders: async () => {
         throw new Error("unavailable");
       },
-    });
+    };
+    // An open page rejecting the read is a failure even before the request answers.
+    await observeRequest(page, unanswered);
     await NodeAssert.rejects(trace.flush(), /network-unobservable/);
     trace.dispose();
+    const finished = new EndpointTrace("t");
+    const other = new NodeEvents.EventEmitter();
+    finished.attach(other);
+    const request = { ...unanswered };
+    other.emit("request", request);
+    other.emit("requestfinished", request);
+    await NodeAssert.rejects(finished.flush(), /network-unobservable/);
+    finished.dispose();
+    const unreadable = new EndpointTrace("t");
+    const third = new NodeEvents.EventEmitter();
+    unreadable.attach(third);
+    third.emit("request", {
+      ...unanswered,
+      headers: () => {
+        throw new Error("unavailable");
+      },
+    });
+    await NodeAssert.rejects(unreadable.flush(), /network-unobservable/);
+    NodeAssert.deepEqual(unreadable.entries, []);
+    unreadable.dispose();
   },
 );
 
@@ -882,15 +1097,170 @@ NodeTest.test(
     const asset = {
       url: () => "t3code://app/assets/index.js",
       method: () => "GET",
+      headers: () => ({}),
       allHeaders: async () => ({}),
     };
     page.emit("request", asset);
+    page.emit("requestfinished", asset);
     await trace.flush();
     NodeAssert.equal(trace.entries.length, 0);
     NodeAssert.equal(trace.summary().localAssetRequests, 1);
-    page.emit("request", { ...asset, allHeaders: async () => ({ authorization: "Bearer wrong" }) });
+    const wrong = {
+      ...asset,
+      headers: () => ({ authorization: "Bearer wrong" }),
+      allHeaders: async () => ({ authorization: "Bearer wrong" }),
+    };
+    page.emit("request", wrong);
+    page.emit("requestfinished", wrong);
     await trace.flush();
     NodeAssert.throws(() => assertCrossover(trace.entries, expected), /unexpected-origin/);
     trace.dispose();
+  },
+);
+
+const environmentId = "env-b";
+const connectionId = `bearer:${environmentId}:${B}`;
+function catalogDocument(stored) {
+  return {
+    schemaVersion: 1,
+    targets: [{ _tag: "BearerConnectionTarget", environmentId, label: "B", connectionId }],
+    profiles: [
+      {
+        _tag: "BearerConnectionProfile",
+        connectionId,
+        environmentId,
+        label: "B",
+        httpBaseUrl: `${B}/`,
+        wsBaseUrl: "ws://127.0.0.1:43774/",
+      },
+    ],
+    credentials: [],
+    remoteDpopTokens: [],
+    disabledEnvironmentIds: [],
+    pinnedEnvironmentIds: [],
+    ...stored,
+  };
+}
+const bearerCredential = (token) => ({
+  connectionId,
+  credential: { _tag: "BearerConnectionCredential", token },
+});
+const dpopCredential = (accessToken) => ({
+  connectionId,
+  credential: { _tag: "DpopConnectionCredential", accessToken, expiresAtEpochMs: 1 },
+});
+
+// Runs the renderer probe in-process against one fake desktop bridge per test.
+function rendererBridge(t) {
+  let raw = null;
+  globalThis.desktopBridge = {
+    getLocalEnvironmentBearerToken: async () => "local-a",
+    getConnectionCatalogSnapshot: async () => raw,
+  };
+  t.after(() => delete globalThis.desktopBridge);
+  return (next) => {
+    raw = next;
+    return { evaluate: (work, argument) => work(argument) };
+  };
+}
+
+NodeTest.test(
+  "catalog binds a direct DPoP link to its DPoP authorization without crossover",
+  async (t) => {
+    const trace = new EndpointTrace("t", { key: Buffer.alloc(32, 3) });
+    t.after(() => trace.dispose());
+    const page = new NodeEvents.EventEmitter();
+    page.evaluate = rendererBridge(t)(
+      JSON.stringify(catalogDocument({ directDpopCredentials: [dpopCredential("dpop-b")] })),
+    ).evaluate;
+    trace.attach(page);
+    const value = await trace.catalog(page, environmentId);
+    NodeAssert.deepEqual(value, {
+      a: trace.fingerprint("Bearer local-a"),
+      b: trace.fingerprint("DPoP dpop-b"),
+      target: true,
+      profile: true,
+      credential: true,
+      disabled: false,
+    });
+    page.emit("request", {
+      url: () => `${B}/api`,
+      method: () => "GET",
+      headers: () => ({ authorization: "DPoP dpop-b" }),
+      allHeaders: async () => ({ authorization: "DPoP dpop-b" }),
+    });
+    NodeAssert.deepEqual(await trace.checkpoint(), { ok: true });
+    page.emit("request", {
+      url: () => `${B}/api`,
+      method: () => "GET",
+      headers: () => ({ authorization: "Bearer dpop-b" }),
+      allHeaders: async () => ({ authorization: "Bearer dpop-b" }),
+    });
+    await NodeAssert.rejects(trace.checkpoint(), /renderer-credential-crossover/);
+  },
+);
+
+NodeTest.test("catalog keeps binding a bearer link to its bearer authorization", async (t) => {
+  const raw = JSON.stringify(
+    catalogDocument({
+      credentials: [bearerCredential("bearer-b")],
+      disabledEnvironmentIds: [environmentId],
+    }),
+  );
+  const keyBytes = [...Buffer.alloc(32, 3)];
+  const value = await rendererBridge(t)(raw).evaluate(catalogCredentialProbe, {
+    keyBytes,
+    environmentId,
+    origin: B,
+  });
+  const trace = new EndpointTrace("t", { key: Buffer.alloc(32, 3) });
+  t.after(() => trace.dispose());
+  NodeAssert.equal(value.b, trace.fingerprint("Bearer bearer-b"));
+  NodeAssert.equal(value.disabled, true);
+});
+
+NodeTest.test(
+  "catalog rejects missing, ambiguous, mislabeled and unreadable credentials",
+  async (t) => {
+    const cases = [
+      [catalogDocument({}), "catalog-credential-unbound"],
+      [
+        catalogDocument({
+          credentials: [bearerCredential("bearer-b")],
+          directDpopCredentials: [dpopCredential("dpop-b")],
+        }),
+        "catalog-credential-unbound",
+      ],
+      [
+        catalogDocument({ credentials: [bearerCredential("a"), bearerCredential("b")] }),
+        "catalog-credential-unbound",
+      ],
+      [catalogDocument({ credentials: [dpopCredential("dpop-b")] }), "catalog-credential-unbound"],
+      [
+        catalogDocument({ directDpopCredentials: [bearerCredential("bearer-b")] }),
+        "catalog-credential-unbound",
+      ],
+      [
+        catalogDocument({ directDpopCredentials: [dpopCredential("")] }),
+        "catalog-credential-unbound",
+      ],
+    ];
+    const renderer = rendererBridge(t);
+    for (const [document, code] of cases) {
+      const trace = new EndpointTrace("t");
+      t.after(() => trace.dispose());
+      const page = renderer(JSON.stringify(document));
+      await NodeAssert.rejects(trace.catalog(page, environmentId), new RegExp(`^Error: ${code}$`));
+    }
+    const trace = new EndpointTrace("t");
+    t.after(() => trace.dispose());
+    await NodeAssert.rejects(
+      trace.catalog(renderer("{"), environmentId),
+      /^Error: catalog-unreadable$/,
+    );
+    await NodeAssert.rejects(
+      trace.catalog({ evaluate: async () => ({ failure: "token: secret" }) }, environmentId),
+      /^Error: catalog-unreadable$/,
+    );
   },
 );

@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../jones/auth/SessionInvalidation.testkit.ts";
 import { DeviceDirectGrants } from "../jones/device/DeviceDirectGrants.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
@@ -76,10 +77,10 @@ it.effect("preserves binary input and admission frames through the real socket p
           Layer.mock(SessionStore.SessionStore, {
             cookieName: "test",
             legacyCookieName: undefined,
-            awaitInvalidation: (id) => {
+            ...mockSessionInvalidation((id) => {
               watchedSessions.push(id);
               return Deferred.await(invalidated);
-            },
+            }),
           }),
         ),
         Layer.provide(
