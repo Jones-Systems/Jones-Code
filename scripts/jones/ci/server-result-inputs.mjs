@@ -36,7 +36,7 @@ export function serverInputDefaults(root) {
     root,
     serverDir: "apps/server",
     alwaysFresh: [...alwaysFresh],
-    // Configuration is hashed by content only: its import closure is mostly build tooling.
+    // Hash the Vitest configs and their local helpers without scanning unrelated task tooling.
     plainFiles: [
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml",
@@ -46,6 +46,21 @@ export function serverInputDefaults(root) {
       "apps/server/tsconfig.json",
       "apps/server/package.json",
       "apps/server/vite.config.ts",
+      "scripts/jones/ci/local-vitest-workers.ts",
+      "scripts/jones/laptop-test-guard.ts",
+      "scripts/lib/cached-tests.ts",
+      "scripts/lib/cli-test-files.ts",
+      "scripts/lib/public-config.ts",
+      "scripts/lib/tagged-source-version.ts",
+      "scripts/jones/direct-producers/server-pack-profile.ts",
+      "scripts/jones/serverParallelism/buildIdentity.ts",
+      "scripts/jones/serverParallelism/seaAssets.ts",
+      "scripts/lib/cli-assets.ts",
+      "scripts/lib/cli-external-packages.ts",
+      "apps/server/src/testUtils/weightedShardSequencer.ts",
+      "apps/server/src/testUtils/shardWeights.json",
+      "scripts/jones/server-shard-weights/capture.ts",
+      "scripts/jones/server-shard-weights/envelope.ts",
       "scripts/lib/sharded-tests.ts",
       "scripts/jones/ci/server-hosted-lanes.mjs",
       "scripts/jones/ci/server-hosted-parallel.vitest.mjs",
@@ -108,23 +123,25 @@ function packageName(specifier) {
 
 // Node tries active conditions in declaration order. A selected but absent file
 // cannot be rescued by a later condition or a declaration-only target.
-function runtimeTarget(value) {
+function runtimeTarget(value, mode) {
   if (typeof value === "string" || value === null) return value;
-  if (Array.isArray(value)) return runtimeTarget(value[0]);
+  if (Array.isArray(value)) return runtimeTarget(value[0], mode);
   for (const [condition, target] of Object.entries(value ?? {})) {
-    if (!["import", "node", "default"].includes(condition)) continue;
-    const selected = runtimeTarget(target);
+    if (condition !== mode && condition !== "node" && condition !== "default") continue;
+    const selected = runtimeTarget(target, mode);
     if (selected !== undefined) return selected;
   }
 }
 
-function packageTarget(manifest, subpath) {
+function packageTarget(manifest, subpath, mode) {
   const table = manifest.exports;
   if (table === undefined)
-    return subpath === "." ? (manifest.module ?? manifest.main ?? "./index.js") : subpath;
+    return subpath === "."
+      ? ((mode === "import" ? manifest.module : undefined) ?? manifest.main ?? "./index.js")
+      : subpath;
   if (!table || !Object.keys(table).some((key) => key.startsWith(".")))
-    return subpath === "." ? runtimeTarget(table) : undefined;
-  if (Object.hasOwn(table, subpath)) return runtimeTarget(table[subpath]);
+    return subpath === "." ? runtimeTarget(table, mode) : undefined;
+  if (Object.hasOwn(table, subpath)) return runtimeTarget(table[subpath], mode);
   const patterns = Object.keys(table)
     .filter((key) => key.includes("*"))
     .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
@@ -132,7 +149,7 @@ function packageTarget(manifest, subpath) {
     const [head, tail] = pattern.split("*");
     if (subpath.startsWith(head) && subpath.endsWith(tail) && subpath.length >= pattern.length) {
       const filled = subpath.slice(head.length, subpath.length - tail.length);
-      return runtimeTarget(table[pattern])?.replaceAll("*", filled);
+      return runtimeTarget(table[pattern], mode)?.replaceAll("*", filled);
     }
   }
 }
@@ -300,7 +317,7 @@ export function createServerInputs(options) {
 
   // Third-party packages are covered by the lockfile and toolchain digests. Workspace
   // packages are repository source, so their entry files join the closure.
-  function resolvePackage(specifier, from) {
+  function resolvePackage(specifier, from, mode) {
     const { name, subpath } = packageName(specifier);
     for (let dir = NodePath.dirname(from); ; dir = NodePath.dirname(dir)) {
       const owner = packageManifest(dir);
@@ -324,7 +341,7 @@ export function createServerInputs(options) {
             : null;
         }
         if (!inside(real)) return null;
-        const target = packageTarget(manifest, subpath);
+        const target = packageTarget(manifest, subpath, mode);
         if (!target || (manifest.exports !== undefined && !target.startsWith("./"))) return null;
         const file = canonical(NodePath.resolve(real, target));
         if (
@@ -340,26 +357,26 @@ export function createServerInputs(options) {
     }
   }
 
-  function resolveImports(specifier, from) {
+  function resolveImports(specifier, from, mode) {
     const entry = nearestPackage(from);
     const imports = entry?.manifest.imports;
     if (!imports || !Object.hasOwn(imports, specifier)) return null;
-    const target = runtimeTarget(imports[specifier]);
+    const target = runtimeTarget(imports[specifier], mode);
     if (!target || target.startsWith("#")) return null;
     const manifest = NodePath.join(entry.dir, "package.json");
-    const resolved = resolveSpecifier(target, manifest);
+    const resolved = resolveSpecifier(target, manifest, mode);
     return resolved ? { files: [manifest, ...(resolved.files ?? [])] } : null;
   }
 
-  function resolveSpecifier(specifier, from) {
+  function resolveSpecifier(specifier, from, mode) {
     if (NodeModule.isBuiltin(specifier)) return { external: true };
     if (/^\.{1,2}(?:\/|$)/.test(specifier)) {
       const file = resolveFile(NodePath.resolve(NodePath.dirname(from), specifier));
       return file ? { files: [file] } : null;
     }
-    if (specifier.startsWith("#")) return resolveImports(specifier, from);
+    if (specifier.startsWith("#")) return resolveImports(specifier, from, mode);
     if (NodePath.isAbsolute(specifier) || /^[a-z][a-z0-9+.-]*:/i.test(specifier)) return null;
-    return resolvePackage(specifier, from);
+    return resolvePackage(specifier, from, mode);
   }
 
   function treeDigest(dir) {
@@ -522,7 +539,9 @@ export function createServerInputs(options) {
     }
     if (pathAnchor.test(source)) {
       const plain = /(["'`])([\w@+.-]+(?:\/[\w@+.-]+)*)\1/g;
-      for (const [, , text] of source.matchAll(plain)) {
+      for (const match of source.matchAll(plain)) {
+        if (typeOffsets.has(match.index)) continue;
+        const text = match[2];
         if (text.length > 200 || (!text.includes("/") && !/\.\w{1,8}$/.test(text))) continue;
         for (const base of [dir, root]) {
           if (base === root && !text.includes("/")) continue;
@@ -580,15 +599,20 @@ export function createServerInputs(options) {
     const { module } = parsed;
     const specifiers = [];
     const typeOffsets = new Set();
-    for (const item of module.staticImports) {
-      const typeOnly = item.entries.length > 0 && item.entries.every((entry) => entry.isType);
-      if (typeOnly) typeOffsets.add(item.moduleRequest.start);
-      specifiers.push([item.moduleRequest.value, typeOnly]);
+    for (const item of parsed.program.body) {
+      if (
+        item.type !== "ImportDeclaration" &&
+        item.type !== "ExportNamedDeclaration" &&
+        item.type !== "ExportAllDeclaration"
+      )
+        continue;
+      if (!item.source) continue;
+      // Verbatim module syntax preserves empty imports and exports left by inline type modifiers.
+      const typeOnly =
+        (item.type === "ImportDeclaration" ? item.importKind : item.exportKind) === "type";
+      if (typeOnly) typeOffsets.add(item.source.start);
+      specifiers.push([item.source.value, typeOnly]);
     }
-    for (const item of module.staticExports)
-      for (const entry of item.entries)
-        if (entry.moduleRequest)
-          specifiers.push([entry.moduleRequest.value, entry.isType === true]);
     for (const item of module.dynamicImports) {
       const expression = source.slice(item.moduleRequest.start, item.moduleRequest.end);
       const target = dynamicTarget(expression, source);
@@ -605,14 +629,14 @@ export function createServerInputs(options) {
     }
     if (/\brequire(?:\.resolve)?\s*\(/.test(source)) {
       for (const { target, expression } of requireTargets(parsed.program, source)) {
-        if (target !== undefined) specifiers.push([target, false]);
+        if (target !== undefined) specifiers.push([target, false, "require"]);
         else if (!vettedComputedImport(relative(file), expression))
           info.problem ??= "dynamic-require:" + relative(file);
       }
     }
     const deps = new Set();
-    for (const [specifier, typeOnly] of specifiers) {
-      const resolved = resolveSpecifier(specifier, file);
+    for (const [specifier, typeOnly, mode = "import"] of specifiers) {
+      const resolved = resolveSpecifier(specifier, file, mode);
       if (!resolved) {
         if (!typeOnly) info.problem ??= "unresolved-import:" + relative(file) + ":" + specifier;
       } else if (resolved.files) {

@@ -21,9 +21,27 @@ const toolchain = {
   vitest: "4.1.0",
 };
 const startup = "apps/server/src/jones/serverTestStartup/";
+const configHelpers = [
+  "scripts/jones/ci/local-vitest-workers.ts",
+  "scripts/jones/laptop-test-guard.ts",
+  "scripts/lib/cached-tests.ts",
+  "scripts/lib/cli-test-files.ts",
+  "scripts/lib/public-config.ts",
+  "scripts/lib/tagged-source-version.ts",
+  "scripts/jones/direct-producers/server-pack-profile.ts",
+  "scripts/jones/serverParallelism/buildIdentity.ts",
+  "scripts/jones/serverParallelism/seaAssets.ts",
+  "scripts/lib/cli-assets.ts",
+  "scripts/lib/cli-external-packages.ts",
+  "apps/server/src/testUtils/weightedShardSequencer.ts",
+  "apps/server/src/testUtils/shardWeights.json",
+  "scripts/jones/server-shard-weights/capture.ts",
+  "scripts/jones/server-shard-weights/envelope.ts",
+];
 
 // A repository small enough to read in full, with every shared file the digest names.
 const base = {
+  ...Object.fromEntries(configHelpers.map((file) => [file, "{}\n"])),
   "pnpm-lock.yaml": "lockfileVersion: 9\n",
   "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
   "package.json": '{"name":"root"}\n',
@@ -126,6 +144,7 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "packages/shared/src/testing/providerEnv.ts",
     "apps/server/package.json",
     "apps/server/vite.config.ts",
+    ...configHelpers,
     "scripts/lib/sharded-tests.ts",
     "scripts/jones/ci/server-hosted-lanes.mjs",
     "scripts/jones/ci/server-hosted-parallel.vitest.mjs",
@@ -219,6 +238,29 @@ NodeTest.test("static, literal dynamic, re-exported and resolved imports are all
     append(root, "apps/server/src/" + file);
     NodeAssert.notEqual(digest(root, "src/graph.test.ts"), before, file);
   }
+});
+
+NodeTest.test("only declaration-level type imports and exports stop runtime traversal", (t) => {
+  const inline = "src/inline-types.test.ts";
+  const erased = "src/erased-types.test.ts";
+  const inlineExport = "src/inline-type-export.test.ts";
+  const erasedExport = "src/erased-type-export.test.ts";
+  const root = repository(t, {
+    ["apps/server/" + inline]: 'import { type T } from "./type-source.ts";',
+    ["apps/server/" + erased]:
+      'import /* declaration modifier */ type { T } from "./type-source.ts";\nimport.meta.url;',
+    ["apps/server/" + inlineExport]: 'export { type T } from "./type-source.ts";',
+    ["apps/server/" + erasedExport]: 'export type { T } from "./type-source.ts";\nimport.meta.url;',
+    "apps/server/src/type-source.ts": 'import "./side-effect.ts";\nexport type T = string;',
+    "apps/server/src/side-effect.ts": "export {};",
+  });
+  const tests = [inline, erased, inlineExport, erasedExport];
+  const before = tests.map((file) => digest(root, file));
+  append(root, "apps/server/src/side-effect.ts");
+  NodeAssert.notEqual(digest(root, inline), before[0]);
+  NodeAssert.equal(digest(root, erased), before[1]);
+  NodeAssert.notEqual(digest(root, inlineExport), before[2]);
+  NodeAssert.equal(digest(root, erasedExport), before[3]);
 });
 
 NodeTest.test("unresolvable dynamic inputs make a test ineligible instead of guessed", (t) => {
@@ -438,6 +480,54 @@ NodeTest.test("workspace imports require a runtime export and bind its package.j
   for (const conditions of [{}, { require: target }, { import: "./missing.ts", default: target }]) {
     manifest(conditions);
     NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^unresolved-import:/);
+  }
+});
+
+NodeTest.test("workspace require and ESM import hash their own conditional exports", (t) => {
+  const specifier = "@t3tools/shared";
+  const requireTest = "src/require.test.cjs";
+  const importTest = "src/import.test.ts";
+  const dynamicTest = "src/dynamic.test.ts";
+  const root = repository(t, {
+    ["apps/server/" + requireTest]: `require("${specifier}");`,
+    ["apps/server/" + importTest]: `import "${specifier}";`,
+    ["apps/server/" + dynamicTest]: `await import("${specifier}");`,
+    "packages/shared/import.mjs": "export {};",
+    "packages/shared/require.cjs": "module.exports = {};",
+    "packages/shared/index.d.ts": "export {};",
+  });
+  const modules = NodePath.join(root, "apps/server/node_modules/@t3tools");
+  NodeFS.mkdirSync(modules, { recursive: true });
+  NodeFS.symlinkSync(
+    NodePath.join(root, "packages/shared"),
+    NodePath.join(modules, "shared"),
+    "dir",
+  );
+  const manifest = (requireTarget) =>
+    write(
+      root,
+      "packages/shared/package.json",
+      JSON.stringify({
+        name: specifier,
+        exports: { import: "./import.mjs", require: requireTarget, default: "./import.mjs" },
+      }),
+    );
+  manifest("./require.cjs");
+  const [requireBefore, importBefore, dynamicBefore] = [requireTest, importTest, dynamicTest].map(
+    (file) => digest(root, file),
+  );
+  append(root, "packages/shared/require.cjs");
+  const requireAfter = digest(root, requireTest);
+  NodeAssert.notEqual(requireAfter, requireBefore);
+  NodeAssert.equal(digest(root, importTest), importBefore);
+  NodeAssert.equal(digest(root, dynamicTest), dynamicBefore);
+  append(root, "packages/shared/import.mjs");
+  NodeAssert.equal(digest(root, requireTest), requireAfter);
+  NodeAssert.notEqual(digest(root, importTest), importBefore);
+  NodeAssert.notEqual(digest(root, dynamicTest), dynamicBefore);
+  for (const target of ["./missing.cjs", "./index.d.ts"]) {
+    manifest(target);
+    NodeAssert.match(inspector(root).inspect(requireTest).reason, /^unresolved-import:/);
   }
 });
 
