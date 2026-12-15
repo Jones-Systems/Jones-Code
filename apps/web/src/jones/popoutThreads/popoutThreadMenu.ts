@@ -3,6 +3,7 @@ import { msg } from "gt-react";
 
 import { m } from "../../i18n/messages";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import { reclaimPopoutForActiveGutter } from "./focusGutterPopoutBridge";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
@@ -88,6 +89,10 @@ export function runThreadPopoutMenuAction(
 ): void {
   const slot = slotOfMenuId(id);
   const store = usePopoutSlotStore.getState();
-  if (isSameThread(popoutSlotThreadRef(store[slot]), threadRef)) store.closeSlot(slot);
-  else store.openThreadInSlot(slot, threadRef);
+  if (isSameThread(popoutSlotThreadRef(store[slot]), threadRef)) {
+    store.closeSlot(slot);
+  } else {
+    reclaimPopoutForActiveGutter(slot, threadRef);
+    store.openThreadInSlot(slot, threadRef);
+  }
 }

@@ -52,6 +52,7 @@ import {
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
+import { closeThreadPopout, revealThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName } from "./popoutSlots";
 import { setPopoutThreadDetailsOpen, usePopoutThreadDetailsOpen } from "./popoutThreadDetails";
@@ -281,10 +282,11 @@ export function PopoutPaneFrame(props: {
   );
 }
 
-type PopoutNoticeKind = "parked" | "loading" | "unreachable" | "missing" | "empty";
+type PopoutNoticeKind = "parked" | "windowed" | "loading" | "unreachable" | "missing" | "empty";
 
 const NOTICE_ICONS: Record<PopoutNoticeKind, LucideIcon> = {
   parked: AppWindowMacIcon,
+  windowed: AppWindowMacIcon,
   loading: LoaderCircleIcon,
   unreachable: UnplugIcon,
   missing: MessageSquareOffIcon,
@@ -302,6 +304,7 @@ export function PopoutPaneNotice(props: {
   readonly drop: PopoutPaneDrop;
   readonly title: string;
   readonly description?: string | undefined;
+  readonly actions?: ReactNode;
   /** The line under the description that names what a drop does; the default is for a thread. */
   readonly hint?: string | undefined;
 }) {
@@ -338,6 +341,9 @@ export function PopoutPaneNotice(props: {
             <p className="text-xs/relaxed text-muted-foreground text-pretty">{props.description}</p>
           ) : null}
         </div>
+        {props.actions ? (
+          <div className="flex flex-wrap items-center justify-center gap-2">{props.actions}</div>
+        ) : null}
         {props.kind === "loading" ? null : (
           <p className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground/80">
             <ArrowLeftRightIcon aria-hidden className="size-3" />
@@ -649,6 +655,67 @@ export function PopoutParkedPane(props: {
         onClose={() => closeSlot(slot)}
       />
       <PopoutParkedNotice threadRef={threadRef} drop={drop} />
+    </PopoutPaneFrame>
+  );
+}
+
+/**
+ * The notice a gutter shows while its thread is already open in a desktop pop-out window: no
+ * second chat mounts, preventing duplicate editors and draft races, and the user can bring it
+ * back into the gutter or raise the window.
+ */
+export function PopoutWindowedNotice(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly drop: PopoutPaneDrop;
+  readonly hint?: string | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <PopoutPaneNotice
+      kind="windowed"
+      dropScope={threadDropScope(props.threadRef)}
+      drop={props.drop}
+      hint={props.hint}
+      title={gt`This thread is in its own window`}
+      actions={
+        <>
+          <Button size="sm" onClick={() => closeThreadPopout(props.threadRef)}>
+            {gt`Bring back here`}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => revealThreadPopout(props.threadRef)}>
+            {gt`Show window`}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * A gutter slot whose thread is open in an upstream desktop pop-out window. Keeps the slot and
+ * header controls without mounting a second chat.
+ */
+export function PopoutWindowedPane(props: {
+  readonly slot: PopoutSlotName;
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const { slot, threadRef } = props;
+  const gt = useGT();
+  const drop = usePopoutPaneDrop(slot);
+  const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
+  const shell = useQuietThreadShell(threadRef);
+  return (
+    <PopoutPaneFrame slot={slot} state="parked">
+      <PopoutPaneHeader
+        slot={slot}
+        threadRef={threadRef}
+        dropScope={threadDropScope(threadRef)}
+        projectId={shell?.projectId ?? null}
+        title={shell?.title ?? gt`Thread`}
+        drop={drop}
+        onClose={() => closeSlot(slot)}
+      />
+      <PopoutWindowedNotice threadRef={threadRef} drop={drop} />
     </PopoutPaneFrame>
   );
 }

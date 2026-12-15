@@ -13,6 +13,7 @@ import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ThreadUpdatesHeldContext, useHoldableAtomValue } from "../../state/threadUpdateHold";
+import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "../focusMode/FocusModeLayoutContext";
 import { FocusShell } from "../focusMode/FocusShell";
@@ -556,6 +557,51 @@ describe("Focus Mode gutters", () => {
       .toBe("parked");
     await userEvent.click(closeButtonIn("left")!);
     expect(usePopoutSlotStore.getState().left).toBeNull();
+  });
+
+  it("parks a gutter when its thread is open in a desktop pop-out window and brings it back on demand", async () => {
+    await using _fixture = await fixture({ viewport: 1512, focus: true });
+    onTestFinished(() => {
+      useThreadPopoutStore.setState({ popouts: [], citations: {}, workingKey: null });
+    });
+    const closeWindow = vi.fn();
+    const stopMirroringStyles = vi.fn();
+    const fakePopout = {
+      key: scopedThreadKey(a),
+      name: "t3-thread-popout:browser-test",
+      threadRef: a,
+      window: { close: closeWindow } as unknown as Window,
+      chat: document.createElement("div"),
+      popups: document.createElement("div"),
+      ChatView: (() => null) as unknown as ThreadPopout["ChatView"],
+      stopMirroringStyles,
+    } satisfies ThreadPopout;
+
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    harness.setMain(c);
+    useThreadPopoutStore.setState({ popouts: [fakePopout], citations: {}, workingKey: null });
+    await using _screen = await render(<App />, { router: "/" });
+
+    await expect
+      .poll(() =>
+        slotPane("left")
+          ?.querySelector("[data-jones-popout-notice]")
+          ?.getAttribute("data-jones-popout-notice"),
+      )
+      .toBe("windowed");
+    expect(slotPane("left")!.getAttribute("data-jones-popout-state")).toBe("parked");
+    expect(slotPane("left")!.querySelector("[data-testid=chat]")).toBeNull();
+    expect(slotPane("left")!.textContent).toContain("This thread is in its own window");
+    expect(slotPane("right")?.getAttribute("data-jones-popout-state")).toBe("live");
+
+    await userEvent.click(
+      page.elementLocator(slotPane("left")!).getByRole("button", { name: "Bring back here" }),
+    );
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(stopMirroringStyles).toHaveBeenCalledTimes(1);
+    await expect.poll(() => slotPane("left")?.getAttribute("data-jones-popout-state")).toBe("live");
+    expect(composer("thread-a")).not.toBeNull();
   });
 
   it("says so when a pop-out's thread is gone, and still lets it be closed", async () => {
