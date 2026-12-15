@@ -96,7 +96,7 @@ function readOpenPrNumbers(api) {
     return numbers;
   } catch (error) {
     // An incomplete listing cannot distinguish closed PRs from unseen open PRs.
-    throw new Error(`No caches deleted. Open PR lookup failed: ${error.message}`);
+    throw new Error(`No caches deleted. Open PR lookup failed: ${error.message}`, { cause: error });
   }
 }
 
@@ -195,7 +195,7 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
             timeout: 10_000,
           });
         } catch (error) {
-          throw new Error(error.stderr?.trim() || error.message);
+          throw new Error(error.stderr?.trim() || error.message, { cause: error });
         }
       },
       { apply: args[0] === "--apply" },
