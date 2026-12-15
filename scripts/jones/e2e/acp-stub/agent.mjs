@@ -214,6 +214,14 @@ export function startAgent({ stateDir, runId, timeoutMs }) {
           sha256: NodeCrypto.createHash("sha256").update(text).digest("hex"),
         });
         reply({});
+        // ACP v2: after acceptance the agent reports the accepted user message, then its
+        // state. The client counts the turn as accepted only on this echo, so without it
+        // the later idle end_turn cannot settle the run.
+        update(sessionId, {
+          sessionUpdate: "user_message",
+          messageId: `user-${NodeCrypto.randomUUID()}`,
+          content: params.prompt,
+        });
         update(sessionId, { sessionUpdate: "state_update", state: "running" });
         const pending = {
           ordinal,
