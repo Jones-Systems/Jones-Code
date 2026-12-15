@@ -563,6 +563,7 @@ export function serverEnvironmentDigest(env) {
       env.TZ,
       env.LANG,
       env.LC_ALL,
+      env.ImageVersion,
       mode,
     ]),
   );
