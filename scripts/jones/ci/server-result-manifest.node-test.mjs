@@ -95,6 +95,28 @@ NodeTest.test("manifest preparation and environment capture run without Vite or 
   );
 });
 
+NodeTest.test("the publish CLI loads its inputs and handles a missing cache endpoint", (t) => {
+  const directory = scratch(t);
+  const env = runEnvironment(directory);
+  writeReceipts(env.JONES_SERVER_RECEIPTS_DIR, [
+    [[NodePath.join(server(directory), alwaysFresh[0]), [["one", "passed"]]]],
+  ]);
+  const result = NodeChildProcess.spawnSync(
+    process.execPath,
+    [
+      NodePath.join(import.meta.dirname, "server-result-manifest.mjs"),
+      "publish",
+      "--expected-shards",
+      "1",
+    ],
+    { cwd: directory, env, encoding: "utf8", timeout: 10_000 },
+  );
+  NodeAssert.ifError(result.error);
+  NodeAssert.equal(result.status, 0, result.stderr);
+  NodeAssert.match(result.stdout, /Manifest not published \(invalid-endpoint\)/);
+  NodeAssert.equal(NodeFS.readFileSync(env.GITHUB_OUTPUT, "utf8"), "published=false\n");
+});
+
 NodeTest.test("the planning process rejects a changed manifest handoff", async (t) => {
   const setup = await planning(t, { manifestFiles: everyFile() });
   const env = prEnvironment(setup.directory, setup.urls);
