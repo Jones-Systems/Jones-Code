@@ -661,9 +661,12 @@ A Cloudflare outage makes the publisher warn and skip the marker without
 failing main.
 
 A trusted same-repository pull request shard (not a fork or Dependabot, with
-`T3_TASK_CACHE_READ_TOKEN` present) asks the Actions API for the newest
-successful canonical main `ci.yml` push that is an ancestor of the pull request
-base and has such a marker. It makes one `/fetch`, requires the bytes to hash
+`T3_TASK_CACHE_READ_TOKEN` present) uses the first parent of the checked-out
+PR merge commit as its base when the second parent matches the event's PR head.
+Otherwise it uses the event's base SHA. It checks up to five successful
+canonical main `ci.yml` pushes for a marker and chooses the closest related
+commit. An ancestor wins a tie, and descendants may be at most 20 commits
+ahead. It makes one `/fetch`, requires the bytes to hash
 to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,

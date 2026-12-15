@@ -136,15 +136,24 @@ export function scratch(t) {
   return directory;
 }
 
-export function githubStub(t, { runs, ancestors = [commit], artifacts = {} }) {
+export function githubStub(t, { runs, ancestors = [commit], comparisons = {}, artifacts = {} }) {
   return serve(t, (request, response) => {
     const url = new URL(request.url, "http://stub");
     const json = (value) =>
       send(response, 200, JSON.stringify(value), { "Content-Type": "application/json" });
     if (url.pathname === `/repos/${canonicalRepository}/actions/workflows/ci.yml/runs`)
       return json({ workflow_runs: runs });
-    if (url.pathname === `/repos/${canonicalRepository}/commits`)
-      return json(ancestors.map((sha) => ({ sha })));
+    const comparison = /\/compare\/([a-f0-9]+)\.\.\.([a-f0-9]+)$/.exec(url.pathname);
+    if (comparison) {
+      const [, base, head] = comparison;
+      const index = ancestors.filter((sha) => sha !== base).indexOf(head);
+      return json(
+        comparisons[head] ??
+          (index === -1
+            ? { status: "diverged", ahead_by: 1, behind_by: 1 }
+            : { status: "behind", ahead_by: 0, behind_by: index + 1 }),
+      );
+    }
     const match = /\/actions\/runs\/(\d+)\/artifacts$/.exec(url.pathname);
     if (match) {
       const page = Number(url.searchParams.get("page") ?? "1");
@@ -161,6 +170,7 @@ export const mainRun = (overrides = {}) => ({
   head_sha: commit,
   head_branch: "main",
   event: "push",
+  status: "completed",
   conclusion: "success",
   path: ".github/workflows/ci.yml",
   repository: { full_name: canonicalRepository },

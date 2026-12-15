@@ -8,6 +8,7 @@ import {
   alwaysFresh,
   buildManifest,
   buildRunManifest,
+  cacheEnvironment,
   canonicalRepository,
   childEnvironment,
   chooseAudit,
@@ -93,6 +94,44 @@ NodeTest.test("manifest preparation and environment capture run without Vite or 
     NodeFS.readFileSync(env.GITHUB_ENV, "utf8"),
     `JONES_SERVER_ENVIRONMENT_DIGEST=${serverEnvironmentDigest(env)}\n`,
   );
+});
+
+NodeTest.test("cache environment uses the first parent of a shallow PR merge checkout", (t) => {
+  const directory = scratch(t);
+  const checkout = NodePath.join(directory, "checkout");
+  const git = (...args) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args],
+      { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  git("init", "--object-format=sha1", "--initial-branch=main");
+  git("commit", "--allow-empty", "-m", "base");
+  const staleBase = git("rev-parse", "HEAD");
+  const tree = git("rev-parse", "HEAD^{tree}");
+  const firstParent = git("commit-tree", tree, "-p", staleBase, "-m", "live main");
+  const secondParent = git("commit-tree", tree, "-p", staleBase, "-m", "PR head");
+  const merge = git("commit-tree", tree, "-p", firstParent, "-p", secondParent, "-m", "PR merge");
+  git("update-ref", "HEAD", merge);
+  git("clone", "--depth=1", "--no-local", directory, checkout);
+  NodeAssert.equal(git("-C", checkout, "rev-parse", "--is-shallow-repository"), "true");
+
+  const env = prEnvironment(directory, {
+    github: "https://api.github.com",
+    worker: "https://cache.example",
+  });
+  const configuredBase = (head, cwd) => {
+    const event = JSON.parse(NodeFS.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    event.pull_request.head.sha = head;
+    event.pull_request.base.sha = staleBase;
+    NodeFS.writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event));
+    return cacheEnvironment(env, { cwd }).baseSha;
+  };
+  NodeAssert.equal(configuredBase(secondParent, checkout), firstParent);
+  NodeAssert.equal(configuredBase(firstParent, checkout), staleBase);
+  git("update-ref", "HEAD", secondParent);
+  NodeAssert.equal(configuredBase(secondParent, directory), staleBase);
+  NodeAssert.equal(configuredBase(secondParent, NodePath.join(directory, "missing")), staleBase);
 });
 
 NodeTest.test("the publish CLI loads its inputs and handles a missing cache endpoint", (t) => {
@@ -437,54 +476,102 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
   );
 });
 
-NodeTest.test("the canonical producer is the newest verified main run with a marker", async (t) => {
-  const digest = sha256("manifest");
-  const older = "c".repeat(40);
-  const github = await githubStub(t, {
-    runs: [
-      mainRun({ id: 600, head_sha: "d".repeat(40) }),
-      mainRun({ id: 590, head_sha: baseCommit, conclusion: "failure" }),
-      mainRun({ id: 580, head_sha: baseCommit, head_branch: "feature" }),
-      mainRun({ id: 570, head_sha: baseCommit, event: "workflow_dispatch" }),
-      mainRun({ id: 560, head_sha: baseCommit, path: ".github/workflows/other.yml" }),
-      mainRun({ id: 550, head_sha: baseCommit, repository: { full_name: "Jones-Systems/Fork" } }),
-      mainRun({ id: 540, head_sha: baseCommit }),
-      mainRun({ id: 530, head_sha: older }),
-      mainRun({ id: 500 }),
-    ],
-    ancestors: [baseCommit, older, commit],
-    artifacts: {
-      600: [marker("d".repeat(40))],
-      580: [marker(baseCommit)],
-      570: [marker(baseCommit)],
-      560: [marker(baseCommit)],
-      550: [marker(baseCommit)],
-      540: [marker(baseCommit, "1", digest, { expired: true }), marker(commit)],
-      530: [marker(older, "1"), marker(older, "3", sha256("later attempt")), marker(older, "2")],
-      500: [marker(commit, "1", digest)],
-    },
-  });
-  const resolved = await resolveProducer({
-    api: github.url,
-    repository: canonicalRepository,
-    token: "ghs_token",
-    baseSha: baseCommit,
-  });
-  // 600 is not an ancestor of the base; 590-540 fail a canonical-run rule or have no valid marker.
-  NodeAssert.deepEqual(resolved, {
-    repository: canonicalRepository,
-    commit: older,
-    run: "530",
-    attempt: "3",
-    manifestSha256: sha256("later attempt"),
-  });
-  const calls = github.requests.map((request) => request.url.split("?")[0]);
-  NodeAssert.ok(
-    github.requests.every((request) => request.headers.authorization === "Bearer ghs_token"),
-  );
-  NodeAssert.ok(calls.includes(`/repos/${canonicalRepository}/actions/runs/530/artifacts`));
-  NodeAssert.ok(!calls.includes(`/repos/${canonicalRepository}/actions/runs/600/artifacts`));
-});
+NodeTest.test(
+  "producer selection rejects invalid runs and picks the latest valid marker attempt",
+  async (t) => {
+    const digest = sha256("manifest");
+    const older = "c".repeat(40);
+    const github = await githubStub(t, {
+      runs: [
+        mainRun({ id: 600, head_sha: "d".repeat(40) }),
+        mainRun({ id: 590, head_sha: baseCommit, conclusion: "failure" }),
+        mainRun({ id: 585, head_sha: baseCommit, status: "in_progress" }),
+        mainRun({ id: 580, head_sha: baseCommit, head_branch: "feature" }),
+        mainRun({ id: 570, head_sha: baseCommit, event: "workflow_dispatch" }),
+        mainRun({ id: 560, head_sha: baseCommit, path: ".github/workflows/other.yml" }),
+        mainRun({ id: 550, head_sha: baseCommit, repository: { full_name: "Jones-Systems/Fork" } }),
+        mainRun({ id: 540, head_sha: baseCommit }),
+        mainRun({ id: 530, head_sha: older }),
+        mainRun({ id: 500 }),
+      ],
+      ancestors: [baseCommit, older, commit],
+      artifacts: {
+        600: [marker("d".repeat(40))],
+        590: [marker(baseCommit)],
+        585: [marker(baseCommit)],
+        580: [marker(baseCommit)],
+        570: [marker(baseCommit)],
+        560: [marker(baseCommit)],
+        550: [marker(baseCommit)],
+        540: [marker(baseCommit, "1", digest, { expired: true }), marker(commit)],
+        530: [marker(older, "1"), marker(older, "3", sha256("later attempt")), marker(older, "2")],
+        500: [marker(commit, "1", digest)],
+      },
+    });
+    const resolved = await resolveProducer({
+      api: github.url,
+      repository: canonicalRepository,
+      token: "ghs_token",
+      baseSha: baseCommit,
+    });
+    // 600 diverged from the base; 590-540 fail a canonical-run rule or have no valid marker.
+    NodeAssert.deepEqual(resolved, {
+      repository: canonicalRepository,
+      commit: older,
+      run: "530",
+      attempt: "3",
+      manifestSha256: sha256("later attempt"),
+    });
+    const calls = github.requests.map((request) => request.url.split("?")[0]);
+    NodeAssert.ok(
+      github.requests.every((request) => request.headers.authorization === "Bearer ghs_token"),
+    );
+    NodeAssert.ok(calls.includes(`/repos/${canonicalRepository}/actions/runs/530/artifacts`));
+    for (const rejected of [590, 585, 580, 570, 560, 550])
+      NodeAssert.ok(
+        !calls.includes(`/repos/${canonicalRepository}/actions/runs/${rejected}/artifacts`),
+      );
+  },
+);
+
+NodeTest.test(
+  "producer selection prefers the closest related main run with a marker",
+  async (t) => {
+    const ahead = "d".repeat(40);
+    const run = (id, head_sha) => mainRun({ id, head_sha });
+    const resolve = async (
+      distanceAhead,
+      distanceBehind,
+      runs = [run(501, ahead), run(500, commit)],
+    ) => {
+      const github = await githubStub(t, {
+        runs,
+        ancestors: [baseCommit, commit],
+        comparisons: {
+          [ahead]: { status: "ahead", ahead_by: distanceAhead, behind_by: 0 },
+          [commit]: { status: "behind", ahead_by: 0, behind_by: distanceBehind },
+        },
+        artifacts: { 501: [marker(ahead)], 500: [marker(commit)], 499: [marker(baseCommit)] },
+      });
+      return resolveProducer({
+        api: github.url,
+        repository: canonicalRepository,
+        token,
+        baseSha: baseCommit,
+      });
+    };
+    // No successful run for the checkout base: the next main push is much closer.
+    NodeAssert.equal((await resolve(1, 20)).commit, ahead);
+    NodeAssert.equal((await resolve(5, 4)).commit, commit);
+    NodeAssert.equal((await resolve(4, 4)).commit, commit);
+    NodeAssert.equal((await resolve(20, 21)).commit, ahead);
+    NodeAssert.equal((await resolve(21, 30)).commit, commit);
+    NodeAssert.equal(
+      (await resolve(1, 20, [run(501, ahead), run(499, baseCommit)])).commit,
+      baseCommit,
+    );
+  },
+);
 
 NodeTest.test("a main run path may carry its own branch ref but no other ref", async (t) => {
   const resolve = (runs) =>
