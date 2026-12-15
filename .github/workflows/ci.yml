@@ -1211,7 +1211,7 @@ jobs:
           PRIMARY_KEY: ${{ steps.result_restore.outputs.cache-primary-key }}
           MATCHED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
           CACHE_HIT: ${{ steps.result_restore.outputs.cache-hit }}
-        run: &check_result_restore |
+        run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
           import { validateArchive } from "./scripts/jones/ci/server-result-cache.mjs";
@@ -1240,7 +1240,8 @@ jobs:
         id: result_budget
         if: >-
           ${{ steps.result_check.outcome == 'success' &&
-              (github.event_name == 'pull_request' || steps.result_check.outputs.miss == 'true') }}
+              ((github.event_name == 'pull_request' && steps.result_check.outputs.key != '') ||
+               (github.event_name == 'push' && steps.result_check.outputs.miss == 'true')) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1254,32 +1255,6 @@ jobs:
             echo "Result cache storage headroom is low or unknown. Skipping new archives."
           fi
 
-      - name: Restore the main sample after a PR shard miss
-        id: seed_restore
-        if: >-
-          ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
-              steps.result_check.outputs.miss == 'true' && steps.result_budget.outputs.allow_save == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
-        with:
-          path: ${{ env.JONES_RESULT_CACHE_PATH }}
-          key: ${{ steps.result_cache.outputs.seed_key }}
-
-      - name: Check the restored main sample
-        id: seed_check
-        if: steps.seed_restore.outcome == 'success'
-        continue-on-error: true
-        env:
-          EXPECTED_KEY: ${{ steps.result_cache.outputs.seed_key }}
-          PR_PREFIX: ""
-          PRIMARY_KEY: ${{ steps.seed_restore.outputs.cache-primary-key }}
-          MATCHED_KEY: ${{ steps.seed_restore.outputs.cache-matched-key }}
-          CACHE_HIT: ${{ steps.seed_restore.outputs.cache-hit }}
-        run: *check_result_restore
-
       - name: Test
         id: tests
         env:
@@ -1290,10 +1265,13 @@ jobs:
           JONES_SERVER_FRESH_CONTROL: >-
             ${{ needs.linux_changes.outputs.server_cache_pilot == 'true' &&
                 (vars.JONES_SERVER_RESULT_CACHE != 'on' || needs.linux_changes.outputs.server_cache_eligible != 'true') }}
+          # Only an existing PR shard archive enters per-file run-rollout.
+          # Cold PR misses stay off run-rollout so hosted shards execute
+          # server-hosted-run.mjs in a single Vitest invocation.
           JONES_RESULT_CACHE_READY: >-
             ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
-                (steps.result_check.outputs.key != '' || steps.seed_check.outcome == 'success') }}
-          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_check.outputs.key || steps.seed_check.outputs.key }}
+                steps.result_check.outputs.key != '' }}
+          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_check.outputs.key }}
           # Private parent for the checkout-ownership SQLite and filesystem cases,
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch

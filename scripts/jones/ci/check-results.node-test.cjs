@@ -231,52 +231,54 @@ test("Typecheck grants OIDC only to the canonical writer and shares one checkout
   }
 });
 
-test("server shards try only their PR prefix before a budgeted, exact main fallback", () => {
+test("server shards enter result-cache rollout only on a verified PR archive hit and skip cold seed restores", () => {
   const job = workflowJobs().test_server;
   const steps = job.split(/^      - /m);
   const restores = steps.filter((step) => step.includes("uses: actions/cache/restore@"));
-  assert.equal(restores.length, 2);
-  const [pr, seed] = restores;
-  for (const step of restores) {
-    assert.match(step, /continue-on-error: true/);
-    assert.match(step, /timeout-minutes: 2\b/);
-    assert.match(step, /SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"/);
-    assert.match(step, /path: \$\{\{ env\.JONES_RESULT_CACHE_PATH \}\}/);
-  }
+  assert.equal(restores.length, 1);
+  const [pr] = restores;
+  assert.match(pr, /continue-on-error: true/);
+  assert.match(pr, /timeout-minutes: 2\b/);
+  assert.match(pr, /SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"/);
+  assert.match(pr, /path: \$\{\{ env\.JONES_RESULT_CACHE_PATH \}\}/);
   assert.match(pr, /if: steps\.result_cache\.outcome == 'success'/);
   assert.match(pr, /key: \$\{\{ steps\.result_cache\.outputs\.key \}\}/);
   assert.match(pr, /lookup-only: \$\{\{ github\.event_name == 'push' \}\}/);
   assert.match(pr, /restore-keys: \$\{\{ steps\.result_cache\.outputs\.prefix \}\}$/m);
   assert.doesNotMatch(pr, /seed_key/);
+  assert.equal(
+    steps.find((step) => step.includes("id: seed_restore\n")),
+    undefined,
+  );
+  assert.equal(
+    steps.find((step) => step.includes("id: seed_check\n")),
+    undefined,
+  );
+  const check = steps.find((step) => step.includes("id: result_check\n"));
+  assert.ok(check.includes("if: steps.result_restore.outcome == 'success'"));
+  assert.match(check, /continue-on-error: true/);
+  for (const output of ["cache-primary-key", "cache-matched-key", "cache-hit"])
+    assert.ok(check.includes(`steps.result_restore.outputs.${output}`));
   const prChecked =
     "github.event_name == 'pull_request' && steps.result_check.outcome == 'success'";
   const canSeed =
     "steps.result_check.outputs.miss == 'true' && steps.result_budget.outputs.allow_save == 'true'";
+  const budget = steps.find((step) => step.includes("id: result_budget\n"));
   assert.equal(
-    seed.match(/if: >-\s+\$\{\{ ([^}]+) \}\}/)[1].replace(/\s+/g, " "),
-    prChecked + " && " + canSeed,
+    budget.match(/if: >-\s+\$\{\{ ([^}]+) \}\}/)[1].replace(/\s+/g, " "),
+    "steps.result_check.outcome == 'success' && ((github.event_name == 'pull_request' && steps.result_check.outputs.key != '') || (github.event_name == 'push' && steps.result_check.outputs.miss == 'true'))",
   );
-  assert.match(seed, /key: \$\{\{ steps\.result_cache\.outputs\.seed_key \}\}/);
-  assert.doesNotMatch(seed, /restore-keys:|lookup-only:/);
-  for (const source of ["result", "seed"]) {
-    const check = steps.find((step) => step.includes(`id: ${source}_check\n`));
-    assert.ok(check.includes(`if: steps.${source}_restore.outcome == 'success'`));
-    assert.match(check, /continue-on-error: true/);
-    assert.match(check, /run: [*&]check_result_restore/);
-    for (const output of ["cache-primary-key", "cache-matched-key", "cache-hit"])
-      assert.ok(check.includes(`steps.${source}_restore.outputs.${output}`));
-  }
-  // A verified PR hit works without headroom. Only a completed seed check
-  // (including a clean second miss) may start a rollout without a PR hit.
+  // Only an existing verified PR archive hit enters per-file run-rollout;
+  // cold PR misses fall through to the single-invocation hosted runner.
   const ready = job.match(/JONES_RESULT_CACHE_READY: >-\s+\$\{\{ ([^}]+) \}\}/)[1];
-  assert.equal(
-    ready.replace(/\s+/g, " "),
-    prChecked +
-      " && (steps.result_check.outputs.key != '' || steps.seed_check.outcome == 'success')",
+  assert.equal(ready.replace(/\s+/g, " "), prChecked + " && steps.result_check.outputs.key != ''");
+  assert.match(
+    job,
+    /JONES_RESULT_CACHE_RESTORED_KEY: \$\{\{ steps\.result_check\.outputs\.key \}\}/,
   );
   assert.match(
     job,
-    /JONES_RESULT_CACHE_RESTORED_KEY: \$\{\{ steps\.result_check\.outputs\.key \|\| steps\.seed_check\.outputs\.key \}\}/,
+    /node scripts\/jones\/ci\/server-hosted-run\.mjs --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/,
   );
   const main = steps.find((step) => step.includes("id: result_seed\n"));
   assert.ok(main.replace(/\s+/g, " ").includes(canSeed));
@@ -288,7 +290,8 @@ test("server shards try only their PR prefix before a budgeted, exact main fallb
 
 test("the workflow distinguishes prefix hits, clean misses and unusable result archives", (t) => {
   const job = workflowJobs().test_server;
-  const block = job.match(/run: &check_result_restore \|\n((?: {10}.*\n)+)/)[1];
+  const checkStep = job.split(/^      - /m).find((step) => step.includes("id: result_check\n"));
+  const block = checkStep.match(/run: \|\n((?: {10}.*\n)+)/)[1];
   const script = block.replace(/^ {10}/gm, "");
   const scratch = mkdtempSync(join(tmpdir(), "jones-result-restore-"));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
