@@ -31,6 +31,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 
 const unconfirmedForks = makeUnconfirmedSideChatForks(() => window.sessionStorage);
+// An uncertain full-context fork must never be reused for a digest-only request.
+const unconfirmedDigests = makeUnconfirmedSideChatForks(() => window.sessionStorage, "digest");
 
 export type SideChatMessage = Pick<
   StartThreadTurnInput["message"],
@@ -38,7 +40,11 @@ export type SideChatMessage = Pick<
 > & { readonly titleSeed: string };
 
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
-type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
+type SideChatStart = {
+  readonly message?: SideChatMessage;
+  readonly draft?: string;
+  readonly digestOnly?: boolean;
+};
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
@@ -77,9 +83,10 @@ export function useSideChat(input: {
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const { message, draft } = content;
+    const forks = content.digestOnly ? unconfirmedDigests : unconfirmedForks;
     const { runtimeMode, modelSelection } = input.readSettings();
     const reused = reuseUnconfirmed
-      ? unconfirmedForks.readReusable(threadRef, (targetThreadId) =>
+      ? forks.readReusable(threadRef, (targetThreadId) =>
           readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId)),
         )
       : null;
@@ -88,13 +95,14 @@ export function useSideChat(input: {
       commandId: CommandId.make(randomUUID()),
     };
     // Stored before sending so a reload while the fork is in flight still resends it.
-    unconfirmedForks.write(threadRef, { targetThreadId, commandId });
+    forks.write(threadRef, { targetThreadId, commandId });
     const fork = await forkSideChat({
       environmentId: threadRef.environmentId,
       input: {
         commandId,
         sourceThreadId: threadRef.threadId,
         targetThreadId,
+        ...(content.digestOnly ? { digestOnly: true } : {}),
         // oxlint-disable-next-line t3code/no-untranslated-copy -- stored on the server as the thread title, shared by every viewer
         title: "Side chat",
       },
@@ -102,7 +110,7 @@ export function useSideChat(input: {
     const outcomeUnknown =
       fork._tag === "Failure" &&
       (isAtomCommandOutcomeUnknown(fork) || isAtomCommandInterrupted(fork));
-    if (!outcomeUnknown) unconfirmedForks.write(threadRef, null);
+    if (!outcomeUnknown) forks.write(threadRef, null);
     if (fork._tag === "Failure") {
       reportFailure(fork, m(msg("Could not start a side chat.")));
       return false;
@@ -181,6 +189,7 @@ export function useSideChat(input: {
   };
   return {
     available: input.threadRef !== null,
+    openDigest: useStableCallback(() => begin({ digestOnly: true })),
     open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
     openDraft: useStableCallback((draft: string) => {
       if (!input.threadRef || pendingRef.current) return false;

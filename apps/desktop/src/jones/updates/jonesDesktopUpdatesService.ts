@@ -83,6 +83,11 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     profile,
     fleet,
     plan: {
+      takeDirectMigrationLimit: (handle, generation) => {
+        if (coordinator === undefined)
+          return Promise.reject(new Error("Native plan persistence is unavailable."));
+        return coordinator.takeDirectMigrationLimit(handle, generation);
+      },
       bindLaptopInstall: (binding) => {
         if (coordinator === undefined)
           return Promise.reject(new Error("Native plan persistence is unavailable."));

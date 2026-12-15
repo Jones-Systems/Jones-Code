@@ -89,6 +89,7 @@ export const acceptingSendReceipts = (sql: SqlClient.SqlClient) => {
   const remoteSendReceipts: RemoteSendReceipts.RemoteSendReceiptPorts = {
     available: store.available,
     lookup: store.lookup,
+    linked: store.linked,
     withSendCommit: store.withSendCommit,
     pruneBefore: store.pruneBefore,
     // Stand-in threads prepare no workspace, so there is no target lock to take.

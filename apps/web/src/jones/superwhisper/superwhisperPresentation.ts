@@ -8,9 +8,9 @@ import {
   resolveLiveComposerDraftTarget,
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
-import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { toastManager } from "../../components/ui/toast";
 import { m, type MessageResolver } from "../../i18n/messages";
-import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
+import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 export function composerTargetForSuperwhisper(target: SuperwhisperTarget): ComposerThreadTarget {
   return target.kind === "draft"
@@ -36,36 +36,6 @@ export function superwhisperArmLabel(
   }
 }
 
-export function isShowingSuperwhisperThread(
-  router: AnyRouter,
-  thread: Exclude<ComposerThreadTarget, string>,
-) {
-  const route = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
-  return (
-    route?.kind === "server" &&
-    route.threadRef.environmentId === thread.environmentId &&
-    route.threadRef.threadId === thread.threadId
-  );
-}
-
-export function superwhisperOpenAction(router: AnyRouter, target: ComposerThreadTarget) {
-  return {
-    children: typeof target === "string" ? m(msg("Open draft")) : m(msg("Open thread")),
-    onClick: () => {
-      const current = resolveLiveComposerDraftTarget(target);
-      if (current === null) return;
-      if (typeof current === "string") {
-        void router.navigate({ to: "/draft/$draftId", params: { draftId: current } });
-      } else {
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(current),
-        });
-      }
-    },
-  };
-}
-
 const notifiedArms = new Set<string>();
 
 export function notifySuperwhisperArmEnded(arm: SuperwhisperArmStatus, router?: AnyRouter) {
@@ -73,7 +43,7 @@ export function notifySuperwhisperArmEnded(arm: SuperwhisperArmStatus, router?: 
   notifiedArms.add(arm.armId);
   const target = resolveLiveComposerDraftTarget(composerTargetForSuperwhisper(arm.target));
   toastManager.add(
-    stackedThreadToast({
+    superwhisperTargetToast({
       type: "warning",
       title:
         arm.state === "expired"
@@ -84,7 +54,9 @@ export function notifySuperwhisperArmEnded(arm: SuperwhisperArmStatus, router?: 
         (arm.state === "expired"
           ? m(msg("No completed recording arrived in time. Arm Superwhisper again to retry."))
           : m(msg("Check the Superwhisper recordings folder and try again."))),
-      ...(router && target !== null ? { actionProps: superwhisperOpenAction(router, target) } : {}),
+      router,
+      target,
+      fallbackLabel: arm.target.label,
     }),
   );
 }

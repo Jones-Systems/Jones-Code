@@ -12,6 +12,7 @@ import {
 import {
   NodeId,
   CommandId,
+  isOrchestrationV2WorkActive,
   OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
   type OrchestrationV2PlanArtifact,
@@ -347,7 +348,7 @@ export const layer: Layer.Layer<
         );
       });
 
-    const dismissNativeUserInputs = Effect.fn("ProviderEventIngestor.dismissNativeUserInputs")(
+    const dismissNativeRequests = Effect.fn("ProviderEventIngestor.dismissNativeRequests")(
       function* (
         input: ProviderEventIngestInput,
         providerTurnId: ProviderTurnId,
@@ -355,47 +356,37 @@ export const layer: Layer.Layer<
         retained: ReadonlyArray<RuntimeRequestId> = [],
       ) {
         const pending = yield* retryAdmissionUnavailable(
-          projections.getPendingNativeUserInputs(threadId, providerTurnId),
+          projections.getPendingNativeRequests(threadId, providerTurnId, retained),
         );
+        if (pending.runtimeRequests.length === 0) return [];
         const now = yield* DateTime.now;
-        const events: Array<OrchestrationV2DomainEvent> = [];
-        const kept = new Set(retained);
-        for (const request of pending.runtimeRequests) {
-          if (kept.has(request.id)) continue;
-          events.push(
-            yield* makeDomainEvent(input, {
-              type: "runtime-request.updated",
-              threadId,
-              nodeId: request.nodeId,
-              payload: { ...request, status: "cancelled", resolvedAt: now },
-            }),
-          );
-        }
-        for (const node of pending.nodes) {
-          if (node.runtimeRequestId !== null && kept.has(node.runtimeRequestId)) continue;
-          events.push(
-            yield* makeDomainEvent(input, {
-              type: "node.updated",
-              threadId,
-              nodeId: node.id,
-              runId: node.runId,
-              payload: { ...node, status: "cancelled", completedAt: now },
-            }),
-          );
-        }
-        for (const item of pending.turnItems) {
-          if (item.type === "user_input_request" && kept.has(item.requestId)) continue;
-          events.push(
-            yield* makeDomainEvent(input, {
-              type: "turn-item.updated",
-              threadId,
-              nodeId: item.nodeId,
-              runId: item.runId,
-              payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
-            }),
-          );
-        }
-        return events;
+        const requests = yield* Effect.forEach(pending.runtimeRequests, (request) =>
+          makeDomainEvent(input, {
+            type: "runtime-request.updated",
+            threadId,
+            nodeId: request.nodeId,
+            payload: { ...request, status: "cancelled", resolvedAt: now },
+          }),
+        );
+        const nodes = yield* Effect.forEach(pending.nodes, (node) =>
+          makeDomainEvent(input, {
+            type: "node.updated",
+            threadId,
+            nodeId: node.id,
+            runId: node.runId,
+            payload: { ...node, status: "cancelled", completedAt: now },
+          }),
+        );
+        const items = yield* Effect.forEach(pending.turnItems, (item) =>
+          makeDomainEvent(input, {
+            type: "turn-item.updated",
+            threadId,
+            nodeId: item.nodeId,
+            runId: item.runId,
+            payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+          }),
+        );
+        return [...requests, ...nodes, ...items];
       },
     );
 
@@ -504,6 +495,54 @@ export const layer: Layer.Layer<
       },
     );
 
+    /** A native child has no runs, so the run-start unsettle never reaches it when its parent resumes the task. */
+    const unsettleResumedSubagentThread = Effect.fn(
+      "ProviderEventIngestor.unsettleResumedSubagentThread",
+    )(function* (input: ProviderEventIngestInput, subagent: OrchestrationV2Subagent) {
+      const { childThreadId, startedAt } = subagent;
+      if (
+        subagent.origin !== "provider_native" ||
+        childThreadId === null ||
+        startedAt === null ||
+        !isOrchestrationV2WorkActive(subagent.status)
+      ) {
+        return [];
+      }
+      // Settled after the work started means the user settled it mid-task; keep that.
+      const settledThread = projections.getThread(childThreadId).pipe(
+        Effect.map((thread) =>
+          thread.settledOverride === "settled" &&
+          thread.settledAt !== null &&
+          DateTime.isLessThanOrEqualTo(thread.settledAt, startedAt)
+            ? thread
+            : null,
+        ),
+        Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
+      );
+      if ((yield* settledThread) === null) return [];
+      return yield* threadCommands.withLock(
+        childThreadId,
+        Effect.gen(function* () {
+          const thread = yield* settledThread;
+          if (thread === null) return [];
+          const now = yield* DateTime.now;
+          const event = yield* makeDomainEvent(input, {
+            type: "thread.unsettled",
+            threadId: thread.id,
+            payload: {
+              ...thread,
+              settledOverride: null,
+              settledAt: null,
+              unsettledAt: now,
+              updatedAt: now,
+            },
+            occurredAt: now,
+          });
+          return yield* eventSink.write({ events: [event] }).pipe(retryLockTimeout);
+        }),
+      );
+    });
+
     /** Retire rewound runs like CheckpointRollbackService; retain the reporting run and its lastRunOrdinal. */
     const rollBackRewoundRuns = Effect.fn("ProviderEventIngestor.rollBackRewoundRuns")(function* (
       input: ProviderEventIngestInput,
@@ -579,7 +618,9 @@ export const layer: Layer.Layer<
       return events;
     });
 
-    const normalize: ProviderEventIngestorV2Shape["normalize"] =
+    const normalize: (
+      input: ProviderEventIngestInput,
+    ) => ReturnType<ProviderEventIngestorV2Shape["normalize"]> =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
         function* (input) {
@@ -707,7 +748,7 @@ export const layer: Layer.Layer<
               if (yield* repeatsEndedRootTurn(input, input.event)) return [];
               return [
                 ...(isEndedProviderTurn(input.event.providerTurn.status)
-                  ? yield* dismissNativeUserInputs(
+                  ? yield* dismissNativeRequests(
                       input,
                       input.event.providerTurn.id,
                       input.event.threadId,
@@ -781,11 +822,14 @@ export const layer: Layer.Layer<
                   : undefined;
               const payload =
                 plan.kind === "todo_list"
-                  ? withPlanStepDurations(
-                      plan,
-                      previous?.kind === "todo_list" ? previous : undefined,
-                      occurredAt,
-                    )
+                  ? {
+                      ...withPlanStepDurations(
+                        plan,
+                        previous?.kind === "todo_list" ? previous : undefined,
+                        occurredAt,
+                      ),
+                      ...(input.runId === undefined ? {} : { reportedByRunId: input.runId }),
+                    }
                   : plan;
               return [
                 yield* makeDomainEvent(input, {
@@ -838,7 +882,7 @@ export const layer: Layer.Layer<
               return [];
             case "turn.terminal":
               const ended = [
-                ...(yield* dismissNativeUserInputs(
+                ...(yield* dismissNativeRequests(
                   input,
                   input.event.providerTurnId,
                   undefined,
@@ -1058,7 +1102,7 @@ export const layer: Layer.Layer<
           });
         if (input.writeIfProviderThreadOwner !== undefined) {
           const ownerWrite = {
-            guardPendingUserInputCancellations: true,
+            guardPendingRequestCancellations: true,
             skipUnchangedProviderNodes: input.event.type === "node.updated",
             ...runtimeGuard,
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -1092,7 +1136,7 @@ export const layer: Layer.Layer<
           const update = events[0];
           return yield* eventSink
             .write({
-              guardPendingUserInputCancellations: true,
+              guardPendingRequestCancellations: true,
               skipUnchangedProviderNodes: input.event.type === "node.updated",
               ...runtimeGuard,
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -1108,7 +1152,7 @@ export const layer: Layer.Layer<
             .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
         }
         const terminalWrite = {
-          guardPendingUserInputCancellations: true,
+          guardPendingRequestCancellations: true,
           skipUnchangedProviderNodes: input.event.type === "node.updated",
           ...runtimeGuard,
           ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -1238,8 +1282,11 @@ export const layer: Layer.Layer<
             Effect.flatMap((storedEvents) =>
               storedEvents.length === 0 || input.event.type !== "subagent.updated"
                 ? Effect.succeed(storedEvents)
-                : syncSubagentThreadModel(input, input.event.subagent).pipe(
-                    Effect.map((synced) => [...storedEvents, ...synced]),
+                : Effect.all([
+                    syncSubagentThreadModel(input, input.event.subagent),
+                    unsettleResumedSubagentThread(input, input.event.subagent),
+                  ]).pipe(
+                    Effect.map((written) => [...storedEvents, ...written.flat()]),
                     Effect.mapError(
                       (cause) =>
                         new ProviderEventPublishError({

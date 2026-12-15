@@ -6,7 +6,11 @@ import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { makeThreadFixture } from "../../test-fixtures";
 import { ThreadStatusFilterPill } from "./ThreadStatusFilterPill";
-import { useThreadStatusFilter } from "./useThreadStatusFilter";
+import {
+  THREAD_STATUS_FILTER_SESSION_KEY,
+  readSessionThreadStatusFilter,
+  useThreadStatusFilter,
+} from "./useThreadStatusFilter";
 import "~/index.css";
 
 const idle = makeThreadFixture({ id: ThreadId.make("idle"), title: "Idle", runtime: null });
@@ -95,11 +99,13 @@ async function setupTest(): Promise<AsyncDisposable> {
         await screen?.[Symbol.asyncDispose]();
       } finally {
         ownedContainer?.remove();
+        window.sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
         vi.unstubAllGlobals();
       }
     }
   }
   try {
+    window.sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
     ownedContainer = container = document.createElement("div");
     document.body.append(container);
     root = await renderTest(null, { container: container, router: false });
@@ -258,5 +264,23 @@ describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => 
     expect(target.querySelector("[data-status-pill-pinned-badge]")).toBeNull();
     expect(target.textContent).toBe("429");
     expect(target.querySelectorAll("[data-status-pill-dot]")).toHaveLength(3);
+  });
+  it("persists status filter in sessionStorage and ignores unknown values", async () => {
+    await using _fixture = await setupTest();
+    await act(async () => await root.rerender(<Fixture layout={layout} />));
+    await clickAt(1000);
+    expect(titles()).toEqual(["Working"]);
+    expect(window.sessionStorage.getItem(THREAD_STATUS_FILTER_SESSION_KEY)).toBe('"working"');
+
+    // Unmount and remount to simulate a same-window reload or UI variation swap.
+    await act(async () => await root.rerender(null));
+    await act(async () => await root.rerender(<Fixture layout={layout} />));
+    expect(titles()).toEqual(["Working"]);
+
+    // Unknown or corrupt values from another variation fall back safely to "all".
+    window.sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, '"experimental-future-mode"');
+    expect(readSessionThreadStatusFilter()).toBe("all");
+    window.sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, "{not-json");
+    expect(readSessionThreadStatusFilter()).toBe("all");
   });
 });

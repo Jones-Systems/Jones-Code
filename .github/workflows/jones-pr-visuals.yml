@@ -1,0 +1,270 @@
+name: Jones PR visuals
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      before_sha:
+        description: Exact comparison commit SHA (defaults to the merge base)
+        type: string
+        required: false
+      after_sha:
+        description: Exact candidate commit SHA (defaults to this run's commit)
+        type: string
+        required: false
+      camera_sha:
+        description: Exact camera overlay commit SHA (defaults to the candidate)
+        type: string
+        required: false
+      scenarios:
+        description: Comma-separated scene IDs
+        type: string
+        required: false
+      themes:
+        description: Comma-separated themes
+        type: string
+        required: false
+        default: "dark,light"
+      pr_number:
+        description: PR number for the publish command in the summary
+        type: string
+        required: false
+
+permissions: { contents: read }
+
+concurrency:
+  group: jones-pr-visuals-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan PR screenshots
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      BEFORE_SHA: ${{ inputs.before_sha }}
+      AFTER_SHA: ${{ github.event.pull_request.head.sha || inputs.after_sha || (github.event_name == 'workflow_dispatch' && github.sha) }}
+      CAMERA_SHA: ${{ inputs.camera_sha || github.event.pull_request.head.sha || inputs.after_sha || (github.event_name == 'workflow_dispatch' && github.sha) }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    outputs:
+      should_run: ${{ steps.selection.outputs.should_run }}
+      before_sha: ${{ steps.selection.outputs.before_sha }}
+      after_sha: ${{ steps.selection.outputs.after_sha }}
+      camera_sha: ${{ steps.selection.outputs.camera_sha }}
+      scenarios: ${{ steps.selection.outputs.scenarios }}
+      themes: ${{ steps.selection.outputs.themes }}
+      unmapped_ui_count: ${{ steps.selection.outputs.unmapped_ui_count }}
+    steps:
+      - name: Fetch exact revisions anonymously
+        run: &fetch_revisions |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
+          [[ "$AFTER_SHA" =~ ^[0-9a-f]{40}$ && "$CAMERA_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test ! -L "$GITHUB_WORKSPACE"
+          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
+          shopt -s nullglob dotglob
+          checkout_entries=("$GITHUB_WORKSPACE"/*)
+          test "${#checkout_entries[@]}" -eq 0
+          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
+          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
+
+          comparison_source="${BEFORE_SHA:-$BASE_SHA}"
+          if [[ -n "$comparison_source" ]]; then
+            [[ "$comparison_source" =~ ^[0-9a-f]{40}$ ]]
+          else
+            comparison_source="refs/heads/$DEFAULT_BRANCH"
+            git check-ref-format "$comparison_source"
+          fi
+
+          git init -q .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          # Keep enough ancestry to compute the exact merge base in the plan.
+          for attempt in 1 2 3; do
+            if git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false \
+              fetch --no-tags --no-recurse-submodules origin \
+                "+$comparison_source:refs/remotes/origin/visuals-base" \
+                "+$AFTER_SHA:refs/remotes/origin/visuals-after" \
+                "+$CAMERA_SHA:refs/remotes/origin/visuals-camera"; then
+              break
+            fi
+            echo "Anonymous fetch attempt $attempt failed" >> "$GITHUB_STEP_SUMMARY"
+            test "$attempt" != 3
+            sleep 10
+          done
+          test "$(git rev-parse refs/remotes/origin/visuals-after^{commit})" = "$AFTER_SHA"
+          test "$(git rev-parse refs/remotes/origin/visuals-camera^{commit})" = "$CAMERA_SHA"
+          if [[ -n "${BEFORE_SHA:-$BASE_SHA}" ]]; then
+            test "$(git rev-parse refs/remotes/origin/visuals-base^{commit})" = "$comparison_source"
+          fi
+          git checkout --detach "$CAMERA_SHA"
+          test "$(git rev-parse HEAD)" = "$CAMERA_SHA"
+
+      - &setup_vp
+        name: Set up Vite+ without cache writes
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          version: 1.3.0
+          node-version: 26.13.1
+          cache: false
+          run-install: false
+
+      - name: Select scenes for the exact revision pair
+        id: selection
+        env:
+          REQUESTED_SCENARIOS: ${{ inputs.scenarios }}
+          REQUESTED_THEMES: ${{ inputs.themes }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BEFORE_SHA" ]]; then
+            BEFORE_SHA="$(git merge-base refs/remotes/origin/visuals-base "$AFTER_SHA")"
+          fi
+          args=(--base "$BEFORE_SHA" --head "$AFTER_SHA" --json)
+          if [[ -n "$REQUESTED_SCENARIOS" ]]; then args+=(--scenarios "$REQUESTED_SCENARIOS"); fi
+          if [[ -n "$REQUESTED_THEMES" ]]; then args+=(--themes "$REQUESTED_THEMES"); fi
+          plan="$(node scripts/jones/pr-visuals/cli.mjs plan "${args[@]}")"
+
+          should_run="$(jq -er '.shouldRun | if type == "boolean" then tostring else error("Missing shouldRun") end' <<< "$plan")"
+          scenarios="$(jq -er '.scenarios | map(if type == "object" then .id else . end) | if all(.[]; test("^[A-Za-z0-9_-]+$")) then join(",") else error("Invalid scene ID") end' <<< "$plan")"
+          themes="$(jq -er '.themes | if all(.[]; . == "dark" or . == "light") then join(",") else error("Invalid theme") end' <<< "$plan")"
+          unmapped_ui_count="$(jq -er '.unmappedUiFiles | length' <<< "$plan")"
+          {
+            printf 'should_run=%s\nbefore_sha=%s\nafter_sha=%s\ncamera_sha=%s\n' \
+              "$should_run" "$BEFORE_SHA" "$AFTER_SHA" "$CAMERA_SHA"
+            printf 'scenarios=%s\nthemes=%s\nunmapped_ui_count=%s\n' \
+              "$scenarios" "$themes" "$unmapped_ui_count"
+          } >> "$GITHUB_OUTPUT"
+          {
+            printf '### PR screenshot plan\n\n'
+            printf -- '- Before: %s\n- After: %s\n- Camera: %s\n' "$BEFORE_SHA" "$AFTER_SHA" "$CAMERA_SHA"
+            printf -- '- Capture selected: %s\n' "$should_run"
+            if (( unmapped_ui_count > 0 )); then
+              printf '\n**Coverage warning:** %s changed UI path(s) have no mapped scene.\n' "$unmapped_ui_count"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  capture:
+    name: Capture PR screenshots
+    needs: plan
+    if: needs.plan.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Fetch comparison, candidate and camera anonymously
+        env:
+          BASE_SHA: ""
+          BEFORE_SHA: ${{ needs.plan.outputs.before_sha }}
+          AFTER_SHA: ${{ needs.plan.outputs.after_sha }}
+          CAMERA_SHA: ${{ needs.plan.outputs.camera_sha }}
+          DEFAULT_BRANCH: ""
+        run: *fetch_revisions
+
+      - *setup_vp
+
+      - name: Locate the Vite+ pnpm cache
+        id: pnpm_cache
+        run: |
+          set -euo pipefail
+          cache_path="$(vp pm cache dir)"
+          [[ "$cache_path" = /* ]]
+          printf 'path=%s\n' "$cache_path" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Vite+ pnpm cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.pnpm_cache.outputs.path }}
+          key: vite-plus-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: vite-plus-${{ runner.os }}-x64-pnpm-
+
+      - name: Install pinned capture dependencies
+        run: vp install --prefer-offline --frozen-lockfile
+
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node scripts/jones/ci/chromium-setup.mjs apps/web version)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Chromium headless shell
+        id: chromium_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium headless shell on a cache miss
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Verify Chromium and repair missing system dependencies
+        run: node scripts/jones/ci/chromium-setup.mjs apps/web
+
+      - name: Capture real renderer frames
+        env:
+          BEFORE_SHA: ${{ needs.plan.outputs.before_sha }}
+          AFTER_SHA: ${{ needs.plan.outputs.after_sha }}
+          CAMERA_SHA: ${{ needs.plan.outputs.camera_sha }}
+          SCENARIOS: ${{ needs.plan.outputs.scenarios }}
+          THEMES: ${{ needs.plan.outputs.themes }}
+        run: |
+          node scripts/jones/pr-visuals/cli.mjs capture --before "$BEFORE_SHA" --after "$AFTER_SHA" \
+            --camera "$CAMERA_SHA" --scenarios "$SCENARIOS" --themes "$THEMES" \
+            --out "$RUNNER_TEMP/pr-visuals-bundle"
+
+      - name: Upload PR screenshot bundle
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pr-visuals-${{ github.run_id }}
+          path: ${{ runner.temp }}/pr-visuals-bundle
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Summarize screenshots and local publication
+        if: "!cancelled()"
+        env:
+          BEFORE_SHA: ${{ needs.plan.outputs.before_sha }}
+          AFTER_SHA: ${{ needs.plan.outputs.after_sha }}
+          CAMERA_SHA: ${{ needs.plan.outputs.camera_sha }}
+          UNMAPPED_UI_COUNT: ${{ needs.plan.outputs.unmapped_ui_count }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/pr-visuals-bundle/manifest.json"
+          {
+            printf '### PR screenshots\n\n'
+            printf -- '- Before: %s\n- After: %s\n- Camera: %s\n' "$BEFORE_SHA" "$AFTER_SHA" "$CAMERA_SHA"
+            if (( UNMAPPED_UI_COUNT > 0 )); then
+              printf '\n**Coverage warning:** %s changed UI path(s) have no mapped scene.\n' "$UNMAPPED_UI_COUNT"
+            fi
+
+            if [[ -f "$manifest" ]]; then
+              printf '\n| Frame | Theme | Outcome | Pixel delta |\n| --- | --- | --- | --- |\n'
+              jq -r '
+                def cell: tostring | @html | gsub("[\r\n]"; " ") | gsub("\\|"; "&#124;");
+                .frames[] |
+                (.diff // .) as $diff |
+                (if ($diff.diffRatio | type) == "number" and ($diff.changedPixels | type) == "number" then
+                  "\($diff.changedPixels) px (\(($diff.diffRatio * 10000 | round) / 100)%)"
+                else "Unavailable" end) as $delta |
+                [(.frameId // .id), .theme, .outcome, $delta] |
+                "| " + (map(cell) | join(" | ")) + " |"
+              ' "$manifest"
+            else
+              printf '\nNo capture manifest was produced.\n'
+            fi
+
+            if [[ "$UPLOAD_OUTCOME" == success ]]; then
+              if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then PR_NUMBER='<N>'; fi
+              printf '\nPublish from the laptop with your user-authenticated GitHub CLI.\n\n'
+              printf '    vp run visuals:publish --from-run %s --pr %s\n' "$GITHUB_RUN_ID" "$PR_NUMBER"
+            else
+              printf '\nThe screenshot bundle was not uploaded.\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -59,6 +59,10 @@
       "types": "./src/server/instanceIdentity.ts",
       "import": "./src/server/instanceIdentity.ts"
     },
+    "./server/jones/homebrewApiLatestVersion": {
+      "types": "./src/server/jones/homebrewApiLatestVersion.ts",
+      "import": "./src/server/jones/homebrewApiLatestVersion.ts"
+    },
     "./server/maintenance": {
       "types": "./src/server/maintenance.ts",
       "import": "./src/server/maintenance.ts"

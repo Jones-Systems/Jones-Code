@@ -30,8 +30,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarFooter, SidebarTrigger } from "../ui/sidebar";
-import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
-import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
+import { JonesSidebarProviderUpdatePill } from "../../jones/updates/JonesSidebarProviderUpdatePill";
 export { JonesSidebarUtilityMenu as SidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
@@ -226,18 +225,23 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  isElectron = false,
+}: {
+  readonly isElectron?: boolean;
+}) {
   return (
-    <SidebarFooter>
+    <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
-        <SidebarHostPressureWarning />
-        <SidebarProviderUpdatePill />
+        <JonesSidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>
       <InstallStatusSidebar />
       <SidebarEnvironmentFilters />
-      <JonesSidebarUtilityMenu />
+      <div className={cn(isElectron && "drag-region")}>
+        <JonesSidebarUtilityMenu />
+      </div>
     </SidebarFooter>
   );
 });

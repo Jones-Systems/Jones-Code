@@ -1,5 +1,8 @@
 import {
   type EnvironmentId,
+  LINKED_SEND_RECEIPT_VERSION,
+  LINKED_SEND_REJECTION_NOTICE,
+  LinkedSendPeerReceipt,
   type LinkedSendReceiptInput,
   type LinkedSendReceiptResult,
   OrchestratorMcpFailure,
@@ -189,17 +192,20 @@ export const make = Effect.gen(function* () {
         arguments: {},
         success: capabilities,
       });
-      if (features.remoteFollowUpReceiptVersion !== row.receipt_version) return unknown;
+      const linked = features.linkedSendReceiptVersion === LINKED_SEND_RECEIPT_VERSION;
+      if (!linked && features.remoteFollowUpReceiptVersion !== row.receipt_version) return unknown;
       const receipt = yield* Peers.lookupSendReceipt(peers, {
         ...route,
         request: {
           threadId,
           clientRequestId: key.forwarded_key,
           requestDigest: row.request_digest,
+          ...(linked ? { receiptVersion: LINKED_SEND_RECEIPT_VERSION } : {}),
         },
-        success: OrchestratorMcpThreadSendReceiptLookupResult,
+        success: linked ? LinkedSendPeerReceipt : OrchestratorMcpThreadSendReceiptLookupResult,
       });
       if (
+        receipt.version !== (linked ? LINKED_SEND_RECEIPT_VERSION : row.receipt_version) ||
         receipt.environmentId !== environmentId ||
         receipt.threadId !== threadId ||
         receipt.clientRequestId !== key.forwarded_key ||
@@ -212,6 +218,8 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(current) || current.value !== row.link_generation) return unknown;
       // A v1 refusal covers one admission. An earlier ordinary SEND with the
       // same key could have bypassed screening and still commit after this read.
+      if (linked && receipt.outcome === "rejected")
+        return { outcome: "rejected", sent: null, notice: LINKED_SEND_REJECTION_NOTICE };
       if (receipt.outcome !== "accepted") return unknown;
       const { messageId, runId, status, delivery } = receipt.sent;
       return { outcome: "accepted", sent: { messageId, runId, status, delivery } };

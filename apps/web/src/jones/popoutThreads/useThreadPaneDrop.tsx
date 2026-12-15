@@ -14,6 +14,7 @@ import {
   workstreamPaneDropHandlers,
   type WorkstreamReference,
 } from "../workstreams/workstreamReferenceDrop";
+import { reclaimPopoutForActiveGutter } from "./focusGutterPopoutBridge";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName, PopoutSlots } from "./popoutSlots";
 import { resolveThreadPaneDrop, type ThreadPaneDropTarget } from "./threadPaneDrop";
@@ -47,6 +48,7 @@ function dropOnPane(
   const slots = readSlots();
   const result = resolveThreadPaneDrop({ slots, mainThreadRef, target, dropped });
   if (result.slots !== slots) {
+    if (target.kind === "slot") reclaimPopoutForActiveGutter(target.slot, dropped);
     usePopoutSlotStore.setState({ left: result.slots.left, right: result.slots.right });
   }
   if (result.openInMain !== null) openInMain(result.openInMain);

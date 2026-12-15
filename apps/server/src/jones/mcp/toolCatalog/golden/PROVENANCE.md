@@ -3,7 +3,7 @@
 `tool-catalog.ndjson` pins every tool the `t3-code` MCP server registers. For
 each tool it records the input schema digest and which callers are offered the
 tool. `SHA256SUMS` pins the manifest's bytes. `../ToolCatalog.golden.test.ts`
-verifies them; it never rewrites them.
+verifies both files in its default mode.
 
 ## Format
 
@@ -23,10 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-12 by the write mode of `ToolCatalog.golden.test.ts`
-from the merge of `3a5e6e2ed8` into `96dc0c81de`. The catalog adds
-`t3_thread_send_receipt` for ordinary linked sends and preserves every
-registration from `3a5e6e2ed8`, including the `t3_thread_launch` input schema.
+Generated on 2026-12-15 by the write mode of `ToolCatalog.golden.test.ts`
+from `34409d2be825279c9606fa2e6fdbbf969c060862` on
+`origin/t3/restore-on-write-defaults`, based on `886d58bb55`.
+The catalog now contains 187 tools. The sole addition is `t3_thread_always_show`.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

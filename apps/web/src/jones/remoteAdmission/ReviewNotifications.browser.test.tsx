@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
 import type { ReactNode } from "react";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type {
   ChangeBatch,
   Item,
@@ -18,8 +19,19 @@ import { installReviewClient, reviewControllerFor } from "./reviewRuntime";
 import { admissionFixture } from "./testFixtures";
 import { renderRequestsRouter } from "./requestsRouterTestHarness";
 
-const mocks = vi.hoisted(() => ({ add: vi.fn(), close: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  add: vi.fn(),
+  close: vi.fn(),
+  focusWorkstream: vi.fn(),
+}));
 let receiver = EnvironmentId.make("review-notifications-initial");
+let workstreamState: {
+  assignmentsByThreadKey: Map<string, { workstreamId: string }>;
+  workstreams: Array<{ id: string; name: string; color: string | null }>;
+} = {
+  assignmentsByThreadKey: new Map(),
+  workstreams: [],
+};
 vi.mock("../../components/ui/toast", async (original) => ({
   ...(await original<typeof import("../../components/ui/toast")>()),
   toastManager: mocks,
@@ -29,11 +41,26 @@ vi.mock("../../state/entities", async (original) => ({
   useThreadShell: () => null,
   useProject: () => null,
 }));
+let extraEnvironments: Array<{
+  environmentId: EnvironmentId;
+  label: string;
+  displayLabel: string;
+}> = [];
 vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
   useEnvironments: () => ({
-    environments: [{ environmentId: receiver, label: "Laptop", displayLabel: "Laptop" }],
+    environments: [
+      { environmentId: receiver, label: "Laptop", displayLabel: "Laptop" },
+      ...extraEnvironments,
+    ],
   }),
+}));
+vi.mock("../../state/workstreamsPersonal", async (original) => ({
+  ...(await original<typeof import("../../state/workstreamsPersonal")>()),
+  usePersonalWorkstreams: () => ({ state: workstreamState }),
+}));
+vi.mock("../workstreams/workstreamSidebarFocus", () => ({
+  requestWorkstreamSidebarFocus: mocks.focusWorkstream,
 }));
 vi.mock("../../hooks/useSettings", async (original) => ({
   ...(await original<typeof import("../../hooks/useSettings")>()),
@@ -49,6 +76,8 @@ vi.mock("./useAdmission", () => ({
 
 function setup(id: string) {
   vi.clearAllMocks();
+  workstreamState = { assignmentsByThreadKey: new Map(), workstreams: [] };
+  extraEnvironments = [];
   mocks.add.mockImplementation(() => `toast-${mocks.add.mock.calls.length}`);
   receiver = EnvironmentId.make(id);
   const item: Item = {
@@ -236,21 +265,47 @@ it("keeps a solo approval pinned during arrival and then labels both exact reque
   expect(f.client.mutate).not.toHaveBeenCalled();
 });
 
-it("suppresses internal creation_receipt telemetry on a solo created thread and routes title vs header Request link", async () => {
+it("renders a compact solo created thread with short route, Unassigned workstream, and icon-only project", async () => {
   const f = setup("review-notifications-solo-created");
   f.setRecords([]);
   await f.controller.load();
   await using _notifications = await render(<RemoteAdmissionNotifications />);
+  const rawRecord = admissionFixture({
+    id: `${f.item.record.id}-created`,
+    status: "dispatched",
+    envelope: {
+      ...f.item.record.envelope,
+      payload: {
+        params: { title: "Laptop settlement evidence and council availability" },
+        invocation: { client: { label: "T3 Code · MJones’s Mac mini (2)" } },
+        advisory: {
+          schemaVersion: "t3.remote-admission-advisory/v1",
+          requestContext: {
+            schemaVersion: "t3.linked-request-context/v1",
+            project: { projectId: "proj-jc", title: "Jones-Code" },
+          },
+        },
+      },
+    },
+  });
   const created: Item = {
     ...creationResult(f.item, "created"),
+    record: rawRecord,
     messageStage: "Initial message accepted",
     reason: "creation_receipt",
   };
   await deliverResults(f, [created]);
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  expect(screen.container.textContent).toContain("Remote thread started");
+  expect(screen.container.textContent).not.toContain("Remote thread started");
+  expect(screen.container.textContent).not.toContain("T3 Code");
+  expect(screen.container.textContent).not.toContain("MJones");
+  expect(screen.container.textContent).not.toContain("Jones-Code");
+  expect(screen.container.textContent).toContain("Mini");
+  expect(screen.container.textContent).toContain("Laptop");
+  expect(screen.container.textContent).toContain("Unassigned");
   expect(screen.container.textContent).not.toContain("creation_receipt");
   expect(screen.container.textContent).not.toContain("Initial message accepted");
+  expect(screen.container.querySelector('[data-project-label="Jones-Code"]')).not.toBeNull();
   expect(screen.container.querySelector('[aria-label="Dismiss result attention"]')).toBeNull();
   expect(
     screen.container.querySelector('[aria-label="Open exact request"]')?.getAttribute("href"),
@@ -260,6 +315,128 @@ it("suppresses internal creation_receipt telemetry on a solo created thread and 
   expect(
     screen.container.querySelector('[aria-label="Open exact thread"]')?.getAttribute("href"),
   ).toBe(`/${receiver}/confirmed-destination`);
+});
+
+it("shows the parent workstream, SUB tag, and clickable parent thread link for remote subagents", async () => {
+  const f = setup("review-notifications-subagent-b2");
+  f.setRecords([]);
+  workstreamState = {
+    assignmentsByThreadKey: new Map([
+      [
+        personalThreadKey({
+          environmentId: EnvironmentId.make("env-mini"),
+          id: ThreadId.make("parent-thread-1"),
+        }),
+        { workstreamId: "ws-dispatcher" },
+      ],
+    ]),
+    workstreams: [{ id: "ws-dispatcher", name: "Dispatcher", color: "#3b82f6" }],
+  };
+  await f.controller.load();
+  await using _notifications = await render(<RemoteAdmissionNotifications />);
+  const delegatedItem: Item = {
+    ...creationResult(f.item, "created"),
+    record: admissionFixture({
+      id: "subagent-created",
+      status: "dispatched",
+      envelope: {
+        ...f.item.record.envelope,
+        payload: {
+          params: {
+            title: "Laptop settlement evidence and council availability",
+            delegatedFrom: {
+              environmentId: "env-mini",
+              threadId: "parent-thread-1",
+              title: "Monitor verification & council audit",
+            },
+          },
+          invocation: {
+            client: {
+              label: "T3 Code · MJones’s Mac mini (2)",
+              sessionId: "sess-1",
+              remoteOrigin: { environmentId: "env-mini", linkSessionId: "sess-1" },
+            },
+          },
+        },
+      },
+    }),
+  };
+  await deliverResults(f, [delegatedItem]);
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.textContent).toContain("Mini");
+  expect(screen.container.textContent).toContain("Laptop");
+  expect(screen.container.textContent).toContain("Dispatcher");
+  expect(screen.container.textContent).toContain("sub");
+  expect(screen.container.textContent).not.toContain("Unassigned");
+  const parentLink = screen.container.querySelector<HTMLAnchorElement>(
+    '[aria-label="Open parent thread"]',
+  );
+  expect(parentLink?.textContent).toBe("Monitor verification & council audit");
+  expect(parentLink?.getAttribute("href")).toBe("/env-mini/parent-thread-1");
+  const wsButton = screen.container.querySelector<HTMLButtonElement>(
+    '[data-slot="remote-toast-workstream"]',
+  )!;
+  await act(() => wsButton.click());
+  expect(mocks.focusWorkstream).toHaveBeenCalledWith("ws-dispatcher");
+});
+
+it("widens a remote creation toast up to the settled-toast width when expanded and narrows back on toggle", async () => {
+  await page.viewport(1280, 800);
+  const f = setup("review-notifications-widen");
+  const { toastManager } = await vi.importActual<typeof import("../../components/ui/toast")>(
+    "../../components/ui/toast",
+  );
+  f.setRecords([]);
+  await f.controller.load();
+  mocks.add.mockImplementation(toastManager.add);
+  mocks.close.mockImplementation(toastManager.close);
+  try {
+    await using _screen = await render(
+      <TooltipProvider>
+        <ToastProvider>
+          <RemoteAdmissionNotifications />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    const longTitle =
+      "Laptop settlement evidence and council availability across every connected environment and worktree";
+    const created: Item = {
+      ...creationResult(f.item, "created"),
+      record: admissionFixture({
+        id: "wide-created",
+        status: "dispatched",
+        envelope: {
+          ...f.item.record.envelope,
+          payload: {
+            params: { title: longTitle },
+            invocation: { client: { label: "T3 Code · MJones’s Mac mini (2)" } },
+          },
+        },
+      }),
+    };
+    await deliverResults(f, [created]);
+    const expandButton = page.getByRole("button", { name: "Expand notification width" });
+    await expect.element(expandButton).toBeVisible();
+    const toast = expandButton.element().closest<HTMLElement>("[data-position]")!;
+    const collapsedWidth = Number.parseFloat(getComputedStyle(toast).width);
+    expect(collapsedWidth).toBeLessThanOrEqual(365);
+
+    await expandButton.click();
+    const collapseButton = page.getByRole("button", { name: "Collapse notification width" });
+    await expect.element(collapseButton).toBeVisible();
+    expect(toast.querySelector('[data-slot="toast-expandable-panel"]')).not.toBeNull();
+    const expandedWidth = Number.parseFloat(getComputedStyle(toast).width);
+    expect(expandedWidth).toBeGreaterThan(collapsedWidth + 80);
+    expect(expandedWidth).toBeLessThanOrEqual(725);
+
+    await collapseButton.click();
+    await expect.element(expandButton).toBeVisible();
+    expect(toast.querySelector('[data-slot="toast-expandable-panel"]')).toBeNull();
+    expect(Number.parseFloat(getComputedStyle(toast).width)).toBeCloseTo(collapsedWidth, 0);
+  } finally {
+    mocks.add.mockReset();
+    mocks.close.mockReset();
+  }
 });
 
 it("keeps failure and first-message warnings readable and aligns request links before dismissal", async () => {
@@ -391,7 +568,9 @@ it("keeps a background-resolved incoming row pinned until both hover and focus l
 
   f.setRecords([]);
   await act(() => f.controller.load());
-  expect(screen.container.textContent).toContain("Resolved · controls disabled");
+  expect(screen.container.textContent).toContain("Request updated");
+  expect(screen.container.textContent).not.toContain("Approval requested");
+  expect(screen.container.textContent).toContain("Resolved · open Request for outcome");
   expect(mocks.close).not.toHaveBeenCalled();
 
   await userEvent.unhover(title);
@@ -581,4 +760,169 @@ it("keeps Deny enabled when evaluator settings revision changed and recovers if 
   f.setRecords([{ ...f.item, record: admissionFixture({ id: "after-remove-req" }) }]);
   await act(() => f.controller.load());
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
+});
+
+it("shows live approval delivery outcome and clears the evaluator warning on a pinned Send message toast", async () => {
+  const f = setup("review-notifications-send-outcome");
+  const sendItem: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "eval-failed-send",
+      category: "evaluation_unavailable",
+      reason: "Evaluator timed out",
+      envelope: {
+        ...f.item.record.envelope,
+        operation: "t3_thread_send",
+      },
+    }),
+  };
+  const approved: Item = {
+    ...sendItem,
+    record: { ...sendItem.record, status: "approved", updatedAt: "2026-11-17T13:01:00Z" },
+    outcome: "awaiting",
+  };
+  const delivered: Item = {
+    ...approved,
+    record: { ...approved.record, status: "dispatched", updatedAt: "2026-11-17T13:02:00Z" },
+    outcome: "succeeded",
+    dispatchResult: {
+      outcome: "success",
+      reasonCode: "dispatched",
+      errorCode: null,
+      message: null,
+    },
+  };
+  f.setRecords([sendItem]);
+  f.client.mutate = vi.fn(async () => {
+    f.setRecords([]);
+    return { item: approved };
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(f.client.changes).toHaveBeenCalled());
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+
+  // Solo evaluator failures use the toast corner close button rather than a duplicate inline X.
+  expect(screen.container.querySelector('[aria-label="Dismiss request attention"]')).toBeNull();
+  expect(screen.container.textContent).toContain(
+    "Evaluation did not complete. Open the request for recovery actions.",
+  );
+
+  const approve = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Approve",
+  )!;
+  await userEvent.hover(approve);
+  await act(() => approve.focus());
+  await act(() => approve.click());
+
+  expect(screen.container.textContent).toContain("Awaiting confirmation");
+  expect(screen.container.textContent).not.toContain("Approval requested");
+  expect(screen.container.textContent).not.toContain("Evaluation did not complete");
+  expect(screen.container.textContent).not.toContain("Resolved · controls disabled");
+
+  await act(() =>
+    f.deliver({ cursor: "after-send", revision: "snapshot-2", results: [delivered] }),
+  );
+  await vi.waitFor(() => expect(screen.container.textContent).toContain("Message delivered"));
+  expect(screen.container.querySelector('[data-request-tone="success"]')?.textContent).toBe(
+    "Message delivered",
+  );
+  expect(screen.container.textContent).not.toContain("Evaluator timed out");
+  expect(mocks.close).not.toHaveBeenCalled();
+});
+
+it("shows failed, unknown, and denied outcomes clearly without misstating multi-row counts", async () => {
+  const f = setup("review-notifications-outcomes-multi");
+  const makeSend = (id: string, digestChar: string): Item => ({
+    ...f.item,
+    record: admissionFixture({
+      id,
+      bindingDigest: digestChar.repeat(64),
+      envelope: { ...f.item.record.envelope, operation: "t3_thread_send" },
+    }),
+  });
+  const first = makeSend("send-fail", "a");
+  const second = makeSend("send-deny", "b");
+  let live = [first, second];
+  f.setRecords(live);
+  f.client.mutate = vi.fn<ReviewClient["mutate"]>(async (input) => {
+    if (input.action !== "decide") return {};
+    if (input.input.id === first.record.id) {
+      live = live.filter((entry) => entry.record.id !== first.record.id);
+      f.setRecords(live);
+      return {
+        item: {
+          ...first,
+          record: { ...first.record, status: "dispatched", updatedAt: "2026-11-17T13:02:00Z" },
+          outcome: "failed",
+          dispatchResult: {
+            outcome: "failure",
+            reasonCode: "thread_archived",
+            errorCode: "thread_archived",
+            message: "Target thread is archived.",
+          },
+        },
+      };
+    }
+    live = live.filter((entry) => entry.record.id !== second.record.id);
+    f.setRecords(live);
+    return {
+      item: {
+        ...second,
+        record: { ...second.record, status: "denied", updatedAt: "2026-11-17T13:03:00Z" },
+        outcome: null,
+      },
+    };
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+
+  const rows = () => [...screen.container.querySelectorAll("article")];
+  const firstApprove = [...rows()[0]!.querySelectorAll("button")].find(
+    (button) => button.textContent === "Approve",
+  )!;
+  await userEvent.hover(firstApprove);
+  await act(() => firstApprove.focus());
+  await act(() => firstApprove.click());
+
+  expect(screen.container.textContent).toContain("1 approval requested");
+  expect(rows()[0]!.querySelector('[data-request-tone="error"]')?.textContent).toBe(
+    "Message not delivered",
+  );
+  expect(rows()[0]!.textContent).toContain("Target thread is archived.");
+
+  const secondDeny = [...rows()[1]!.querySelectorAll("button")].find(
+    (button) => button.textContent === "Deny",
+  )!;
+  await act(() => secondDeny.click());
+
+  expect(screen.container.textContent).toContain("Requests updated");
+  expect(screen.container.textContent).not.toContain("0 approvals requested");
+  expect(rows()[1]!.querySelector('[data-request-tone="neutral"]')?.textContent).toBe("Denied");
+});
+
+it("keeps an unconfirmed lost decision marked unknown even if reload drops the row from held", async () => {
+  const f = setup("review-notifications-lost-reply");
+  f.client.mutate = vi.fn(async () => {
+    f.setRecords([]);
+    throw new Error("connection lost");
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+
+  const approve = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Approve",
+  )!;
+  await userEvent.hover(approve);
+  await act(() => approve.focus());
+  await act(() => approve.click());
+
+  expect(screen.container.textContent).toContain("Outcome unknown");
+  expect(screen.container.textContent).toContain("Outcome unknown · do not resend");
+  expect(screen.container.textContent).not.toContain("Resolved · open Request for outcome");
 });

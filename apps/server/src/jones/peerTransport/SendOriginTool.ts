@@ -12,7 +12,7 @@ import * as Forwarding from "../../peer/PeerForwarding.ts";
 
 export const LinkedSendReceiptTool = Tool.make("t3_thread_send_receipt", {
   description:
-    "Recover an ordinary linked t3_thread_send after a lost response. Use the original caller, destination environmentId, threadId and clientRequestId. Reads only. Accepted reports the original message and run at acceptance. Rejected requires a terminal pre-dispatch refusal. Unknown includes missing evidence, pending admission and a changed link. Do not resend on unknown.",
+    "Read a lost linked t3_thread_send receipt as the original caller with the same environmentId, threadId and clientRequestId. Accepted gives the original message and run. Rejected proves only this message was never delivered. Workspace or other work may have occurred. Do not resend on rejected or unknown.",
   parameters: LinkedSendReceiptInput,
   success: LinkedSendReceiptResult,
   failure: OrchestratorMcpFailure,
