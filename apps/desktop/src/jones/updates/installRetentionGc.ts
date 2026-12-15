@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Native updater retention runs beside the helper's runtime files.
 import * as NodeCrypto from "node:crypto";
+import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -219,6 +220,23 @@ export async function runBoundedInstallRetention(input: {
   }
 }
 
+async function firstHeldCheck(target: string, checkedAt: string): Promise<string> {
+  try {
+    const prior = record(await readPrivateJson(target, 1024 * 1024));
+    const since = prior.heldSince ?? prior.checkedAt;
+    if (
+      prior.operation === "install-retention-gc" &&
+      prior.status === "held" &&
+      typeof since === "string" &&
+      Date.parse(since) <= Date.parse(checkedAt)
+    )
+      return since;
+  } catch {
+    // Missing or unreadable history starts a new observation window.
+  }
+  return checkedAt;
+}
+
 /** Durable, private diagnostic beside the active manifest for doctor and status readers. */
 export async function recordInstallRetentionReport(
   manifestPath: string,
@@ -226,10 +244,11 @@ export async function recordInstallRetentionReport(
   checkedAt: string,
 ): Promise<void> {
   const target = NodePath.join(NodePath.dirname(manifestPath), INSTALL_RETENTION_STATUS_FILE);
+  const heldSince = report.status === "held" ? await firstHeldCheck(target, checkedAt) : undefined;
   const scratch = `${target}.${NodeCrypto.randomUUID()}`;
   const handle = await NodeFSP.open(scratch, "wx", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify({ ...report, checkedAt })}\n`, "utf8");
+    await handle.writeFile(`${JSON.stringify({ ...report, checkedAt, heldSince })}\n`, "utf8");
     await handle.sync();
   } finally {
     await handle.close();

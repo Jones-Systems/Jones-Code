@@ -918,11 +918,64 @@ assert value['status'] == 'uncertain' and value['reason'] in ('plan-changed', 'l
 assert not (pairs[0] / 'state.sqlite').exists() and (pairs[0] / 'state.sqlite-shm').exists() and (pairs[0] / 'state.sqlite-wal').exists()
 assert read(pairs[0] / DATABASE_RETIREMENT_MARKER)['status'] == 'retiring'
 try: install_retention_plan()
-except RuntimeError as error: assert 'Unsettled database retirement' in str(error)
+except RetentionHold as error: assert str(error) == 'database-retirement-pending:' + p and error.details['field'] == 'status'
 else: raise AssertionError('generic retention accepted uncertain state')
 `),
   );
 }
+
+NodeTest.test("reconciliation rechecks the original retirement after device renumbering", () =>
+  databasePython(String.raw`
+plan = database_fresh_plan(active, database_selection(selection))
+for snap in plan['snapshots']:
+    for key in ('directoryIdentity', 'pairIdentity'): snap[key][0] += 4
+    for item in [snap['pairFile']] + snap['targets'] + snap['preserved']: item['device'] = str(snap['pairIdentity'][0])
+p = retirement_digest(plan)
+directory = manifest_path.parent / DATABASE_RETIREMENT_STORE
+directory.mkdir()
+(directory / (p + '.json')).write_bytes(database_record(plan, p, 'intent'))
+assert ready() == p
+complete(p)
+assert install_retention_plan()['mode'] == 'propose'
+`),
+);
+
+NodeTest.test("retired markers survive device renumbering but reject identity drift", () =>
+  databasePython(String.raw`
+complete(ready())
+for pair in pairs:
+    marker = pair / DATABASE_RETIREMENT_MARKER
+    value = read(marker)
+    value['pairIdentity'][0] += 4
+    value['pairFile']['device'] = str(value['pairIdentity'][0])
+    durable(marker, value)
+    assert propose_install_retention()['mode'] == 'propose'
+    def check(field):
+        held = install_retention_summary()
+        assert held['reason'] == 'marker-identity-mismatch:' + value['store'] + ':' + pair.parent.name + ':' + field, held
+        assert held['path'] == str(marker) and held['field'] == field, held
+    durable(marker, dict(value, pairIdentity=[0, value['pairIdentity'][1] + 1]))
+    check('pairIdentity.inode')
+    durable(marker, dict(value, pairFile=dict(value['pairFile'], inode='0')))
+    check('pairFile.inode')
+    durable(marker, dict(value, pairSha256='0' * 64))
+    check('pairSha256')
+    durable(marker, value)
+    path = pair / 'pair.json'
+    raw = path.read_bytes()
+    path.write_bytes(raw + b' ')
+    check('pairSha256')
+    path.write_bytes(raw)
+    os.utime(path, ns=(value['pairFile']['mtimeNs'], value['pairFile']['mtimeNs']))
+    original = retention_identity
+    def changed(path):
+        device, inode = original(path)
+        return [device + int(path == pair), inode]
+    retention_identity = changed
+    try: check('pairIdentity.volume')
+    finally: retention_identity = original
+`),
+);
 
 for (const store of ["manual", "warm"]) {
   for (const state of ["retiring", "scratch", "present", "hash", "retired"]) {
@@ -952,7 +1005,9 @@ if '${state}' == 'retired':
 else:
     for reader in ([warm_retention_inventory] if '${store}' == 'warm' else []) + [install_retention_plan, lambda: retirement_context(active, 'c' * 64)]:
         try: reader()
-        except RuntimeError as error: assert 'Unsettled database retirement' in str(error), str(error)
+        except RuntimeError as error:
+            field = {'retiring': 'status', 'scratch': 'publication', 'present': 'targets.present', 'hash': 'pairSha256'}['${state}']
+            assert str(error) == 'marker-identity-mismatch:${store}:' + pair.parent.name + ':' + field, str(error)
         else: raise AssertionError('generic reader accepted unsettled marker')
 `),
     );
@@ -967,7 +1022,7 @@ p = ready(); plan = database_fresh_plan(active, database_selection(selection))
 directory = manifest_path.parent / DATABASE_RETIREMENT_STORE; directory.mkdir()
 rec = directory / (p + '.json'); rec.write_bytes(database_record(plan, p, 'intent'))
 try: install_retention_plan()
-except RuntimeError as error: assert 'Unsettled database retirement' in str(error)
+except RetentionHold as error: assert str(error) == 'database-retirement-pending:' + p and error.details['field'] == 'status'
 else: raise AssertionError('pending record accepted')
 rec.unlink(); directory.rmdir()
 make_backup('warm', 'e' * 64, dict(active, generation='f' * 64, transactionId='f' * 64))
@@ -1133,6 +1188,56 @@ async function lineagePython(body) {
     });
   });
 }
+
+NodeTest.test("device renumbering leaves closure digests and bundle approvals unchanged", () =>
+  lineagePython(String.raw`
+plan = install_retention_plan()
+class Renumbered:
+    def __init__(self, info):
+        self.info = info
+        self.st_dev = info.st_dev + 4
+    def __getattr__(self, key): return getattr(self.info, key)
+def renumber(fn):
+    return lambda *args, **kwargs: Renumbered(fn(*args, **kwargs))
+os.stat, os.lstat, os.fstat = map(renumber, (os.stat, os.lstat, os.fstat))
+assert install_retention_plan() == plan
+`),
+);
+
+NodeTest.test(
+  "a damaged marker excludes its pair from the estimate and still reports stale pins",
+  () =>
+    lineagePython(String.raw`
+retire_database('w1')
+marker = manual / W['w1'] / 'previous-pair' / DATABASE_RETIREMENT_MARKER
+durable(marker, dict(read(marker), pairSha256='0' * 64))
+durable(manifest_path.parent / 'jones-updates' / 'attempt-selections' / 'one.json', {'transactionId': 'a' * 64})
+before = tree()
+held = propose_install_retention()
+assert held['status'] == 'held' and held['reclaimableBytes'] == 2 * (1001 + 6), held
+assert [item['reason'] for item in held['issues']] == [
+    'marker-identity-mismatch:manual:' + W['w1'] + ':pairSha256', 'stale-attempt-selection:one->missing:' + 'a' * 64], held
+assert tree() == before
+`),
+);
+
+NodeTest.test(
+  "stale attempt selections hold cleanup and account for eligible bytes without mutation",
+  () =>
+    lineagePython(String.raw`
+directory = manifest_path.parent / 'jones-updates' / 'attempt-selections'
+for letter in 'ab': durable(directory / (letter + '.json'), {'transactionId': letter * 64})
+since = '2026-12-01T00:00:00Z'
+durable(manifest_path.parent / 'jones-install-retention-status.json', {'operation': 'install-retention-gc', 'status': 'held', 'heldSince': since})
+before = tree()
+held = propose_install_retention()
+assert held['heldSince'] == since, held
+assert held['status'] == 'held' and held['reclaimableBytes'] == 3003 + 3 * 6, held
+assert held['issues'] == [{'reason': 'stale-attempt-selection:' + letter + '->missing:' + letter * 64,
+        'field': 'transactionId', 'path': str(directory / (letter + '.json'))} for letter in 'ab'], held
+assert tree() == before
+`),
+);
 
 NodeTest.test(
   "R1: superseded legacy and runtime bundles retire with markers; the newest rollback pair stays",
