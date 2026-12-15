@@ -996,7 +996,7 @@ it.effect.each(["yield", "Stop", "refusal"] as const)(
         const session = Option.getOrThrow(yield* sessions.get(provider.providerSessionId));
         assert.isDefined(session.subscribeEvents);
         const subscription = yield* Effect.acquireRelease(
-          session.subscribeEvents,
+          session.subscribeEvents(),
           (events) => events.close,
         );
         // Match the exact watch message ID in the transcript, with distinct IDs on a duplicate wake.

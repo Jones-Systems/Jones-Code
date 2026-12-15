@@ -242,6 +242,38 @@ function codePointBefore(line: string, index: number): string | undefined {
   return codePointAt(line, previousIndex);
 }
 
+// fff's grep filter grammar. A glob needs a wildcard plus a `/` or a lettered `{a,b}`, so
+// `api/users` is text but `(?i)api/users` is a glob. A word that starts with `\` is always text.
+function isGrepGlob(word: string): boolean {
+  const braces = /\{(.*)\}/s.exec(word)?.[1] ?? "";
+  return (
+    /[*?[{]/.test(word) && (word.includes("/") || (braces.includes(",") && /[A-Za-z]/.test(braces)))
+  );
+}
+
+function isGrepFilterWord(word: string): boolean {
+  if (word.startsWith("\\")) return false;
+  if (word.startsWith("*")) return /^\*\.[^*?[{]+$/.test(word) || isGrepGlob(word);
+  if (word.startsWith("!")) {
+    const inner = word.slice(1);
+    return (
+      isGrepFilterWord(inner) || (Buffer.byteLength(inner) >= 3 && /[\p{L}\p{N}]/u.test(inner))
+    );
+  }
+  if (word.startsWith("/")) return /[^/]/.test(word);
+  return word.endsWith("/") || word.startsWith("type:") || isGrepGlob(word);
+}
+
+function buildCaseInsensitiveRegexQuery(query: string): string {
+  const words = [...query.matchAll(/\S+/g)];
+  // fff greps a lone `src/` or `/src` folder word as text.
+  const lonePath = words.length === 1 && /^\/.*[^/]|^[^*!].*\/$/s.test(words[0]![0]);
+  const searchWord = lonePath ? words[0] : words.find(([word]) => !isGrepFilterWord(word));
+  if (!searchWord) return query;
+  const flag = isGrepFilterWord(`(?i)${searchWord[0]}`) ? String.raw`\x00{0}(?i)` : "(?i)";
+  return `${query.slice(0, searchWord.index)}${flag}${query.slice(searchWord.index)}`;
+}
+
 function buildContentSearchQuery(input: Omit<ProjectSearchContentsInput, "cwd">): {
   readonly searchQuery: string;
   readonly regexMode: boolean;
@@ -249,7 +281,9 @@ function buildContentSearchQuery(input: Omit<ProjectSearchContentsInput, "cwd">)
   if (input.caseSensitive) {
     return { searchQuery: input.query, regexMode: input.useRegex };
   }
-  if (input.useRegex) return { searchQuery: `(?i)${input.query}`, regexMode: true };
+  if (input.useRegex) {
+    return { searchQuery: buildCaseInsensitiveRegexQuery(input.query), regexMode: true };
+  }
   return foldsCase(input.query)
     ? { searchQuery: foldCaseForLiteralSearch(input.query), regexMode: true }
     : { searchQuery: input.query.toLowerCase(), regexMode: false };
@@ -272,6 +306,7 @@ function caseForms(letter: string): ReadonlyArray<string> {
   const lower = letter.toLowerCase();
   const upper = letter.toUpperCase();
   if (upper === "Σ") return ["Σ", "σ", "ς"];
+  if (lower === "ß") return ["ß", "ẞ"];
   const forms = [letter];
   if (lower !== letter) forms.push(lower);
   // Don't turn a literal letter into a different word (for example, ß into SS).
@@ -687,6 +722,11 @@ function decideByIgnoreFiles(
 
 const GLOB_WORD = /[*?]|\{[^}]*,/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
+
+// fff matches plain words smart-case but globs case-sensitively, so only plain words fold.
+function lowercasePlainWords(query: string): string {
+  return query.replace(/\S+/g, (word) => (GLOB_WORD.test(word) ? word : word.toLowerCase()));
+}
 
 /**
  * Reads filter words out of a query the way fff does: bare `*.ext` words are case-insensitive
@@ -1288,6 +1328,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     Option.Option<ProjectSearchContentsResult>,
     WorkspaceSearchIndexSearchFailed
   > {
+    // Git would search a filter word (`src/ foo`, `foo *.ts`) as text, so filtered queries wait for
+    // fff. A lone word is never a filter to fff.
+    const words = input.query.trim().split(/\s+/);
+    if (words.length > 1 && words.some(isGrepFilterWord)) return Option.none();
     const options = {
       ignoreCase: !input.caseSensitive,
       // One past the cap, so a file with more hits than it is reported as truncated.
@@ -2068,7 +2112,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // fff parses any word containing "[" or "{" as a glob and has no escape for them; fuzzy
     // matching is subsequence-based, so dropping them still matches "[id]" and "a{b}" paths.
     // "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
-    const query = rawQuery.replaceAll("[", "");
+    const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
     yield* adoptReadyReplacement;
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
     // A resident scan keeps the triggering read's budget, including if another
@@ -2079,7 +2123,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     };
     let mapped = yield* searchNames(query, limit, kind, imageOnly, evidence);
     if (mapped.entries.length === 0 && query.includes("{")) {
-      mapped = yield* searchNames(query.replaceAll("{", ""), limit, kind, imageOnly, evidence);
+      const fuzzyQuery = lowercasePlainWords(query.replaceAll("{", ""));
+      mapped = yield* searchNames(fuzzyQuery, limit, kind, imageOnly, evidence);
     }
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };
   });

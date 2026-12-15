@@ -4,6 +4,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { inspectMigrationHistory } from "./migrationHistory.ts";
 import { withRuntimeUseInstallationAdmission } from "../cleanup/RuntimeUseInstallation.ts";
+import * as MigrationTiming from "../updates/migrationTiming.ts";
 
 type Entry = readonly [
   id: number,
@@ -75,15 +76,21 @@ export const runJonesMigrations = Effect.fn("runJonesMigrations")(function* (
 ) {
   // A current ledger is read-only, including when another process owns startup.
   if ((yield* inspectJonesMigrations(entries)).length === 0) return [];
+  const timing = yield* MigrationTiming.CurrentObserver;
   const sql = yield* SqlClient.SqlClient;
-  return yield* sql.withTransaction(
+  const transaction = sql.withTransaction(
     Effect.gen(function* () {
       // Ownership may have changed between inspection and acquisition.
       if ((yield* inspectJonesMigrations(entries)).length === 0) return [];
       const migrate = Migrator.make({})({
         table: "jones_sql_migrations",
         loader: Migrator.fromRecord(
-          Object.fromEntries(entries.map(([id, name, migration]) => [`${id}_${name}`, migration])),
+          Object.fromEntries(
+            entries.map(([id, name, migration]) => [
+              `${id}_${name}`,
+              timing?.measure("jones", id, migration) ?? migration,
+            ]),
+          ),
         ),
       });
       return yield* entries.some(([id]) => id === 139)
@@ -91,4 +98,5 @@ export const runJonesMigrations = Effect.fn("runJonesMigrations")(function* (
         : migrate;
     }),
   );
+  return yield* timing?.batch("jones", transaction) ?? transaction;
 });

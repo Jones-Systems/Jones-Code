@@ -1176,15 +1176,20 @@ export function useComposerSend(input: ComposerSendInput) {
         .conversationWorkspace === true;
     const effectiveSendEnvMode =
       sendEnvMode === "auto" && !conversationAvailable ? "worktree" : sendEnvMode;
-    // A plain folder can start a worktree without a Git base branch.
-    let projectIsGitRepo = knownIsGitRepo ?? true;
+    // Undefined while Git status loads: a server that launches worktrees without a base ref
+    // detects a plain folder itself.
+    let projectIsGitRepo = knownIsGitRepo;
     if (
       knownIsGitRepo === undefined &&
+      readEnvironmentPresentation(environmentId)?.serverConfig?.environment.capabilities
+        .worktreeLaunchWithoutBaseRef !== true &&
       effectiveSendEnvMode === "worktree" &&
       !activeThreadBranch &&
       !activeThread.worktreePath &&
       !activeProjectIsScratch
     ) {
+      // Older environments require a base ref in every worktree launch.
+      projectIsGitRepo = true;
       const draftBeforeStatus = useComposerDraftStore
         .getState()
         .getComposerDraft(composerDraftTarget);
@@ -1209,6 +1214,7 @@ export function useComposerSend(input: ComposerSendInput) {
         projectIsGitRepo = false;
       }
     }
+    const plainProjectBaseBranch = readWorktreeBaseBranch(activeProject);
     const {
       shouldStartConversation,
       missingWorktreeBaseBranch,
@@ -1225,7 +1231,7 @@ export function useComposerSend(input: ComposerSendInput) {
       worktreePath: activeThread.worktreePath,
       activeThreadBranch,
       projectIsGitRepo,
-      plainProjectBaseBranch: readWorktreeBaseBranch(activeProject),
+      plainProjectBaseBranch,
       isScratchProject: activeProjectIsScratch,
       resumeCompactionTokens,
       keepFullHistory,
@@ -1316,6 +1322,7 @@ export function useComposerSend(input: ComposerSendInput) {
       hasCustomLayout,
       repositories: worktreeRepositories,
       baseBranch: baseBranchForWorktree,
+      plainProjectBaseBranch,
       startFromOrigin,
     });
     // Records bind attachments by the id each side knows: the local id for the optimistic
@@ -2186,7 +2193,13 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         }
       });
-      const startPromise = startThreadTurn({
+      // While the server checks whether a plain folder can take a worktree, the thread shows
+      // worktree setup until the launch settles.
+      const finishProjectCheck =
+        baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
+          ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
+          : undefined;
+      const launch = startThreadTurn({
         environmentId,
         ...(accountRouting && draftId
           ? {
@@ -2310,6 +2323,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
         return result;
       });
+      const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
       if (backgroundThreadRef && !accountRouting) await openBackgroundDraft();
       const startResult = await startPromise;
       if (autoBackgroundDraftOpening) await autoBackgroundDraftOpening;

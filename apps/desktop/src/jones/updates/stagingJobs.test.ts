@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 // oxlint-disable effecttsgo/node-builtin-import -- Synthetic staging roots under the user's cache.
+import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -11,13 +12,13 @@ import {
   publishJonesCompletedStage,
   type JonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, aroundEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { JonesBackgroundPreparation } from "./backgroundPreparation.ts";
 import { stageJonesMacApp } from "./jonesMacStaging.ts";
 import { reclaimJonesStagePayload } from "./stagingJobs.ts";
 
-const faults = vi.hoisted(() => ({
+const newFaults = () => ({
   operation: "",
   path: "",
   gate: "",
@@ -28,7 +29,19 @@ const faults = vi.hoisted(() => ({
   referenceName: "",
   referenceOrder: "",
   events: [] as string[],
-}));
+});
+
+// The filesystem mocks run inside production code. Scope each failure, event log
+// and cleanup list to the async chain of the case that created the files.
+const createFixture = () => ({ faults: newFaults(), roots: new Set<string>() });
+const fixtures = new NodeAsyncHooks.AsyncLocalStorage<ReturnType<typeof createFixture>>();
+function currentFixture() {
+  const fixture = fixtures.getStore();
+  if (!fixture) throw new Error("Missing staging test fixture");
+  return fixture;
+}
+
+aroundEach((runTest) => fixtures.run(createFixture(), runTest));
 
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
@@ -47,6 +60,7 @@ vi.mock("node:fs/promises", async (original) => {
     path: unknown,
     action: () => Promise<T>,
   ): Promise<T> => {
+    const { faults } = currentFixture();
     const name = String(path);
     faults.events.push(`${operation}:${name}`);
     const fail =
@@ -61,6 +75,7 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...actual,
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const { faults } = currentFixture();
       const entries = await actual.readdir(...args);
       if (String(args[0]) === faults.referenceDirectory) {
         const rank = (entry: unknown) => {
@@ -95,12 +110,14 @@ vi.mock("node:fs", async (original) => {
     promises: {
       ...actual.promises,
       lstat: async (...args: Parameters<typeof actual.promises.lstat>) => {
+        const { faults } = currentFixture();
         const info = await actual.promises.lstat(...args);
         if (String(args[0]) === faults.foreignDevice)
           return Object.assign(info, { dev: Number(info.dev) + 1 });
         return info;
       },
       rm: async (...args: Parameters<typeof actual.promises.rm>) => {
+        const { faults } = currentFixture();
         faults.events.push(`rm:${String(args[0])}`);
         if (faults.operation === "rm" && String(args[0]) === faults.path) {
           if (faults.partial) {
@@ -123,18 +140,9 @@ vi.mock("node:fs", async (original) => {
   };
 });
 
-const resetFaults = () => {
-  faults.operation = "";
-  faults.path = "";
-  faults.gate = "";
-  faults.after = false;
-  faults.partial = false;
-  faults.foreignDevice = "";
-  faults.referenceDirectory = "";
-  faults.referenceName = "";
-  faults.referenceOrder = "";
-  faults.events.length = 0;
-};
+function resetFaults() {
+  Object.assign(currentFixture().faults, newFaults());
+}
 
 const replaced = "a".repeat(64);
 const current = "b".repeat(64);
@@ -162,14 +170,12 @@ const stageReference = (handle: string) => ({
   },
 });
 
-const fixtures = new Set<string>();
 afterEach(async () => {
   resetFaults();
   vi.mocked(NodeChildProcess.execFile).mockReset();
-  for (const root of fixtures) {
+  for (const root of currentFixture().roots) {
     await NodeFSP.rm(root, { recursive: true, force: true });
     await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
-    fixtures.delete(root);
   }
 });
 
@@ -177,7 +183,7 @@ async function updatesRoot(nativeLayout = false) {
   const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
   await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
   const home = await NodeFSP.mkdtemp(NodePath.join(parent, "staging-jobs-"));
-  fixtures.add(home);
+  currentFixture().roots.add(home);
   const root = NodePath.join(home, ...(nativeLayout ? ["runtime"] : []), "jones-updates");
   await NodeFSP.mkdir(NodePath.join(root, "artifacts"), { recursive: true });
   await NodeFSP.mkdir(NodePath.join(root, "apps"), { recursive: true });
@@ -645,7 +651,7 @@ async function expectStageState(
 }
 
 describe("reclaimJonesStagePayload", () => {
-  it.each([
+  it.concurrent.each([
     ["LEGACY-UNVERSIONED", "unversioned"],
     ["LEGACY-CLAIM1", "claim1"],
     ["LEGACY-NO-PREP", "none"],
@@ -665,7 +671,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  it("legacy descriptor permits matching explicit companion handles and absent optional records", async () => {
+  it.concurrent("legacy descriptor permits matching explicit companion handles and absent optional records", async () => {
     const root = await updatesRoot(true);
     const old = await completedStage(root, replaced);
     const kept = await completedStage(root, current);
@@ -688,7 +694,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  it.each([
+  it.concurrent.each([
     "partial-current-2",
     "partial-current-3",
     "absent-with-reserved-fields",
@@ -735,7 +741,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  it.each([
+  it.concurrent.each([
     ["modern-2", "first"],
     ["modern-2", "last"],
     ["modern-3", "first"],
@@ -775,6 +781,7 @@ describe("reclaimJonesStagePayload", () => {
     }
     await writeReferences(root, records);
     const bytes = await referenceSnapshot(root, records);
+    const { faults } = currentFixture();
     faults.referenceDirectory = NodePath.join(root, tx);
     faults.referenceName = name;
     faults.referenceOrder = order;
@@ -784,7 +791,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  it.each([
+  it.concurrent.each([
     "missing-journal",
     "missing-descriptor",
     "resume-intent",
@@ -870,7 +877,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  it.each([
+  it.concurrent.each([
     ["journal.json", "value"],
     ["journal.json", "key"],
     ["continuation.json", "value"],
@@ -896,7 +903,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  it("legacy directory retains T itself and all history bytes", async () => {
+  it.concurrent("legacy directory retains T itself and all history bytes", async () => {
     const root = await updatesRoot(true);
     const old = await completedStage(root, replaced);
     const kept = await completedStage(root, current);
@@ -909,6 +916,7 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
+  // Cases that assert Vitest spy histories run alone so sibling teardown cannot clear them.
   it("LEGACY-LEDGER-RECOVERY clears only after restored history permits both roots to finish", async () => {
     const root = await updatesRoot(true);
     const old = await completedStage(root, replaced);
@@ -988,7 +996,7 @@ describe("reclaimJonesStagePayload", () => {
     }
   });
 
-  it.each(["resumed", "rolled-back"] as const)(
+  it.concurrent.each(["resumed", "rolled-back"] as const)(
     "DUR-A1-REG-1 permits routine reclaim with complete unrelated %s native, server and retired history",
     async (phase) => {
       const root = await updatesRoot(true);
@@ -1010,7 +1018,7 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
-  it.each([
+  it.concurrent.each([
     [`transactions/${nativeTransaction}/intent.json`, "transactionId", "4".repeat(64)],
     [
       `transactions/${nativeTransaction}/prepare-intent.json`,
@@ -1053,7 +1061,7 @@ describe("reclaimJonesStagePayload", () => {
     for (const path of [old.artifactAttempt, old.appAttempt]) expect(await exists(path)).toBe(true);
   });
 
-  it.each(["native", "server", "retired"])(
+  it.concurrent.each(["native", "server", "retired"])(
     "DUR-A1-REG-1 retains payloads for direct and escaped %s metadata before typed stripping",
     async (kind) => {
       const root = await updatesRoot(true);
@@ -1191,7 +1199,7 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
-  it("removes only the replaced handle's indexed attempts", async () => {
+  it.concurrent("removes only the replaced handle's indexed attempts", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);
     const kept = await completedStage(root, current);
@@ -1223,7 +1231,7 @@ describe("reclaimJonesStagePayload", () => {
     expect(await reclaimJonesStagePayload(root, replaced)).toEqual({ status: "absent" });
   });
 
-  it("keeps payload dependencies in the distinct manual-install store", async () => {
+  it.concurrent("keeps payload dependencies in the distinct manual-install store", async () => {
     const root = await updatesRoot(true);
     const old = await completedStage(root, replaced);
     const transactionId = "a".repeat(64);
@@ -1243,7 +1251,7 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(old.appAttempt)).toBe(true);
   });
 
-  it.each([
+  it.concurrent.each([
     ["a later install superseded it", "b".repeat(64), undefined, "reclaimed"],
     ["it is the active generation", "a".repeat(64), undefined, "referenced"],
     ["its recovery reserve cleanup is held", "b".repeat(64), "held", "referenced"],
@@ -1282,7 +1290,7 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
-  it.each([
+  it.concurrent.each([
     ["a selection", "staging", "selection.json"],
     ["an attempt selection", "attempt-selections", "attempt.json"],
     ["a server runtime selection", "selections", "runtime.json"],
@@ -1300,7 +1308,7 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(old.appAttempt)).toBe(true);
   });
 
-  it.each([
+  it.concurrent.each([
     ["attempt-selections/attempt.json", "{"],
     ["staging/historical.json", '{"schema":1,'],
     ["selections/historical.json", "{"],
@@ -1331,7 +1339,7 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
-  it.each(["value", "key"])(
+  it.concurrent.each(["value", "key"])(
     "keeps a payload named by an escaped reference %s",
     async (position) => {
       const root = await updatesRoot();
@@ -1355,14 +1363,14 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
-  it("treats a transaction named for the handle as evidence", async () => {
+  it.concurrent("treats a transaction named for the handle as evidence", async () => {
     const root = await updatesRoot();
     await completedStage(root, replaced);
     await NodeFSP.mkdir(NodePath.join(root, "transactions", replaced), { recursive: true });
     expect(await reclaimJonesStagePayload(root, replaced)).toEqual({ status: "referenced" });
   });
 
-  it("skips a transaction's recovery reserve but refuses an unbounded record", async () => {
+  it.concurrent("skips a transaction's recovery reserve but refuses an unbounded record", async () => {
     const root = await updatesRoot();
     await completedStage(root, replaced);
     const transaction = NodePath.join(root, "transactions", "txn-1");
@@ -1387,12 +1395,12 @@ describe("reclaimJonesStagePayload", () => {
     await expect(reclaimJonesStagePayload(root, current)).rejects.toThrow("bounded regular file");
   });
 
-  it("refuses an invalid handle without reading any record", async () => {
+  it.concurrent("refuses an invalid handle without reading any record", async () => {
     const root = await updatesRoot();
     await expect(reclaimJonesStagePayload(root, "../apps")).rejects.toThrow("Invalid");
   });
 
-  it("holds both roots when a legacy directory has no receipt", async () => {
+  it.concurrent("holds both roots when a legacy directory has no receipt", async () => {
     const root = await updatesRoot();
     const legacy = NodePath.join(root, "apps", replaced);
     await NodeFSP.mkdir(NodePath.join(legacy, "Candidate.app"), { recursive: true });
@@ -1406,7 +1414,7 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(legacy)).toBe(true);
     expect(await exists(partial)).toBe(true);
   });
-  it("reclaims a receipted exact-handle legacy stage", async () => {
+  it.concurrent("reclaims a receipted exact-handle legacy stage", async () => {
     const root = await updatesRoot();
     const legacy = NodePath.join(root, "apps", replaced);
     await NodeFSP.mkdir(legacy);
@@ -1419,7 +1427,7 @@ describe("reclaimJonesStagePayload", () => {
   });
 
   for (const kind of ["artifacts", "apps"] as const) {
-    it.each([
+    it.concurrent.each([
       "marker-publish",
       "marker-sync",
       "index-unlink",
@@ -1453,6 +1461,7 @@ describe("reclaimJonesStagePayload", () => {
           "parent-sync": ["sync", NodePath.dirname(attempt), false],
           "marker-retire": ["unlink", marker, true],
         };
+        const { faults } = currentFixture();
         [faults.operation, faults.path, faults.after] = operations[prefix]!;
         faults.partial = prefix === "payload-partial";
         if (prefix === "marker-sync") faults.gate = `link:${marker}`;
@@ -1482,7 +1491,7 @@ describe("reclaimJonesStagePayload", () => {
     );
   }
 
-  it("recovers the legacy index-unlinked prefix only from a surviving self-describing completion", async () => {
+  it.concurrent("recovers the legacy index-unlinked prefix only from a surviving self-describing completion", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);
     for (const kind of ["artifacts", "apps"])
@@ -1492,7 +1501,7 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(old.appAttempt)).toBe(false);
   });
 
-  it.each([
+  it.concurrent.each([
     "mount",
     "payload-mount",
     "copier.json",
@@ -1526,6 +1535,7 @@ describe("reclaimJonesStagePayload", () => {
         await NodeFSP.rename(directory, `${directory}-kept`);
         await NodeFSP.symlink(`${directory}-kept`, directory);
       }
+      const { faults } = currentFixture();
       if (condition === "cross-device")
         faults.foreignDevice = NodePath.join(payload, "qualified.dmg");
       if (condition === "unexplained-root")
@@ -1546,7 +1556,7 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
-  it.each([
+  it.concurrent.each([
     "corrupt-marker",
     "new-index",
     "new-unindexed-attempt",
@@ -1555,6 +1565,7 @@ describe("reclaimJonesStagePayload", () => {
   ])("keeps pinned partial cleanup held on %s", async (condition) => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);
+    const { faults } = currentFixture();
     faults.operation = "rm";
     faults.path = NodePath.join(old.artifactAttempt, replaced);
     await expect(reclaimJonesStagePayload(root, replaced)).rejects.toThrow("EIO");
@@ -1604,6 +1615,7 @@ describe("reclaimJonesStagePayload", () => {
       payloadPath: NodePath.join(root, "fixture.dmg"),
       stagedHandle: "c".repeat(64),
     } as JonesStagedArtifact;
+    const { faults } = currentFixture();
     faults.operation = "rm";
     faults.path = NodePath.join(old.appAttempt, replaced);
     await expect(reclaimJonesStagePayload(root, replaced)).rejects.toThrow("EIO");
@@ -1695,7 +1707,7 @@ describe("reclaimJonesStagePayload", () => {
     }
   });
 
-  it("keeps the background ledger through real EIO retries and clears it only after both roots finish", async () => {
+  it.concurrent("keeps the background ledger through real EIO retries and clears it only after both roots finish", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);
     let record = { enabled: false, unreclaimed: [replaced] };
@@ -1725,6 +1737,7 @@ describe("reclaimJonesStagePayload", () => {
       now: () => now,
       reclaim: (handle) => reclaimJonesStagePayload(root, handle),
     });
+    const { faults } = currentFixture();
     faults.operation = "rm";
     faults.path = NodePath.join(old.appAttempt, replaced);
     try {

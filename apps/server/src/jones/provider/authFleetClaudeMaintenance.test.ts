@@ -123,4 +123,64 @@ it.layer(NodeServices.layer)("auth-fleet Claude maintenance", (it) => {
       expect((yield* unverified()).update).toBeNull();
     }),
   );
+
+  it.effect("accepts macOS app-bundle native Claude versions and additional bound aliases", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const umichLauncher = f.path.join(
+        f.home,
+        ".local/share/host-tooling/auth-fleet/bin/claude-fleet-umich",
+      );
+      yield* f.writeExecutable(umichLauncher);
+      const bundleBinary = f.path.join(
+        f.home,
+        ".local/share/claude/versions/bundles/2.1.347@868551ef31b5.f048e1f1/claude.app/Contents/MacOS/claude",
+      );
+      yield* f.writeExecutable(bundleBinary);
+      const versionLink = f.path.join(f.home, ".local/share/claude/versions/2.1.347");
+      yield* f.fs.symlink(
+        "bundles/2.1.347@868551ef31b5.f048e1f1/claude.app/Contents/MacOS/claude",
+        versionLink,
+      );
+      yield* f.fs.remove(f.native);
+      yield* f.fs.symlink(versionLink, f.native);
+      const binding = f.path.join(
+        f.home,
+        ".local/share/host-tooling/runtime/auth-fleet-binding.json",
+      );
+      yield* f.fs.writeFileString(
+        binding,
+        JSON.stringify({
+          schema: "host-tooling.auth-fleet-binding/v1",
+          home: f.home,
+          accounts: [
+            { provider: "claude", alias: "default", native_cli: f.native },
+            { provider: "claude", alias: "umich", native_cli: f.native },
+          ],
+        }),
+      );
+      yield* f.fs.chmod(binding, 0o600);
+
+      const defaultResolve = yield* f.resolve(f.launchers.default, "darwin");
+      const umichResolve = yield* f.resolve(umichLauncher, "darwin");
+      const first = yield* defaultResolve();
+      const second = yield* umichResolve();
+      expect(first.update).toMatchObject({
+        executable: f.native,
+        args: ["update"],
+        lockKey: "claudeAgent-native",
+        env: { HOME: f.home },
+      });
+      expect(second.update).toEqual(first.update);
+
+      const badBinary = f.path.join(
+        f.home,
+        ".local/share/claude/versions/bundles/2.1.347@868551ef31b5.f048e1f1/claude.app/Contents/MacOS/other",
+      );
+      yield* f.writeExecutable(badBinary);
+      yield* f.fs.remove(versionLink);
+      yield* f.fs.symlink(badBinary, versionLink);
+      expect((yield* defaultResolve({ fresh: true })).update).toBeNull();
+    }),
+  );
 });

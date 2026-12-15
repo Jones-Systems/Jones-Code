@@ -689,7 +689,7 @@ jobs:
           assertDeliveries(ledger.ledger, fixture, positive);
           if (positive) {
             assert.equal(manifest.error, null);
-            assert.equal(manifest.assertions.length, 99);
+            assert.equal(manifest.assertions.length, 100);
             assert.ok(manifest.assertions.every(a => a.status === 'passed'));
             assert.equal(manifest.scenario.steps.length, 7);
             assert.ok(manifest.scenario.steps.every(step => step.status === 'passed'));
@@ -702,7 +702,7 @@ jobs:
             const expected = 'Scenario assertion failed: M2 retains exactly the edited text';
             for (const value of [result, manifest, inner]) assert.equal(value.error, expected);
             assert.equal(fixture.variant, 'no-edit-negative');
-            assert.equal(manifest.assertions.length, 25);
+            assert.equal(manifest.assertions.length, 26);
             assert.deepEqual(manifest.assertions.filter(a => a.status !== 'passed'),
               [{ name: 'M2 retains exactly the edited text', status: 'failed' }]);
             assert.equal(manifest.scenario.steps.length, 5);

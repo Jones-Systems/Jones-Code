@@ -67,6 +67,8 @@ type RpcMethod<TTag extends EnvironmentRpcTag> = WsRpcProtocolClient[TTag];
 export type EnvironmentSubscriptionRpcTag =
   | "jones.dispatcher.subscribe"
   | "attentionInbox.subscribe"
+  | "messageOrigins.subscribe"
+  | "threadChecklist.subscribe"
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell

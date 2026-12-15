@@ -50,40 +50,25 @@ function freshDrafts(): Disposable {
   return { [Symbol.dispose]: () => getAnswerDraftStore().remove(key) };
 }
 
-it("claims editing for the thread's own panel", async () => {
+it("transfers editing from the inline question to the pop-out and back", async () => {
   using _drafts = freshDrafts();
   await using screen = await render(panel());
   await expect.element(screen.getByText("How should this ship?")).toBeVisible();
   expect(getAnswerDraftStore().get(key)?.lease).toBe("inline");
-});
 
-it("offers a compact icon-only Pop out control in the card header", async () => {
-  using _drafts = freshDrafts();
-  await using screen = await render(panel());
   const button = screen.getByRole("button", { name: "Pop out" });
   await expect.element(button).toBeVisible();
   expect(button.element().textContent?.trim()).toBe("");
   expect(button.element().querySelector("svg")).not.toBeNull();
-});
 
-it("pops out: transfers the lease and says where the question is being answered", async () => {
-  using _drafts = freshDrafts();
-  await using screen = await render(panel());
-  await screen.getByRole("button", { name: "Pop out" }).click();
-
+  await button.click();
   expect(getAnswerDraftStore().get(key)?.lease).toBe("popout");
   const banner = screen.container.querySelector('[data-slot="attention-popped-out-banner"]')!;
   expect(banner.textContent).toContain("Answering in pop-out");
   expect(banner.textContent).toContain("Dock back");
   expect(screen.container.textContent).not.toContain("How should this ship?");
-});
 
-it("docks back: the question returns and the inline panel takes the lease again", async () => {
-  using _drafts = freshDrafts();
-  await using screen = await render(panel());
-  await screen.getByRole("button", { name: "Pop out" }).click();
   await screen.getByRole("button", { name: "Dock back" }).click();
-
   await expect.element(screen.getByText("How should this ship?")).toBeVisible();
   await expect.poll(() => getAnswerDraftStore().get(key)?.lease).toBe("inline");
   expect(screen.container.querySelector('[data-slot="attention-popped-out-banner"]')).toBeNull();

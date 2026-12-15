@@ -119,18 +119,23 @@ const isIdle = (projection: OrchestrationV2ThreadProjection) =>
 
 const awaitMilestone = Effect.fn("CodexFailoverTest.awaitMilestone")(function* (
   threadId: ThreadId,
-  afterSequence: number,
   predicate: (projection: OrchestrationV2ThreadProjection) => boolean,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sink = yield* Sink.EventSinkV2;
   const worker = yield* Worker.OrchestrationEffectWorkerV2;
-  const read = worker.drain(100).pipe(Effect.andThen(orchestrator.getThreadProjection(threadId)));
+  // One drain can commit many events. The snapshot reads its projection and cursor atomically,
+  // so replaying events through that cursor cannot reveal a new milestone.
+  const read = worker.drain(100).pipe(Effect.andThen(orchestrator.getThreadSnapshot(threadId)));
   const current = yield* read;
-  if (predicate(current)) return current;
-  const [reached] = yield* sink.stream({ threadId, afterSequence }).pipe(
-    Stream.mapEffect(() => read),
-    Stream.filter(predicate),
+  if (predicate(current.projection)) return current.projection;
+  const [reached] = yield* sink.stream({ threadId, afterSequence: current.snapshotSequence }).pipe(
+    Stream.scanEffect(
+      () => current,
+      (snapshot, { sequence }) =>
+        sequence <= snapshot.snapshotSequence ? Effect.succeed(snapshot) : read,
+    ),
+    Stream.filter(({ projection }) => predicate(projection)),
     Stream.take(1),
     Stream.runCollect,
     Effect.timeout("10 seconds"),
@@ -275,7 +280,6 @@ const scenario = (mode: "chain" | "all-unavailable") =>
     const attribution = yield* ProcessAttribution.ProcessAttribution;
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const sink = yield* Sink.EventSinkV2;
       const worker = yield* Worker.OrchestrationEffectWorkerV2;
       const settings = yield* Settings.ServerSettingsService;
       const defaults = yield* settings.getSettings;
@@ -324,13 +328,9 @@ const scenario = (mode: "chain" | "all-unavailable") =>
           creationSource: "web",
           dispatchMode: { type: queued ? "queue_after_active" : "start_immediately" },
         });
-      const awaitHeldA = Effect.fn("CodexFailoverTest.awaitHeldA")(function* (
-        afterSequence: number,
-        turnCount: number,
-      ) {
+      const awaitHeldA = Effect.fn("CodexFailoverTest.awaitHeldA")(function* (turnCount: number) {
         const held = yield* awaitMilestone(
           threadId,
-          afterSequence,
           (projection) =>
             projection.providerTurns.length >= turnCount &&
             projection.providerTurns.some(
@@ -348,12 +348,11 @@ const scenario = (mode: "chain" | "all-unavailable") =>
         assert.isString(turn.nativeTurnRef?.nativeId);
         return { held, turn };
       });
-      const afterSequence = yield* sink.latestSequence();
       yield* dispatch("SYNTHETIC_ORIGINAL");
       let queuedProviderThreadId: OrchestrationV2ThreadProjection["thread"]["activeProviderThreadId"] =
         null;
       if (mode === "chain") {
-        const { held, turn } = yield* awaitHeldA(afterSequence, 1);
+        const { held, turn } = yield* awaitHeldA(1);
         queuedProviderThreadId = held.thread.activeProviderThreadId;
         yield* dispatch("SYNTHETIC_QUEUED_INHERITED", undefined, true);
         const queued = yield* orchestrator.getThreadProjection(threadId);
@@ -370,7 +369,6 @@ const scenario = (mode: "chain" | "all-unavailable") =>
       const expected = mode === "chain" ? ["A", "B", "C"] : [...accounts];
       const first = yield* awaitMilestone(
         threadId,
-        afterSequence,
         (projection) =>
           projection.providerTurns.length >= expected.length + (mode === "chain" ? 1 : 0) &&
           isIdle(projection),
@@ -420,11 +418,9 @@ const scenario = (mode: "chain" | "all-unavailable") =>
         const saved = { ...initialSelection, instanceId: instanceId("C") };
         assert.deepEqual(first.thread.modelSelection, saved);
         assert.equal(first.thread.providerInstanceId, saved.instanceId);
-        const nextSequence = yield* sink.latestSequence();
         yield* dispatch("SYNTHETIC_FRESH_INHERITED");
         const next = yield* awaitMilestone(
           threadId,
-          nextSequence,
           (projection) => projection.providerTurns.length >= 5 && isIdle(projection),
         );
         assert.lengthOf(next.providerTurns, 5);
@@ -436,16 +432,14 @@ const scenario = (mode: "chain" | "all-unavailable") =>
             ?.nativeThreadRef,
           nativeRef,
         );
-        const returnSequence = yield* sink.latestSequence();
         yield* dispatch("SYNTHETIC_EXPLICIT_RETURN", initialSelection);
-        const { turn } = yield* awaitHeldA(returnSequence, 6);
+        const { turn } = yield* awaitHeldA(6);
         yield* fs.writeFileString(
           path.join(stateDir, `release-${turn.nativeTurnRef!.nativeId}`),
           "SYNTHETIC_RELEASE\n",
         );
         const returned = yield* awaitMilestone(
           threadId,
-          returnSequence,
           (projection) => projection.providerTurns.length >= 8 && isIdle(projection),
         );
         assert.lengthOf(returned.providerTurns, 8);
