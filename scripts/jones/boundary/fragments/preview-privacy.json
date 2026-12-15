@@ -1,0 +1,50 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "preview-privacy",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/previewPrivacy/downloadPromotion.ts",
+    "apps/server/src/jones/previewPrivacy/mcp.ts",
+    "apps/server/src/jones/previewPrivacy/privateTakeover.ts",
+    "apps/server/src/jones/previewPrivacy/secretRefGuard.ts"
+  ],
+  "hookPaths": ["apps/server/src/mcp/toolkits/previewControls/handlers.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/previewPrivacy.ts"
+    },
+    {
+      "from": "packages/contracts/src/previewAutomation.ts",
+      "to": "packages/contracts/src/jones/previewPrivacy.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewPrivacy/privateTakeover.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewPrivacy/downloadPromotion.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/tools.ts",
+      "to": "apps/server/src/jones/previewPrivacy/mcp.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/handlers.ts",
+      "to": "apps/server/src/jones/previewPrivacy/mcp.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/handlers.ts",
+      "to": "apps/server/src/jones/previewPrivacy/secretRefGuard.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/previewControls/handlers.ts",
+      "to": "apps/server/src/jones/previewPrivacy/mcp.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "apps/server/src/jones/previewPrivacy/downloadPromotion.ts"
+    }
+  ]
+}

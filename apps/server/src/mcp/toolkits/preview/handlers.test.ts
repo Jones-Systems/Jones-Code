@@ -108,6 +108,78 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
   }).pipe(withPreviewScope),
 );
 
+// Jones: a secretRef is a handle, not the secret, and must never reach a page or come back.
+it.effect("preview tools refuse a secretRef anywhere in their input without repeating it", () =>
+  Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const connected = yield* Deferred.make<void>();
+    const requests: PreviewAutomationRequest[] = [];
+    const events = yield* broker.connect({
+      clientId: "client-1",
+      environmentId: scope.environmentId,
+    });
+    yield* Stream.runForEach(events, (event) => {
+      if (event.type === "connected") return Deferred.succeed(connected, undefined);
+      requests.push(event.request);
+      return broker.respond({
+        clientId: "client-1",
+        connectionId: event.connectionId,
+        requestId: event.request.requestId,
+        ok: true,
+        result: { completed: true },
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Deferred.await(connected);
+    const toolkit = yield* PreviewStandardToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+    );
+    const call = (name: string, input: unknown) =>
+      toolkit.handle(name as "preview_act", input as never).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)!),
+      );
+    const hex = "0123456789abcdef".repeat(2);
+    const ref = `secret-ref:${hex}`;
+    for (const [name, input] of [
+      ["preview_act", { action: "type", text: ref }],
+      ["preview_act", { action: "type", text: `token ${ref.toUpperCase()} end` }],
+      // Refused before the action's own decoding, whose error could quote a misplaced value.
+      ["preview_act", { action: "click", text: ref }],
+      ["preview_evaluate", { expression: `document.querySelector("#password").value = "${ref}"` }],
+      [
+        "preview_navigate",
+        { url: `https://example.test/sign-in?token=${encodeURIComponent(ref)}` },
+      ],
+      ["preview_wait_for", { text: ref }],
+    ] as const) {
+      const refused = yield* call(name, input).pipe(Effect.flip);
+      expect(refused, `${name} ${JSON.stringify(input).length}`).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "invalid_request",
+        message: expect.stringContaining("contains a secretRef"),
+      });
+      expect(`${refused.message} ${JSON.stringify(refused)}`).not.toContain(hex);
+    }
+    expect(requests).toEqual([]);
+    // Text that only mentions the prefix, or a different length of hex, is ordinary text.
+    for (const text of [
+      "Paste your secret-ref: here",
+      `secret-ref:${hex.slice(1)}`,
+      `secret-ref:${hex}0`,
+    ]) {
+      const typed = yield* call("preview_act", { action: "type", text });
+      expect(typed.isFailure).toBe(false);
+    }
+    expect(requests.map(({ operation, input }) => ({ operation, input }))).toEqual(
+      expect.arrayContaining([
+        { operation: "type", input: { text: "Paste your secret-ref: here" } },
+      ]),
+    );
+  }).pipe(withPreviewScope),
+);
+
 describe("claimPreviewRecording", () => {
   it.effect("overlapping and repeated claims return the same retained recording", () =>
     Effect.gen(function* () {
