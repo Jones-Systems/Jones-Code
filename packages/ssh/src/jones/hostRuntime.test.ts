@@ -127,6 +127,54 @@ esac
     });
   });
 
+  it("uses only the top-level version after a qualified update", () => {
+    withHost((home, base) => {
+      const previous = "0.0.44";
+      installRuntime(base, previous);
+      const statePath = NodePath.join(base, "runtime", "service-state.json");
+      const update = {
+        status: "committed",
+        fromVersion: previous,
+        targetVersion: hostVersion,
+        qualified: { binding: { activeVersion: previous } },
+      };
+      NodeFS.writeFileSync(
+        statePath,
+        JSON.stringify({ protocol: 4, activeVersion: hostVersion, update }),
+      );
+      for (const script of [
+        buildHostRuntimeAttachScript(),
+        buildHostRuntimePairingScript(),
+        buildHostRuntimeRunnerScript(),
+      ]) {
+        const result = run(home, script, {}, ["--version"]);
+        assert.equal(result.status, 0, result.stderr);
+      }
+      const calls = NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8");
+      assert.include(calls, `${hostVersion} __ssh-helper runtime-port`);
+      assert.include(calls, `${hostVersion} auth pairing`);
+      assert.include(calls, `${hostVersion} --version`);
+      assert.notInclude(calls, previous);
+    });
+  });
+
+  it("ignores nested schemas, arrays and quoted delimiters before the root version", () => {
+    withHost((home, base) => {
+      const update = {
+        schema: 1,
+        history: [{ activeVersion: "0.0.1" }],
+        note: '}"\\{[,"activeVersion":',
+      };
+      NodeFS.writeFileSync(
+        NodePath.join(base, "runtime", "service-state.json"),
+        JSON.stringify({ protocol: 4, update, activeVersion: hostVersion }, null, 2),
+      );
+      const result = run(home, buildHostRuntimeRunnerScript(), {}, ["--version"]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), hostVersion);
+    });
+  });
+
   it("fails clearly without a complete host runtime and does not install one", () => {
     withHost((home, base) => {
       NodeFS.rmSync(NodePath.join(base, "runtime", "versions", hostVersion, ".install-complete"));
@@ -197,11 +245,22 @@ esac
     });
   });
 
-  it("rejects traversal and duplicate active versions before executing anything", () => {
+  it("rejects unsafe, ambiguous or malformed state before executing anything", () => {
     withHost((home, base) => {
       for (const state of [
         '{"activeVersion":"../outside"}',
         `{"activeVersion":"${hostVersion}","activeVersion":"${hostVersion}"}`,
+        `{"activeVersion":null,"activeVersion":"${hostVersion}"}`,
+        `{"activeVersion":"${hostVersion}","active\\u0056ersion":null}`,
+        `{"activeVersion":"${hostVersion}","sch\\u0065ma":1}`,
+        `{"activeVersion":"${hostVersion}","schema":null}`,
+        `{"update":{"activeVersion":"${hostVersion}"}}`,
+        `{"activeVersion":false,"update":{"activeVersion":"${hostVersion}"}}`,
+        `[{"activeVersion":"${hostVersion}"}]`,
+        `{"activeVersion":"${hostVersion}"}{}`,
+        `{"activeVersion":"${hostVersion}"}\0{}`,
+        `{"activeVersion":"${hostVersion}","update":[1,]}`,
+        `{"activeVersion":"${hostVersion}","update":{"note":"unfinished}`,
       ]) {
         NodeFS.writeFileSync(NodePath.join(base, "runtime", "service-state.json"), state);
         const result = run(home, buildHostRuntimeAttachScript());

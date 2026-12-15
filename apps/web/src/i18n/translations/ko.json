@@ -23297,5 +23297,15 @@
   "50423d47fe8e463f": "이 복사본은 업데이트를 설치할 수 없습니다. AppImage를 직접 실행하거나 Ubuntu 또는 Debian에서 .deb 패키지를 설치하세요.",
   "c38ec1ad5100c82e": "수동 업데이트 필요",
   "bfd4ecb7c3b3287e": "다운로드 페이지 열기",
-  "f463760dbdf1e4fa": ["이 컴퓨터에서 T3 Code를 ", ["version"], " 버전으로 수동 업데이트하세요."]
+  "f463760dbdf1e4fa": ["이 컴퓨터에서 T3 Code를 ", ["version"], " 버전으로 수동 업데이트하세요."],
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting."
 }

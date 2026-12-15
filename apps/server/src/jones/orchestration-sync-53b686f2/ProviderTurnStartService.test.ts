@@ -2386,6 +2386,42 @@ effectIt.effect.each(["attached", "unproved-adapter", "explicit-worktree"] as co
     }),
 );
 
+effectIt.effect(
+  "conversation start surfaces its failure reason on the final retry instead of a generic start error",
+  () =>
+    Effect.gen(function* () {
+      const startError = new ConversationPolicy.ConversationWorkspaceError({
+        threadId: "thread-1",
+        reason: "storage",
+        cause: new Error("Conversation directory identity changed"),
+      });
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        conversations: {
+          lookup: () => Effect.succeed(null),
+          startTurn: () => Effect.fail(startError),
+        },
+      });
+      const retriableFailure = yield* harness.startWithRetry.pipe(Effect.flip);
+      expect(retriableFailure.cause).toEqual(startError);
+      expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+
+      yield* harness.start;
+      expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+      expect(harness.projection().turnItems).toMatchObject([
+        {
+          type: "error",
+          status: "failed",
+          title: "Couldn't open conversation workspace",
+          failure: {
+            message: "Conversation directory identity changed",
+          },
+        },
+      ]);
+      expect(harness.open).not.toHaveBeenCalled();
+    }),
+);
+
 effectIt.effect.each([false, true])(
   "keep-warm opens only with planned-update authorization: %s",
   (allowed) =>

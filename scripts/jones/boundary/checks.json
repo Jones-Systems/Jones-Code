@@ -1738,6 +1738,7 @@
         "vp test run apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts apps/web/src/jones/runningAgents/model.test.ts",
         "vp run --filter @t3tools/web test src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
         "vp run --filter @t3tools/contracts --filter @t3tools/desktop --filter @t3tools/web typecheck",
+        "node apps/desktop/scripts/verify-preload-bundle.mjs",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -2446,6 +2447,11 @@
         "vp test run apps/server/scripts/jones/currentFixtures.test.ts",
         "node --test --test-concurrency=1 scripts/jones/performance/fixtures.node-test.mjs scripts/jones/performance/fixtures-historical-worker.node-test.mjs scripts/jones/performance/sources.node-test.mjs"
       ]
+    },
+    {
+      "id": "jones-live-event-admission",
+      "tests": ["apps/server/src/jones/orchestration/shellFanout.test.ts"],
+      "commands": ["vp test run apps/server/src/jones/orchestration/shellFanout.test.ts"]
     },
     {
       "id": "jones-v2-characterization",
@@ -3196,6 +3202,16 @@
       "commands": [
         "vp test run apps/server/src/jones/provider/codex/CodexCapacityContinuation.test.ts apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts apps/server/src/jones/provider/codex/CodexLateStartRecovery.test.ts --maxWorkers=1",
         "vp test run apps/server/src/jones/orchestration-sync-597f909c/CodexAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
+      "id": "jones-relay-ticket-renewal",
+      "tests": ["packages/client-runtime/src/authorization/layer.test.ts"],
+      "commands": [
+        "cd packages/client-runtime && vp test run src/authorization/layer.test.ts src/authorization/remote.test.ts src/connection/errors.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/lint-staged.ts packages/client-runtime/src/authorization/service.ts packages/client-runtime/src/authorization/layer.test.ts packages/client-runtime/src/jones/connection/relayTicket.ts",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -6707,6 +6723,7 @@
         "apps/web/src/jones/workstreams/workstreamNameIconList.test.ts",
         "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
         "apps/web/src/jones/composer/newThreadWorkstream.test.ts",
+        "apps/web/src/composerDraftStore.test.ts",
         "apps/web/src/jones/workstreams/personalSnooze.test.ts",
         "apps/desktop/src/jones/workstreams/personalStartup.test.ts",
         "apps/mobile/src/features/workstreams/personalPresentation.test.ts",
@@ -6744,7 +6761,7 @@
       ],
       "commands": [
         "vp test run apps/server/scripts/jones/workstreamOrderFixture.test.ts apps/server/src/jones/workstreams/personal/guardedReorder.integration.test.ts packages/contracts/src/orchestrationV2.test.ts packages/client-runtime/src/operations/commands.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/web/src/hooks/useHandleNewThread.test.ts apps/web/src/jones/workstreams/useStartWorkstreamThread.test.ts apps/web/src/jones/workstreams/workstreamNameIconList.test.ts apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx apps/web/src/jones/composer/newThreadWorkstream.test.ts apps/web/src/jones/workstreams/personalSnooze.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/web/src/hooks/useHandleNewThread.test.ts apps/web/src/jones/workstreams/useStartWorkstreamThread.test.ts apps/web/src/jones/workstreams/workstreamNameIconList.test.ts apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx apps/web/src/jones/composer/newThreadWorkstream.test.ts apps/web/src/composerDraftStore.test.ts apps/web/src/jones/workstreams/personalSnooze.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/desktop/src/jones/workstreams/personalStartup.test.ts apps/mobile/src/features/workstreams/personalPresentation.test.ts apps/server/src/jones/workstreams/personal/alwaysShowEvents.test.ts apps/server/src/jones/workstreams/personal/service.test.ts apps/server/src/jones/workstreamsLegacyHttp.test.ts apps/web/src/jones/workstreams/personalNotifications.test.ts apps/web/src/jones/workstreams/personalPresentation.test.ts packages/client-runtime/src/jones/workstreams/personal/controller.test.ts packages/contracts/src/jones/workstreamsPersonal.test.ts packages/contracts/src/jones/workstreamsPersonalRpc.test.ts packages/contracts/src/jones/workstreamsPersonalHttp.test.ts apps/server/src/jones/workstreams/personal/bearerHttp.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/workstreams/personalNative.browser.test.tsx src/jones/workstreams/personalSettings.browser.test.tsx src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "cd apps/mobile && vp test run --project unit src/features/workstreams/personalStorage.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -7529,10 +7546,10 @@
       "id": "jones-launch-admission-shadow",
       "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"],
       "commands": [
-        "vp test run apps/server/src/jones/launchAdmission/launchAdmission.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/launchAdmission/launchAdmission.test.ts apps/server/src/resourceTelemetry/HostResources.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
-        "vp lint apps/server/src/jones/launchAdmission/launchAdmission.ts apps/server/src/jones/launchAdmission/launchAdmission.test.ts apps/server/src/jones/launchAdmission/policy.ts apps/server/src/jones/launchAdmission/sampleRing.ts apps/server/src/jones/launchAdmission/untrusted.ts"
+        "vp exec effect-tsgo vp lint apps/server/src/jones/launchAdmission/launchAdmission.ts apps/server/src/jones/launchAdmission/launchAdmission.test.ts apps/server/src/jones/launchAdmission/policy.ts apps/server/src/jones/launchAdmission/sampleRing.ts apps/server/src/jones/launchAdmission/untrusted.ts apps/server/src/jones/launchAdmission/PressureReading.ts apps/server/src/jones/launchAdmission/observeAdmission.ts apps/server/src/resourceTelemetry/HostResources.ts apps/server/src/server.ts"
       ]
     },
     {

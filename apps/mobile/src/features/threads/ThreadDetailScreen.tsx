@@ -2008,6 +2008,7 @@ function ThreadDetailBody(
                     ) : null}
                     {props.draftMode ? null : (
                       <ThreadChecklistRow
+                        key={`${props.environmentId}:${props.selectedThread.id}`}
                         environmentId={props.environmentId}
                         threadId={props.selectedThread.id}
                       />

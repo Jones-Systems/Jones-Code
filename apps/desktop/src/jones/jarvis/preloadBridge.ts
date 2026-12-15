@@ -5,10 +5,22 @@ import type { DesktopJarvisStatusBridge, JarvisStatusSnapshot } from "@t3tools/c
 const PRELOAD_JARVIS_STATUS_CHANNELS = {
   getStatus: "desktop:jarvis:get-status",
   statusChanged: "desktop:jarvis:status-changed",
+  control: "desktop:jarvis:control",
 } as const;
 
 const AVAILABILITIES = new Set(["connected", "offline", "unsupported"]);
 const CAPTURE_STATES = new Set(["starting", "ready", "recording", "busy", "muted", "held", "off"]);
+
+function isDeliverySnapshot(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  // Main validates the closed delivery code set before it broadcasts a snapshot.
+  return (
+    typeof record.captureId === "string" &&
+    typeof record.code === "string" &&
+    typeof record.retryAllowed === "boolean"
+  );
+}
 
 function isJarvisStatusSnapshot(value: unknown): value is JarvisStatusSnapshot {
   if (typeof value !== "object" || value === null) return false;
@@ -17,8 +29,10 @@ function isJarvisStatusSnapshot(value: unknown): value is JarvisStatusSnapshot {
     return false;
   }
   return (
-    record.captureState === null ||
-    (typeof record.captureState === "string" && CAPTURE_STATES.has(record.captureState))
+    (record.captureState === null ||
+      (typeof record.captureState === "string" && CAPTURE_STATES.has(record.captureState))) &&
+    (record.activeCaptureId == null || typeof record.activeCaptureId === "string") &&
+    (record.lastDelivery == null || isDeliverySnapshot(record.lastDelivery))
   );
 }
 
@@ -27,6 +41,7 @@ export function createJarvisStatusBridge(
 ): DesktopJarvisStatusBridge {
   return {
     getStatus: () => ipc.invoke(PRELOAD_JARVIS_STATUS_CHANNELS.getStatus),
+    control: (request) => ipc.invoke(PRELOAD_JARVIS_STATUS_CHANNELS.control, request),
     onStatusChanged: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
         if (isJarvisStatusSnapshot(value)) listener(value);

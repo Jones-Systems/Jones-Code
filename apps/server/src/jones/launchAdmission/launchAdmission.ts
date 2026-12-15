@@ -1,7 +1,7 @@
 /**
  * Dark launch-admission verdicts: how many starts one host may take for one workload, from
- * a single telemetry sample. Nothing calls this at runtime yet. It is pure and total, so a
- * shadow run can pair its verdicts with manual readings before any live behaviour changes.
+ * a single telemetry sample. The server compares these with live batch capacity for
+ * diagnostics only. The broker never consumes the verdict.
  */
 import * as Schema from "effect/Schema";
 
@@ -161,8 +161,7 @@ export function evaluateLaunchAdmission(input: LaunchAdmissionInput): LaunchAdmi
 
   const cpuLimit = cpuCeiling(policy, workload, sample.cpuUsedPct);
   if (cpuLimit === 0) return verdict(0, "cpu_limit_reached");
-  // Stricter than the live broker, which holds only on critical pressure together with swap
-  // above the threshold: here either signal holds on its own.
+  // Critical pressure alone holds a shadow launch, even with low swap.
   if (sample.memoryPressure === "critical") return verdict(0, "memory_pressure_critical");
   const ramLimit = gatingRamGiB === null ? null : ramCeiling(policy, gatingRamGiB);
   if (ramLimit === 0) return verdict(0, "ram_below_floor");
@@ -188,7 +187,7 @@ export function evaluateLaunchAdmission(input: LaunchAdmissionInput): LaunchAdmi
   return verdict(allowedStarts, reasonCode);
 }
 
-/** What an operator read by hand on the same host, for the same workload, near the same instant. */
+/** A live or manual reading on the same host, for the same workload, near the same instant. */
 export const LaunchAdmissionBaselineReading = Schema.Struct({
   hostRole: LaunchAdmissionHostRole,
   workload: LaunchAdmissionWorkload,
@@ -247,7 +246,7 @@ const decodeVerdict = Schema.decodeUnknownOption(LaunchAdmissionVerdict);
 const decodeBaseline = Schema.decodeUnknownOption(LaunchAdmissionBaselineReading);
 
 /**
- * Pairs one shadow verdict with one manual baseline reading. Total: anything that cannot be
+ * Pairs one shadow verdict with one baseline reading. Total: anything that cannot be
  * a like-for-like pair comes back "unpaired" with the reason, never as a match.
  */
 export function compareShadowVerdict(

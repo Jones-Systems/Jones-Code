@@ -36,6 +36,8 @@ import type {
   RemoteAdmissionReviewDecision,
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -111,14 +113,15 @@ const StoredResult = Schema.Struct({
   launchResult: Schema.optionalKey(RemoteAdmissionLaunchResult),
 });
 const decodeStoredResult = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredResult));
-// An admission whose handler never recorded a result: the request fiber was cut off or the
-// server stopped mid-handler. Whether the handler's effect happened is unknown, so the
-// admission is closed with this unknown outcome and never automatically replayed.
-const interruptedFailure = () =>
+// A lost response cannot establish whether the handler took effect. Preserve uncertainty
+// for receipt reconciliation without allowing another invocation of the same command.
+const interruptedFailure = (operation: string) =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
     message:
-      "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
+      operation === "t3_thread_send"
+        ? "The receiving environment could not confirm this message. It may or may not have taken effect. Recheck the original request there before sending again."
+        : "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
   });
 const dispatchCommandId = (admissionId: string) => `admission:${admissionId}`;
 const linkedQuestion = (operation: string, params: Params, invocation: Invocation) =>
@@ -332,9 +335,7 @@ const make = Effect.gen(function* () {
       currentPolicy: yield* policy(),
     };
   });
-  // Admissions this process claimed for dispatch. A handler that dies in this process leaves
-  // its claim visible to the sender and owner, as before. A `dispatching` row outside this set
-  // was claimed by an earlier process, so its handler cannot still be running.
+  // Keep live claims out of recovery until the result commits or the send is quarantined.
   const tracker = yield* Effect.serviceOption(ReceiverClaimTracker);
   const claimedHere = Option.isSome(tracker) ? tracker.value : new Set<string>();
   const entering = new Set<string>();
@@ -384,7 +385,11 @@ const make = Effect.gen(function* () {
             : null;
         const saved =
           answered === null
-            ? { ok: false, value: interruptedFailure(), ...(launchResult ? { launchResult } : {}) }
+            ? {
+                ok: false,
+                value: interruptedFailure(record.envelope.operation),
+                ...(launchResult ? { launchResult } : {}),
+              }
             : { ok: true, value: answered };
         const inserted = yield* sql`INSERT OR IGNORE INTO jones_remote_admission_results
           (admission_id, result_json) VALUES (${record.id}, ${encodeJson(saved)}) RETURNING admission_id`;
@@ -434,11 +439,11 @@ const make = Effect.gen(function* () {
     }
     const handler = handlers.get(record.envelope.operation);
     if (!handler) return yield* pending(record);
-    const { params, invocation } = unpack(record);
+    const { invocation } = unpack(record);
     if (invocation.client)
       yield* assertUnfenced(invocation.client.sessionId, record.idempotencyKey);
     const commandId = dispatchCommandId(record.id);
-    const claim = yield* withSettings(() =>
+    const acquire = withSettings(() =>
       sql.withTransaction(
         Effect.gen(function* () {
           const hasAttempt =
@@ -494,18 +499,55 @@ const make = Effect.gen(function* () {
           Effect.fail(isOrchestratorMcpFailure(error.cause) ? error.cause : error),
       }),
     );
+    const use = (claim: Effect.Success<typeof acquire>) => runClaim(claim, handler);
+    // Install recovery atomically with claiming. A disconnected caller or a defect can
+    // interrupt any step between the durable claim and the terminal transaction.
+    const saved = yield* record.envelope.operation === "t3_thread_send"
+      ? Effect.acquireUseRelease(acquire, use, (claim, exit) => {
+          if (!claim.claimed || Exit.isSuccess(exit)) return Effect.void;
+          return settleInterrupted(claim.record).pipe(
+            Effect.asVoid,
+            Effect.ensuring(Effect.sync(() => claimedHere.delete(record.id))),
+          );
+        })
+      : Effect.flatMap(acquire, use);
+    return yield* deliver(saved);
+  });
+  // Bound the wait, even for an uninterruptible handler. Only the waiter writes the
+  // admission result. Late effects can still be proved by the exact send receipts.
+  const boundedSend = (send: ReturnType<Handler>) =>
+    Effect.acquireUseRelease(
+      send.pipe(Effect.forkIn(serviceScope)),
+      (fiber) =>
+        Fiber.join(fiber).pipe(
+          Effect.timeoutOrElse({
+            duration: "1 minute",
+            orElse: () => Effect.fail(interruptedFailure("t3_thread_send")),
+          }),
+        ),
+      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+    );
+  const runClaim = Effect.fn("RemoteAdmissionIntake.runClaim")(function* (
+    claim: { readonly claimed: boolean; readonly record: RemoteAdmissionRecord },
+    handler: Handler,
+  ) {
+    const { record } = claim;
     if (!claim.claimed) {
-      // Claimed by a process that has since stopped: close it with a recorded failure
-      // instead of leaving the sender to retry against `dispatching` forever.
-      if (claim.record.status === "dispatching" && !claimedHere.has(record.id))
-        return yield* deliver(yield* settleInterrupted(claim.record));
-      return yield* pending(claim.record);
+      if (record.status === "dispatching" && !claimedHere.has(record.id))
+        return yield* settleInterrupted(record);
+      return yield* pending(record);
     }
     claimedHere.add(record.id);
+    const { params, invocation } = unpack(record);
+    const commandId = dispatchCommandId(record.id);
     // The linked answer commits proof of this admission with its orchestration receipt.
-    const answerBinding = questionAnswerBinding(claim.record, params, invocation);
-    const outcome = yield* handler(params, invocation).pipe(
+    const answerBinding = questionAnswerBinding(record, params, invocation);
+    const work = handler(params, invocation).pipe(
       Effect.provideService(LinkedQuestionAnswerCommand, answerBinding),
+    );
+    const outcome = yield* (
+      record.envelope.operation === "t3_thread_send" ? boundedSend(work) : work
+    ).pipe(
       Effect.map((value) => ({ ok: true, value })),
       Effect.catchIf(Schema.is(OrchestratorMcpFailure), (error) =>
         Effect.succeed({ ok: false, value: error }),
@@ -524,7 +566,7 @@ const make = Effect.gen(function* () {
       record.envelope.operation === "t3_thread_launch"
         ? Option.isSome(recoveryEvidence)
           ? // The handler has returned. Keep the tracker held until the terminal write commits.
-            yield* recoveryEvidence.value.read(claim.record, { claimClosed: true }).pipe(
+            yield* recoveryEvidence.value.read(record, { claimClosed: true }).pipe(
               Effect.map((raw) => classifyLaunchEvidence(raw).result),
               Effect.orElseSucceed(() => unknownLaunchResult),
             )
@@ -570,7 +612,7 @@ const make = Effect.gen(function* () {
       }),
     );
     claimedHere.delete(record.id);
-    return yield* deliver(outcome);
+    return outcome;
   });
   const dispatch = (record: RemoteAdmissionRecord) =>
     Effect.suspend(() => {

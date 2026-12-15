@@ -1,5 +1,7 @@
 import {
   DESKTOP_JARVIS_STATUS_CHANNELS as channels,
+  JarvisControlRequestSchema,
+  JarvisControlResultSchema,
   JarvisStatusSnapshotSchema,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -14,5 +16,12 @@ export const methods = [
     payload: Schema.Void,
     result: JarvisStatusSnapshotSchema,
     handler: () => Effect.flatMap(DesktopJarvisStatusService, (service) => service.getStatus),
+  }),
+  DesktopIpc.makeIpcMethod({
+    channel: channels.control,
+    payload: JarvisControlRequestSchema,
+    result: JarvisControlResultSchema,
+    handler: (request) =>
+      Effect.flatMap(DesktopJarvisStatusService, (service) => service.control(request)),
   }),
 ] as const;

@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { clientLaunchIds } from "../mcp/clientLaunch/ClientLaunchIdentity.ts";
 import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
@@ -248,6 +250,62 @@ it.effect(
       expect(yield* sql`SELECT * FROM jones_remote_admission_peer_revisions`).toEqual(revisions);
       expect(yield* sql`SELECT * FROM jones_remote_admission_recovered_notices`).toEqual([]);
     }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect("a stalled send leaves Inflight and only exact late evidence resolves it", () =>
+  Effect.gen(function* () {
+    const { sql, intake, review } = yield* p1Services;
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const params = sendParams("stalled-send");
+    let calls = 0;
+    intake.register(
+      "t3_thread_send",
+      () =>
+        Effect.gen(function* () {
+          calls++;
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(release);
+          return { delivered: true };
+        }).pipe(Effect.uninterruptible),
+      target,
+    );
+    const retry = intake.invoke("t3_thread_send", params, p1Scope).pipe(Effect.asVoid, Effect.flip);
+    const { id, bindingDigest } = (yield* retry).remoteAdmission!;
+    yield* review.decide({ id, bindingDigest, decision: "approve" }, p1Owner);
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("59 seconds");
+      expect(intake.isLiveClaim(id)).toBe(true);
+      expect((yield* retry).remoteAdmission?.status).toBe("dispatching");
+      yield* TestClock.adjust("1 second");
+      expect(yield* awaitDispatched(id)).toMatchObject({
+        status: "dispatched",
+        commandId: `admission:${id}`,
+        bindingDigest,
+      });
+      expect(intake.isLiveClaim(id)).toBe(false);
+    }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
+    expect(yield* tabOf(id)).toEqual(["unresolved"]);
+    const unknown = yield* retry;
+    expect(unknown.code).toBe("orchestration_error");
+    expect(unknown.message).toContain("may or may not have taken effect");
+    const changed = yield* intake
+      .invoke("t3_thread_send", { ...params, message: "Different" }, p1Scope)
+      .pipe(Effect.asVoid, Effect.flip);
+    expect(changed.code).toBe("request_conflict");
+    const stored = yield* sql`SELECT * FROM jones_remote_admission_results`;
+    expect(stored).toHaveLength(1);
+    yield* writeSendReceipt(sql, params.clientRequestId, "accepted");
+    const recheck = review.recheck({ id, bindingDigest }, p1Owner);
+    expect((yield* recheck).item.extension.dispatch?.outcome).toBe("unknown");
+    yield* writeAcceptedSendReceipt(sql, p1Scope.requestNamespace, params);
+    expect((yield* recheck).item.extension.dispatch?.outcome).toBe("success");
+    expect(yield* tabOf(id)).toEqual(["done"]);
+    expect(yield* retry).toEqual(unknown);
+    expect(yield* sql`SELECT * FROM jones_remote_admission_results`).toEqual(stored);
+    expect(calls).toBe(1);
+  }).pipe(Effect.provide(receiverP1Layer)),
 );
 
 it.effect("an interrupted send stays unknown at restart until its receipt proves otherwise", () =>

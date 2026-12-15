@@ -24,9 +24,11 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-15 by the write mode of `ToolCatalog.golden.test.ts`
-from `34409d2be825279c9606fa2e6fdbbf969c060862` on
-`origin/t3/restore-on-write-defaults`, based on `886d58bb55`.
-The catalog now contains 187 tools. The sole addition is `t3_thread_always_show`.
+on `feat/thread-checklists-cli-and-polish`, based on `e0d9658ba6`.
+The catalog contains 187 tools; `t3_thread_checklist_read` and
+`t3_thread_checklist_update` were updated for outside-client CLI access,
+`checked` shorthand on `set`/`add_items`, and strict `additionalProperties: false`
+argument validation.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

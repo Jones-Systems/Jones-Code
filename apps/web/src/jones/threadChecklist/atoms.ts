@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   latestLiveSubscriptionValue,
   type LiveSubscriptionState,
@@ -35,9 +35,12 @@ export interface ThreadChecklistViewState {
   readonly supported: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
+  readonly reconnecting: boolean;
+  readonly noAccess: boolean;
   readonly canEdit: boolean;
   readonly checklist: ThreadChecklist | null;
   readonly summary: ThreadChecklistSummary;
+  readonly onRetry?: () => void;
 }
 
 export function useThreadChecklist(
@@ -53,35 +56,43 @@ export function useThreadChecklist(
   const serverConfig = environment?.serverConfig;
   const capabilityKnown = serverConfig !== undefined && serverConfig !== null;
   const supported = supportsThreadChecklists(serverConfig?.environment);
-  const active =
-    enabled &&
-    threadRef !== null &&
-    environment?.connection.phase === "connected" &&
-    canRead &&
-    supported;
+  const phase = environment?.connection.phase;
+  const connected = phase === "connected";
+  const disconnected = !connected && phase !== undefined;
 
-  const state = useAtomValue(
-    active
-      ? threadChecklistAtoms.subscription({
-          environmentId: threadRef.environmentId,
-          input: { threadId: threadRef.threadId },
-        })
-      : INACTIVE_SUBSCRIPTION_ATOM,
-  );
+  // Keep the live subscription mounted across transient disconnects so the last known
+  // checklist remains visible instead of flashing a false empty state.
+  const subscribed = enabled && threadRef !== null && canRead && supported;
+  const subscriptionAtom = subscribed
+    ? threadChecklistAtoms.subscription({
+        environmentId: threadRef.environmentId,
+        input: { threadId: threadRef.threadId },
+      })
+    : INACTIVE_SUBSCRIPTION_ATOM;
+
+  const state = useAtomValue(subscriptionAtom);
+  const refreshSubscription = useAtomRefresh(subscriptionAtom);
 
   const checklist =
     state === null ? null : Option.getOrElse(latestLiveSubscriptionValue(state), () => null);
-  const loading = active && (state === null || state.status === "connecting");
-  const failed = active && state !== null && state.status === "failed";
+  const reconnecting =
+    enabled && threadRef !== null && disconnected && (!capabilityKnown || (supported && canRead));
+  const noAccess =
+    enabled && threadRef !== null && capabilityKnown && supported && connected && !canRead;
+  const loading = subscribed && connected && (state === null || state.status === "connecting");
+  const failed = subscribed && connected && state !== null && state.status === "failed";
 
   return {
     capabilityKnown,
     supported,
     loading,
     failed,
-    canEdit: active && canOperate,
+    reconnecting,
+    noAccess,
+    canEdit: subscribed && connected && canOperate,
     checklist,
     summary: summarizeThreadChecklist(checklist),
+    ...(subscribed ? { onRetry: refreshSubscription } : {}),
   };
 }
 

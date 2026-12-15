@@ -129,7 +129,6 @@ interface BranchToolbarProps {
   envLocked: boolean;
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest?: () => void;
-  renderWorkspaceTrailing?: ((hasWorkspaceControls: boolean) => ReactNode) | undefined;
   /** Shown at the end of the composer strip, such as the new thread's permissions. */
   trailing?: ReactNode;
   availableEnvironments?: readonly EnvironmentOption[];
@@ -752,7 +751,6 @@ export const BranchToolbar = memo(function BranchToolbar({
   onComposerFocusRequest,
   availableEnvironments,
   onEnvironmentChange,
-  renderWorkspaceTrailing,
   trailing,
 }: BranchToolbarProps) {
   const m = useMessages();
@@ -957,8 +955,6 @@ export const BranchToolbar = memo(function BranchToolbar({
           ) : null}
         </div>
       ) : null}
-
-      {renderWorkspaceTrailing?.(showGitControls || showEnvironmentIndicator)}
 
       {offersRepositoryChoice ? (
         <WorktreeRepositoriesControl
