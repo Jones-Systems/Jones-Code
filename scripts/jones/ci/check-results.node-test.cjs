@@ -141,6 +141,11 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
   assert.match(jobs.server_cache_cold, /outputs\.server_cache_pilot == 'true'/);
   assert.match(jobs.server_cache_warm, /needs\.server_cache_cold\.result == 'success'/);
   assert.match(jobs.server_cache_warm, /needs\.test_server\.result == 'success'/);
+  assert.match(jobs.test_server, /^    runs-on: ubuntu-24\.04$/m);
+  assert.equal(
+    jobs.linux_changes.match(/^ +INPUT_SERVER_SHARDS: (.+)$/m)?.[1],
+    "${{ inputs.server_shards || '8' }}",
+  );
   assert.match(jobs.test_server, /vars\.JONES_SERVER_RESULT_CACHE == 'on'/);
   assert.match(jobs.test_server, /outputs\.server_cache_eligible == 'true'/);
   assert.match(
