@@ -6,10 +6,12 @@ import {
   Loader2Icon,
   RefreshCwIcon,
   RotateCcwIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { useUiVariations } from "./useUiVariations";
 
@@ -18,10 +20,23 @@ const UI_VARIATIONS_ANCHOR = "ui-variations";
 export function UiVariationsSettingsSection() {
   const gt = useGT();
   const targetRef = useSettingsSearchTarget<HTMLDivElement>(UI_VARIATIONS_ANCHOR);
-  const { loading, transport, snapshot, selectingId, error, refresh, select, openFolder } =
-    useUiVariations();
+  const {
+    loading,
+    transport,
+    snapshot,
+    selectingId,
+    removingId,
+    canRemove,
+    error,
+    isUnseenUpdate,
+    refresh,
+    select,
+    remove,
+    openFolder,
+  } = useUiVariations();
   const desktopBridge = window.desktopBridge;
   const isCustomFallbackActive = desktopBridge?.isCustomFrontend?.() === true;
+  const isBusy = selectingId !== null || removingId !== null;
 
   const isDefaultActive =
     snapshot !== null
@@ -40,7 +55,7 @@ export function UiVariationsSettingsSection() {
                 type="button"
                 size="xs"
                 variant="outline"
-                disabled={loading || selectingId !== null}
+                disabled={loading || isBusy}
                 onClick={() => void refresh()}
               >
                 <RefreshCwIcon className="size-3.5" />
@@ -143,14 +158,14 @@ export function UiVariationsSettingsSection() {
               <li>
                 <button
                   type="button"
-                  disabled={selectingId !== null || isDefaultActive}
+                  disabled={isBusy || isDefaultActive}
                   onClick={() => void select(null)}
                   className={cn(
                     "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
                     isDefaultActive
                       ? "border-primary/40 bg-primary/5 text-foreground"
                       : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
-                    selectingId !== null && "opacity-70",
+                    isBusy && "opacity-70",
                   )}
                 >
                   <div className="min-w-0 flex-1">
@@ -185,18 +200,21 @@ export function UiVariationsSettingsSection() {
               {snapshot.variations.map((variation) => {
                 const isActive = snapshot.activeVariationId === variation.id;
                 const isSelecting = selectingId === variation.id;
+                const isRemoving = removingId === variation.id;
+                const unseenUpdate = isUnseenUpdate(variation);
                 return (
-                  <li key={variation.id}>
+                  <li key={variation.id} className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={selectingId !== null || isActive}
+                      disabled={isBusy || (isActive && !unseenUpdate)}
                       onClick={() => void select(variation.id)}
                       className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                        "flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
                         isActive
                           ? "border-primary/40 bg-primary/5 text-foreground"
                           : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
-                        selectingId !== null && "opacity-70",
+                        isActive && unseenUpdate && "cursor-pointer",
+                        isBusy && "opacity-70",
                       )}
                     >
                       <div className="min-w-0 flex-1">
@@ -223,9 +241,13 @@ export function UiVariationsSettingsSection() {
                           {variation.branch ? ` · ${variation.branch}` : ""}
                         </p>
                       </div>
-                      <div className="shrink-0">
+                      <div className="flex shrink-0 items-center gap-2">
                         {isSelecting ? (
                           <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
+                        ) : isActive && unseenUpdate ? (
+                          <span className="text-xs font-medium text-foreground">
+                            <T>Reload</T>
+                          </span>
                         ) : isActive ? (
                           <CheckIcon className="size-4 text-primary" />
                         ) : (
@@ -233,8 +255,40 @@ export function UiVariationsSettingsSection() {
                             <T>Switch</T>
                           </span>
                         )}
+                        {unseenUpdate ? (
+                          <span
+                            role="status"
+                            aria-label={gt`Updated since last viewed`}
+                            className="size-2 shrink-0 rounded-full bg-success"
+                          />
+                        ) : null}
                       </div>
                     </button>
+                    {canRemove ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              disabled={isBusy}
+                              aria-label={gt`Remove ${{ name: variation.name }}`}
+                              onClick={() => void remove(variation.id)}
+                            >
+                              {isRemoving ? (
+                                <Loader2Icon className="size-3.5 animate-spin" />
+                              ) : (
+                                <Trash2Icon className="size-3.5" />
+                              )}
+                            </Button>
+                          }
+                        />
+                        <TooltipPopup side="top">
+                          <T>Remove variation</T>
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : null}
                   </li>
                 );
               })}

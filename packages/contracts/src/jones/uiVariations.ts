@@ -8,10 +8,12 @@ export const UI_VARIATIONS_ENV_VAR = "JONES_UI_VARIATIONS_DIR";
 
 export const UI_VARIATIONS_LIST_ROUTE = "/api/jones/ui-variations";
 export const UI_VARIATIONS_SELECT_ROUTE = "/api/jones/ui-variations/select";
+export const UI_VARIATIONS_REMOVE_ROUTE = "/api/jones/ui-variations/remove";
 
 export const DESKTOP_UI_VARIATIONS_CHANNELS = {
   list: "desktop:ui-variations:list",
   select: "desktop:ui-variations:select",
+  remove: "desktop:ui-variations:remove",
   openFolder: "desktop:ui-variations:open-folder",
   changed: "desktop:ui-variations:changed",
 } as const;
@@ -45,6 +47,7 @@ export const UiVariationMetadataSchema = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
   createdAt: Schema.optionalKey(Schema.String),
+  updatedAt: Schema.optionalKey(Schema.String),
   branch: Schema.optionalKey(Schema.String),
   commit: Schema.optionalKey(Schema.String),
   source: Schema.optionalKey(Schema.String),
@@ -77,9 +80,15 @@ export const UiVariationSelectInputSchema = Schema.Struct({
 });
 export type UiVariationSelectInput = typeof UiVariationSelectInputSchema.Type;
 
+export const UiVariationRemoveInputSchema = Schema.Struct({
+  variationId: UiVariationIdSchema,
+});
+export type UiVariationRemoveInput = typeof UiVariationRemoveInputSchema.Type;
+
 export interface DesktopUiVariationsBridge {
   list: () => Promise<UiVariationsSnapshot>;
   select: (variationId: UiVariationId | null) => Promise<void>;
+  remove?: (variationId: UiVariationId) => Promise<void>;
   openFolder: () => Promise<void>;
   onChange: (listener: () => void) => () => void;
 }

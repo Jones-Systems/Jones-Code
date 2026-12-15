@@ -14,6 +14,7 @@
     "apps/desktop/src/jones/uiVariations/preloadBridge.ts",
     "apps/desktop/src/jones/uiVariations/menuItems.ts",
     "apps/web/src/jones/uiVariations/client.ts",
+    "apps/web/src/jones/uiVariations/seenState.ts",
     "apps/web/src/jones/uiVariations/useUiVariations.ts",
     "apps/web/src/jones/uiVariations/UiVariationsSettingsSection.tsx",
     "apps/web/src/jones/uiVariations/SidebarUiVariationsButton.tsx",

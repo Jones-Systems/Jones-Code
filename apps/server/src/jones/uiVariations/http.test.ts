@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   UI_VARIATIONS_COOKIE_NAME,
   UI_VARIATIONS_LIST_ROUTE,
+  UI_VARIATIONS_REMOVE_ROUTE,
   UI_VARIATIONS_RESTORE_QUERY_PARAM,
   UI_VARIATIONS_SELECT_ROUTE,
   type UiVariationsSnapshot,
@@ -135,6 +136,28 @@ describe("UiVariations HTTP and static override", () => {
           restoreRedirect.headers.get("set-cookie") ?? "",
           `${UI_VARIATIONS_COOKIE_NAME}=; Path=/; Max-Age=0`,
         );
+
+        const removeRes = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1${UI_VARIATIONS_REMOVE_ROUTE}`, {
+              method: "POST",
+              headers: {
+                authorization: "Bearer test-token",
+                "content-type": "application/json",
+                cookie: `${UI_VARIATIONS_COOKIE_NAME}=composer-1709`,
+              },
+              body: JSON.stringify({ variationId: "composer-1709" }),
+            }),
+          ),
+        );
+        assert.strictEqual(removeRes.status, 200);
+        assert.include(
+          removeRes.headers.get("set-cookie") ?? "",
+          `${UI_VARIATIONS_COOKIE_NAME}=; Path=/; Max-Age=0`,
+        );
+        const afterRemove = (yield* Effect.promise(() => removeRes.json())) as UiVariationsSnapshot;
+        assert.strictEqual(afterRemove.variations.length, 0);
+        assert.strictEqual(afterRemove.activeVariationId, null);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -29,6 +29,13 @@ function trimToNull(value: string | undefined): string | null {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
+function parseIsoMs(value: string | undefined): number | null {
+  const trimmed = trimToNull(value);
+  if (trimmed === null) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function isWithinRoot(root: string, candidate: string, sep: string): boolean {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   return candidate === root || candidate.startsWith(prefix);
@@ -89,7 +96,11 @@ const resolveVariationCandidate = Effect.fn("jones.uiVariations.resolveCandidate
 
   const createdAt = trimToNull(metadata?.createdAt);
   const nowMs = yield* Clock.currentTimeMillis;
-  const updatedMs = indexMtimeMs ?? Option.getOrUndefined(entryStat.mtime)?.getTime() ?? nowMs;
+  const updatedMs =
+    parseIsoMs(metadata?.updatedAt) ??
+    indexMtimeMs ??
+    Option.getOrUndefined(entryStat.mtime)?.getTime() ??
+    nowMs;
   const entry: UiVariationEntry = {
     id,
     name: trimToNull(metadata?.name) ?? humanizeUiVariationId(id),
@@ -151,12 +162,36 @@ export const resolveUiVariationDirectory = Effect.fn("jones.uiVariations.resolve
   },
 );
 
+export const removeUiVariationDirectory = Effect.fn("jones.uiVariations.removeDirectory")(
+  function* (variationsDir: string, id: string) {
+    if (!isValidUiVariationId(id)) return false;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const resolvedRoot = yield* fs.realPath(variationsDir).pipe(Effect.orElseSucceed(() => null));
+    if (resolvedRoot === null) return false;
+    const rawEntryDir = path.join(resolvedRoot, id);
+    const entryDir = yield* fs.realPath(rawEntryDir).pipe(Effect.orElseSucceed(() => null));
+    if (
+      entryDir === null ||
+      entryDir === resolvedRoot ||
+      !isWithinRoot(resolvedRoot, entryDir, path.sep)
+    ) {
+      return false;
+    }
+    return yield* fs.remove(entryDir, { recursive: true }).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+  },
+);
+
 export class UiVariationsService extends Context.Service<
   UiVariationsService,
   {
     readonly variationsDir: string;
     readonly list: Effect.Effect<ReadonlyArray<UiVariationEntry>>;
     readonly resolveAssetDirectory: (id: string) => Effect.Effect<string | null>;
+    readonly remove: (id: string) => Effect.Effect<boolean>;
   }
 >()("t3/jones/uiVariations/UiVariationsService") {}
 
@@ -179,6 +214,9 @@ export const layer = Layer.effect(
       list: provide(scanUiVariations(variationsDir)),
       resolveAssetDirectory: Effect.fn("UiVariationsService.resolveAssetDirectory")((id: string) =>
         provide(resolveUiVariationDirectory(variationsDir, id)),
+      ),
+      remove: Effect.fn("UiVariationsService.remove")((id: string) =>
+        provide(removeUiVariationDirectory(variationsDir, id)),
       ),
     });
   }),

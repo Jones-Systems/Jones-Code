@@ -3,7 +3,11 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { resolveUiVariationDirectory, scanUiVariations } from "./UiVariationsService.ts";
+import {
+  removeUiVariationDirectory,
+  resolveUiVariationDirectory,
+  scanUiVariations,
+} from "./UiVariationsService.ts";
 
 describe("UiVariationsService", () => {
   it.effect(
@@ -23,6 +27,7 @@ describe("UiVariationsService", () => {
             name: "Compact Model Picker",
             description: "Fits High effort width and separates mic from Send.",
             createdAt: "2026-12-13T20:00:00.000Z",
+            updatedAt: "2026-12-15T05:00:00.000Z",
             branch: "t3/fix-model-spacing-and-composer-controls",
             commit: "48feb77170",
             source: "PR #1709",
@@ -68,6 +73,7 @@ describe("UiVariationsService", () => {
           "Fits High effort width and separates mic from Send.",
         );
         assert.strictEqual(entries[1]?.source, "PR #1709");
+        assert.strictEqual(entries[1]?.updatedAt, "2026-12-15T05:00:00.000Z");
 
         assert.strictEqual(yield* resolveUiVariationDirectory(root, "escaped-link"), null);
         assert.strictEqual(yield* resolveUiVariationDirectory(root, "../composer-1709"), null);
@@ -75,6 +81,13 @@ describe("UiVariationsService", () => {
           yield* resolveUiVariationDirectory(root, "composer-1709"),
           yield* fs.realPath(composerDir),
         );
+
+        // Removing refuses escaped symlinks and traversal, and deletes valid variation folders.
+        assert.strictEqual(yield* removeUiVariationDirectory(root, "escaped-link"), false);
+        assert.strictEqual(yield* removeUiVariationDirectory(root, "../composer-1709"), false);
+        assert.strictEqual(yield* removeUiVariationDirectory(root, "composer-1709"), true);
+        assert.strictEqual(yield* resolveUiVariationDirectory(root, "composer-1709"), null);
+        assert.strictEqual(yield* fs.exists(outside), true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

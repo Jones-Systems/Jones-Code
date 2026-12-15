@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { DesktopBridge, UiVariationsSnapshot } from "@t3tools/contracts";
+import type { DesktopBridge, UiVariationEntry, UiVariationsSnapshot } from "@t3tools/contracts";
 import { render } from "../../../test/render";
 import { searchSettings } from "../../components/settings/settingsSearch";
 import { UiVariationsSettingsSection } from "./UiVariationsSettingsSection";
@@ -15,6 +15,7 @@ function installDesktopBridge(bridge: DesktopBridge): Disposable {
       } else {
         window.desktopBridge = original;
       }
+      window.localStorage.removeItem("jones:ui-variations:seen-v1");
     },
   };
 }
@@ -28,12 +29,42 @@ describe("UiVariationsSettingsSection", () => {
     });
   });
 
-  it("lists named variations, swaps to a selected variation, restores default, and opens the folder", async () => {
+  it("lists named variations, marks unseen updates, swaps, removes, restores default, and opens the folder", async () => {
+    window.localStorage.removeItem("jones:ui-variations:seen-v1");
     let activeVariationId: string | null = null;
+    let variations: UiVariationEntry[] = [
+      {
+        id: "ui-variations-switcher",
+        name: "UI Variations Switcher",
+        description: "One-click switching between folder-backed UI variations.",
+        directory: "/Users/example/.t3/ui-variations/ui-variations-switcher",
+        createdAt: "2026-12-14T01:00:00.000Z",
+        updatedAt: "2026-12-14T01:00:00.000Z",
+        branch: "t3/ui-variations-switcher",
+        commit: "abcdef1234",
+        source: "Local",
+      },
+      {
+        id: "composer-model-picker",
+        name: "Compact Model Picker & Separate Mic/Send",
+        description: "Fits High effort width and puts mic left of Superwhisper.",
+        directory: "/Users/example/.t3/ui-variations/composer-model-picker",
+        createdAt: "2026-12-14T00:00:00.000Z",
+        updatedAt: "2026-12-14T02:00:00.000Z",
+        branch: "t3/fix-model-spacing-and-composer-controls",
+        commit: "48feb77170",
+        source: "Local preview",
+      },
+    ];
     const listeners = new Set<() => void>();
     const openFolder = vi.fn(async () => {});
     const select = vi.fn(async (nextId: string | null) => {
       activeVariationId = nextId;
+      for (const listener of listeners) listener();
+    });
+    const remove = vi.fn(async (targetId: string) => {
+      variations = variations.filter((entry) => entry.id !== targetId);
+      if (activeVariationId === targetId) activeVariationId = null;
       for (const listener of listeners) listener();
     });
 
@@ -42,36 +73,14 @@ describe("UiVariationsSettingsSection", () => {
       activeVariationId,
       activeCustomFrontend:
         activeVariationId === null ? null : `/Users/example/.t3/ui-variations/${activeVariationId}`,
-      variations: [
-        {
-          id: "composer-model-picker",
-          name: "Compact Model Picker & Separate Mic/Send",
-          description: "Fits High effort width and puts mic left of Superwhisper.",
-          directory: "/Users/example/.t3/ui-variations/composer-model-picker",
-          createdAt: "2026-12-14T00:00:00.000Z",
-          updatedAt: "2026-12-14T00:00:00.000Z",
-          branch: "t3/fix-model-spacing-and-composer-controls",
-          commit: "48feb77170",
-          source: "Local preview",
-        },
-        {
-          id: "ui-variations-switcher",
-          name: "UI Variations Switcher",
-          description: "One-click switching between folder-backed UI variations.",
-          directory: "/Users/example/.t3/ui-variations/ui-variations-switcher",
-          createdAt: "2026-12-14T01:00:00.000Z",
-          updatedAt: "2026-12-14T01:00:00.000Z",
-          branch: "t3/ui-variations-switcher",
-          commit: "abcdef1234",
-          source: "Local",
-        },
-      ],
+      variations,
     }));
 
     using _bridge = installDesktopBridge({
       uiVariations: {
         list,
         select,
+        remove,
         openFolder,
         onChange: (listener: () => void) => {
           listeners.add(listener);
@@ -88,16 +97,25 @@ describe("UiVariationsSettingsSection", () => {
       .toBeVisible();
     await expect.element(screen.getByText("UI Variations Switcher")).toBeVisible();
 
+    // Unseen update dot shows for composer-model-picker (updatedAt > createdAt).
+    const unseenDot = screen.getByRole("status", { name: "Updated since last viewed" });
+    await expect.element(unseenDot).toBeVisible();
+
     const composerButton = screen.getByRole("button", {
-      name: /Compact Model Picker & Separate Mic\/Send/,
+      name: /^Compact Model Picker & Separate Mic\/Send/,
     });
     await composerButton.click();
     expect(select).toHaveBeenCalledWith("composer-model-picker");
+    await expect.element(unseenDot).not.toBeInTheDocument();
 
     const defaultButton = screen.getByRole("button", { name: /Default \(Bundled\)/ });
     await expect.element(defaultButton).toBeEnabled();
     await defaultButton.click();
     expect(select).toHaveBeenCalledWith(null);
+
+    await screen.getByRole("button", { name: "Remove UI Variations Switcher" }).click();
+    expect(remove).toHaveBeenCalledWith("ui-variations-switcher");
+    await expect.element(screen.getByText("UI Variations Switcher")).not.toBeInTheDocument();
 
     await screen.getByRole("button", { name: "Open folder" }).click();
     expect(openFolder).toHaveBeenCalledTimes(1);
