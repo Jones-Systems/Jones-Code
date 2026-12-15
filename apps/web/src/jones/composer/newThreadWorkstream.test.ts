@@ -4,16 +4,21 @@ import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEviden
 import type { PersonalWorkstreamView } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createPendingSendStore } from "../pendingSends/store";
-import { assignNewThreadWorkstream, availableComposerWorkstreams } from "./newThreadWorkstream";
+import {
+  applyNewThreadAlwaysShow,
+  assignNewThreadWorkstream,
+  availableComposerWorkstreams,
+} from "./newThreadWorkstream";
 
-const { readState, assign, addToast } = vi.hoisted(() => ({
+const { readState, assign, setAlwaysShow, addToast } = vi.hoisted(() => ({
   readState: vi.fn(),
   assign: vi.fn(),
+  setAlwaysShow: vi.fn(),
   addToast: vi.fn(),
 }));
 vi.mock("../../rpc/atomRegistry", () => ({ appAtomRegistry: { get: readState } }));
 vi.mock("../../state/workstreamsPersonal", () => ({
-  personalWorkstreamsController: { state: {}, assign },
+  personalWorkstreamsController: { state: {}, assign, setAlwaysShow },
 }));
 vi.mock("../../components/ui/toast", () => ({ toastManager: { add: addToast } }));
 vi.mock("../workstreams/personalNotifications", () => ({
@@ -37,6 +42,7 @@ describe("new-thread Workstream assignment", () => {
     vi.resetAllMocks();
     readState.mockReturnValue({ workstreams: [active] });
     assign.mockResolvedValue({ ok: true, value: undefined });
+    setAlwaysShow.mockResolvedValue({ ok: true, value: true });
   });
 
   it("offers open Workstreams with no current snooze in their existing order", () => {
@@ -73,9 +79,11 @@ describe("new-thread Workstream assignment", () => {
       });
       store.whenAccepted(thread.environmentId, thread.id, messageId, () => {
         void assignNewThreadWorkstream(thread, active.id, vi.fn());
+        void applyNewThreadAlwaysShow(thread, vi.fn());
       });
       store.issuing(key);
       expect(assign).not.toHaveBeenCalled();
+      expect(setAlwaysShow).not.toHaveBeenCalled();
 
       const commandId = CommandId.make("launch");
       store.finish(key, {
@@ -89,8 +97,10 @@ describe("new-thread Workstream assignment", () => {
 
       if (status === "accepted") {
         expect(assign).toHaveBeenCalledExactlyOnceWith(thread, active.id);
+        expect(setAlwaysShow).toHaveBeenCalledExactlyOnceWith(thread, true);
       } else {
         expect(assign).not.toHaveBeenCalled();
+        expect(setAlwaysShow).not.toHaveBeenCalled();
       }
     },
   );
@@ -122,4 +132,28 @@ describe("new-thread Workstream assignment", () => {
       expect.objectContaining({ description: expect.stringContaining("no longer available") }),
     );
   });
+
+  it.each(["refused", "unconfirmed"] as const)(
+    "offers to open the launched thread when Always show is %s",
+    async (outcome) => {
+      if (outcome === "refused") {
+        setAlwaysShow.mockResolvedValue({ ok: false, failure: { reason: "offline" } });
+      } else {
+        setAlwaysShow.mockRejectedValue(new Error("Connection closed"));
+      }
+      const openThread = vi.fn();
+
+      await applyNewThreadAlwaysShow(thread, openThread);
+
+      expect(setAlwaysShow).toHaveBeenCalledExactlyOnceWith(thread, true);
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Thread started, but Always show failed",
+          description: expect.stringContaining("Use Always show on the thread to recover."),
+          actionProps: expect.objectContaining({ children: "Open thread", onClick: openThread }),
+        }),
+      );
+    },
+  );
 });
