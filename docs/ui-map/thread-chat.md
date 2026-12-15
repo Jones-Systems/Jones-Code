@@ -150,6 +150,15 @@ and an ordinary no-response message. Inspect the existing mobile thread list and
 pending-work sheet as well as the shared desktop renderer. These journeys require
 feature-revision evidence before being reported as verified.
 
+### Jarvis controls in the running-agents pill
+
+Hover or focus the [running-agents pill](../../apps/web/src/jones/runningAgents/RunningAgentsPill.tsx)
+in the sidebar header to see machine counts and Jarvis status. Move into the
+card to dismiss a delivery alert, then verify a different capture can show a
+new alert. Right-click the pill or press Shift+F10 for desktop Jarvis controls.
+Exercise ready, muted, recording, off, and offline with a synthetic bridge.
+The Appearance previews share the pill and show its configured icons and styles.
+
 ### Sidebar build label
 
 The environment-filter footer in current and legacy sidebars, and the Settings
