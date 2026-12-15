@@ -127,6 +127,24 @@ export const ThreadChecklistItemDraft = Schema.Struct({
 });
 export type ThreadChecklistItemDraft = typeof ThreadChecklistItemDraft.Type;
 
+export const ThreadChecklistToolItemDraft = Schema.Struct({
+  id: Schema.optionalKey(ThreadChecklistItemId),
+  text: ThreadChecklistItemText,
+  status: Schema.optionalKey(ThreadChecklistItemStatus),
+  checked: Schema.optionalKey(Schema.Boolean),
+  section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
+  note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+});
+export type ThreadChecklistToolItemDraft = typeof ThreadChecklistToolItemDraft.Type;
+
+export const ThreadChecklistToolResult = Schema.Struct({
+  threadId: ThreadId,
+  checklist: Schema.NullOr(ThreadChecklist),
+  summary: ThreadChecklistSummary,
+  cleared: Schema.optionalKey(Schema.Boolean),
+});
+export type ThreadChecklistToolResult = typeof ThreadChecklistToolResult.Type;
+
 export const ThreadChecklistUpsertInput = Schema.Struct({
   threadId: ThreadId,
   title: Schema.optionalKey(ThreadChecklistTitle),

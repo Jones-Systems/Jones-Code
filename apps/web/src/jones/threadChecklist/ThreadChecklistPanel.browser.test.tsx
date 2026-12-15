@@ -159,6 +159,8 @@ function InteractiveChecklistHarness() {
           supported: true,
           loading: false,
           failed: false,
+          reconnecting: false,
+          noAccess: false,
           canEdit: true,
           checklist,
           summary,
@@ -219,5 +221,193 @@ describe("ThreadChecklist web components", () => {
     await screen.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(screen.getByText("Verify browser screenshots")).toBeVisible();
     expect(screen.container.textContent).not.toContain("Blocked");
+  });
+
+  it("moves section-grouped items in visual order even when storage order is interleaved (M1)", async () => {
+    const onReorderItems = vi.fn(async () => true);
+    const interleavedChecklist: ThreadChecklist = {
+      threadId: ThreadId.make("thread-m1"),
+      title: "Interleaved",
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      items: [
+        {
+          id: "a",
+          text: "Backend A",
+          status: "open",
+          section: "Backend",
+          note: null,
+          position: 0,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+        },
+        {
+          id: "b",
+          text: "Verify B",
+          status: "open",
+          section: "Verify",
+          note: null,
+          position: 1,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+        },
+        {
+          id: "c",
+          text: "Backend C",
+          status: "open",
+          section: "Backend",
+          note: null,
+          position: 2,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+        },
+      ],
+    };
+    await using screen = await render(
+      <div className="h-[640px] w-[380px]">
+        <ThreadChecklistPanelView
+          state={{
+            capabilityKnown: true,
+            supported: true,
+            loading: false,
+            failed: false,
+            reconnecting: false,
+            noAccess: false,
+            canEdit: true,
+            checklist: interleavedChecklist,
+            summary: summarizeThreadChecklist(interleavedChecklist),
+          }}
+          callbacks={{
+            onAddItem: async () => true,
+            onUpdateItem: async () => true,
+            onRemoveItem: async () => true,
+            onReorderItems,
+            onSetTitle: async () => true,
+            onClear: async () => true,
+          }}
+        />
+      </div>,
+    );
+
+    // Visual order is Backend A (index 0), Backend C (index 1), Verify B (index 2).
+    const editButtons = screen.getByRole("button", { name: "Edit item" }).all();
+    await editButtons[1]!.click();
+    await screen.getByRole("button", { name: "Move item up" }).click();
+    expect(onReorderItems).toHaveBeenCalledWith([
+      { itemId: "c", section: "Backend" },
+      { itemId: "a", section: "Backend" },
+      { itemId: "b", section: "Verify" },
+    ]);
+  });
+
+  it("keeps last synced items visible while reconnecting and distinguishes no-access (M2)", async () => {
+    const checklist = seedChecklist();
+    await using reconnectingScreen = await render(
+      <div className="h-[640px] w-[380px]">
+        <ThreadChecklistPanelView
+          state={{
+            capabilityKnown: true,
+            supported: true,
+            loading: false,
+            failed: false,
+            reconnecting: true,
+            noAccess: false,
+            canEdit: false,
+            checklist,
+            summary: summarizeThreadChecklist(checklist),
+          }}
+          callbacks={{
+            onAddItem: async () => true,
+            onUpdateItem: async () => true,
+            onRemoveItem: async () => true,
+            onReorderItems: async () => true,
+            onSetTitle: async () => true,
+            onClear: async () => true,
+          }}
+        />
+      </div>,
+    );
+    await expect
+      .element(reconnectingScreen.getByText("Reconnecting… Showing last synced checklist."))
+      .toBeVisible();
+    await expect.element(reconnectingScreen.getByText("Run database migrations")).toBeVisible();
+    expect(reconnectingScreen.container.textContent).not.toContain("No checklist items yet");
+
+    await using noAccessScreen = await render(
+      <div className="h-[640px] w-[380px]">
+        <ThreadChecklistPanelView
+          state={{
+            capabilityKnown: true,
+            supported: true,
+            loading: false,
+            failed: false,
+            reconnecting: false,
+            noAccess: true,
+            canEdit: false,
+            checklist: null,
+            summary: summarizeThreadChecklist(null),
+          }}
+          callbacks={{
+            onAddItem: async () => true,
+            onUpdateItem: async () => true,
+            onRemoveItem: async () => true,
+            onReorderItems: async () => true,
+            onSetTitle: async () => true,
+            onClear: async () => true,
+          }}
+        />
+      </div>,
+    );
+    await expect.element(noAccessScreen.getByText("No access")).toBeVisible();
+  });
+
+  it("sends only modified fields when saving an edit (M3) and keeps menu-triggered rename open (M4)", async () => {
+    const onUpdateItem = vi.fn(async () => true);
+    const checklist = seedChecklist();
+    await using screen = await render(
+      <div className="h-[640px] w-[380px]">
+        <ThreadChecklistPanelView
+          state={{
+            capabilityKnown: true,
+            supported: true,
+            loading: false,
+            failed: false,
+            reconnecting: false,
+            noAccess: false,
+            canEdit: true,
+            checklist,
+            summary: summarizeThreadChecklist(checklist),
+          }}
+          callbacks={{
+            onAddItem: async () => true,
+            onUpdateItem,
+            onRemoveItem: async () => true,
+            onReorderItems: async () => true,
+            onSetTitle: async () => true,
+            onClear: async () => true,
+          }}
+        />
+      </div>,
+    );
+
+    // Edit only the text of item-2; status/section/note must NOT be sent.
+    const editButtons = screen.getByRole("button", { name: "Edit item" }).all();
+    await editButtons[1]!.click();
+    const textInput = screen.getByRole("textbox", { name: "Item text" });
+    await userEvent.fill(textInput, "Wait for Linux CI build");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(onUpdateItem).toHaveBeenCalledWith({
+      itemId: "item-2",
+      text: "Wait for Linux CI build",
+    });
+
+    // Menu-triggered Rename keeps the title input open instead of blurring away immediately.
+    await screen.getByRole("button", { name: "Checklist actions" }).click();
+    await screen.getByRole("menuitem", { name: "Rename checklist" }).click();
+    await expect.element(screen.getByRole("textbox", { name: "Checklist title" })).toBeVisible();
   });
 });

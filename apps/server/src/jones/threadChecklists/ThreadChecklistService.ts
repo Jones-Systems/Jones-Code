@@ -1,7 +1,7 @@
 import {
   IsoDateTime,
   THREAD_CHECKLIST_MAX_ITEMS,
-  type ThreadChecklist,
+  ThreadChecklist,
   type ThreadChecklistAddItemInput,
   type ThreadChecklistClearResult,
   ThreadChecklistError,
@@ -15,6 +15,7 @@ import {
   type ThreadChecklistUpsertInput,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -82,6 +83,9 @@ export class ThreadChecklistService extends Context.Service<
     readonly get: (
       threadId: ThreadId,
     ) => Effect.Effect<ThreadChecklist | null, ThreadChecklistError>;
+    readonly getForExistingThread: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ThreadChecklist | null, ThreadChecklistError>;
     readonly subscribe: (
       threadId: ThreadId,
     ) => Stream.Stream<ThreadChecklistEvent, ThreadChecklistError>;
@@ -120,6 +124,9 @@ export class ThreadChecklistService extends Context.Service<
 >()("t3/jones/threadChecklists/ThreadChecklistService") {}
 
 const isThreadChecklistError = Schema.is(ThreadChecklistError);
+const encodeChecklistSnapshot = Schema.encodeSync(
+  Schema.fromJsonString(Schema.NullOr(ThreadChecklist)),
+);
 
 const mapStorageError = (error: unknown): ThreadChecklistError =>
   isThreadChecklistError(error) ? error : new ThreadChecklistError({ code: "storage_unavailable" });
@@ -147,7 +154,7 @@ const rowToItem = (row: ChecklistItemRow): ThreadChecklistItem => ({
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const events = yield* PubSub.sliding<ThreadChecklistEvent>(256);
+  const events = yield* PubSub.sliding<ThreadId>(256);
 
   const generateItemId = Effect.fnUntraced(function* () {
     const id = yield* random.uuidV4();
@@ -295,11 +302,37 @@ const make = Effect.gen(function* () {
     } satisfies ThreadChecklist;
   });
 
-  const publish = (threadId: ThreadId, checklist: ThreadChecklist | null) =>
-    PubSub.publish(events, { type: "snapshot" as const, threadId, checklist });
+  const publish = (threadId: ThreadId) => PubSub.publish(events, threadId);
 
   const get = Effect.fn("ThreadChecklistService.get")(function* (threadId: ThreadId) {
-    return yield* readChecklistInTx(threadId).pipe(Effect.mapError(mapStorageError));
+    return yield* sql
+      .withTransaction(readChecklistInTx(threadId))
+      .pipe(NodeSqliteClient.readOnly, Effect.mapError(mapStorageError));
+  });
+
+  const getForExistingThread = Effect.fn("ThreadChecklistService.getForExistingThread")(function* (
+    threadId: ThreadId,
+  ) {
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* requireActiveThread(threadId);
+          const header = yield* readChecklistRow(threadId);
+          if (header === null) {
+            return null;
+          }
+          const items = yield* readChecklistItems(threadId);
+          return {
+            threadId,
+            title: header.title,
+            items,
+            revision: header.revision,
+            createdAt: IsoDateTime.make(header.created_at),
+            updatedAt: IsoDateTime.make(header.updated_at),
+          } satisfies ThreadChecklist;
+        }),
+      )
+      .pipe(NodeSqliteClient.readOnly, Effect.mapError(mapStorageError));
   });
 
   const subscribe = (
@@ -310,25 +343,25 @@ const make = Effect.gen(function* () {
         // Subscribe before reading the initial snapshot so mutations committed during startup are never dropped.
         const subscription = yield* PubSub.subscribe(events);
         const initial = yield* get(threadId);
-        let lastSeenRevision = initial?.revision ?? 0;
-        let lastWasNull = initial === null;
+        let lastSerialized = encodeChecklistSnapshot(initial);
 
         const updates = Stream.fromSubscription(subscription).pipe(
-          Stream.filter((event) => event.threadId === threadId),
-          Stream.filter((event) => {
-            if (event.checklist === null) {
-              if (lastWasNull) return false;
-              lastWasNull = true;
-              lastSeenRevision = 0;
-              return true;
-            }
-            if (!lastWasNull && event.checklist.revision <= lastSeenRevision) {
+          Stream.filter((changedThreadId) => changedThreadId === threadId),
+          // Re-read authoritative state on every notification so clear-then-recreate or sliding drops never leave viewers stale.
+          Stream.mapEffect(() => get(threadId)),
+          Stream.filter((next) => {
+            const serialized = encodeChecklistSnapshot(next);
+            if (serialized === lastSerialized) {
               return false;
             }
-            lastWasNull = false;
-            lastSeenRevision = event.checklist.revision;
+            lastSerialized = serialized;
             return true;
           }),
+          Stream.map((checklist): ThreadChecklistEvent => ({
+            type: "snapshot" as const,
+            threadId,
+            checklist,
+          })),
         );
 
         const initialEvent: ThreadChecklistEvent = {
@@ -360,50 +393,45 @@ const make = Effect.gen(function* () {
             existingByText.set(key, list);
           }
 
-          const preserveExistingState = input.preserveExistingState ?? false;
+          const preserveExistingState = input.preserveExistingState ?? true;
           const usedExistingIds = new Set<string>();
           const seenDraftIds = new Set<string>();
-          const nextItems: Array<ThreadChecklistItem> = [];
 
+          // Pass 1: validate and reserve explicit IDs before text matching so item order cannot collide.
+          for (const draft of input.items) {
+            if (draft.id === undefined) continue;
+            if (seenDraftIds.has(draft.id)) {
+              return yield* new ThreadChecklistError({ code: "duplicate_item_id" });
+            }
+            seenDraftIds.add(draft.id);
+            if (existingById.has(draft.id)) {
+              usedExistingIds.add(draft.id);
+            }
+          }
+
+          const nextItems: Array<ThreadChecklistItem> = [];
           for (let index = 0; index < input.items.length; index += 1) {
             const draft = input.items[index]!;
             const text = draft.text.trim();
             let matched: ThreadChecklistItem | undefined;
             if (draft.id !== undefined) {
-              if (seenDraftIds.has(draft.id)) {
-                return yield* new ThreadChecklistError({ code: "duplicate_item_id" });
-              }
-              seenDraftIds.add(draft.id);
               matched = existingById.get(draft.id);
-              if (matched !== undefined) {
-                usedExistingIds.add(matched.id);
-              }
             } else if (preserveExistingState) {
               const candidates = existingByText.get(normalizeMatchText(text)) ?? [];
-              matched = candidates.find((candidate) => !usedExistingIds.has(candidate.id));
+              matched = candidates.find(
+                (candidate) =>
+                  !usedExistingIds.has(candidate.id) && !seenDraftIds.has(candidate.id),
+              );
               if (matched !== undefined) {
                 usedExistingIds.add(matched.id);
               }
             }
 
-            const itemId = draft.id ?? matched?.id ?? (yield* generateItemId());
-            if (seenDraftIds.has(itemId) && draft.id === undefined) {
-              // Defensive: ensure generated/matched IDs stay unique.
-              const freshId = yield* generateItemId();
-              seenDraftIds.add(freshId);
-              const status: ThreadChecklistItemStatus = draft.status ?? "open";
-              nextItems.push({
-                id: freshId,
-                text,
-                status,
-                section: normalizeOptionalText(draft.section),
-                note: normalizeOptionalText(draft.note),
-                position: index,
-                createdAt: now,
-                updatedAt: now,
-                completedAt: status === "done" ? now : null,
-              });
-              continue;
+            let itemId = draft.id ?? matched?.id;
+            if (itemId === undefined) {
+              do {
+                itemId = yield* generateItemId();
+              } while (seenDraftIds.has(itemId));
             }
             seenDraftIds.add(itemId);
 
@@ -455,7 +483,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -505,7 +533,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -555,7 +583,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -617,7 +645,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -670,7 +698,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -734,7 +762,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -760,7 +788,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapStorageError));
 
-    yield* publish(input.threadId, checklist);
+    yield* publish(input.threadId);
     return checklist;
   });
 
@@ -781,13 +809,14 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapStorageError));
 
     if (cleared) {
-      yield* publish(threadId, null);
+      yield* publish(threadId);
     }
     return { threadId, cleared } satisfies ThreadChecklistClearResult;
   });
 
   return ThreadChecklistService.of({
     get,
+    getForExistingThread,
     subscribe,
     upsert,
     addItem,
