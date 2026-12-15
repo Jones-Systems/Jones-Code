@@ -144,6 +144,18 @@ still apply; the policy does not authorize bypasses or ruleset changes.
 Follow [test data](docs/operations/development.md#test-data) for synthetic
 fixtures and explicitly authorized, isolated snapshots.
 
+## UI variations for owner preview
+
+When M Jones asks to try Jones Code UI changes or compare UI variations in his
+running app, publish built `apps/web` outputs into `~/.t3/ui-variations/<slug>/`
+with `node scripts/jones/publish-ui-variation.ts` instead of asking him to paste
+folder paths or URLs into **View → Use Custom Frontend…**. Follow
+[publishing UI variations](docs/operations/development.md#publishing-ui-variations)
+for metadata conventions (`--id`, `--name`, `--description`, `--branch`,
+`--commit`, `--source-label`), reusing the same `--id` when pushing updates
+(which preserves `createdAt` ordering and lights the unseen-update dot), and
+removing the variation (`--remove <slug>`) after its PR merges or is abandoned.
+
 ## Requests panel on the installed laptop build
 
 M Jones reports that the Requests panel is currently nonfunctional on his

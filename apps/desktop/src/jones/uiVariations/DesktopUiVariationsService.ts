@@ -36,6 +36,13 @@ function trimToNull(value: string | undefined): string | null {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
+function parseIsoMs(value: string | undefined): number | null {
+  const trimmed = trimToNull(value);
+  if (trimmed === null) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function isWithinRoot(root: string, candidate: string, sep: string): boolean {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   return candidate === root || candidate.startsWith(prefix);
@@ -74,6 +81,9 @@ export class DesktopUiVariationsService extends Context.Service<
     readonly list: Effect.Effect<UiVariationsSnapshot>;
     readonly select: (
       variationId: UiVariationId | null,
+    ) => Effect.Effect<void, DesktopUiVariationSelectError>;
+    readonly remove: (
+      variationId: UiVariationId,
     ) => Effect.Effect<void, DesktopUiVariationSelectError>;
     readonly openFolder: Effect.Effect<void>;
     readonly refresh: Effect.Effect<void>;
@@ -145,7 +155,11 @@ const make = Effect.gen(function* () {
 
     const createdAt = trimToNull(metadata?.createdAt);
     const nowMs = yield* Clock.currentTimeMillis;
-    const updatedMs = indexMtimeMs ?? Option.getOrUndefined(entryStat.mtime)?.getTime() ?? nowMs;
+    const updatedMs =
+      parseIsoMs(metadata?.updatedAt) ??
+      indexMtimeMs ??
+      Option.getOrUndefined(entryStat.mtime)?.getTime() ??
+      nowMs;
     const entry: UiVariationEntry = {
       id,
       name: trimToNull(metadata?.name) ?? humanizeUiVariationId(id),
@@ -227,6 +241,52 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const remove = Effect.fn("desktop.jones.uiVariations.remove")(function* (
+    variationId: UiVariationId,
+  ) {
+    if (!isValidUiVariationId(variationId)) {
+      return yield* new DesktopUiVariationSelectError({
+        message: `Invalid UI variation "${variationId}".`,
+      });
+    }
+    const resolvedRoot = yield* fs.realPath(variationsDir).pipe(Effect.orElseSucceed(() => null));
+    if (resolvedRoot === null) {
+      return yield* new DesktopUiVariationSelectError({
+        message: `UI variation "${variationId}" was not found in ${variationsDir}.`,
+      });
+    }
+    const rawEntryDir = path.join(resolvedRoot, variationId);
+    const entryDir = yield* fs.realPath(rawEntryDir).pipe(Effect.orElseSucceed(() => null));
+    if (
+      entryDir === null ||
+      entryDir === resolvedRoot ||
+      !isWithinRoot(resolvedRoot, entryDir, path.sep)
+    ) {
+      return yield* new DesktopUiVariationSelectError({
+        message: `UI variation "${variationId}" was not found in ${variationsDir}.`,
+      });
+    }
+
+    const current = frontend.current();
+    if (
+      current !== undefined &&
+      "assetDirectory" in current &&
+      isWithinRoot(entryDir, current.assetDirectory, path.sep)
+    ) {
+      yield* frontend.restore;
+    }
+
+    yield* fs.remove(entryDir, { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopUiVariationSelectError({
+            message: `Could not remove UI variation "${variationId}": ${String(cause)}`,
+          }),
+      ),
+    );
+    yield* notify;
+  });
+
   const openFolder = Effect.gen(function* () {
     yield* fs.makeDirectory(variationsDir, { recursive: true }).pipe(Effect.ignore);
     yield* shell.showItemInFolder(variationsDir);
@@ -261,6 +321,7 @@ const make = Effect.gen(function* () {
     variationsDir,
     list,
     select,
+    remove,
     openFolder,
     refresh: notify,
     onChange,

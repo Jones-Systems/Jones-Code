@@ -1,5 +1,6 @@
 import {
   UI_VARIATIONS_LIST_ROUTE,
+  UI_VARIATIONS_REMOVE_ROUTE,
   UI_VARIATIONS_SELECT_ROUTE,
   UiVariationsSnapshotSchema,
   type UiVariationId,
@@ -75,6 +76,51 @@ export async function selectUiVariation(
     throw new Error(message);
   }
   (options?.reload ?? (() => window.location.reload()))();
+}
+
+export function canRemoveUiVariations(transport: UiVariationsTransport): boolean {
+  if (transport === "desktop") {
+    return typeof window.desktopBridge?.uiVariations?.remove === "function";
+  }
+  return transport === "server";
+}
+
+export async function removeUiVariation(
+  variationId: UiVariationId,
+  options?: { readonly isActive?: boolean; readonly reload?: () => void },
+): Promise<void> {
+  const desktopBridge = window.desktopBridge?.uiVariations;
+  if (desktopBridge) {
+    if (typeof desktopBridge.remove !== "function") {
+      throw new Error(
+        "This running Jones Code desktop host does not support removing UI variations yet.",
+      );
+    }
+    await desktopBridge.remove(variationId);
+    return;
+  }
+
+  const response = await fetch(UI_VARIATIONS_REMOVE_ROUTE, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ variationId }),
+  });
+  if (!response.ok) {
+    let message = `Could not remove UI variation (${response.status}).`;
+    try {
+      const body = (await response.json()) as { message?: unknown };
+      if (typeof body.message === "string" && body.message.trim().length > 0) {
+        message = body.message;
+      }
+    } catch {
+      // Ignore malformed error body and fall back to status text.
+    }
+    throw new Error(message);
+  }
+  if (options?.isActive) {
+    (options.reload ?? (() => window.location.reload()))();
+  }
 }
 
 export async function openUiVariationsFolder(): Promise<void> {

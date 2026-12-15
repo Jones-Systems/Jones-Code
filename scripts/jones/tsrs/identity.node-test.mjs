@@ -458,7 +458,26 @@ NodeTest.test("root admission remains uncached and CI uses the root typecheck ch
     NodePath.join(repository, ".github/workflows/ci.yml"),
     "utf8",
   );
-  NodeAssert.match(workflow, /run: vpr typecheck/);
+  for (const job of ["typecheck", "typecheck_writer"]) {
+    const jobBlock = workflow.match(
+      new RegExp(`^  ${job}:\\r?\\n(?:^ {4}.*\\r?\\n|^\\r?\\n)*`, "m"),
+    );
+    NodeAssert.match(
+      jobBlock?.[0] ?? "",
+      /^ {8}uses: \.\/\.github\/actions\/jones-setup-task-cache$/m,
+      `${job} must use the Typecheck task cache action`,
+    );
+  }
+  const action = await NodeFSP.readFile(
+    NodePath.join(repository, ".github/actions/jones-setup-task-cache/action.yml"),
+    "utf8",
+  );
+  NodeAssert.match(action, /^ {6}run: node scripts\/jones\/ci\/typecheck-task-cache\.mjs$/m);
+  const runner = await NodeFSP.readFile(
+    NodePath.join(repository, "scripts/jones/ci/typecheck-task-cache.mjs"),
+    "utf8",
+  );
+  NodeAssert.match(runner, /NodeChildProcess\.spawnSync\(\s*"vpr",\s*\["typecheck"\],/);
   const workspace = await NodeFSP.readFile(
     NodePath.join(repository, "pnpm-workspace.yaml"),
     "utf8",
