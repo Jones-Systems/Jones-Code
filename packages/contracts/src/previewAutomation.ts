@@ -1,4 +1,8 @@
 import { PreviewRecordingState } from "./jones/previewRecordingState.ts";
+import {
+  JONES_PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  PreviewPrivacyMode,
+} from "./jones/previewPrivacy.ts";
 import { Schema } from "effect";
 
 import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -52,6 +56,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  ...JONES_PREVIEW_AUTOMATION_SERVER_OPERATIONS,
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals([
   ...PREVIEW_AUTOMATION_SERVER_OPERATIONS,
@@ -107,6 +112,7 @@ export const PreviewAutomationStatus = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   loading: Schema.Boolean,
   loadError: Schema.optional(PreviewAutomationLoadError),
+  privacyMode: Schema.optional(PreviewPrivacyMode),
   control: Schema.optional(
     Schema.Struct({
       owner: PreviewAutomationTabOwner,
@@ -141,6 +147,8 @@ export const PreviewAutomationStatus = Schema.Struct({
   downloads: Schema.optional(
     Schema.Array(
       Schema.Struct({
+        /** Pass to `preview_save_download`. Missing from servers that cannot save downloads. */
+        id: Schema.optional(Schema.String),
         fileName: Schema.String,
         path: Schema.String,
         sizeBytes: Schema.Number,
@@ -160,6 +168,7 @@ export const PreviewAutomationStatus = Schema.Struct({
         ownedByCaller: Schema.optional(Schema.Boolean),
         visible: Schema.optional(Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION })),
         profileId: Schema.optional(BrowserProfileId),
+        privacyMode: Schema.optional(PreviewPrivacyMode),
       }),
     ),
   ),
@@ -863,6 +872,7 @@ export const PreviewAutomationControlReason = Schema.Literals([
   "interrupted",
   "dialogPending",
   "tabLimit",
+  "privateTakeover",
 ]);
 export type PreviewAutomationControlReason = typeof PreviewAutomationControlReason.Type;
 
@@ -887,6 +897,8 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
       return "A browser dialog is pending. Read preview_status and resolve it with preview_dialog.";
     if (this.reason === "tabLimit")
       return "Too many server browser tabs are open. Close one with t3_preview_close, or reuse a tabId from preview_status tabs.";
+    if (this.reason === "privateTakeover")
+      return "The user is signing in privately on this browser tab, so agents cannot see or use it. Only the user can end this by releasing control in the browser panel. Check preview_status until it no longer reports privacyMode 'private', or use another tab.";
     if (this.reason === "closed") return "This browser tab is closed. Call preview_open.";
     if (this.reason === "interrupted")
       return "Browser control changed. Take a fresh snapshot before trying again.";

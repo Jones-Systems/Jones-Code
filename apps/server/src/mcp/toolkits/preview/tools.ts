@@ -31,6 +31,10 @@ import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 
 import { PreviewRecordingOperationTool } from "../../../jones/previewRecordingOperation/mcp.ts";
+import {
+  PreviewPrivateSignInTool,
+  PreviewSaveDownloadTool,
+} from "../../../jones/previewPrivacy/mcp.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -250,6 +254,8 @@ export const PreviewToolkit = Toolkit.make(
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
   PreviewRecordingOperationTool,
+  PreviewPrivateSignInTool,
+  PreviewSaveDownloadTool,
 );
 
 export const PreviewStandardToolkit = Toolkit.make(
@@ -265,6 +271,8 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
   PreviewRecordingOperationTool,
+  PreviewPrivateSignInTool,
+  PreviewSaveDownloadTool,
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);

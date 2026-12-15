@@ -31,6 +31,7 @@ import {
   type PreviewAutomationPressInput,
   type PreviewAutomationRequest,
   type PreviewAutomationResizeInput,
+  type PreviewSaveDownloadInput,
   type PreviewAutomationScrollInput,
   type PreviewAutomationSelectInput,
   type PreviewAutomationSetColorSchemeInput,
@@ -107,6 +108,8 @@ import {
   fireRecordingCleanup,
 } from "../jones/previewRecordingOperation/recordingAttempt.ts";
 import { companionOutcome } from "../jones/previewCompanion/outcome.ts";
+import { PrivateTakeovers } from "../jones/previewPrivacy/privateTakeover.ts";
+import { promoteRetainedDownload } from "../jones/previewPrivacy/downloadPromotion.ts";
 import { runPlacement } from "../jones/previewCompanion/serverBrowserAdapter.ts";
 import { CompanionHostUnavailable } from "../jones/previewCompanion/CompanionHostRegistry.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -351,6 +354,8 @@ export type ServerBrowserViewerOutput =
       readonly canOperate: boolean;
       readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
       readonly generation: number;
+      /** Jones: present while a person signs in privately; agents cannot see the tab. */
+      readonly privacyMode?: "private";
       readonly dialog: {
         readonly dialogId: string;
         readonly type: string;
@@ -812,6 +817,7 @@ const make = Effect.gen(function* () {
 
   const tabs = new Map<string, ServerTab>();
   const recordingAttempts = new RecordingAttempts<ServerTab>();
+  const privateTakeovers = new PrivateTakeovers();
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
@@ -949,6 +955,9 @@ const make = Effect.gen(function* () {
                 ? "agent"
                 : "unclaimed",
         generation: tab.control.generation,
+        ...(privateTakeovers.isPrivate(tabKey(tab.threadId, tab.tabId))
+          ? { privacyMode: "private" as const }
+          : {}),
         dialog: viewerDialogStatus(tab),
       });
   };
@@ -1350,6 +1359,8 @@ const make = Effect.gen(function* () {
     // A desktop page outlives the connection unless its session closed with it.
     const end =
       (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
+    // Jones: a reconnecting desktop page stays private; a closed one has nothing left to hide.
+    if (end === "gone") privateTakeovers.end(key);
     for (const viewer of tab.viewers) viewer.push({ _tag: end });
     void tab.control.close().catch(constVoid);
     if (tab.desktop) void tab.desktop.close().catch(constVoid);
@@ -2633,7 +2644,9 @@ const make = Effect.gen(function* () {
             read?.deadlineMs,
           )
         : initialTab.page.viewportSize(),
-      statusUrlOf(initialTab) === null || initialTab.dialog
+      statusUrlOf(initialTab) === null ||
+      initialTab.dialog ||
+      privateTakeovers.isPrivate(tabKey(initialTab.threadId, initialTab.tabId))
         ? null
         : withinStatusDeadline(
             initialTab.page.title().catch(() => ""),
@@ -2697,7 +2710,8 @@ const make = Effect.gen(function* () {
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
       ...profileStatus(),
-      downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
+      downloads: tab.downloads.map(({ id, fileName, path, sizeBytes, url, completedAt }) => ({
+        id,
         fileName,
         path,
         sizeBytes,
@@ -2705,7 +2719,7 @@ const make = Effect.gen(function* () {
         completedAt,
       })),
     };
-    return status;
+    return privateTakeovers.redact(status, (tabId) => tabKey(tab.threadId, tabId));
   };
 
   const resolveNavigationUrl = (input: PreviewAutomationNavigateInput) => {
@@ -2829,6 +2843,8 @@ const make = Effect.gen(function* () {
     tab: ServerTab,
     capture: () => Promise<string | undefined>,
   ) => {
+    // Jones: a recording keeps nothing of a tab while a person signs in on it.
+    if (privateTakeovers.isPrivate(tabKey(tab.threadId, tab.tabId))) return;
     if (tab.desktop) await layoutSize(tab);
     const width = recordingCssWidth(tab);
     if (width === undefined) return;
@@ -2910,6 +2926,7 @@ const make = Effect.gen(function* () {
                   while (pendingFrame && attempt.frames && current()) {
                     const next = pendingFrame;
                     pendingFrame = null;
+                    if (privateTakeovers.isPrivate(key)) continue;
                     let width = next.width;
                     if (next.changes !== tab.desktopViewportChanges) continue;
                     if (width === undefined && !tab.dialog) {
@@ -2942,6 +2959,8 @@ const make = Effect.gen(function* () {
                   void recordingCommand(tab, attempt, opened, () =>
                     opened.send("Page.screencastFrameAck", { sessionId: frame.sessionId }),
                   ).catch(constVoid);
+                  // Acknowledged so the screencast continues once the tab stops being private.
+                  if (privateTakeovers.isPrivate(key)) return;
                   pendingFrame = {
                     data: frame.data,
                     width: recordingCssWidth(tab, frame.metadata.deviceWidth),
@@ -3434,6 +3453,7 @@ const make = Effect.gen(function* () {
               { reclaimIdleSlot: true },
             ),
           ));
+        if (existing) privateTakeovers.assertAgentMayUse(tabKey(existing.threadId, existing.tabId));
         if (existing?.dialog)
           throw new BrowserControlInterrupted({
             message:
@@ -3558,6 +3578,7 @@ const make = Effect.gen(function* () {
             message: "No recording is active for this thread.",
           });
         }
+        privateTakeovers.assertAgentMayUse(tabKey(tab.threadId, tab.tabId));
         return tab.control.agent(
           request.agentSessionId ?? "",
           () => {
@@ -3578,6 +3599,40 @@ const make = Effect.gen(function* () {
       });
     if (request.operation === "snapshot" || request.operation === "recordingStart")
       assertRecordingCapture(tab);
+    const privacyKey = tabKey(tab.threadId, tab.tabId);
+    // Jones: an agent may hand a tab over for private sign-in, but never take it back.
+    if (request.operation === "privateSignIn") {
+      onStart();
+      if (privateTakeovers.enter(privacyKey)) {
+        broadcastControl(tab);
+        runFork(
+          manager
+            .requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true })
+            .pipe(Effect.ignore),
+        );
+      }
+      return statusWithTitle(tab, request.agentSessionId);
+    }
+    // Closing reveals nothing, so it stays available to end a private tab the agent no longer needs.
+    if (request.operation !== "close") privateTakeovers.assertAgentMayUse(privacyKey);
+    if (request.operation === "saveDownload") {
+      const { downloadId } = input as PreviewSaveDownloadInput;
+      const download = tab.downloads.find((candidate) => candidate.id === downloadId);
+      if (!download)
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: "PreviewAutomationExecutionError",
+          message:
+            "This tab retains no completed download with that id. Read preview_status downloads.",
+        });
+      onStart();
+      return promoteRetainedDownload({
+        attachmentsDir: config.attachmentsDir,
+        downloadsDir: downloadDir(tab),
+        threadId: tab.threadId,
+        tabId: tab.tabId,
+        download,
+      });
+    }
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
       if (tab.control.agentId === null)
@@ -4012,6 +4067,7 @@ const make = Effect.gen(function* () {
       const key = tabKey(event.threadId, event.tabId);
       const tab = tabs.get(key);
       if (event.type === "closed") {
+        privateTakeovers.end(key);
         const pending = pendingTabs.get(key)?.promise;
         if (!tab && pending) closedPendingTabs.add(key);
         closedSessions.add(key);
@@ -4700,10 +4756,14 @@ const make = Effect.gen(function* () {
           try {
             if (message.type === "takeControl") {
               const taking = tab.control.take(viewer.id);
+              // Jones: hidden from agents from the moment this viewer holds control.
+              if (message.privacyMode === "private" && tab.control.controller === viewer.id)
+                privateTakeovers.enter(tabKey(tab.threadId, tab.tabId));
               broadcastControl(tab);
               await taking;
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
+              const released = tab.control.controller === viewer.id;
               const releasing = tab.control.release(viewer.id, async () => {
                 await releaseViewerInput(viewer, session);
                 viewer.requestedSize = null;
@@ -4712,6 +4772,10 @@ const make = Effect.gen(function* () {
               });
               broadcastControl(tab);
               await releasing;
+              // Jones: the person's release, once their input has drained, ends private sign-in.
+              // A disconnect releases control without ending it, so agents stay out.
+              if (released && privateTakeovers.end(tabKey(tab.threadId, tab.tabId)))
+                broadcastControl(tab);
             } else if (
               message.type === "dialog" &&
               tab.control.controller === viewer.id &&
