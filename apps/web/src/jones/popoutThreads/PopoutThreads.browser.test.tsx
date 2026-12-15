@@ -1,15 +1,18 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { RegistryContext } from "@effect/atom-react";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import { useSyncExternalStore } from "react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { Profiler, useSyncExternalStore } from "react";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { ThreadUpdatesHeldContext, useHoldableAtomValue } from "../../state/threadUpdateHold";
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "../focusMode/FocusModeLayoutContext";
 import { FocusShell } from "../focusMode/FocusShell";
@@ -833,5 +836,110 @@ describe("left-aligned Focus Mode single gutter", () => {
     expect(slotPane("left")).toBeNull();
     expect(composer("thread-a")).toBeNull();
     expect(slotPane("right")!.contains(composer("thread-b"))).toBe(true);
+  });
+});
+
+describe("transcript update hold", () => {
+  const holdPaneThread: ScopedThreadRef = {
+    environmentId: EnvironmentId.make("hold-env"),
+    threadId: ThreadId.make("pane-thread"),
+  };
+  const holdOtherThread: ScopedThreadRef = {
+    environmentId: EnvironmentId.make("hold-env"),
+    threadId: ThreadId.make("side-thread"),
+  };
+
+  function holdHarness(initial: string | null = "first", reader: ScopedThreadRef = holdPaneThread) {
+    const registry = AtomRegistry.make();
+    onTestFinished(() => registry.dispose());
+    const text = Atom.make<string | null>(initial).pipe(Atom.keepAlive);
+    const renders = { count: 0 };
+    const probe = () => (
+      <Profiler id="hold-probe" onRender={() => (renders.count += 1)}>
+        <Probe />
+      </Profiler>
+    );
+    function Probe() {
+      return <p data-testid="value">{useHoldableAtomValue(text, reader) ?? "loading"}</p>;
+    }
+    /** `undefined` renders outside any pane, as the main chat does. */
+    const ui = (held: boolean | undefined) => (
+      <RegistryContext.Provider value={registry}>
+        {held === undefined ? (
+          probe()
+        ) : (
+          <ThreadUpdatesHeldContext value={held ? scopedThreadKey(holdPaneThread) : null}>
+            {probe()}
+          </ThreadUpdatesHeldContext>
+        )}
+      </RegistryContext.Provider>
+    );
+    return { registry, text, renders, ui };
+  }
+
+  it("follows the atom outside a holding pane, as the main chat does", async () => {
+    const { registry, text, ui } = holdHarness();
+    await using screen = await render(ui(undefined), { router: false });
+    const value = screen.getByTestId("value");
+    await expect.element(value).toHaveTextContent("first");
+
+    await act(() => registry.set(text, "second"));
+    await expect.element(value).toHaveTextContent("second");
+  });
+
+  it("holds without re-rendering, then catches up in one update on release", async () => {
+    const { registry, text, renders, ui } = holdHarness();
+    await using screen = await render(ui(false), { router: false });
+    const value = screen.getByTestId("value");
+    await expect.element(value).toHaveTextContent("first");
+
+    await screen.rerender(ui(true));
+    await expect.element(value).toHaveTextContent("first");
+    const rendersWhenHeld = renders.count;
+
+    await act(() => registry.set(text, "streamed 1"));
+    await act(() => registry.set(text, "streamed 2"));
+    await act(() => registry.set(text, "final"));
+    expect(renders.count).toBe(rendersWhenHeld);
+    await expect.element(value).toHaveTextContent("first");
+
+    await screen.rerender(ui(false));
+    await expect.element(value).toHaveTextContent("final");
+
+    await act(() => registry.set(text, "live again"));
+    await expect.element(value).toHaveTextContent("live again");
+  });
+
+  it("shows the current value when it mounts already held, then holds it", async () => {
+    const { registry, text, ui } = holdHarness();
+    registry.set(text, "before mount");
+    await using screen = await render(ui(true), { router: false });
+    const value = screen.getByTestId("value");
+    await expect.element(value).toHaveTextContent("before mount");
+
+    await act(() => registry.set(text, "after mount"));
+    await expect.element(value).toHaveTextContent("before mount");
+  });
+
+  it("never holds a read that has not loaded, so the thread appears when it arrives", async () => {
+    const { registry, text, ui } = holdHarness(null);
+    await using screen = await render(ui(true), { router: false });
+    const value = screen.getByTestId("value");
+    await expect.element(value).toHaveTextContent("loading");
+
+    await act(() => registry.set(text, "loaded"));
+    await expect.element(value).toHaveTextContent("loaded");
+
+    await act(() => registry.set(text, "streamed"));
+    await expect.element(value).toHaveTextContent("loaded");
+  });
+
+  it("keeps another thread shown inside the pane live", async () => {
+    const { registry, text, ui } = holdHarness("first", holdOtherThread);
+    await using screen = await render(ui(true), { router: false });
+    const value = screen.getByTestId("value");
+
+    await act(() => registry.set(text, "side thread update"));
+    await expect.element(value).toHaveTextContent("side thread update");
   });
 });

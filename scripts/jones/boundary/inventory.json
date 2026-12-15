@@ -2336,6 +2336,7 @@
     "apps/web/src/state/session.test.ts": "jones-tests-in-upstream",
     "apps/web/src/state/session.ts": "accepted-shared",
     "apps/web/src/state/threads.ts": "hook",
+    "apps/web/src/state/threadUpdateHold.ts": "jones-owned",
     "apps/web/src/state/tokenAccounting.test.ts": "jones-owned",
     "apps/web/src/state/tokenAccounting.ts": "jones-owned",
     "apps/web/src/state/use-orchestration-command.ts": "accepted-shared",
@@ -5498,6 +5499,10 @@
     {
       "from": "apps/server/src/orchestration-v2/Adapters/AdapterContract.test.ts",
       "to": "apps/server/src/jones/orchestration/ControlAdmission.ts"
+    },
+    {
+      "from": "apps/web/src/state/entities.ts",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
     }
   ]
 }
