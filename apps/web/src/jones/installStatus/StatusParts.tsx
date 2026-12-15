@@ -1,5 +1,5 @@
-import { CheckIcon, CopyIcon, InfoIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import { CheckIcon, CopyIcon, InfoIcon, ZapIcon } from "lucide-react";
+import { T, useGT } from "gt-react";
 import { useId, useRef, type ReactNode } from "react";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
@@ -50,6 +50,23 @@ export function StatusBadge({
     >
       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />
       {children}
+    </span>
+  );
+}
+
+/** Marks a device that installs by itself once its download is ready, so the choice reads at a glance. */
+export function AutoInstallBadge({ className }: { readonly className?: string }) {
+  return (
+    <span
+      data-auto-install-badge=""
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-sm px-1.5 py-px text-2xs font-medium leading-4",
+        TONE_BADGE.info,
+        className,
+      )}
+    >
+      <ZapIcon aria-hidden className="size-2.5 shrink-0" />
+      <T>Auto-install</T>
     </span>
   );
 }

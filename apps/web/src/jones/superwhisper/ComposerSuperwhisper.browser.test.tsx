@@ -1,12 +1,17 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { RegistryContext } from "@effect/atom-react";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { SidebarDraftBlock, useSidebarDrafts } from "../../components/sidebar/SidebarDraftBlock";
+import { ToastProvider } from "../../components/ui/toast";
+import { environmentThreadShells } from "../../state/threads";
+import { makeThreadFixture } from "../../test-fixtures";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
@@ -19,6 +24,7 @@ import {
   localId,
   projectFixture,
   providerId,
+  remoteId,
 } from "./superwhisperTestFixtures";
 
 const sendTurn = vi.hoisted(() => vi.fn<ReturnType<typeof usePendingTurn>>());
@@ -35,8 +41,8 @@ const target = { kind: "draft", draftId, environmentId: localId } as const;
 const terminalLabels = new Map<string, string>();
 const projectsByKey = new Map([[`${localId}:${project.id}`, project]]);
 
-function Fixture() {
-  const { draftIds, routeDraftComposer } = useSidebarDrafts(null, draftId, terminalLabels);
+function Fixture({ routeDraftId = draftId }: { routeDraftId?: DraftId | null }) {
+  const { draftIds, routeDraftComposer } = useSidebarDrafts(null, routeDraftId, terminalLabels);
   return (
     <>
       <SuperwhisperCoordinator />
@@ -45,7 +51,7 @@ function Fixture() {
         <SidebarDraftBlock
           draftIds={draftIds}
           routeDraftComposer={routeDraftComposer}
-          routeDraftId={draftId}
+          routeDraftId={routeDraftId}
           terminalLabels={terminalLabels}
           jumpLabelByDraftId={null}
           projectByKey={projectsByKey}
@@ -70,7 +76,7 @@ function setupDraft(): Disposable {
   useComposerDraftStore
     .getState()
     .setProjectDraftThreadId(scopeProjectRef(localId, project.id), draftId, { threadId });
-  useSuperwhisperStore.getState().reset();
+  useSuperwhisperStore.getState().resetForTests();
   return {
     [Symbol.dispose]() {
       useComposerDraftStore.persist.clearStorage();
@@ -78,6 +84,249 @@ function setupDraft(): Disposable {
     },
   };
 }
+
+function mockSuccessfulTurn(preparation?: Promise<void>) {
+  vi.mocked(prepareSuperwhisperTurn).mockImplementation(async ({ draft }) => {
+    if (preparation) await preparation;
+    return {
+      input: {
+        threadId,
+        modelSelection: { instanceId: providerId, model: "gpt-5.5" },
+        modelSelectionExplicit: false,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        dispatchMode: "start",
+        allowQueuedToolBoundaryDelivery: false,
+        serverResolvesWorktreeBase: true,
+        message: { role: "user", text: draft.prompt, attachments: [] },
+      },
+      snapshot: {
+        messageText: draft.prompt,
+        draftText: draft.prompt,
+        replyTo: null,
+        images: [],
+        files: [],
+        attachments: [],
+        terminalContexts: [],
+        threadContexts: [],
+        workstreamContexts: [],
+        environmentContexts: [],
+        previewAnnotations: [],
+        reviewComments: [],
+      },
+    };
+  });
+  sendTurn.mockImplementation(async ({ beforeDispatch }) => {
+    await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+    return AsyncResult.success({ sequence: 1 });
+  });
+}
+
+function ToastFixture() {
+  return (
+    <ToastProvider timeout={0}>
+      <SuperwhisperCoordinator />
+    </ToastProvider>
+  );
+}
+
+it("opens the destination from its live title beneath the sent notification", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture({ ...target, label: "Old draft label" }, "toast-success");
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  const ref = scopeThreadRef(localId, threadId);
+  const shell = makeThreadFixture({ environmentId: localId, id: threadId, title: "Release notes" });
+  const shellAtom = environmentThreadShells.threadShellAtom(ref);
+  const registry = AtomRegistry.make({
+    initialValues: [[shellAtom, shell, { skipInitialRun: true }]],
+  });
+  try {
+    registry.mount(shellAtom);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastFixture />
+      </RegistryContext.Provider>,
+    );
+    using navigate = vi.spyOn(screen.router!, "navigate");
+    await act(() => emit({ type: "delivery-ready", delivery }));
+    const title = page.getByText("Sent Superwhisper recording", { exact: true });
+    const link = page.getByRole("button", { name: shell.title, exact: true });
+    await expect.element(title).toBeVisible();
+    await expect.element(link).toBeVisible();
+    expect(link.element().closest('[data-slot="toast-title"]')).not.toBeNull();
+    const titleRect = title.element().getBoundingClientRect();
+    const linkRect = link.element().getBoundingClientRect();
+    expect(linkRect.top).toBeGreaterThanOrEqual(titleRect.bottom);
+    expect(Math.abs(linkRect.left - titleRect.left)).toBeLessThanOrEqual(1);
+    await expect.element(page.getByRole("button", { name: "Open thread" })).not.toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+    await link.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: localId, threadId },
+    });
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("keeps the error copyable and opens the retained draft by name", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture({ ...target, label: "Planning notes" }, "toast-failure");
+  vi.mocked(prepareSuperwhisperTurn).mockRejectedValueOnce(new Error("Connection interrupted"));
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<ToastFixture />);
+  using navigate = vi.spyOn(screen.router!, "navigate");
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  await expect
+    .element(page.getByText("Couldn't send Superwhisper recording. Kept in draft."))
+    .toBeVisible();
+  await expect.element(page.getByText("Connection interrupted")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Copy error" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Planning notes" }).click();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: "/draft/$draftId", params: { draftId } });
+});
+
+it.each(["expired", "held"] as const)(
+  "keeps the %s reason alongside the draft link",
+  async (state) => {
+    using _draft = setupDraft();
+    const { bridge, emit } = bridgeFixture();
+    using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+    await using _screen = await render(<ToastFixture />);
+    const arm = { ...armFixture(target, `toast-${state}`), state, reason: "Recording unavailable" };
+    await act(() => emit({ type: "arm-ended", arm }));
+    await expect.element(page.getByText("Recording unavailable")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
+  },
+);
+
+it("updates the toast link title after promotion", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  const ref = scopeThreadRef(localId, threadId);
+  const shell = makeThreadFixture({
+    environmentId: localId,
+    id: threadId,
+    title: "Promoted release thread",
+  });
+  const shellAtom = environmentThreadShells.threadShellAtom(ref);
+  const registry = AtomRegistry.make({
+    initialValues: [[shellAtom, shell, { skipInitialRun: true }]],
+  });
+  try {
+    registry.mount(shellAtom);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastFixture />
+      </RegistryContext.Provider>,
+    );
+    using navigate = vi.spyOn(screen.router!, "navigate");
+    const delivery = { ...deliveryFixture(target, "toast-empty"), text: " " };
+    await act(() => emit({ type: "delivery-ready", delivery }));
+    await expect.element(page.getByText("Superwhisper returned an empty transcript")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    expect(sendTurn).not.toHaveBeenCalled();
+    const store = useComposerDraftStore.getState();
+    await act(() => {
+      store.markDraftThreadPromoting(draftId);
+      store.finalizePromotedDraftThread(draftId);
+    });
+    const promotedLink = page.getByRole("button", { name: shell.title, exact: true });
+    await expect.element(promotedLink).toBeVisible();
+    await promotedLink.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: localId, threadId },
+    });
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("auto-dismisses the sent toast in half the default time while keeping warnings up", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture({ ...target, label: "Speedups" }, "toast-auto-dismiss");
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(
+    <ToastProvider>
+      <SuperwhisperCoordinator />
+    </ToastProvider>,
+  );
+  const warningArm = {
+    ...armFixture(target, "toast-warning-duration"),
+    state: "expired" as const,
+    reason: "Timed out warning",
+  };
+  await act(() => emit({ type: "arm-ended", arm: warningArm }));
+  const warning = page.getByText("Superwhisper recording timed out", { exact: true });
+  await expect.element(warning).toBeVisible();
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  const sent = page.getByText("Sent Superwhisper recording", { exact: true });
+  await expect.element(sent).toBeVisible();
+  await expect.element(sent, { timeout: 4_500 }).not.toBeInTheDocument();
+  await expect.element(warning).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
+});
+
+it("recovers a pending delivery while focused when delivery-ready was missed", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture(target, "missed-delivery-ready");
+  const deliveringArm = {
+    ...armFixture(target, delivery.armId),
+    state: "delivering" as const,
+    deliveryId: delivery.deliveryId,
+  };
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+
+  bridge.listPendingDeliveries.mockResolvedValue([delivery]);
+  bridge.getStatus.mockResolvedValue({
+    supported: true,
+    root: {
+      status: "ready",
+      recordingsDir: "/recordings",
+      overrideDir: null,
+      candidates: ["/recordings"],
+      message: null,
+    },
+    activeArms: [deliveringArm],
+  });
+  await act(() => emit({ type: "arm-updated", arm: deliveringArm }));
+  expect(sendTurn).not.toHaveBeenCalled();
+
+  await expect
+    .element(page.getByText("Sent Superwhisper recording", { exact: true }), { timeout: 5_000 })
+    .toBeVisible();
+  expect(sendTurn).toHaveBeenCalledOnce();
+  expect(bridge.acknowledgeDelivery).toHaveBeenCalledWith({
+    armId: delivery.armId,
+    deliveryId: delivery.deliveryId,
+  });
+});
+
+it("drops the clickable button when a toast's draft is discarded", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+  const arm = { ...armFixture(target, "toast-discard"), state: "expired" as const, reason: null };
+  await act(() => emit({ type: "arm-ended", arm }));
+  await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+  await act(() => useComposerDraftStore.getState().clearDraftThread(draftId));
+  await expect.element(page.getByRole("button", { name: "New draft" })).not.toBeInTheDocument();
+  await expect.element(page.getByText("New draft", { exact: true })).toBeVisible();
+});
 
 it("shows a cancellable start immediately and ignores a late reply after retry", async () => {
   using _draft = setupDraft();
@@ -117,6 +366,23 @@ it("shows a cancellable start immediately and ignores a late reply after retry",
   await expect.element(idle).toBeEnabled();
 });
 
+it("cancels an in-flight start as soon as the discarded draft's arm ID arrives", async () => {
+  using _draft = setupDraft();
+  const { bridge } = bridgeFixture();
+  const arm = armFixture(target);
+  const starting = Promise.withResolvers<typeof arm>();
+  bridge.arm.mockReturnValueOnce(starting.promise);
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  await act(() => useComposerDraftStore.getState().clearDraftThread(draftId));
+  expect(bridge.cancel).not.toHaveBeenCalled();
+  await act(() => starting.resolve(arm));
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+  expect(useSuperwhisperStore.getState().armsById).toEqual({});
+  expect(useSuperwhisperStore.getState().pendingByTarget).toEqual({});
+});
+
 it("can cancel from the desktop event even if setup has not returned", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
@@ -149,7 +415,7 @@ it("can cancel from the desktop event even if setup has not returned", async () 
 
 it("restores the action after a failed start and keeps a failed cancellation retryable", async () => {
   using _draft = setupDraft();
-  const { bridge } = bridgeFixture();
+  const { bridge, root } = bridgeFixture();
   bridge.arm.mockRejectedValueOnce(new Error("Start failed"));
   bridge.cancel.mockRejectedValueOnce(new Error("Cancel failed"));
   using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
@@ -160,6 +426,11 @@ it("restores the action after a failed start and keeps a failed cancellation ret
   await idle.click();
   const waiting = screen.getByRole("button", {
     name: "Waiting for Superwhisper recording. Click to cancel.",
+  });
+  bridge.getStatus.mockResolvedValueOnce({
+    supported: true,
+    root,
+    activeArms: [armFixture(target)],
   });
   await waiting.click();
   await expect.element(waiting).toBeEnabled();
@@ -209,9 +480,174 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await expect.element(row.getByText("Waiting…", { exact: true })).not.toBeInTheDocument();
 });
 
-it("delivers away from the draft route and deduplicates a native replay", async () => {
+it("reconciles active arms and pending deliveries when the window regains focus", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  const idle = screen.getByRole("button", { name: "Consume Superwhisper recording" });
+  await expect.element(idle).toBeEnabled();
+  expect(bridge.getStatus).toHaveBeenCalledOnce();
+  expect(bridge.listPendingDeliveries).toHaveBeenCalledOnce();
+  await act(() => emit({ type: "arm-updated", arm: armFixture(target) }));
+  await expect
+    .element(
+      screen.getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." }),
+    )
+    .toBeEnabled();
+  await act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.element(idle).toBeEnabled();
+  expect(bridge.getStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.listPendingDeliveries).toHaveBeenCalledTimes(2);
+});
+
+it("ignores a live delivery during cancel and a stale pending delivery after cancel", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture(target, "browser-cancel");
+  const pending = Promise.withResolvers<ReadonlyArray<typeof delivery>>();
+  const cancelling = Promise.withResolvers<Awaited<ReturnType<typeof bridge.cancel>>>();
+  bridge.listPendingDeliveries.mockReturnValue(pending.promise);
+  bridge.cancel.mockReturnValueOnce(cancelling.promise);
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(draftId, "Original");
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  await screen
+    .getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." })
+    .click();
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Original");
+  await act(() => cancelling.resolve({ cancelled: true, arm: null }));
+  await act(() => pending.resolve([delivery]));
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Original");
+  expect(prepareSuperwhisperTurn).not.toHaveBeenCalled();
+  expect(sendTurn).not.toHaveBeenCalled();
+  expect(bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+});
+
+it("replays a suppressed delivery when cancellation fails", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit, root } = bridgeFixture();
+  const delivery = deliveryFixture(target, "cancel-failed");
+  const cancelling = Promise.withResolvers<Awaited<ReturnType<typeof bridge.cancel>>>();
+  bridge.cancel.mockReturnValueOnce(cancelling.promise);
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  await screen
+    .getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." })
+    .click();
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  expect(prepareSuperwhisperTurn).not.toHaveBeenCalled();
+  bridge.getStatus.mockResolvedValueOnce({
+    supported: true,
+    root,
+    activeArms: [{ ...armFixture(target), state: "delivering", deliveryId: delivery.deliveryId }],
+  });
+  bridge.listPendingDeliveries.mockResolvedValueOnce([delivery]);
+  await act(() => cancelling.reject(new Error("Cancel failed")));
+  await expect.poll(() => bridge.acknowledgeDelivery.mock.calls.length).toBe(1);
+  expect(bridge.getStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.listPendingDeliveries).toHaveBeenCalledTimes(2);
+  expect(sendTurn).toHaveBeenCalledOnce();
+  expect(sendTurn.mock.calls[0]?.[0].input.message.text).toBe(delivery.text);
+});
+
+it("keeps a cancelled delivery blocked across a coordinator remount during preparation", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture(target, "cancel-remount");
+  const preparation = Promise.withResolvers<void>();
+  mockSuccessfulTurn(preparation.promise);
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(draftId, "Original");
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<SuperwhisperCoordinator />);
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  expect(prepareSuperwhisperTurn).toHaveBeenCalledOnce();
+  await act(() => emit({ type: "arm-ended", arm: { ...armFixture(target), state: "cancelled" } }));
+  await screen.rerender(null);
+  await screen.rerender(<SuperwhisperCoordinator />);
+  expect(bridge.onEvent).toHaveBeenCalledTimes(2);
+  await act(() => preparation.resolve());
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Original");
+  expect(sendTurn).not.toHaveBeenCalled();
+  expect(bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+});
+
+it("shows and cancels the promoted draft arm only in its matching thread environment", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(
+    <>
+      <SuperwhisperCoordinator />
+      <ComposerSuperwhisperButton target={{ kind: "thread", environmentId: localId, threadId }} />
+      <ComposerSuperwhisperButton target={{ kind: "thread", environmentId: remoteId, threadId }} />
+    </>,
+  );
+  const store = useComposerDraftStore.getState();
+  const arm = armFixture(target);
+  await act(() => {
+    store.retainDraftThread(draftId);
+    emit({ type: "arm-updated", arm });
+    store.markDraftThreadPromoting(draftId);
+  });
+  const waiting = screen.getByRole("button", {
+    name: "Waiting for Superwhisper recording. Click to cancel.",
+  });
+  await expect.element(waiting).toBeEnabled();
+  await act(() => store.finalizePromotedDraftThread(draftId));
+  await expect.element(waiting).toBeEnabled();
+  await act(() => useComposerDraftStore.setState({ promotedDraftRedirects: {} }));
+  await expect
+    .element(screen.getByRole("button", { name: "Consume Superwhisper recording" }))
+    .toBeEnabled();
+  await waiting.click();
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+  expect(bridge.arm).not.toHaveBeenCalled();
+});
+
+it.each(["discarded", "promoted", "delivering"] as const)(
+  "cancels only a discarded recording when the draft is %s",
+  async (transition) => {
+    using _draft = setupDraft();
+    const { bridge, emit } = bridgeFixture();
+    using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+    await using screen = await render(<Fixture />);
+    await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+    const arm = armFixture(target);
+    if (transition === "delivering") {
+      await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "delivering" } }));
+    }
+    const store = useComposerDraftStore.getState();
+    await act(() => {
+      if (transition === "promoted") {
+        store.markDraftThreadPromoting(draftId);
+        store.finalizePromotedDraftThread(draftId);
+      } else {
+        store.clearDraftThread(draftId);
+      }
+    });
+    expect(store.getDraftSession(draftId)).toBeNull();
+    if (transition === "discarded") {
+      expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+      expect(useSuperwhisperStore.getState().armsById).toEqual({});
+    } else {
+      expect(bridge.cancel).not.toHaveBeenCalled();
+      expect(useSuperwhisperStore.getState().armsById[arm.armId]?.target).toEqual(target);
+    }
+  },
+);
+
+it("delivers away from the draft route and deduplicates a native replay", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit, root } = bridgeFixture();
   const delivery = deliveryFixture(target, "browser-replay");
   const arm = {
     ...armFixture(target),
@@ -219,49 +655,9 @@ it("delivers away from the draft route and deduplicates a native replay", async 
     deliveryId: delivery.deliveryId,
   } as const;
   const initialDeliveries = Promise.withResolvers<ReadonlyArray<typeof delivery>>();
-  bridge.getStatus.mockImplementation(async () => ({
-    supported: true,
-    root: {
-      status: "ready",
-      recordingsDir: "/fixture",
-      overrideDir: null,
-      candidates: [],
-      message: null,
-    },
-    activeArms: [arm],
-  }));
+  bridge.getStatus.mockResolvedValue({ supported: true, root, activeArms: [arm] });
   bridge.listPendingDeliveries.mockReturnValue(initialDeliveries.promise);
-  vi.mocked(prepareSuperwhisperTurn).mockImplementation(async ({ draft }) => ({
-    input: {
-      threadId,
-      modelSelection: { instanceId: providerId, model: "gpt-5.5" },
-      modelSelectionExplicit: false,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      dispatchMode: "start",
-      allowQueuedToolBoundaryDelivery: false,
-      serverResolvesWorktreeBase: true,
-      message: { role: "user", text: draft.prompt, attachments: [] },
-    },
-    snapshot: {
-      messageText: draft.prompt,
-      draftText: draft.prompt,
-      replyTo: null,
-      images: [],
-      files: [],
-      attachments: [],
-      terminalContexts: [],
-      threadContexts: [],
-      workstreamContexts: [],
-      environmentContexts: [],
-      previewAnnotations: [],
-      reviewComments: [],
-    },
-  }));
-  sendTurn.mockImplementation(async ({ beforeDispatch }) => {
-    await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
-    return AsyncResult.success({ sequence: 1 });
-  });
+  mockSuccessfulTurn();
   const store = useComposerDraftStore.getState();
   store.retainDraftThread(draftId);
   store.setPrompt(draftId, "Live browser draft");
@@ -296,4 +692,50 @@ it("omits the composer action without a desktop bridge", async () => {
   await expect
     .element(screen.getByRole("button", { name: "Consume Superwhisper recording" }))
     .not.toBeInTheDocument();
+});
+
+it("shows an empty draft immediately on click and keeps it visible after stepping away and cancelling", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const arm = armFixture(target, "filtered-draft-arm");
+  const pending = Promise.withResolvers<typeof arm>();
+  bridge.arm.mockReturnValueOnce(pending.promise);
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture routeDraftId={draftId} />);
+  const row = screen.getByTestId("sidebar-draft-row");
+  await expect.element(row).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  await expect.element(row.getByText("Starting…", { exact: true })).toBeVisible();
+  await expect
+    .element(row.getByText("Waiting for Superwhisper", { exact: true }).last())
+    .toBeVisible();
+
+  // Stepping off the draft route keeps the in-progress Superwhisper draft visible.
+  await screen.rerender(<Fixture routeDraftId={null} />);
+  await act(() => pending.resolve({ ...arm, state: "bound" }));
+  await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
+
+  await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
+  await expect.element(row.getByText("Post-processing…", { exact: true })).toBeVisible();
+
+  // Cancelling keeps the retained draft visible as a regular draft.
+  await screen
+    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
+    .click();
+  await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
+});
+
+it("lists an empty draft when an active Superwhisper arm arrives via event after stepping away", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const arm = { ...armFixture(target, "event-draft-arm"), state: "bound" as const };
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture routeDraftId={null} />);
+  const row = screen.getByTestId("sidebar-draft-row");
+  await expect.element(row).not.toBeInTheDocument();
+
+  await act(() => emit({ type: "arm-updated", arm }));
+  await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.retained).toBe(true);
 });

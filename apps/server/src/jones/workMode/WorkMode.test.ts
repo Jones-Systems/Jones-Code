@@ -68,6 +68,7 @@ import {
   type WorkModeCandidate,
 } from "./Policy.ts";
 import * as WorkMode from "./WorkMode.ts";
+import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -152,6 +153,8 @@ const dependencies = Layer.mergeAll(
     get: () => Effect.succeedSome(runtime),
   }),
   Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void }),
+  // Upstream: the orchestrator consults prepared background compactions.
+  BackgroundCompactionService.layer,
   NodeServices.layer,
 );
 const orchestratorLayer = Orchestrator.layer.pipe(Layer.provideMerge(dependencies));

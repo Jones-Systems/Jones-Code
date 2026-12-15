@@ -1,0 +1,22 @@
+name: Jones Typecheck task cache
+description: Run Typecheck with optional Jones remote task caching
+inputs:
+  mode:
+    description: Remote cache mode requested by the calling Typecheck job
+    default: read
+  endpoint:
+    description: Clean HTTPS cache namespace URL
+    required: false
+  read-token:
+    description: Read-only credential for the Jones cache Worker
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Run Typecheck
+      shell: bash
+      env:
+        JONES_TASK_CACHE_MODE: ${{ inputs.mode }}
+        JONES_TASK_CACHE_URL: ${{ inputs.endpoint }}
+        T3_TASK_CACHE_READ_TOKEN: ${{ inputs.read-token }}
+      run: node scripts/jones/ci/typecheck-task-cache.mjs

@@ -7,15 +7,18 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodePath from "node:path";
 import { canonical, exists, openAbsolute, git } from "./Filesystem.ts";
+import { approvedInventoryMatches } from "./CheckoutInventory.ts";
 import { binding, incarnation, type Binding } from "./OutputAttestation.ts";
 import {
   finalCheck,
   qualify,
+  registrationMatches,
   storeAnchored,
   type QualificationInput,
   type QualificationResult,
 } from "./Qualification.ts";
 import {
+  agentReceiptPrefix,
   Receipts,
   RetirementError,
   RetirementReservationOwner,
@@ -56,6 +59,11 @@ export interface RetirementRequest {
   cause: RetirementReceipt["cause"];
   projectRoot: string;
   worktree: string;
+  exact?: {
+    readonly receiptId: string;
+    readonly fingerprint: string;
+    readonly approvalCurrent: Effect.Effect<boolean>;
+  };
   maxLevel: "contained" | "branch-retained";
   // Existing native admission and automatic assessment run BEFORE acquiring either reservation.
   admit: Effect.Effect<void, RetirementError>;
@@ -166,6 +174,8 @@ const factsChanged = (
   canonical(remaining.ignored) !== canonical(final.ignored) ||
   canonical(remaining.capturedConfig) !== canonical(final.capturedConfig) ||
   remaining.sparsePatterns !== final.sparsePatterns ||
+  remaining.adminDigest !== final.adminDigest ||
+  remaining.checkoutDigest !== final.checkoutDigest ||
   remaining.consumers?.coverage.process?.processPolicy?.basisDigest !==
     final.consumers?.coverage.process?.processPolicy?.basisDigest;
 // After removal the branch must still name the preserve commit wherever the receipt says it lives.
@@ -197,12 +207,20 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
   request: RetirementRequest,
 ) {
   const store = yield* Receipts;
-  const reconciled = yield* finishInterrupted(request);
-  if (reconciled) return reconciled;
+  if (request.exact) {
+    // A thread proposal never authorizes finishing a previous owner's operation.
+    yield* store.writable(request.worktree);
+    yield* request.admit;
+  } else {
+    const reconciled = yield* finishInterrupted(request);
+    if (reconciled) return reconciled;
+  }
   const input = yield* request.observe;
   const previous = yield* io(request.worktree, () => qualify(input));
   // Automatic runs and Propose never preserve, so they never push.
-  const offered = request.cause === "owner_action" ? request.preserve : undefined;
+  if (request.exact && previous.fingerprint !== request.exact.fingerprint)
+    return yield* new RetirementError({ reason: "proposal_changed", target: request.worktree });
+  const offered = !request.exact && request.cause === "owner_action" ? request.preserve : undefined;
   const preserve = offered && preservable(previous) ? offered : undefined;
   // A held result carries no level; HEAD's containing refs give it as they stand before preserving.
   const level = preserve
@@ -233,7 +251,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
       Effect.gen(function* () {
         yield* request.revalidate;
         const bound = input.expected,
-          id = NodeCrypto.randomUUID();
+          id = request.exact?.receiptId ?? NodeCrypto.randomUUID();
         const record: ReservationRecord = {
           schema: "workspace-reservation/v1",
           admin_id: bound.admin_id,
@@ -309,6 +327,29 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
             }),
         });
         const revalidate = verifyReservation.pipe(Effect.andThen(request.revalidate));
+        const beforeExactEffect = Effect.gen(function* () {
+          if (
+            !(yield* io(request.worktree, () =>
+              registrationMatches(request.projectRoot, bound, receipt.qualification, "present"),
+            ))
+          )
+            return yield* new RetirementError({
+              reason: "binding_changed",
+              target: request.worktree,
+            });
+          yield* revalidate;
+          // Recheck both deletion roots after blocking checks. Read expiry last.
+          if (
+            !(yield* io(request.worktree, () =>
+              approvedInventoryMatches(bound, previous, input.attestations),
+            )) ||
+            !(yield* request.exact!.approvalCurrent)
+          )
+            return yield* new RetirementError({
+              reason: "binding_changed",
+              target: request.worktree,
+            });
+        });
         const execution = Effect.gen(function* () {
           yield* store.begin(receipt);
           began = true;
@@ -317,7 +358,11 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           const final = yield* io(request.worktree, () =>
             finalCheck(freshInput, previous, preserve ? "preserve" : "retirable"),
           );
-          if (final.conflict || canonical(freshInput.expected) !== canonical(bound))
+          if (
+            final.conflict ||
+            (request.exact && final.result.fingerprint !== request.exact.fingerprint) ||
+            canonical(freshInput.expected) !== canonical(bound)
+          )
             return yield* new RetirementError({
               reason: "final_check_conflict",
               target: request.worktree,
@@ -421,6 +466,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
               });
           }
           for (const ref of receipt.preservationRefs) {
+            if (request.exact) yield* beforeExactEffect;
             effected = true;
             yield* io(request.worktree, () =>
               git(request.projectRoot, [
@@ -455,7 +501,12 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           const remainingInput = yield* request.observe;
           const remaining = yield* io(request.worktree, () => qualify(remainingInput));
           if (!preserve || !kept) {
-            if (remaining.outcome !== "retirable" || factsChanged(remaining, final.result, bound))
+            if (
+              remaining.outcome !== "retirable" ||
+              (request.exact &&
+                (remaining.untrackedPaths?.length || remaining.preservationTips?.length)) ||
+              factsChanged(remaining, final.result, bound)
+            )
               return yield* new RetirementError({
                 reason: "remaining_fact_changed",
                 target: request.worktree,
@@ -507,19 +558,21 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           }
           // Qualification already classified these ignored roots as discardable. Git can delete a read-only
           // tree (a Go module cache is 0555 throughout) only once its directories are writable.
-          yield* Effect.tryPromise({
-            try: () =>
-              makeRootsWritable(
-                bound,
-                journal.filter((e) => e.kind === "ignored").map((e) => e.path),
-              ),
-            catch: (cause) =>
-              new RetirementError({
-                target: request.worktree,
-                reason: "readonly_tree_unwritable",
-                cause,
-              }),
-          });
+          if (request.exact) yield* beforeExactEffect;
+          else
+            yield* Effect.tryPromise({
+              try: () =>
+                makeRootsWritable(
+                  bound,
+                  journal.filter((e) => e.kind === "ignored").map((e) => e.path),
+                ),
+              catch: (cause) =>
+                new RetirementError({
+                  target: request.worktree,
+                  reason: "readonly_tree_unwritable",
+                  cause,
+                }),
+            });
           if (preserve && kept) {
             kept.forced = true;
             yield* store.finish({ ...receipt, state: "intent" });
@@ -554,10 +607,12 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           if (preserve && kept)
             kept.readback = yield* preserveReadback(preserve.git, request.projectRoot, kept);
           if (readback !== "retired") {
-            // Only a clean git refusal proves the checkout was left alone; anything else may be half removed.
+            // A nonzero exit can leave both registration and root intact after deleting
+            // descendants. An exact approval has no authority to retry that operation.
             const interrupted =
               removed._tag === "Failure" && removed.failure.reason !== REMOVAL_REFUSED;
             receipt.state =
+              !request.exact &&
               readback === "present" &&
               removed._tag === "Failure" &&
               !interrupted &&
@@ -627,7 +682,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           ),
           Effect.ensuring(
             Effect.suspend(() =>
-              !began || terminal
+              !began || (terminal && !(request.exact && receipt.state === "partial"))
                 ? io(request.worktree, () => releaseReservation(bound, record)).pipe(Effect.orDie)
                 : Effect.void,
             ),
@@ -645,7 +700,7 @@ type InterruptedRequest = Pick<
   readonly finishResidue?: boolean;
 };
 // Records are keyed by the canonical checkout path; a request may name it by another spelling.
-const findInterrupted = Effect.fn("WorkspaceRetirement.findInterrupted")(function* (
+export const findInterrupted = Effect.fn("WorkspaceRetirement.findInterrupted")(function* (
   worktree: string,
 ) {
   const store = yield* Receipts;
@@ -727,8 +782,9 @@ const reconcileInterrupted = Effect.fn("WorkspaceRetirement.reconcileInterrupted
   const store = yield* Receipts;
   const stale = yield* findInterrupted(request.worktree);
   if (!stale) return null;
-  // Only an executor that never wrote a terminal state is reconciled; partial receipts keep holding.
-  if (stale.state !== "intent")
+  // An agent intent cannot be replayed by Settings or a sweep. The journal names
+  // roots only and cannot prove that every approved descendant is still intact.
+  if (stale.receipt.id.startsWith(agentReceiptPrefix) || stale.state !== "intent")
     return yield* new RetirementError({ target: request.worktree, reason: "retiring" });
   const receipt = stale.receipt,
     bound = receipt.binding;
@@ -884,6 +940,11 @@ async function removalReadback(
     const present = await exists(receipt.binding.path),
       registered = listed.includes("worktree " + receipt.binding.path);
     if (present || registered) return present && registered ? "present" : "unknown";
+    if (
+      receipt.id.startsWith(agentReceiptPrefix) &&
+      !(await registrationMatches(projectRoot, receipt.binding, receipt.qualification, "absent"))
+    )
+      return "unknown";
     if (!(await receiptRefsRead(projectRoot, receipt))) return "unknown";
     // No restore input is read from the removed admin directory.
     await NodeFSP.stat(receipt.binding.git_common_dir);

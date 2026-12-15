@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import {
@@ -98,6 +99,7 @@ import * as EnvironmentAuth from "../src/auth/EnvironmentAuth.ts";
 import * as PairingGrantStore from "../src/auth/PairingGrantStore.ts";
 import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
 import * as SessionStore from "../src/auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../src/jones/auth/SessionInvalidation.testkit.ts";
 import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../src/background/HostPowerMonitor.ts";
 import * as CheckpointDiffQuery from "../src/checkpointing/CheckpointDiffQuery.ts";
@@ -272,7 +274,7 @@ const CLIENT_HISTORY_OPT_INS = {
 } satisfies Required<
   Omit<
     typeof EnvironmentOrchestrationThreadHistoryQuery.Type,
-    "cursor" | "throughEntryId" | "view" | "detach"
+    "cursor" | "throughEntryId" | "throughStart" | "view" | "detach"
   >
 >;
 const CLIENT_SHELL_OPT_INS = {
@@ -1382,6 +1384,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(HostResources.HostResources)({ pressure: Stream.never }),
         Layer.mock(McpAppRequests.McpAppRequests)({}),
         Layer.mock(McpSignIn.McpSignIn)({}),
+        McpProviderSessions.layer,
         Layer.mock(ModelManifest.ModelManifest)({}),
         Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
         Layer.mock(PairingGrantStore.PairingGrantStore)({}),
@@ -1592,7 +1595,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
           legacyCookieName: undefined,
           markConnected: () => Effect.void,
           markDisconnected: () => Effect.void,
-          awaitInvalidation: () => Effect.never,
+          ...mockSessionInvalidation(),
           // Jones records each client's surface and version when its socket upgrades.
           recordClientConnection: () => Effect.void,
         }),

@@ -51,6 +51,23 @@ export function startupRecoveryHelpDetails(input: {
 }
 
 /**
+ * The text copied by the "Manual update required" menu dialog. Upstream opens its public
+ * download page there; Jones Code has none, and an upstream build would replace this app.
+ */
+export function manualUpdateHelpDetails(input: {
+  readonly appVersion: string;
+  readonly availableVersion: string;
+}): string {
+  return [
+    `Jones Code ${input.appVersion} found version ${input.availableVersion}, but this copy cannot install updates itself.`,
+    "",
+    "- Update steps: docs/user/updating.md and docs/user/install.md.",
+    "- Do not install an upstream T3 Code build or open its download page. It shares this app's bundle ID and would replace Jones Code.",
+    `- ${NO_UPSTREAM_COMMANDS}`,
+  ].join("\n");
+}
+
+/**
  * Remedy for a T3 home that another server owns. Returns `undefined` for owners that
  * need no Jones-specific wording (a foreground `t3 serve` or an SSH-started server).
  */

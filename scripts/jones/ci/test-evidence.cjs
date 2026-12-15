@@ -86,10 +86,14 @@ function main() {
     repository: process.env.GITHUB_REPOSITORY,
     commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     eventCommit: process.env.GITHUB_SHA,
+    // Result reuse accepts a receipt only from a canonical main push.
+    event: process.env.GITHUB_EVENT_NAME ?? null,
+    ref: process.env.GITHUB_REF ?? null,
     run: process.env.GITHUB_RUN_ID,
     attempt: process.env.GITHUB_RUN_ATTEMPT,
     job: process.env.GITHUB_JOB,
     command: process.env.TEST_COMMAND,
+    serverEnvironmentDigest: process.env.JONES_SERVER_ENVIRONMENT_DIGEST,
     outcome: process.env.TEST_OUTCOME,
     node: process.version,
     // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone CI receipt records the executing runner's actual platform without loading application services.

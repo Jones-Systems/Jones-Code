@@ -1,9 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import type {
-  DesktopUpdateActionResult,
-  DesktopUpdateCheckResult,
-  DesktopUpdateState,
+import {
+  type DesktopUpdateActionResult,
+  type DesktopUpdateCheckResult,
+  type DesktopUpdateState,
+  EnvironmentId,
 } from "@t3tools/contracts";
+import { bulkReviewKey } from "../installStatus/BulkInstallChoices";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -64,6 +66,37 @@ function jonesState(
   const state = checkedState();
   return { ...state, jones: { ...state.jones!, phase, ...(message ? { message } : {}) } };
 }
+
+describe("bulk install review identity", () => {
+  it("invalidates consent on any release, Laptop, membership or eligibility change, but keeps it across reordering", () => {
+    const laptop = EnvironmentId.make("laptop");
+    const peer = EnvironmentId.make("mini");
+    const build = {
+      artifactId: 9,
+      version: "1.0.0",
+      sourceSha: "a".repeat(40),
+      sourceTree: "b".repeat(40),
+    };
+    const local = { environmentId: laptop, automatic: true };
+    const remote = { environmentId: peer, automatic: true };
+    const machines = [local, remote];
+    const key = bulkReviewKey(build, laptop, machines, []);
+    for (const change of [
+      { artifactId: 10 },
+      { version: "1.0.1" },
+      { sourceSha: "d".repeat(40) },
+      { sourceTree: "e".repeat(40) },
+    ]) {
+      expect(bulkReviewKey({ ...build, ...change }, laptop, machines, [])).not.toBe(key);
+    }
+    expect(bulkReviewKey(build, peer, machines, [])).not.toBe(key);
+    expect(bulkReviewKey(build, laptop, [local], [])).not.toBe(key);
+    expect(bulkReviewKey(build, laptop, [local, { ...remote, automatic: false }], [])).not.toBe(
+      key,
+    );
+    expect(bulkReviewKey(build, laptop, [remote, local], [])).toBe(key);
+  });
+});
 
 describe("sidebar manual update check feedback", () => {
   beforeEach(() => toast.add.mockClear());

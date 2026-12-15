@@ -4,20 +4,29 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
 import * as Effect from "effect/Effect";
 import * as NodeURL from "node:url";
+import { adoptsExistingResources, baseNameForStack } from "../jones/deploymentProfile.ts";
 
 const protocol = new URL("../vendor/vite-plus-remote-cache-cloudflare/", import.meta.url);
 
+// The Jones stack names every resource `jones-task-cache[-<stage>]`; upstream keeps `t3-task-cache`.
 export const cacheName = Effect.gen(function* () {
-  const { stage } = yield* Alchemy.Stack;
-  return stage === "prod" ? "t3-task-cache" : `t3-task-cache-${stage}`;
+  const { name: stack, stage } = yield* Alchemy.Stack;
+  const base = baseNameForStack(stack);
+  return stage === "prod" ? base : `${base}-${stage}`;
 });
+
+// Upstream adopts its existing production resources; the Jones stack forces no adoption. The D1
+// provider still reads a same-named database as ours, so the README requires planning the first
+// Jones deployment and seeing a create for every database and bucket: migration 0003 drops the
+// cache tables of whatever database it runs against.
+const adoption = Alchemy.Stack.pipe(Effect.map(({ name }) => adoptsExistingResources(name)));
 
 export const Index = cacheName.pipe(
   Effect.flatMap((name) =>
     Cloudflare.D1.Database("Index", {
       name,
       migrations: NodeURL.fileURLToPath(new URL("migrations", protocol)),
-    }).pipe(adopt(true), retain()),
+    }).pipe(adopt(adoption), retain()),
   ),
 );
 
@@ -32,7 +41,7 @@ export const Artifacts = cacheName.pipe(
           abortMultipartUploadsTransition: { condition: { type: "Age", maxAge: 86400 } },
         },
       ],
-    }).pipe(adopt(true), retain()),
+    }).pipe(adopt(adoption), retain()),
   ),
 );
 

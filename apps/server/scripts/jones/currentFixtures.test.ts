@@ -293,6 +293,9 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 192, name: "UnreleasedWorkspaceClaims" },
           { id: 193, name: "LinkedSendOrigins" },
           { id: 194, name: "LinkedSendRejections" },
+          { id: 195, name: "WorkstreamAlwaysShow" },
+          { id: 196, name: "ThreadChecklists" },
+          { id: 197, name: "IngressProvenanceThreadIndex" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

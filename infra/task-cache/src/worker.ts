@@ -13,6 +13,7 @@ import * as NativeClients from "./NativeClients.ts";
 import * as Savings from "./Savings.ts";
 import type { ProtocolBindings } from "./protocolTypes.ts";
 import * as Resources from "./resources.ts";
+import * as JonesConfig from "../jones/workerConfig.ts";
 
 export class Worker extends Cloudflare.Worker<Worker, {}>()("Cache") {}
 
@@ -31,6 +32,10 @@ export const layer = Worker.make(
     const nativeClients = yield* Cloudflare.R2.ReadWriteBucket(yield* Resources.NativeClients);
     const developerKeys = yield* Config.Redacted("DEVELOPER_KEYS");
     const readerKeys = yield* Config.Redacted("READER_KEYS");
+    // Jones deployment: pinned repository identity and writer workflow allowlist.
+    const writerPolicy = yield* JonesConfig.writerPolicy;
+    const cleanup = Cleanup.budget(writerPolicy !== undefined);
+    const basicDeveloperKeys = writerPolicy ? "{}" : Redacted.value(developerKeys);
     const reads = yield* Cloudflare.RateLimit("READ_LIMITER", {
       namespaceId: "1001",
       simple: { limit: 600, period: 60 },
@@ -43,11 +48,12 @@ export const layer = Worker.make(
       return Cache.Bindings.of({
         INDEX: yield* database.raw,
         ARTIFACTS: (yield* artifacts.raw) as unknown as ProtocolBindings["ARTIFACTS"],
-        GC_BATCH_SIZE: String(Cleanup.batchSize),
-        developerKeys: Redacted.value(developerKeys),
+        GC_BATCH_SIZE: String(cleanup.batchSize),
+        developerKeys: basicDeveloperKeys,
         readerKeys: Redacted.value(readerKeys),
         readLimit: yield* reads.raw,
         storeLimit: yield* writes.raw,
+        writerPolicy,
       });
     });
     const nativeRuntime = NativeClients.layer.pipe(
@@ -57,7 +63,7 @@ export const layer = Worker.make(
           Effect.gen(function* () {
             return NativeClients.Bindings.of({
               CLIENTS: yield* nativeClients.raw,
-              developerKeys: Redacted.value(developerKeys),
+              developerKeys: basicDeveloperKeys,
               readerKeys: Redacted.value(readerKeys),
               readLimit: yield* reads.raw,
               storeLimit: yield* writes.raw,
@@ -78,7 +84,7 @@ export const layer = Worker.make(
       ]),
     );
     yield* Cloudflare.Workers.cron("* * * * *", () =>
-      Cleanup.run().pipe(Effect.provide(runtime), Effect.orDie),
+      Cleanup.run(cleanup.batches).pipe(Effect.provide(runtime), Effect.orDie),
     );
     yield* Cloudflare.Workers.cron("0 * * * *", () =>
       Savings.Savings.pipe(
@@ -105,10 +111,13 @@ export const layer = Worker.make(
       Cloudflare.R2.ReadWriteBucketBinding,
       Cloudflare.Workers.RateLimitBinding,
       Cloudflare.Workers.CronEventSourceLive,
+      // The deployment profile's single Axiom decision gates the resources and the exporter together.
       Layer.unwrap(
-        Effect.map(Observability, ({ traces, token }) =>
-          Axiom.Telemetry({ serviceName: "t3-task-cache", traces, token }),
-        ),
+        Effect.gen(function* () {
+          if (!(yield* JonesConfig.axiomEnabled)) return Layer.empty;
+          const { traces, token } = yield* Observability;
+          return Axiom.Telemetry({ serviceName: "t3-task-cache", traces, token });
+        }),
       ),
     ]),
   ),

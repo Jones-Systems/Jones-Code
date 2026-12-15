@@ -6,5 +6,11 @@
     "types": ["node"],
     "erasableSyntaxOnly": false
   },
-  "include": ["alchemy.run.ts", "src/**/*.ts", "scripts/**/*.ts", "types/**/*.d.ts"]
+  "include": [
+    "alchemy.run.ts",
+    "jones/**/*.ts",
+    "src/**/*.ts",
+    "scripts/**/*.ts",
+    "types/**/*.d.ts"
+  ]
 }

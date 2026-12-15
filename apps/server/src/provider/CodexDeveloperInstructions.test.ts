@@ -7,9 +7,11 @@ import {
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-  T3_CODE_ORCHESTRATION_SECTIONS,
+  t3CodeOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
+
+// Codex alone carries the theme-routing line (Layer 2: `{ themeRouting: true }`).
+const CODEX_ORCHESTRATION_SECTIONS = t3CodeOrchestrationSections(undefined, { themeRouting: true });
 
 describe("buildCodexAdditionalContext", () => {
   describe.each([
@@ -98,7 +100,7 @@ describe("Codex orchestration context", () => {
     );
     NodeAssert.equal(
       sections.map((entry) => entry.value).join("\n\n"),
-      T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+      CODEX_ORCHESTRATION_SECTIONS.join("\n\n"),
     );
     NodeAssert.match(context.t3_code_runtime!.value, /running in Jones Code/);
     NodeAssert.match(context.t3_code_runtime!.value, /product ID: jones-code/);
@@ -118,11 +120,11 @@ describe("Codex orchestration context", () => {
       .map((key) => context[key]!);
     NodeAssert.deepEqual(
       sections,
-      T3_CODE_ORCHESTRATION_SECTIONS.map((value) => ({ kind: "application", value })),
+      CODEX_ORCHESTRATION_SECTIONS.map((value) => ({ kind: "application", value })),
     );
     NodeAssert.equal(
       sections.map((entry) => entry.value).join("\n\n"),
-      T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+      CODEX_ORCHESTRATION_SECTIONS.join("\n\n"),
     );
     NodeAssert.match(context.t3_code_runtime!.value, /running in Jones Code/);
     NodeAssert.match(context.t3_code_runtime!.value, /product ID: jones-code/);

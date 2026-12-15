@@ -1,0 +1,42 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "agent-settings",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/settings/handlers.test.ts",
+    "apps/server/src/jones/mcp/settings/handlers.ts",
+    "apps/server/src/jones/mcp/settings/tools.ts",
+    "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+    "apps/server/src/jones/settings/AgentSettingsPolicy.ts",
+    "apps/server/src/jones/settings/AgentSettingsProjects.testkit.ts",
+    "apps/server/src/jones/settings/AgentSettingsProtocol.ts",
+    "apps/server/src/jones/settings/AgentSettingsSecrets.ts",
+    "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+    "apps/server/src/jones/settings/AgentSettingsService.ts",
+    "apps/server/src/jones/cli/settings.ts",
+    "apps/server/src/jones/cli/settings.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/binCli.ts",
+      "to": "apps/server/src/jones/cli/settings.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/settings/AgentSettingsService.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/settings/tools.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/settings/handlers.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "to": "apps/server/src/jones/mcp/settings/tools.ts"
+    }
+  ]
+}
