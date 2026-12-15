@@ -536,7 +536,7 @@ describe("IngressProvenanceService message origins", () => {
   );
 
   it.effect("reads message origin and formats server-injected turn prompt markers", () =>
-    withService({ runs: {} }, (service) =>
+    run({ runs: {} }, (service) =>
       Effect.gen(function* () {
         const jarvisMessageId = MessageId.make("message-turn-jarvis");
         const mobileMessageId = MessageId.make("message-turn-mobile");
@@ -564,7 +564,11 @@ describe("IngressProvenanceService message origins", () => {
           commandId: "cmd-turn-desktop",
           messageId: desktopMessageId,
           threadId,
-          claimed: manual,
+          claimed: {
+            channel: "interactive_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Manual · MacBook",
+          },
           principal: owner,
         });
 
