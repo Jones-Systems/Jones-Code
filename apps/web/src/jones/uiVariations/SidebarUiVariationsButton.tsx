@@ -198,7 +198,6 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                             <span
                               role="status"
                               aria-label={gt`Updated since last viewed`}
-                              title={gt`Updated since last viewed`}
                               className="size-2 shrink-0 rounded-full bg-success"
                             />
                           ) : null}
@@ -206,20 +205,28 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                       ) : null}
                     </button>
                     {canRemove ? (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        aria-label={gt`Remove ${{ name: variation.name }}`}
-                        title={gt`Remove variation`}
-                        onClick={() => void remove(variation.id)}
-                        className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus:inline-flex group-hover:inline-flex group-focus-within:inline-flex pointer-coarse:inline-flex disabled:pointer-events-none disabled:opacity-50"
-                      >
-                        {isRemoving ? (
-                          <Loader2Icon className="size-3.5 animate-spin" />
-                        ) : (
-                          <Trash2Icon className="size-3.5" />
-                        )}
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              aria-label={gt`Remove ${{ name: variation.name }}`}
+                              onClick={() => void remove(variation.id)}
+                              className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus:inline-flex group-hover:inline-flex group-focus-within:inline-flex pointer-coarse:inline-flex disabled:pointer-events-none disabled:opacity-50"
+                            >
+                              {isRemoving ? (
+                                <Loader2Icon className="size-3.5 animate-spin" />
+                              ) : (
+                                <Trash2Icon className="size-3.5" />
+                              )}
+                            </button>
+                          }
+                        />
+                        <TooltipPopup side="top">
+                          <T>Remove variation</T>
+                        </TooltipPopup>
+                      </Tooltip>
                     ) : null}
                   </div>
                 );

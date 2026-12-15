@@ -11,6 +11,7 @@ import {
 import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { useUiVariations } from "./useUiVariations";
 
@@ -258,28 +259,35 @@ export function UiVariationsSettingsSection() {
                           <span
                             role="status"
                             aria-label={gt`Updated since last viewed`}
-                            title={gt`Updated since last viewed`}
                             className="size-2 shrink-0 rounded-full bg-success"
                           />
                         ) : null}
                       </div>
                     </button>
                     {canRemove ? (
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        disabled={isBusy}
-                        aria-label={gt`Remove ${{ name: variation.name }}`}
-                        title={gt`Remove variation`}
-                        onClick={() => void remove(variation.id)}
-                      >
-                        {isRemoving ? (
-                          <Loader2Icon className="size-3.5 animate-spin" />
-                        ) : (
-                          <Trash2Icon className="size-3.5" />
-                        )}
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              disabled={isBusy}
+                              aria-label={gt`Remove ${{ name: variation.name }}`}
+                              onClick={() => void remove(variation.id)}
+                            >
+                              {isRemoving ? (
+                                <Loader2Icon className="size-3.5 animate-spin" />
+                              ) : (
+                                <Trash2Icon className="size-3.5" />
+                              )}
+                            </Button>
+                          }
+                        />
+                        <TooltipPopup side="top">
+                          <T>Remove variation</T>
+                        </TooltipPopup>
+                      </Tooltip>
                     ) : null}
                   </li>
                 );
