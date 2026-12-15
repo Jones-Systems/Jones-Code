@@ -227,6 +227,37 @@ it.effect("launches a deterministic representative of a single verified account"
   }),
 );
 
+it.effect("admits a boolean option sent as text and routes it as a boolean", () =>
+  Effect.gen(function* () {
+    const candidate: Candidate = {
+      id: "codex_fast",
+      observe: Effect.succeed({
+        ...observation("fast-identity", eligible),
+        models: [
+          {
+            slug: model,
+            name: "Synthetic",
+            isCustom: false,
+            capabilities: createModelCapabilities({
+              optionDescriptors: [{ id: "fastMode", label: "Fast", type: "boolean" }],
+            }),
+          },
+        ],
+      }),
+    };
+    const routed = yield* selectAutoAccount({
+      projectId,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make(candidate.id),
+        model,
+        options: [{ id: "fastMode", value: "true" }],
+      },
+      runtimeMode: "full-access",
+    }).pipe(Effect.provide(routingFixture([candidate])));
+    assert.deepEqual(routed.modelSelection.options, [{ id: "fastMode", value: true }]);
+  }),
+);
+
 it.effect("reads the policy clock after an in-flight probe crosses expiry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

@@ -23,6 +23,7 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import { selectionWithBooleanOptionValues } from "../mcp/booleanOptionValues.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
 import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
@@ -251,11 +252,15 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
     };
     const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
     accounts.push({ instanceId: instance.instanceId, digest });
-    const selection = input.selectionForCandidate?.(provider) ?? {
-      instanceId: instance.instanceId,
-      model: modelSelection.model,
-      ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
-    };
+    // Admission refuses "true" and "false" for a boolean option, so read them as booleans first.
+    const selection = selectionWithBooleanOptionValues(
+      provider,
+      input.selectionForCandidate?.(provider) ?? {
+        instanceId: instance.instanceId,
+        model: modelSelection.model,
+        ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
+      },
+    );
     if (
       selectionAdmissionReason({
         providers: [provider],

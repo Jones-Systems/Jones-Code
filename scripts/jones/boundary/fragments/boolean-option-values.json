@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "boolean-option-values",
+  "jonesOwnedPaths": ["apps/server/src/jones/mcp/booleanOptionValues.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/mcp/booleanOptionValues.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "to": "apps/server/src/jones/mcp/booleanOptionValues.ts"
+    }
+  ]
+}
