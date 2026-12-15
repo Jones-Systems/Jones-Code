@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import { canonical, digest } from "../ordinaryCheckout/CheckoutProtocol.ts";
-import { NativeCheckoutOwner } from "./NativeSource.ts";
+import * as Owner from "./NativeCheckoutOwner.ts";
 import { LifecycleError } from "./Protocol.ts";
 import type { NativeTransition } from "./WorkspaceLifecycle.ts";
 
@@ -95,7 +95,7 @@ const assert = Effect.fn("NativeOperation.assert")(function* (
   return provenance;
 });
 
-export const layer = Layer.succeed(NativeCheckoutOwner, {
+export const layer = Layer.succeed(Owner.NativeCheckoutOwner, {
   verify: Effect.fn("NativeOperation.verify")(function* (input, target, birth) {
     const provenance = yield* assert(input, target.checkoutKey);
     const lineage = {

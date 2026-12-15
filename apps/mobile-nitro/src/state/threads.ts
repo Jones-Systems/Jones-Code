@@ -1,3 +1,4 @@
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -90,6 +91,8 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
+  shellStateAtom: environmentShell.stateValueAtom,
+  threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
@@ -204,6 +207,8 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: steadyShells.snapshotAtom,
+  shellStateAtom: environmentShell.stateValueAtom,
+  threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 }).navigationThreadShellsAtom;
@@ -273,6 +278,15 @@ export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection
       current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
     );
   });
+}
+
+/** Drops the composer's model pick once the thread saved it, so other clients' later changes show. */
+export function releaseSavedModelPick(ref: ThreadRef, saved: ModelSelection) {
+  updateComposerSettings(ref, ({ modelSelection: current, ...rest }) =>
+    current === undefined || modelSelectionsEqual(current, saved)
+      ? rest
+      : { ...rest, modelSelection: current },
+  );
 }
 
 /** The permissions the next message runs with; the server records them on the turn. */
@@ -354,6 +368,8 @@ export function sendMessage(
       environmentId: input.environmentId,
       input: {
         threadId: input.threadId,
+        creationSource: "mobile",
+        ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
         message: {
           messageId: MessageId.make(randomUUID()),
           role: "user",

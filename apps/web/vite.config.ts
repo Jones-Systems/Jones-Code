@@ -1,3 +1,9 @@
+import {
+  createPeriodicChromiumGc,
+  hostedLinuxBrowserWorkers,
+  localVitestWorkers,
+  webBrowserChromiumLaunchOptions,
+} from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import * as NodeZlib from "node:zlib";
@@ -127,6 +133,7 @@ const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 
 // Chromium can leave hover media queries disabled after CDP touch emulation is
 // turned off. Give touch tests their own Playwright context from the start.
 const touchTestFiles = ["src/**/*.touch.browser.test.{ts,tsx}"];
+const maybeCollectChromiumGarbage = createPeriodicChromiumGc();
 
 const browserTestProject = {
   extends: true,
@@ -166,6 +173,7 @@ const browserTestProject = {
   test: {
     name: "browser",
     include: ["src/**/*.browser.test.{ts,tsx}"],
+    ...hostedLinuxBrowserWorkers(),
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: ["./test/browserSetup.ts"],
@@ -173,14 +181,17 @@ const browserTestProject = {
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      provider: playwright({ ...webBrowserChromiumLaunchOptions() }),
       instances: [
         { browser: "chromium", exclude: touchTestFiles },
         {
           browser: "chromium",
           name: "browser (chromium touch)",
           include: touchTestFiles,
-          provider: playwright({ contextOptions: { hasTouch: true } }),
+          provider: playwright({
+            ...webBrowserChromiumLaunchOptions(),
+            contextOptions: { hasTouch: true },
+          }),
         },
       ],
       screenshotFailures: false,
@@ -190,7 +201,9 @@ const browserTestProject = {
         installRehearsal: installRehearsalCommand,
         // Playwright's mouse outlives each test, so whatever mounts under its last
         // position starts hovered. test/browserSetup.ts parks it off the page before each test.
-        resetPointer: async ({ page }) => {
+        // Also periodically collect detached iframe V8/Blink heaps on the reused Chromium page.
+        resetPointer: async ({ context, page, testPath }) => {
+          await maybeCollectChromiumGarbage({ context, page, testPath });
           await page.mouse.move(-1, -1);
         },
         // A press held across a render: userEvent only offers whole clicks.
@@ -591,6 +604,7 @@ export default defineConfig(({ command, mode }) => {
     },
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      ...localVitestWorkers(),
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

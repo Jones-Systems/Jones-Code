@@ -1,4 +1,4 @@
-import { ObligationId, ObligationKind } from "@t3tools/contracts";
+import { ObligationId, ObligationKind } from "@t3tools/contracts/jones/threadWait";
 import { assert, describe, it } from "@effect/vitest";
 
 import { projectThreadWait } from "../threadWait/projectThreadWait.ts";

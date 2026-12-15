@@ -40,6 +40,14 @@ import {
 } from "./workstreamReferenceDrop";
 import { WorkstreamContextChip } from "./WorkstreamContextChip";
 import { useWorkstreamSidebarReveal } from "./workstreamSidebarFocus";
+import { openCommandPalette } from "../../commandPaletteBus";
+import { useCommandPaletteStore } from "../../commandPaletteStore";
+import { CommandPalette } from "../../components/CommandPalette";
+import { LAST_USED_PROJECT_STORAGE_KEY } from "../../hooks/useHandleNewThread";
+import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { personalWorkstreamsController } from "../../state/workstreamsPersonal";
+import type { PersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
 const env = EnvironmentId.make("synthetic-env");
 const thread = {
   environmentId: env,
@@ -777,56 +785,56 @@ describe("personal Workstreams native presentation", () => {
     await userEvent.click(page.getByRole("button", { name: "Create “Second group” and move" }));
     expect(controller.createAndAssign).toHaveBeenCalledWith(thread, "Second group");
   });
-  it.each([240, 320])(
-    "keeps the Icon picker within the name field and uses the supplied project order at %s px",
-    async (width) => {
-      using setup = fixture();
-      const projects = ["Zulu", "Alpha"].map((name) => ({
-        projectKey: name,
-        displayName: name,
-        environmentId: env,
-        workspaceRoot: `/synthetic/${name}`,
-        title: name,
-        faviconPath: null,
-        projectIcon: { kind: "emoji" as const, emoji: "🟪" },
-      }));
-      await using screen = await render(
-        <div style={{ width }}>
-          <WorkstreamCreateForm
-            controller={setup.controller}
-            canSetNameIcon
-            nameIconProjects={projects}
-            open
-            onClose={() => {}}
-            onPendingChange={() => {}}
-          />
-        </div>,
-      );
-      const name = screen.getByRole("textbox", { name: "Workstream name" });
-      const picker = screen.getByRole("combobox", { name: "Icon", exact: true });
-      const inputRect = name
-        .element()
-        .closest('[data-slot="input-control"]')!
-        .getBoundingClientRect();
-      const pickerRect = picker.element().getBoundingClientRect();
-      expect(pickerRect.top).toBeGreaterThanOrEqual(inputRect.bottom);
-      expect(pickerRect.right).toBeCloseTo(inputRect.right, 0);
-      expect(pickerRect.width).toBeLessThanOrEqual(inputRect.width);
-      expect(pickerRect.width).toBeGreaterThan(50);
-      await userEvent.click(picker);
-      const options = page.getByRole("option");
-      await expect.element(options.nth(0)).toHaveTextContent("None");
-      await expect.element(options.nth(1)).toHaveAccessibleName("Zulu");
-      await expect.element(options.nth(2)).toHaveAccessibleName("Alpha");
-      await userEvent.click(options.nth(1));
-      await userEvent.fill(name, "New group");
-      await userEvent.click(screen.getByRole("button", { name: "Create", exact: true }));
-      expect(setup.controller.create).toHaveBeenCalledWith({
-        name: "New group",
-        nameIconProjectKey: "Zulu",
-      });
-    },
-  );
+  // The narrowest supported form width is the binding containment case; order and creation
+  // do not depend on width.
+  it("keeps the Icon picker within the name field and uses the supplied project order at 240 px", async () => {
+    const width = 240;
+    using setup = fixture();
+    const projects = ["Zulu", "Alpha"].map((name) => ({
+      projectKey: name,
+      displayName: name,
+      environmentId: env,
+      workspaceRoot: `/synthetic/${name}`,
+      title: name,
+      faviconPath: null,
+      projectIcon: { kind: "emoji" as const, emoji: "🟪" },
+    }));
+    await using screen = await render(
+      <div style={{ width }}>
+        <WorkstreamCreateForm
+          controller={setup.controller}
+          canSetNameIcon
+          nameIconProjects={projects}
+          open
+          onClose={() => {}}
+          onPendingChange={() => {}}
+        />
+      </div>,
+    );
+    const name = screen.getByRole("textbox", { name: "Workstream name" });
+    const picker = screen.getByRole("combobox", { name: "Icon", exact: true });
+    const inputRect = name
+      .element()
+      .closest('[data-slot="input-control"]')!
+      .getBoundingClientRect();
+    const pickerRect = picker.element().getBoundingClientRect();
+    expect(pickerRect.top).toBeGreaterThanOrEqual(inputRect.bottom);
+    expect(pickerRect.right).toBeCloseTo(inputRect.right, 0);
+    expect(pickerRect.width).toBeLessThanOrEqual(inputRect.width);
+    expect(pickerRect.width).toBeGreaterThan(50);
+    await userEvent.click(picker);
+    const options = page.getByRole("option");
+    await expect.element(options.nth(0)).toHaveTextContent("None");
+    await expect.element(options.nth(1)).toHaveAccessibleName("Zulu");
+    await expect.element(options.nth(2)).toHaveAccessibleName("Alpha");
+    await userEvent.click(options.nth(1));
+    await userEvent.fill(name, "New group");
+    await userEvent.click(screen.getByRole("button", { name: "Create", exact: true }));
+    expect(setup.controller.create).toHaveBeenCalledWith({
+      name: "New group",
+      nameIconProjectKey: "Zulu",
+    });
+  });
   it("adds, changes and clears the icon from the ordered Workstream submenu", async () => {
     using setup = fixture();
     const { registry, controller, initial, state } = setup;
@@ -1137,5 +1145,207 @@ describe("personal Workstreams native presentation", () => {
     expect(controller.assign).toHaveBeenLastCalledWith(thread, "synthetic-work");
     expect(unpin).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledOnce();
+  });
+});
+
+function seedPaletteWorkstreams(workstreams: readonly PersonalWorkstream[]): Disposable {
+  personalWorkstreamsController.setEnvironments([
+    {
+      environmentId: env,
+      generation: 1,
+      connected: false,
+      capable: true,
+      writable: false,
+    },
+  ]);
+  personalWorkstreamsController.loadCache({
+    environmentId: env,
+    sequence: 1,
+    workstreams,
+    assignments: [],
+    importIssue: null,
+  });
+  return {
+    [Symbol.dispose]() {
+      personalWorkstreamsController.setEnvironments([]);
+      removeLocalStorageItem(LAST_USED_PROJECT_STORAGE_KEY);
+      localStorage.removeItem("jones:workstreams:named-hidden");
+      useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
+    },
+  };
+}
+
+describe("command palette personal Workstream search", () => {
+  it("lists matching workstreams first ahead of actions and centers the sidebar workstream on Enter, ignoring a gutter copy", async () => {
+    const focusStream: PersonalWorkstream = {
+      id: "ws-focus-migration",
+      name: "Focus Migration",
+      lifecycle: "active",
+      color: null,
+      orderKey: "n",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      deletedAt: null,
+      rev: 1,
+      origin: "synthetic-origin",
+    };
+    using _palette = seedPaletteWorkstreams([focusStream]);
+    const openSidebar = vi.fn();
+    const clearSearch = vi.fn();
+    const expandSnoozedShelf = vi.fn();
+
+    function PaletteHarness() {
+      useWorkstreamSidebarReveal({
+        openSidebar,
+        clearSearch,
+        isSnoozedWorkstream: () => false,
+        expandSnoozedShelf,
+      });
+      return (
+        <CommandPalette>
+          <div data-jones-popout-workstream-sidebar="">
+            <div data-workstream-group-slot={focusStream.id}>
+              <div data-workstream-header style={{ height: 32 }}>
+                Gutter Copy
+              </div>
+            </div>
+          </div>
+          <div data-slot="sidebar">
+            <WorkstreamNativeSidebar
+              controller={personalWorkstreamsController}
+              threads={[]}
+              renderThread={(entry) => <li>{entry.title}</li>}
+              canOperate={() => false}
+              canReorder={() => false}
+              reorder={async () => {}}
+            />
+          </div>
+        </CommandPalette>
+      );
+    }
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <PaletteHarness />
+      </RegistryContext.Provider>,
+    );
+
+    const gutterHeader = screen.container.querySelector<HTMLElement>(
+      `[data-jones-popout-workstream-sidebar] [data-workstream-group-slot="${focusStream.id}"] [data-workstream-header]`,
+    )!;
+    const sidebarHeader = screen.container.querySelector<HTMLElement>(
+      `[data-slot="sidebar"] [data-workstream-group-slot="${focusStream.id}"] [data-workstream-header]`,
+    )!;
+    const gutterScrollIntoView = vi
+      .spyOn(gutterHeader, "scrollIntoView")
+      .mockImplementation(() => {});
+    const sidebarScrollIntoView = vi
+      .spyOn(sidebarHeader, "scrollIntoView")
+      .mockImplementation(() => {});
+
+    openCommandPalette({});
+    const input = page.getByPlaceholder("Search commands, workstreams, projects, and threads...");
+    await expect.element(input).toHaveFocus();
+    await userEvent.fill(input, "focus");
+
+    const firstOption = page.getByRole("option").first();
+    await expect.element(firstOption).toHaveTextContent("Focus MigrationFocus in sidebar");
+    await expect.element(firstOption).toHaveAttribute("data-highlighted");
+
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() => {
+      expect(sidebarScrollIntoView).toHaveBeenCalledWith(
+        expect.objectContaining({ block: "center", inline: "nearest" }),
+      );
+    });
+    expect(gutterScrollIntoView).not.toHaveBeenCalled();
+    expect(openSidebar).toHaveBeenCalledTimes(1);
+    expect(clearSearch).toHaveBeenCalledTimes(1);
+    expect(expandSnoozedShelf).not.toHaveBeenCalled();
+    expect(sidebarHeader.getAttribute("data-workstream-focus-highlight")).toBe("true");
+    expect(useCommandPaletteStore.getState().open).toBe(false);
+  });
+
+  it("expands the snoozed shelf and centers a snoozed workstream selected from the palette", async () => {
+    const snoozedStream: PersonalWorkstream = {
+      id: "ws-quarterly-snoozed",
+      name: "Quarterly Review",
+      lifecycle: "active",
+      color: null,
+      orderKey: "n",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      deletedAt: null,
+      rev: 1,
+      snoozedAt: "2026-12-01T00:00:00.000Z",
+      snoozedUntil: "2099-01-01T00:00:00.000Z",
+      origin: "synthetic-origin",
+    };
+    using _palette = seedPaletteWorkstreams([snoozedStream]);
+    const openSidebar = vi.fn();
+    const clearSearch = vi.fn();
+    const expandSnoozedShelf = vi.fn();
+
+    function SnoozedPaletteHarness() {
+      useWorkstreamSidebarReveal({
+        openSidebar,
+        clearSearch,
+        isSnoozedWorkstream: (id) => id === snoozedStream.id,
+        expandSnoozedShelf,
+      });
+      return (
+        <CommandPalette>
+          <div data-slot="sidebar">
+            <WorkstreamNativeSidebar
+              controller={personalWorkstreamsController}
+              threads={[]}
+              snoozedWorkstreams={[snoozedStream]}
+              renderThread={(entry) => <li>{entry.title}</li>}
+              canOperate={() => false}
+              canReorder={() => false}
+              reorder={async () => {}}
+            />
+            <ul>
+              <li data-snoozed-workstream-id={snoozedStream.id} style={{ height: 32 }}>
+                <button type="button">{snoozedStream.name}</button>
+              </li>
+            </ul>
+          </div>
+        </CommandPalette>
+      );
+    }
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SnoozedPaletteHarness />
+      </RegistryContext.Provider>,
+    );
+
+    const snoozedRow = screen.container.querySelector<HTMLElement>(
+      `[data-snoozed-workstream-id="${snoozedStream.id}"]`,
+    )!;
+    const scrollIntoView = vi.spyOn(snoozedRow, "scrollIntoView").mockImplementation(() => {});
+
+    openCommandPalette({});
+    const input = page.getByPlaceholder("Search commands, workstreams, projects, and threads...");
+    await expect.element(input).toHaveFocus();
+    await userEvent.fill(input, "quarterly");
+
+    const firstOption = page.getByRole("option").first();
+    await expect.element(firstOption).toHaveTextContent("Quarterly ReviewSnoozed");
+    await expect.element(firstOption).toHaveAttribute("data-highlighted");
+
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() => {
+      expect(scrollIntoView).toHaveBeenCalledWith(
+        expect.objectContaining({ block: "center", inline: "nearest" }),
+      );
+    });
+    expect(openSidebar).toHaveBeenCalledTimes(1);
+    expect(clearSearch).toHaveBeenCalledTimes(1);
+    expect(expandSnoozedShelf).toHaveBeenCalledTimes(1);
+    expect(snoozedRow.getAttribute("data-workstream-focus-highlight")).toBe("true");
   });
 });

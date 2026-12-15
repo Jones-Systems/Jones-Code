@@ -5,21 +5,25 @@ import {
   type LinkedRelation,
   type LinkedSnapshot,
 } from "@t3tools/client-runtime/jones/linked-threads";
-import { isParentThreadRelationship } from "@t3tools/client-runtime/state/thread-relationships";
+import {
+  isParentThreadRelationship,
+  type ThreadRelationshipWalkRow,
+} from "@t3tools/client-runtime/state/thread-relationships";
 import type { ThreadEndpointRef } from "@t3tools/contracts/jones/linkedThreads";
 import type { LineageRow } from "../remoteAgentLineage/model";
 
 export type LinkedEntry = {
   readonly key: string;
   readonly endpoint: ThreadEndpointRef;
-  group: LinkedGroup;
+  group: LinkedGroup | "sideChats";
   readonly labels: string[];
   readonly lineage: LineageRow[];
   readonly relations: LinkedRelation[];
   remoteParent: boolean;
   snapshot?: LinkedSnapshot;
 };
-const rank: Record<LinkedGroup, number> = {
+const rank: Record<LinkedEntry["group"], number> = {
+  sideChats: -2,
   delegated: -1,
   continuations: 0,
   parents: 1,
@@ -32,12 +36,13 @@ export function buildLinkedEntries(input: {
   readonly related: readonly LineageRow[];
   readonly active: readonly LineageRow[];
   readonly previous: readonly LineageRow[];
+  readonly sideChats?: readonly ThreadRelationshipWalkRow[];
   readonly relations: readonly LinkedRelation[];
   readonly snapshots: ReadonlyMap<string, LinkedSnapshot>;
   readonly remoteParent?: ThreadEndpointRef;
 }) {
   const entries = new Map<string, LinkedEntry>();
-  const add = (endpoint: ThreadEndpointRef, group: LinkedGroup, label: string) => {
+  const add = (endpoint: ThreadEndpointRef, group: LinkedEntry["group"], label: string) => {
     const key = endpointKey(endpoint);
     let entry = entries.get(key);
     if (!entry) {
@@ -89,6 +94,11 @@ export function buildLinkedEntries(input: {
     )
       entry.lineage.splice(0, entry.lineage.length, row);
   }
+  for (const row of input.sideChats ?? []) {
+    const endpoint = { environmentId: input.subject.environmentId, threadId: row.threadId };
+    const entry = add(endpoint, "sideChats", "Side chat");
+    entry.lineage.push({ kind: "local", row, status: row.edge.status });
+  }
   if (input.remoteParent) add(input.remoteParent, "parents", "Parent agent").remoteParent = true;
   for (const relation of input.relations) {
     if (sameEndpoint(relation.endpoint, input.subject)) continue;
@@ -98,7 +108,7 @@ export function buildLinkedEntries(input: {
     ...entry,
     labels: [...entry.labels].sort((a, b) => {
       const priority = (label: string) =>
-        label === "Delegated task"
+        label === "Delegated task" || label === "Side chat"
           ? -1
           : label.startsWith("Continue")
             ? 0

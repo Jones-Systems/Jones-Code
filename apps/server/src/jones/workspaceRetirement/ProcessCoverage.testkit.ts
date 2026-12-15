@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import { policyIO } from "./LinuxInfrastructureEvidence.testkit.ts";
 import {
   consumerDecision,
   processProbe,
@@ -51,10 +52,10 @@ function darwin(
         : {}),
   });
 }
-function decide(probe: Probe) {
+function decide(probe: Probe, roots: string | readonly string[] = target) {
   const clear: Probe = { observedAt: probe.observedAt, status: "complete", paths: [], limits: [] };
   return consumerDecision(
-    target,
+    roots,
     {
       native: clear,
       services: clear,
@@ -74,6 +75,73 @@ function privateDiagnostics(probe: Probe) {
   NodeAssert.ok(probe.limits.length < 70);
 }
 export const processCoverageCases: Record<string, () => Promise<void>> = {
+  "one bounded process scan covers both exact roots without changing checkout-only decisions":
+    async () => {
+      const admin = "/fixture/admin";
+      const roots = [target, admin];
+      const path = admin + "/logs";
+      for (const surface of ["cwd", "exe", "cmdline", "maps", "lsof", "argv"]) {
+        let scans = 0;
+        const apple = surface === "lsof" || surface === "argv";
+        const io = apple
+          ? darwin(async () => `p101\nn${surface === "lsof" ? path : "/outside"}\np102\n`, {
+              argv: async () => (surface === "argv" ? `tool --root=${path}` : "other"),
+            })
+          : linux({
+              list: async () => {
+                scans++;
+                return ["101"];
+              },
+              readlink: async (file) => (file.endsWith("/" + surface) ? path : "/outside"),
+              read: async (file) =>
+                !file.endsWith("/" + surface)
+                  ? ""
+                  : surface === "maps"
+                    ? `100-200 r-xp 0 0 0 ${path}`
+                    : `tool\0--root=${path}\0`,
+            });
+        const platform = apple ? "darwin" : "linux";
+        const probe = await processProbe(target, platform, io, admin);
+        if (!apple) NodeAssert.equal(scans, 1);
+        NodeAssert.deepEqual(decide(probe, roots).holds, ["active_consumer"], surface);
+        NodeAssert.deepEqual(decide(probe, roots).unknown, []);
+        NodeAssert.deepEqual(decide(probe).holds, []);
+        NodeAssert.deepEqual((await processProbe(target, platform, io)).paths, []);
+      }
+    },
+  "admin matches survive a denied read and only original evidence can carry an exclusion":
+    async () => {
+      const admin = "/fixture/admin";
+      const roots = [target, admin];
+      const probe = await processProbe(
+        target,
+        "linux",
+        policyIO(undefined, {
+          readlink: async (file) => {
+            if (file.endsWith("/cwd")) return admin + "/logs";
+            throw failure("EACCES");
+          },
+        }),
+        admin,
+      );
+      NodeAssert.equal(probe.status, "partial");
+      NodeAssert.deepEqual(decide(probe, roots).holds, ["active_consumer"]);
+      NodeAssert.deepEqual(decide(probe, roots).unknown, []);
+      NodeAssert.deepEqual(decide({ ...probe }, roots).unknown, ["consumer_evidence_unavailable"]);
+    },
+  "process arguments preserve spaces in an exact administrative root": async () => {
+    const admin = "/fixture/linked admin";
+    const argv = `tool --root=${admin}/logs --quiet`;
+    for (const platform of ["linux", "darwin"] as const) {
+      const io =
+        platform === "linux"
+          ? linux({ read: async (file) => (file.endsWith("/cmdline") ? argv : "") })
+          : darwin(async () => "p101\nn/outside\np102\n", { argv: async () => argv });
+      const probe = await processProbe(target, platform, io, admin);
+      NodeAssert.deepEqual(decide(probe, [target, admin]).holds, ["active_consumer"]);
+      NodeAssert.deepEqual((await processProbe(target, platform, io, admin + "-other")).paths, []);
+    }
+  },
   "Linux coverage explains permission, unavailable and oversized reads while retaining active evidence":
     async () => {
       const probe = await processProbe(

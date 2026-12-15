@@ -159,6 +159,98 @@ describe("decideAggregate", () => {
     });
   });
 
+  it("accepts only coherent R2 evidence and never turns it into timing weights", () => {
+    const baseline = inputs();
+    const consumer = {
+      commit: baseline.sha,
+      run: baseline.runId,
+      attempt: String(baseline.runAttempt),
+    };
+    const producer = {
+      repository: baseline.repository,
+      commit: "b".repeat(40),
+      run: "500",
+      attempt: "1",
+    };
+    const outcome = { caseDigest: "c".repeat(64), passed: 3, skipped: 0, failed: 0 };
+    const receipt = (change: (value: Record<string, any>) => void = () => {}) => {
+      const value: Record<string, any> = {
+        schema: "jones.server-result-cache/v1",
+        ...consumer,
+        shard: "6/6",
+        weightsDigest: null,
+        elapsedMs: 1,
+        cacheHits: 1,
+        audit: { file: "src/audit.test.ts", matched: true, expected: outcome },
+        restoredKey: null,
+        r2: {
+          mode: "r2",
+          reason: null,
+          detail: null,
+          producer,
+          manifestSha256: "d".repeat(64),
+          cached: 1,
+          fresh: 2,
+        },
+        files: {
+          "src/audit.test.ts": { ...outcome, execution: "fresh", producer: consumer },
+          "src/fresh.test.ts": { ...outcome, execution: "fresh", producer: consumer },
+          "src/reused.test.ts": { ...outcome, execution: "cached", producer },
+        },
+      };
+      change(value);
+      return new Map([[6, JSON.stringify(value)]]);
+    };
+    const decide = (cacheReceipts: ReadonlyMap<number, string>) =>
+      decideAggregate(inputs({ captures: shards([1, 2, 3, 4, 5]), cacheReceipts }));
+
+    expect(decide(receipt())).toMatchObject({ status: "ineligible", exitCode: 0 });
+    const rejected: [string, (value: Record<string, any>) => void][] = [
+      ["a reused file with no audit", (value) => (value.audit = null)],
+      ["an audit that disagreed", (value) => (value.audit.matched = false)],
+      ["an audit that was not run fresh", (value) => (value.audit.file = "src/reused.test.ts")],
+      [
+        "a reused file attributed to this run",
+        (value) => (value.files["src/reused.test.ts"].producer = consumer),
+      ],
+      [
+        "a fresh file attributed to main",
+        (value) => (value.files["src/fresh.test.ts"].producer = producer),
+      ],
+      ["a miscounted hit total", (value) => (value.cacheHits = 2)],
+      ["a miscounted fresh total", (value) => (value.r2.fresh = 3)],
+      ["a manifest digest that is not SHA-256", (value) => (value.r2.manifestSha256 = "nope")],
+      [
+        "an unknown execution",
+        (value) => (value.files["src/fresh.test.ts"].execution = "replayed"),
+      ],
+      [
+        "a fallback that claims reused files",
+        (value) => Object.assign(value.r2, { mode: "fallback", producer: null }),
+      ],
+    ];
+    for (const [name, change] of rejected)
+      expect(decide(receipt(change)), name).toMatchObject({
+        status: "rejected",
+        reason: expect.stringContaining("invalid cache receipt"),
+      });
+    const fallback = receipt((value) => {
+      value.cacheHits = 0;
+      value.audit = null;
+      value.r2 = {
+        mode: "fallback",
+        reason: "rate-limited",
+        detail: null,
+        producer: null,
+        manifestSha256: null,
+        cached: 0,
+        fresh: 3,
+      };
+      value.files["src/reused.test.ts"] = { ...outcome, execution: "fresh", producer: consumer };
+    });
+    expect(decide(fallback)).toMatchObject({ status: "ineligible", exitCode: 0 });
+  });
+
   it("publishes a full rerun as that attempt's measurement", () => {
     const rerun = shards(ALL, { attempt: 2 });
     const outcome = decideAggregate(inputs({ runAttempt: 2, captures: rerun }));

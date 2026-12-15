@@ -10,14 +10,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "apps/web/src/components/AppSidebarLayout.tsx",
-      "to": "apps/web/src/jones/popoutThreads/WindowedPopoutDock.tsx"
-    },
-    {
-      "from": "apps/web/src/components/ChatView.tsx",
-      "to": "apps/web/src/jones/popoutThreads/windowedDockLayout.ts"
-    },
-    {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/popoutThreads/useThreadPaneDrop.tsx"
     },

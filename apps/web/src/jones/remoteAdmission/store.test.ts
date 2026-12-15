@@ -6,6 +6,11 @@ import {
   createAdmissionStore,
 } from "./store";
 import { admissionFixture, admissionSnapshot } from "./testFixtures";
+import * as Cause from "effect/Cause";
+import { EnvironmentId } from "@t3tools/contracts";
+import { RemoteAdmissionError } from "@t3tools/client-runtime/jones/remote-admission";
+import { remoteAdmissionRequest } from "./runtime";
+import { attentionDismissals, receiverAttention } from "./attentionPersistence";
 
 describe("owner request state", () => {
   it("retains the snapshot limit warning while a decision removes a row and refresh is unavailable", async () => {
@@ -255,3 +260,88 @@ it.each([403, 404])(
     expect(admissionAttention(store.getSnapshot()).unknown).toBe(true);
   },
 );
+
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones runtime failure test */
+const run = vi.hoisted(() => vi.fn());
+vi.mock("@t3tools/client-runtime/state/runtime", () => ({
+  createRuntimeCommand: () => ({}),
+  runAtomCommand: run,
+}));
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../../rpc/atomRegistry", () => ({ appAtomRegistry: {} }));
+
+it.each(["unauthorized", "unsupported", "transient", "other"] as const)(
+  "carries a bounded %s command failure into admission state and clears it on recovery",
+  async (kind) => {
+    run.mockReset().mockResolvedValue({
+      _tag: "Failure",
+      cause: Cause.fail(new RemoteAdmissionError(kind)),
+    });
+    const store = createAdmissionStore((input) =>
+      remoteAdmissionRequest(EnvironmentId.make(`runtime-${kind}`), input),
+    );
+    await store.refresh();
+    expect(store.getSnapshot()).toMatchObject({ loadFailed: true, loadFailure: kind });
+    run.mockResolvedValue({ _tag: "Success", value: admissionSnapshot() });
+    await store.refresh();
+    expect(store.getSnapshot()).toMatchObject({ loadFailed: false, loadFailure: null });
+    expect(store.getSnapshot().snapshot).toEqual(admissionSnapshot());
+  },
+);
+
+/* oxlint-enable t3code/no-mock-soup-in-tests */
+
+it("persists dismissal for only the immutable client receiver/binding/attempt key", () => {
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  try {
+    const first = attentionDismissals("incoming");
+    first.add(JSON.stringify(["receiver-a", "request", "digest", "original"]));
+    const remounted = attentionDismissals("incoming");
+    expect(remounted.has(JSON.stringify(["receiver-a", "request", "digest", "original"]))).toBe(
+      true,
+    );
+    expect(remounted.has(JSON.stringify(["receiver-b", "request", "digest", "original"]))).toBe(
+      false,
+    );
+    expect(remounted.has(JSON.stringify(["receiver-a", "request", "digest", "retry-1"]))).toBe(
+      false,
+    );
+    expect(
+      attentionDismissals("results").has(
+        JSON.stringify(["receiver-a", "request", "digest", "original"]),
+      ),
+    ).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+it("restores the saved cursor and unresolved access fence per receiver", () => {
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  try {
+    const snapshot = {
+      cursor: "saved-head",
+      results: [],
+      uncertainAccess: [
+        {
+          id: "revoked-predecessor",
+          action: "restore",
+          generation: 3,
+          restoreCommandId: "original-restore-command",
+        },
+      ],
+    };
+    receiverAttention("feed-receiver-a").write(snapshot);
+    expect(receiverAttention("feed-receiver-a").read()).toEqual(snapshot);
+    expect(receiverAttention("feed-receiver-b").read()).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

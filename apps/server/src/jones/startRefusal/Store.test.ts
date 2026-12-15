@@ -1,5 +1,12 @@
-import { assert, it } from "@effect/vitest";
-import { MessageId, NodeId, ProviderTurnId, RunAttemptId } from "@t3tools/contracts";
+import { describe, assert, it } from "@effect/vitest";
+import {
+  MessageId,
+  NodeId,
+  ProviderTurnId,
+  RunAttemptId,
+  CommandId,
+  ProviderThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,6 +15,11 @@ import * as StartRefusal from "./Store.ts";
 import * as Fixture from "./integration.testkit.ts";
 import type { RefusalReason } from "./model.ts";
 import * as ThreadDispatch from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import { probeStartAdmission } from "../../orchestration-v2/ProviderTurnStartService.ts";
+import * as Continuity from "../goals/continuity/admission.testkit.ts";
+import * as Control from "../orchestration/ControlAdmission.ts";
+import { CodexFailoverError } from "../codexFailover/CodexFailover.ts";
+import * as DependencyFixture from "../threadResultDependencies/testkit.ts";
 
 const settle = Effect.fnUntraced(function* (
   f: Effect.Success<typeof Fixture.seed>,
@@ -380,3 +392,160 @@ it.effect.each([false, true])(
       }
     }).pipe(Effect.provide(Fixture.runtimeWithoutProbe.pipe(Layer.provide(observationLayer)))),
 );
+
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones cases written with service mocks before this rule */
+describe("read-only start admission probe", () => {
+  it.effect.each(["clear", "control_held", "continuity_held"] as const)(
+    "read-only probe respects the existing %s fences",
+    (gate) =>
+      Effect.gen(function* () {
+        const f = yield* Fixture.seed;
+        const before = yield* f.orchestrator.getThreadProjection(f.threadId);
+        const result = yield* probeStartAdmission(f.threadId).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              gate === "continuity_held"
+                ? Continuity.layerWithRequirement({
+                    outcome: "hold",
+                    reason: "delivery_unknown",
+                    current: null,
+                    gate: {
+                      outcome: "hold",
+                      reason: "delivery_unknown",
+                      fenceRevision: "1",
+                      deliveryIds: ["old"],
+                    },
+                  })
+                : Continuity.layerAbsent,
+              gate === "control_held"
+                ? Layer.mock(Control.ControlAdmission)({
+                    assertOpen: ({ instanceId }) =>
+                      Effect.fail(new Control.ControlAdmissionHeld({ instanceId })),
+                  })
+                : Control.layer,
+            ),
+          ),
+        );
+        assert.equal(result, gate === "clear");
+        assert.deepEqual(yield* f.orchestrator.getThreadProjection(f.threadId), before);
+      }).pipe(Effect.provide(Fixture.runtime)),
+  );
+});
+
+/* oxlint-enable t3code/no-mock-soup-in-tests */
+
+describe("exact scoped acceptance reads", () => {
+  it.effect(
+    "reads only exact scoped original acceptance and never turns crossed, missing or pruned proof into eligibility",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* DependencyFixture.seed;
+        const refusals = yield* StartRefusal.StartRefusals;
+        const seed = (key: string, ordinal: number) =>
+          Effect.gen(function* () {
+            const attemptId = RunAttemptId.make(`attempt:${key}`);
+            const providerThreadId = ProviderThreadId.make(`provider-thread:${key}`);
+            const run = {
+              ...f.run(key, f.receiver.id, "starting", ordinal),
+              providerThreadId,
+              activeAttemptId: attemptId,
+              startedAt: null,
+            };
+            const attempt = {
+              id: attemptId,
+              runId: run.id,
+              attemptOrdinal: 1,
+              rootNodeId: NodeId.make(`node:${key}`),
+              providerInstanceId: f.receiver.providerInstanceId,
+              providerThreadId,
+              providerTurnId: null,
+              reason: "initial" as const,
+              status: "pending" as const,
+              startedAt: null,
+              completedAt: null,
+            };
+            const identity = { threadId: f.receiver.id, runId: run.id, attemptId };
+            // Synthetic scoped acceptance participant, using the same transaction as the original command receipt.
+            yield* f.sink.commitCommand({
+              commandId: CommandId.make(`accept:${key}`),
+              threadId: f.receiver.id,
+              commandType: "message.dispatch",
+              acceptedAt: DependencyFixture.time,
+              events: [
+                f.event({
+                  type: "run.created",
+                  threadId: f.receiver.id,
+                  runId: run.id,
+                  payload: run,
+                }),
+                f.event({
+                  type: "run-attempt.created",
+                  threadId: f.receiver.id,
+                  runId: run.id,
+                  payload: attempt,
+                }),
+              ],
+              effects: [],
+              codexFailover: {
+                accept: () =>
+                  Effect.gen(function* () {
+                    yield* refusals.establish(
+                      identity,
+                      "dependency_wake",
+                      yield* f.sink.latestSequence(),
+                    );
+                  }).pipe(
+                    Effect.mapError(
+                      (cause) => new CodexFailoverError({ reason: "state_unavailable", cause }),
+                    ),
+                  ),
+              },
+            });
+            const settle = f.sink.writeIfRunCurrent({
+              threadId: f.receiver.id,
+              runId: run.id,
+              activeAttemptId: attemptId,
+              expectedStatus: "starting",
+              startRefusalReason: "control_held",
+              events: [
+                f.event({
+                  type: "run.updated",
+                  threadId: f.receiver.id,
+                  runId: run.id,
+                  payload: { ...run, status: "failed", completedAt: DependencyFixture.time },
+                }),
+                f.event({
+                  type: "run-attempt.updated",
+                  threadId: f.receiver.id,
+                  runId: run.id,
+                  payload: { ...attempt, status: "failed", completedAt: DependencyFixture.time },
+                }),
+              ],
+              effects: [],
+            });
+            return { identity, settle };
+          });
+        const crossed = yield* seed("prefix-crossed", 2);
+        assert.equal((yield* refusals.readPrefix(crossed.identity)).state, "eligible");
+        yield* refusals.cross(crossed.identity);
+        yield* crossed.settle;
+        assert.equal((yield* refusals.readPrefix(crossed.identity)).state, "crossed");
+        const refused = yield* seed("prefix-refused", 3);
+        yield* refused.settle;
+        const proof = yield* refusals.readPrefix(refused.identity);
+        assert.equal(proof.state, "refused");
+        if (proof.state === "refused") assert.equal(proof.reason, "control_held");
+        assert.deepEqual(
+          yield* refusals.readPrefix({
+            threadId: f.receiver.id,
+            runId: f.receiverRun.id,
+            attemptId: RunAttemptId.make("unrecorded-ordinary-attempt"),
+          }),
+          { state: "unknown" },
+        );
+        // Isolated fixture retention simulates loss of original acceptance; no new receipt is fabricated.
+        yield* f.sql`DELETE FROM orchestration_command_receipts WHERE command_id = 'accept:prefix-refused'`;
+        assert.deepEqual(yield* refusals.readPrefix(refused.identity), { state: "unknown" });
+      }).pipe(Effect.provide(DependencyFixture.layer)),
+  );
+});

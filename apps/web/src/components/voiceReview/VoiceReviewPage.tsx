@@ -3,6 +3,7 @@ import type {
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
   VoiceReviewDraft,
+  VoiceReviewDraftList,
   VoiceReviewRecentEntry,
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
@@ -64,7 +65,7 @@ import {
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { formatReviewTimeLong, useReviewTime } from "../../jones/workQueue/reviewTime";
 import { useVoiceReview } from "./useVoiceReview";
-import { usePromptReads } from "./promptReads";
+import { usePromptReads, type VoiceReviewReads } from "./promptReads";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import {
   draftTextDeadline,
@@ -87,6 +88,20 @@ export const RELEASED_WAITING_LABEL = "Released · waiting for the Queued read";
 /** Longest a released row waits for the recent read before it leaves Pending. */
 export const RELEASED_WAIT_MS = 60_000;
 const DELETED_MEMORY = 50;
+
+// Reopened views and lists already in flight must respect a confirmed terminal revision.
+function terminalRevision(draft: VoiceReviewDraft) {
+  const ended = { ...draft, text: null };
+  return (list: VoiceReviewDraftList) => {
+    const superseded = (row: VoiceReviewDraft) =>
+      row.id === ended.id &&
+      row.source_id === ended.source_id &&
+      row.revision <= ended.revision &&
+      !terminalStates.has(row.state);
+    if (!list.drafts.some(superseded)) return list;
+    return { ...list, drafts: list.drafts.map((row) => (superseded(row) ? ended : row)) };
+  };
+}
 
 /**
  * A draft observed released, kept without its text until the recent read lists it. `draft` is
@@ -162,7 +177,7 @@ class PendingDraftStore {
   private listed: ReadonlySet<string> = new Set();
   /**
    * Text-free copies of ended drafts whose controllers were dropped, kept until a read reports
-   * the draft at that revision or no longer reports it, so a stale listing cannot revive it.
+   * a newer revision or no longer reports the draft, so a stale listing cannot revive it.
    */
   private ended = new Map<
     string,
@@ -171,7 +186,10 @@ class PendingDraftStore {
   private views: ReadonlyMap<string, PendingDraftView> = new Map();
   /** Drafts this tab deleted, newest last, so the detail pane can confirm the deletion. */
   private deletedIds: string[] = [];
-  constructor(private readonly transport: VoiceReviewTransport) {}
+  constructor(
+    private readonly transport: VoiceReviewTransport,
+    private readonly pending: VoiceReviewReads["pending"],
+  ) {}
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -273,7 +291,7 @@ class PendingDraftStore {
     const reported = new Map(drafts.map((draft) => [draft.id, draft]));
     for (const [id, { draft }] of this.ended) {
       const read = reported.get(id);
-      if (read === undefined || read.revision >= draft.revision) this.ended.delete(id);
+      if (read === undefined || read.revision > draft.revision) this.ended.delete(id);
     }
     for (const draft of drafts) {
       const textDeadline = draftTextDeadline(draft, startedAt, brokerClock);
@@ -285,7 +303,13 @@ class PendingDraftStore {
       // A listing older than an ended draft this tab observed cannot revive it.
       if (!this.listed.has(draft.id) || this.ended.has(draft.id)) continue;
       const actions = new VoiceReviewActions(draft, this.transport, textDeadline);
-      this.controllers.set(draft.id, { actions, unsubscribe: actions.subscribe(this.publish) });
+      const unsubscribe = actions.subscribe(() => {
+        if (terminalStates.has(actions.draft.state)) {
+          this.pending.reconcile(terminalRevision(actions.draft));
+        }
+        this.publish();
+      });
+      this.controllers.set(draft.id, { actions, unsubscribe });
     }
     this.publish();
     // An unknown outcome rechecks itself when its prompt leaves Pending and after the settle
@@ -394,7 +418,7 @@ export function EnvironmentVoiceReview({
   const error = readFailure?.message ?? null;
   const loading = observation === null && failure === null;
   const [now, setNow] = useState(() => performance.now());
-  const [store] = useState(() => new PendingDraftStore(transport));
+  const [store] = useState(() => new PendingDraftStore(transport, reads.pending));
   const views = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the countdown clock while visible; the shared pending read owns its own cadence.
   useEffect(() => {
@@ -452,6 +476,8 @@ export function EnvironmentVoiceReview({
   const notifyReleased = useEffectEvent(() => onReleased?.());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Ask the owner of the recent read for one read when a draft is released or leaves Pending.
   useEffect(() => {
+    // Losing access to the list is not evidence that any draft left Pending.
+    if (!loaded) return;
     const listed = new Set(
       drafts.filter((draft) => !terminalStates.has(draft.state)).map(({ id }) => id),
     );
@@ -474,7 +500,7 @@ export function EnvironmentVoiceReview({
     const known = new Set([...drafts.map(({ id }) => id), ...views.keys()]);
     for (const id of announced.current) if (!known.has(id)) announced.current.delete(id);
     if (fire) notifyReleased();
-  }, [drafts, views]);
+  }, [drafts, views, loaded]);
   const dirty = [...views.values()].some((view) => view.dirty);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Report retained local work to the page leave guard.
   useEffect(() => {
@@ -555,8 +581,8 @@ export function EnvironmentVoiceReview({
     onPendingCountChange?.(pendingCount === null ? null : { count: pendingCount, qualifier });
   }, [pendingCount, qualifier, onPendingCountChange]);
 
-  // A transient read failure keeps the last read and its actions; only a lasting one blocks.
-  const blocked = unavailable || (readFailure?.blocks ?? false);
+  // Preserved local edits cannot authorize actions after the source withdrew its sample.
+  const blocked = unavailable || !loaded || (readFailure?.blocks ?? false);
   const localAttention = (item: PromptItem) => {
     const view = item.draft ? views.get(item.draft.id) : undefined;
     return { uncertain: view?.uncertain ?? false, ownsEdit: view?.ownsEdit ?? false };
@@ -1393,13 +1419,12 @@ export function useVoiceReviewMetadata(
     const apply = () => {
       const { observation: read, failure } = lane.getSnapshot();
       setRecentFailed(failure !== null);
-      // A refusal withdraws the sample; a timeout keeps it until its text expires.
-      if (failure !== null && pendingReadBlocks(failure.error)) {
+      if (read === null) {
         applied = null;
         setObservation(null);
         return;
       }
-      if (read === null || read === applied) return;
+      if (read === applied) return;
       applied = read;
       setObservation((previous) =>
         expireRecent(
