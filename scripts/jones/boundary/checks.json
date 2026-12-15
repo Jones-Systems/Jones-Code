@@ -7991,6 +7991,17 @@
         "vp test run --root infra/task-cache jones --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-cgroup-ancestor-memory",
+      "tests": [
+        "apps/server/src/jones/resourceTelemetry/CgroupMemory.test.ts",
+        "apps/server/src/resourceTelemetry/HostResources.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/resourceTelemetry/CgroupMemory.test.ts apps/server/src/resourceTelemetry/HostResources.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import * as CgroupMemory from "../jones/resourceTelemetry/CgroupMemory.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
@@ -1201,24 +1202,13 @@ const make = Effect.fn("makeHostResources")(function* () {
     const agents = cgroup ? yield* agentScope.controlGroups : undefined;
     const agentsOutsideServer =
       agents !== undefined && !`${CGROUP_ROOT}${agents.slice}/`.startsWith(`${cgroup}/`);
-    const memoryMax =
-      cgroup && !agentsOutsideServer
-        ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
-        : null;
-    const memoryCurrent =
-      memoryMax === null
-        ? null
-        : cgroupNumber(yield* readFile(`${cgroup}/memory.current`), /^(\d+)$/m);
-    // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
-    if (memoryMax !== null && memoryCurrent !== null) {
-      totalMemoryBytes = Math.min(totalMemoryBytes, memoryMax);
-      // inactive_file is page cache the kernel reclaims before hitting memory.max.
-      const stat = yield* readFile(`${cgroup}/memory.stat`);
-      const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
-      availableMemoryBytes = Math.min(
-        availableMemoryBytes,
-        memoryMax - (memoryCurrent - reclaimable),
-      );
+    // Jones hook: the server's cgroup and its capped ancestors (CgroupMemory.ts).
+    if (cgroup && !agentsOutsideServer) {
+      ({ totalMemoryBytes, availableMemoryBytes } = yield* CgroupMemory.boundByCgroupMemory(
+        readFile,
+        cgroup,
+        { totalMemoryBytes, availableMemoryBytes },
+      ));
     }
     const { disk, disks } = yield* sampleDisks;
     return {

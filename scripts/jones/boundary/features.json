@@ -5177,6 +5177,14 @@
         "infra/task-cache/jones/writerAuth.test.ts"
       ],
       "scope": "The Jones shared task cache deploys as its own Cloudflare stack (JonesTaskCache, jones-task-cache names, jones-task-cache-state store, no blanket adoption) with Axiom optional through one decision shared by the providers, resources, dashboard output and Worker exporter. Credentials are explicit: READER_KEYS, an empty DEVELOPER_KEYS object and the ALLOWED_WRITER_WORKFLOW_REFS allowlist, with no ~/.config fallback. The X-Jones-Task-Cache-Read-Token header authorizes reads. Uploads and telemetry require a strict OIDC push from the pinned repository, owner, main ref and an allowlisted workflow with pull_requests=0. Cleanup stays below the Workers Free D1 query limit. scripts/seed-jones-scope.mjs idempotently registers the t3code scope in D1 and rejects identity drift. Axiom, deployment and Cloudflare credentials, release and the D1 same-name adoption caveat stay separate."
+    },
+    {
+      "id": "cgroup-ancestor-memory",
+      "tests": [
+        "apps/server/src/jones/resourceTelemetry/CgroupMemory.test.ts",
+        "apps/server/src/resourceTelemetry/HostResources.test.ts"
+      ],
+      "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
     }
   ]
 }
