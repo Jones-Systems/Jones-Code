@@ -636,10 +636,12 @@ it.effect(
       const s = yield* Personal.PersonalWorkstreams;
       const sql = yield* SqlClient.SqlClient;
       assert.deepEqual((yield* s.snapshot()).alwaysShow, []);
+      assert.equal((yield* s.readThread(threadId)).alwaysShow, false);
 
       const enabled = yield* s.setAlwaysShow({ threadId, alwaysShow: true });
       assert.equal(enabled.alwaysShow, true);
       assert.isString(enabled.updatedAt);
+      assert.equal((yield* s.readThread(threadId)).alwaysShow, true);
       assert.deepEqual((yield* s.snapshot()).alwaysShow, [
         { threadId, updatedAt: enabled.updatedAt! },
       ]);
@@ -649,13 +651,16 @@ it.effect(
 
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled"}' WHERE thread_id=${threadId}`;
       assert.deepEqual((yield* s.snapshot()).alwaysShow, []);
+      assert.equal((yield* s.readThread(threadId)).alwaysShow, false);
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{}' WHERE thread_id=${threadId}`;
       assert.lengthOf((yield* s.snapshot()).alwaysShow ?? [], 1);
+      assert.equal((yield* s.readThread(threadId)).alwaysShow, true);
 
       const disabled = yield* s.setAlwaysShow({ threadId, alwaysShow: false });
       assert.equal(disabled.alwaysShow, false);
       assert.isNull(disabled.updatedAt);
       assert.equal(disabled.sequence, enabled.sequence + 1);
+      assert.equal((yield* s.readThread(threadId)).alwaysShow, false);
       assert.deepEqual((yield* s.snapshot()).alwaysShow, []);
 
       const disabledAgain = yield* s.setAlwaysShow({ threadId, alwaysShow: false });

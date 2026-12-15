@@ -1,9 +1,14 @@
-import * as AgentWorkstreams from "../../workstreams/personal/agentService.ts";
-import * as Effect from "effect/Effect";
+import { CommandId, type ThreadId } from "@t3tools/contracts";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
-import * as PersonalWorkstreams from "../../workstreams/personal/service.ts";
-import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { requireMcpCapability } from "../../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as AgentWorkstreams from "../../workstreams/personal/agentService.ts";
+import { setThreadAlwaysShow } from "../../workstreams/personal/alwaysShowEvents.ts";
+import * as PersonalWorkstreams from "../../workstreams/personal/service.ts";
 import { WorkstreamToolkit } from "./tools.ts";
 
 export const handlers = McpToolAccess.toLayer(
@@ -11,9 +16,7 @@ export const handlers = McpToolAccess.toLayer(
   Effect.gen(function* () {
     const service = yield* PersonalWorkstreams.PersonalWorkstreams;
     const agent = yield* AgentWorkstreams.AgentWorkstreams;
-    const thread = Effect.fn("PersonalWorkstreamsMcp.thread")(function* (
-      id?: import("@t3tools/contracts").ThreadId,
-    ) {
+    const thread = Effect.fn("PersonalWorkstreamsMcp.thread")(function* (id?: ThreadId) {
       const scope = yield* requireMcpCapability("orchestration");
       const threadId = id ?? scope.thread?.threadId;
       if (threadId === undefined)
@@ -21,7 +24,7 @@ export const handlers = McpToolAccess.toLayer(
       return threadId;
     });
     const result = (
-      id: import("@t3tools/contracts").ThreadId,
+      id: ThreadId,
       a: P.PersonalWorkstreamAssignment,
       w: P.PersonalWorkstream | null,
     ) => ({
@@ -61,6 +64,7 @@ export const handlers = McpToolAccess.toLayer(
             ...result(id, r.assignment, r.workstream),
             // Why the thread was or was not routed automatically; omitted when never observed.
             ...(r.autoRoute == null ? {} : { autoRoute: r.autoRoute }),
+            ...(r.alwaysShow === undefined ? {} : { alwaysShow: r.alwaysShow }),
           };
         }),
       ),
@@ -72,6 +76,53 @@ export const handlers = McpToolAccess.toLayer(
             const r = yield* agent.set({ ...input, threadId: id });
             return { ...result(id, r.assignment, r.workstream), outcome: r.outcome };
           }),
+      ),
+      t3_thread_always_show: McpToolAccess.writesThreads(
+        (input) => (input.threadId === undefined ? [] : [input.threadId]),
+        (input) =>
+          Effect.gen(function* () {
+            const id = yield* thread(input.threadId);
+            const threads = yield* ThreadManagementService;
+            const random = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+            const updated = yield* setThreadAlwaysShow(
+              { threadId: id, alwaysShow: input.alwaysShow },
+              {
+                getThreadSettledOverride: (threadId) =>
+                  threads.getThreadShell(threadId).pipe(
+                    Effect.map((shell) => shell?.settledOverride ?? null),
+                    Effect.orElseSucceed(() => null),
+                  ),
+                unsettleThread: (threadId, commandId) =>
+                  threads
+                    .dispatch({
+                      type: "thread.unsettle",
+                      commandId,
+                      threadId,
+                      reason: "user",
+                    })
+                    .pipe(
+                      Effect.as(true),
+                      Effect.orElseSucceed(() => false),
+                    ),
+                makeCommandId: () =>
+                  Option.isSome(random)
+                    ? random.value.uuidV4().pipe(
+                        Effect.orDie,
+                        Effect.map((uuid) =>
+                          CommandId.make(`mcp:workstreams-always-show-unsettle:${uuid}`),
+                        ),
+                      )
+                    : Effect.sync(() =>
+                        CommandId.make(
+                          `mcp:workstreams-always-show-unsettle:${crypto.randomUUID()}`,
+                        ),
+                      ),
+                setAlwaysShow: service.setAlwaysShow,
+              },
+            );
+            return { threadId: id, ...updated };
+          }),
+        { allowUnattachedConversation: true },
       ),
     };
   }),

@@ -67,7 +67,21 @@ const backend = (calls: unknown[]) =>
       readThread: (id) =>
         Effect.sync(() => {
           calls.push(["read", { threadId: id }]);
-          return { assignment: { ...assignment, threadId: id }, workstream: null, autoRoute };
+          return {
+            assignment: { ...assignment, threadId: id },
+            workstream: null,
+            autoRoute,
+            alwaysShow: true,
+          };
+        }),
+      setAlwaysShow: (input) =>
+        Effect.sync(() => {
+          calls.push(["alwaysShow", input]);
+          return {
+            alwaysShow: input.alwaysShow,
+            updatedAt: input.alwaysShow ? "2026-01-01T00:00:00.000Z" : null,
+            sequence: 2,
+          };
         }),
     }),
     Layer.mock(Agent.AgentWorkstreams)({
@@ -107,6 +121,7 @@ const routedInputs: ReadonlyArray<readonly [WorkstreamToolName, Record<string, u
   ["t3_thread_workstream_set", { threadId, workstreamId: null, expectedRevision: 0 }],
   ["t3_thread_workstream_read", { threadId }],
   ["t3_workstream_update", { id: workstream.id, name: "Renamed" }],
+  ["t3_thread_always_show", { threadId, alwaysShow: true }],
 ];
 // The toolkit decodes JSON parameters itself: a routed call validates its
 // arguments against the tool's schema and passes their canonical JSON form.
@@ -125,6 +140,9 @@ const routedDecoders = {
     WorkstreamToolkit.tools.t3_thread_workstream_read.parametersSchema,
   ),
   t3_workstream_update: routedParams(WorkstreamToolkit.tools.t3_workstream_update.parametersSchema),
+  t3_thread_always_show: routedParams(
+    WorkstreamToolkit.tools.t3_thread_always_show.parametersSchema,
+  ),
 };
 const routedCall = (
   toolkit: Effect.Success<ReturnType<typeof build>>,
@@ -161,6 +179,12 @@ const routedCall = (
         const input = yield* routedDecoders.t3_workstream_update(args);
         return yield* toolkit
           .handle("t3_workstream_update", input)
+          .pipe(Stream.unwrap, Stream.runCollect);
+      }
+      case "t3_thread_always_show": {
+        const input = yield* routedDecoders.t3_thread_always_show(args);
+        return yield* toolkit
+          .handle("t3_thread_always_show", input)
           .pipe(Stream.unwrap, Stream.runCollect);
       }
     }
@@ -278,7 +302,7 @@ const routingFixture = (callerThreads = threads) =>
     };
   });
 
-it("all five personal Workstreams tool schemas expose the standard environment target", () => {
+it("all six personal Workstreams tool schemas expose the standard environment target", () => {
   for (const [name, args] of routedInputs) {
     const tool = WorkstreamToolkit.tools[name];
     expect(tool.parametersSchema.fields.environmentId).toBe(OrchestratorMcpEnvironmentTarget);
@@ -297,7 +321,7 @@ it("all five personal Workstreams tool schemas expose the standard environment t
 });
 
 it.effect(
-  "routes all five personal Workstreams tools once with unchanged intent to the named server",
+  "routes all six personal Workstreams tools once with unchanged intent to the named server",
   () =>
     Effect.gen(function* () {
       const f = yield* routingFixture();
@@ -308,9 +332,11 @@ it.effect(
           environmentId: remoteEnvironment,
         });
         if (name === "t3_thread_workstream_read")
-          expect(results.at(-1)?.result).toMatchObject({ autoRoute });
+          expect(results.at(-1)?.result).toMatchObject({ autoRoute, alwaysShow: true });
         if (name === "t3_thread_workstream_set")
           expect(results.at(-1)?.result).not.toHaveProperty("autoRoute");
+        if (name === "t3_thread_always_show")
+          expect(results.at(-1)?.result).toMatchObject({ threadId, alwaysShow: true, sequence: 2 });
         expect(args).toEqual(original);
       }
       expect(f.localCalls).toEqual([]);
@@ -330,6 +356,7 @@ it.effect(
         ["set", routedInputs[2]![1]],
         ["read", { threadId }],
         ["update", routedInputs[4]![1]],
+        ["alwaysShow", routedInputs[5]![1]],
       ]);
     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope), Effect.provide(threads)),
 );
@@ -363,6 +390,7 @@ it.effect("read-only callers may route reads but cannot dispatch any mutation", 
       "t3_workstream_create",
       "t3_thread_workstream_set",
       "t3_workstream_update",
+      "t3_thread_always_show",
     ] as const) {
       const args = routedInputs.find(([candidate]) => candidate === name)![1];
       const result = yield* routedCall(f.sending, name, {
@@ -492,4 +520,75 @@ it.effect("provider-run callers forward their original thread mode ceiling", () 
     expect(f.localCalls).toEqual([]);
     expect(original.requestNamespace).toBe("scheduled-run-original-namespace");
   }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope), Effect.provide(threads)),
+);
+
+it.effect(
+  "t3_thread_always_show defaults to the calling thread, targets other threads, and un-settles settled threads when turning on",
+  () =>
+    Effect.gen(function* () {
+      const selfId = ThreadId.make("self-thread");
+      const otherId = ThreadId.make("other-settled-thread");
+      const calls: unknown[] = [];
+      const dispatched: Array<{ readonly type: string; readonly threadId: ThreadId }> = [];
+      const selfShell = liveThreadShell(selfId);
+      const otherShell = {
+        ...liveThreadShell(otherId),
+        settledOverride: "settled" as const,
+      };
+      const localThreads = Layer.mock(ThreadManagementService)({
+        getThreadShell: (id) =>
+          Effect.succeed(id === selfId ? selfShell : id === otherId ? otherShell : null),
+        dispatch: (command) =>
+          Effect.sync(() => {
+            if ("threadId" in command) {
+              dispatched.push({ type: command.type, threadId: command.threadId });
+            }
+            return { sequence: 10 };
+          }),
+      });
+      const toolkit = yield* build(calls);
+      const callerScope: Invocation.McpInvocationScope = {
+        ...scope,
+        client: undefined,
+        thread: {
+          threadId: selfId,
+          providerInstanceId: selfShell.providerInstanceId,
+          providerSessionId: "session-self",
+        },
+      };
+
+      const selfOn = yield* routedCall(toolkit, "t3_thread_always_show", {
+        alwaysShow: true,
+      }).pipe(
+        Effect.provideService(Invocation.McpInvocationContext, callerScope),
+        Effect.provide(localThreads),
+      );
+      expect(selfOn.at(-1)?.result).toMatchObject({ threadId: selfId, alwaysShow: true });
+      expect(dispatched).toEqual([]);
+
+      const otherOff = yield* routedCall(toolkit, "t3_thread_always_show", {
+        threadId: otherId,
+        alwaysShow: false,
+      }).pipe(
+        Effect.provideService(Invocation.McpInvocationContext, callerScope),
+        Effect.provide(localThreads),
+      );
+      expect(otherOff.at(-1)?.result).toMatchObject({ threadId: otherId, alwaysShow: false });
+      expect(dispatched).toEqual([]);
+
+      const otherOn = yield* routedCall(toolkit, "t3_thread_always_show", {
+        threadId: otherId,
+        alwaysShow: true,
+      }).pipe(
+        Effect.provideService(Invocation.McpInvocationContext, callerScope),
+        Effect.provide(localThreads),
+      );
+      expect(otherOn.at(-1)?.result).toMatchObject({ threadId: otherId, alwaysShow: true });
+      expect(dispatched).toEqual([{ type: "thread.unsettle", threadId: otherId }]);
+      expect(calls).toEqual([
+        ["alwaysShow", { threadId: selfId, alwaysShow: true }],
+        ["alwaysShow", { threadId: otherId, alwaysShow: false }],
+        ["alwaysShow", { threadId: otherId, alwaysShow: true }],
+      ]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
 );

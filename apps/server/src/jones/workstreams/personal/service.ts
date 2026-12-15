@@ -144,6 +144,8 @@ export class PersonalWorkstreams extends Context.Service<
         workstream: P.PersonalWorkstream | null;
         /** The thread's latest automatic-routing decision; absent without the Jones table. */
         autoRoute?: AutoRouteStore.AutoRouteDecisionView | null;
+        /** Whether Always Show is active for this thread; absent without the Jones table. */
+        alwaysShow?: boolean;
       },
       P.WorkstreamsPersonalError
     >;
@@ -1275,11 +1277,24 @@ const make = Effect.gen(function* () {
             return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });
           const current = yield* assignment(id);
           const decision = (yield* autoRoute.available) ? yield* autoRoute.latest(id) : undefined;
+          const hasAlwaysShowTable = yield* tables("jones_personal_workstream_always_show");
+          const alwaysShow = hasAlwaysShowTable
+            ? (
+                yield* sql<{ thread_id: string }>`
+                  SELECT s.thread_id
+                  FROM jones_personal_workstream_always_show s
+                  JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
+                  WHERE s.thread_id = ${id}
+                    AND t.deleted_at IS NULL
+                    AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'`
+              ).length > 0
+            : undefined;
           return {
             assignment: current,
             workstream:
               current.workstreamId === null ? null : yield* definition(current.workstreamId),
             ...(decision === undefined ? {} : { autoRoute: decision }),
+            ...(alwaysShow === undefined ? {} : { alwaysShow }),
           };
         }),
       )

@@ -21,7 +21,7 @@ export const assignmentResult = Schema.Struct({
   workstreamId: Schema.NullOr(P.PersonalWorkstreamId),
   workstreamName: Schema.NullOr(Schema.String),
   revision: Schema.Number,
-  // Only t3_thread_workstream_read sets it: the thread's latest automatic-routing decision.
+  // Only t3_thread_workstream_read sets these when supported by the server's storage.
   autoRoute: Schema.optionalKey(
     Schema.Struct({
       state: AutoRouteState,
@@ -30,6 +30,13 @@ export const assignmentResult = Schema.Struct({
       decidedAt: Schema.NullOr(Schema.String),
     }),
   ),
+  alwaysShow: Schema.optionalKey(Schema.Boolean),
+});
+export const alwaysShowResult = Schema.Struct({
+  threadId: ThreadId,
+  alwaysShow: Schema.Boolean,
+  updatedAt: Schema.NullOr(Schema.String),
+  sequence: Schema.Number,
 });
 const dependencies = [McpInvocationContext, ThreadManagementService];
 const failure = Schema.Union([
@@ -112,6 +119,19 @@ export const WorkstreamToolkit = Toolkit.make(
       workstream: Schema.optionalKey(P.PersonalWorkstream),
     }),
     success: assignmentResult,
+    failure,
+    failureMode: "return",
+    dependencies,
+  }).annotate(Tool.Readonly, false),
+  Tool.make("t3_thread_always_show", {
+    description:
+      "Turn Always Show on or off for a thread in Personal Workstreams so it stays visible when collapsed or past the per-workstream limit. Omit threadId for this thread, or pass threadId for another thread. Turning Always Show on for a settled thread un-settles it first. Pass environmentId for a linked server.",
+    parameters: Schema.Struct({
+      ...target,
+      threadId: Schema.optionalKey(ThreadId),
+      alwaysShow: Schema.Boolean,
+    }),
+    success: alwaysShowResult,
     failure,
     failureMode: "return",
     dependencies,

@@ -59,6 +59,7 @@ it.effect(
     return Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name).sort()).toEqual([
+        "t3_thread_always_show",
         "t3_thread_workstream_read",
         "t3_thread_workstream_set",
         "t3_workstream_create",

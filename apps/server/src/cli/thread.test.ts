@@ -347,7 +347,13 @@ it.effect(
         }),
       });
       const environmentId = "remote-environment";
-      const read = { threadId, workstreamId: "old", workstreamName: "Old", revision: 7 };
+      const read = {
+        threadId,
+        workstreamId: "old",
+        workstreamName: "Old",
+        revision: 7,
+        alwaysShow: true,
+      };
       const receipt = { commandId: "server-command", accepted: true };
       const calls: Array<{
         readonly tool: string;
@@ -446,6 +452,42 @@ it.effect(
         {
           command: ["read", threadId],
           expected: [{ tool: "t3_thread_workstream_read", args: { threadId, environmentId } }],
+        },
+        {
+          command: ["always-show", threadId],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: true, environmentId },
+            },
+          ],
+        },
+        {
+          command: ["always-show", threadId, "on"],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: true, environmentId },
+            },
+          ],
+        },
+        {
+          command: ["always-show", threadId, "off"],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: false, environmentId },
+            },
+          ],
+        },
+        {
+          command: ["always-show", threadId, "false"],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: false, environmentId },
+            },
+          ],
         },
       ];
       for (const entry of cases) {
@@ -579,6 +621,18 @@ it.effect("workstream failures and interruption revoke the issued session withou
       assert.strictEqual(session.mock.calls.length, 1);
       assert.strictEqual(call.mock.calls.length, 1);
       assert.strictEqual(authCalls.revoked.length, revokedBefore + 1);
+    }
+    {
+      const issuedBefore = authCalls.issued.length;
+      const error = yield* Command.runWith(workstreamCommand, { version: "0.0.0" })([
+        "always-show",
+        threadId,
+        "maybe",
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+      assert.strictEqual(error._tag, "ThreadUsageError");
+      assert.strictEqual(authCalls.issued.length, issuedBefore);
     }
   }).pipe(
     Effect.scoped,
