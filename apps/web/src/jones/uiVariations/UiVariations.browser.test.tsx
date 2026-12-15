@@ -102,7 +102,7 @@ describe("UiVariationsSettingsSection", () => {
     await expect.element(unseenDot).toBeVisible();
 
     const composerButton = screen.getByRole("button", {
-      name: /Compact Model Picker & Separate Mic\/Send/,
+      name: /^Compact Model Picker & Separate Mic\/Send/,
     });
     await composerButton.click();
     expect(select).toHaveBeenCalledWith("composer-model-picker");
