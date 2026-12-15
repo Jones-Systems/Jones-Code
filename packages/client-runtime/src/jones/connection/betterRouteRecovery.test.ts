@@ -1,12 +1,17 @@
 import { RemoteEnvironmentAuthorization } from "../../authorization/service.ts";
 import { unusedAuthorization } from "./unusedAuthorization.ts";
-import { EnvironmentId, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -43,11 +48,14 @@ const fallback = new SshConnectionTarget({
   label: preferred.label,
   connectionId: "ssh:fallback",
 });
-const entry: ConnectionCatalogEntry = {
+const preferredOnly: ConnectionCatalogEntry = {
   target: preferred,
   profile: Option.none(),
-  alternateRoutes: [{ target: fallback, profile: Option.none() }],
   enabled: true,
+};
+const entry: ConnectionCatalogEntry = {
+  ...preferredOnly,
+  alternateRoutes: [{ target: fallback, profile: Option.none() }],
 };
 const unavailable = () =>
   new ConnectionTransientError({
@@ -58,12 +66,14 @@ const unavailable = () =>
 const drain = Effect.forEach(Array.from({ length: 60 }), () => Effect.yieldNow, { discard: true });
 
 const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (options?: {
+  readonly probe?: RpcSession.RpcSession["probe"];
   readonly http?: HttpClient.HttpClient;
 }) {
   const identity = yield* Ref.make<Option.Option<CloudSessionIdentity>>(
     Option.some({ accountId: "account-a" }),
   );
-  const wakeups = yield* SubscriptionRef.make(0);
+  const wakeups =
+    yield* SubscriptionRef.make<ConnectionWakeups.ConnectionWakeup>("network-changed");
   const lock = yield* Semaphore.make(1);
   const preflightStarted = yield* Deferred.make<void>();
   const consuming = yield* Deferred.make<void>();
@@ -118,10 +128,14 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
               sockets.push(material);
               return {
                 client: {} as WsRpcProtocolClient,
-                initialConfig: Effect.die("No learning in this test."),
+                initialConfig: options?.probe
+                  ? Effect.succeed({
+                      environment: { capabilities: { connectionProbe: true } },
+                    } as ServerConfig)
+                  : Effect.die("No learning in this test."),
                 subscribeServerConfig: () => Stream.die("No config stream in this test."),
                 ready: Effect.void,
-                probe: Effect.void,
+                probe: options?.probe ?? Effect.void,
                 inboundFrames: Effect.succeed(0),
                 awaitingReply: Effect.succeed(false),
                 closed: Deferred.await(closed),
@@ -141,7 +155,8 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
     ),
   );
   const start = (scope?: Scope.Scope) => {
-    const make = EnvironmentSupervisor.make(entry, {
+    const catalog = options?.probe ? preferredOnly : entry;
+    const make = EnvironmentSupervisor.make(catalog, {
       initiallyDesired: true,
       betterRouteEntryOwner: {
         withCurrentEntry: (use) =>
@@ -155,16 +170,18 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
           }),
       },
     }).pipe(
-      Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+      Effect.provideService(
+        ConnectionDriver.ConnectionDriver,
+        options?.probe
+          ? { ...driver, checkHost: () => Effect.succeed("answered" as const) }
+          : driver,
+      ),
       Effect.provideService(Connectivity.Connectivity, {
         status: Effect.succeed("online" as const),
         changes: Stream.never,
       }),
       Effect.provideService(ConnectionWakeups.ConnectionWakeups, {
-        changes: SubscriptionRef.changes(wakeups).pipe(
-          Stream.drop(1),
-          Stream.map(() => "network-changed" as const),
-        ),
+        changes: SubscriptionRef.changes(wakeups).pipe(Stream.drop(1)),
       }),
       Effect.provideService(CloudSession, {
         identity: Ref.get(identity),
@@ -200,9 +217,11 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
           authoritative = next;
         }),
       ),
-    wake: SubscriptionRef.update(wakeups, (n) => n + 1),
+    wake: SubscriptionRef.set(wakeups, "network-changed"),
+    activate: SubscriptionRef.set(wakeups, "application-active"),
+    resume: SubscriptionRef.set(wakeups, "application-active-long"),
     releaseConsumption: Deferred.succeed(consumeGate, undefined),
-    closeFallback: Effect.suspend(() => Deferred.fail(closures[0]!, unavailable())),
+    closeFirstSession: Effect.suspend(() => Deferred.fail(closures[0]!, unavailable())),
   };
 });
 
@@ -370,7 +389,7 @@ describe("Connect preferred route recovery through the production driver and sup
         // A later independent replacement still follows catalog order, proving
         // the stale signal did not leave a hidden preferred-route override.
         h.restore({ preparation: Effect.fail(unavailable()) });
-        yield* h.closeFallback;
+        yield* h.closeFirstSession;
         yield* drain;
         yield* TestClock.adjust("2 seconds");
         yield* connected(supervisor, 2);
@@ -424,7 +443,7 @@ describe("Connect preferred route recovery through the production driver and sup
         yield* h.wake;
         yield* Deferred.await(when === "during preparation" ? h.preflightStarted : h.consuming);
         h.restore({ preparation: Effect.fail(unavailable()) });
-        yield* h.closeFallback;
+        yield* h.closeFirstSession;
         yield* drain;
         yield* TestClock.adjust("2 seconds");
         yield* connected(supervisor, 2);
@@ -617,5 +636,88 @@ describe("Connect preferred route recovery through the production driver and sup
         expect(requests).toBe(3);
         expect(h.sockets).toHaveLength(0);
       }),
+  );
+});
+
+describe("EnvironmentSupervisor wake recovery", () => {
+  const failedProbe = Effect.fail(
+    new ConnectionTransientError({ reason: "transport", detail: "Probe failed" }),
+  );
+  const start = Effect.fnUntraced(function* (
+    probe: RpcSession.RpcSession["probe"] = failedProbe,
+    preparation: Effect.Effect<void, ConnectionAttemptError> = Effect.void,
+  ) {
+    const h = yield* makeHarness({ probe });
+    h.restore({ preparation });
+    const supervisor = yield* h.start().pipe(
+      Effect.provideService(Random.Random, {
+        nextDoubleUnsafe: () => 1 - Number.EPSILON,
+        nextIntUnsafe: () => 0,
+      }),
+    );
+    return { ...h, supervisor, state: SubscriptionRef.get(supervisor.state) };
+  });
+
+  it.effect("wakes a lost session without resetting the attempt during preparation", () =>
+    Effect.gen(function* () {
+      const h = yield* start();
+      yield* connected(h.supervisor);
+      const gate = yield* Deferred.make<void>();
+      h.restore({ preparation: Deferred.await(gate) });
+      yield* h.closeFirstSession;
+      yield* TestClock.adjust("0 millis");
+      expect((yield* h.state).phase).toBe("backoff");
+      yield* h.activate;
+      yield* TestClock.adjust("0 millis");
+      expect(yield* h.state).toMatchObject({ phase: "connecting", stage: "preparing", attempt: 2 });
+      yield* Deferred.succeed(gate, undefined);
+      yield* connected(h.supervisor, 2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps the retry deadline across a failed probe and repeated wakes", () =>
+    Effect.gen(function* () {
+      const h = yield* start(failedProbe, Effect.fail(unavailable()));
+      yield* TestClock.adjust("0 millis");
+      expect((yield* h.state).phase).toBe("backoff");
+      h.restore();
+      yield* TestClock.adjust("2 seconds");
+      yield* connected(h.supervisor);
+      yield* h.resume;
+      yield* TestClock.adjust("1 millis");
+      const waiting = yield* h.state;
+      expect(waiting).toMatchObject({ phase: "backoff", attempt: 2, retryAt: 6_000 });
+      yield* h.resume;
+      yield* h.activate;
+      yield* TestClock.adjust("3998 millis");
+      expect(yield* h.state).toEqual(waiting);
+      yield* TestClock.adjust("1 millis");
+      expect(yield* h.state).toMatchObject({ phase: "connected", attempt: 3 });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect.each(["silent", "failed"] as const)(
+    "limits replacement across repeated wakes with a %s probe",
+    (kind) =>
+      Effect.gen(function* () {
+        const silent = kind === "silent";
+        const h = yield* start(silent ? Effect.never : failedProbe);
+        yield* connected(h.supervisor);
+        yield* silent ? h.resume : h.activate;
+        yield* TestClock.adjust(silent ? "150 millis" : "1 millis");
+        expect(h.sockets).toHaveLength(2);
+        yield* h.resume;
+        yield* TestClock.adjust(silent ? "500 millis" : "1 millis");
+        expect(h.sockets).toHaveLength(2);
+        expect((yield* h.state).phase).toBe("backoff");
+        if (silent) return;
+        yield* TestClock.adjust("1 second");
+        expect(h.sockets).toHaveLength(3);
+        yield* TestClock.adjust("30 seconds");
+        yield* h.resume;
+        yield* TestClock.adjust("1 millis");
+        expect(h.sockets).toHaveLength(4);
+        expect(yield* h.state).toMatchObject({ phase: "connected", attempt: 1 });
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 });

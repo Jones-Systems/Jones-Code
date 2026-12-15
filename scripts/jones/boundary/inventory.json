@@ -2460,7 +2460,6 @@
     "packages/client-runtime/src/connection/registry.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/connection/registry.ts": "accepted-shared",
     "packages/client-runtime/src/connection/resolver.ts": "accepted-shared",
-    "packages/client-runtime/src/connection/supervisor.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/connection/supervisor.ts": "hook",
     "packages/client-runtime/src/conversations/http.test.ts": "jones-owned",
     "packages/client-runtime/src/conversations/http.ts": "jones-owned",
