@@ -12,6 +12,7 @@
     "apps/mobile-nitro/src/jones/messageOrigins/"
   ],
   "hookPaths": [
+    "apps/server/src/orchestration-v2/restartSteerPrompt.ts",
     "apps/mobile-nitro/src/features/thread/Timeline.tsx",
     "apps/mobile-nitro/src/state/threads.ts",
     "apps/mobile-nitro/src/state/threadOutbox.ts"
@@ -33,6 +34,26 @@
     {
       "from": "apps/server/src/ws.ts",
       "to": "apps/server/src/jones/ingressProvenance/ws.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/restartSteerPrompt.ts",
+      "to": "apps/server/src/jones/ingressProvenance/turnOriginNote.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      "to": "apps/server/src/jones/ingressProvenance/turnOriginNote.ts"
     },
     {
       "from": "apps/server/src/mcp/McpHttpServer.ts",

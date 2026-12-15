@@ -44,6 +44,7 @@ const harness = (options: {
   const service = IngressProvenanceService.of({
     recordQueueIngress: () => Effect.die("unused"),
     recordMessageIngress: () => Effect.die("unused"),
+    readMessageOrigin: () => Effect.die("unused"),
     listMessageOrigins: () => Effect.die("unused"),
     subscribeMessageOrigins: () => Stream.die("unused"),
     lineageForRun: () => Effect.die("unused"),

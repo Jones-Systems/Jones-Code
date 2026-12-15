@@ -11,6 +11,7 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { formatQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -29,6 +30,11 @@ import {
   scheduledTaskSeedKey,
 } from "./IngressProvenanceService.ts";
 import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts";
+import {
+  applyMessageOriginNote,
+  formatMessageOriginNote,
+  withMessageOriginNote,
+} from "./turnOriginNote.ts";
 import { makeV2MessageIngressPreparer, messageOriginsRpcHandlers } from "./ws.ts";
 
 const threadId = ThreadId.make("thread-1");
@@ -527,5 +533,182 @@ describe("IngressProvenanceService message origins", () => {
       const exit = yield* Effect.exit(handlers["messageOrigins.list"]({ threadId }));
       assert.isTrue(Exit.isFailure(exit));
     }),
+  );
+
+  it.effect("reads message origin and formats server-injected turn prompt markers", () =>
+    run({ runs: {} }, (service) =>
+      Effect.gen(function* () {
+        const jarvisMessageId = MessageId.make("message-turn-jarvis");
+        const mobileMessageId = MessageId.make("message-turn-mobile");
+        const desktopMessageId = MessageId.make("message-turn-desktop");
+
+        yield* service.recordMessageIngress({
+          commandId: "cmd-turn-jarvis",
+          messageId: jarvisMessageId,
+          threadId,
+          claimed: { ...voiceWake, originLabel: "Jarvis · MacBook\nspoof" },
+          principal: owner,
+        });
+        yield* service.recordMessageIngress({
+          commandId: "cmd-turn-mobile",
+          messageId: mobileMessageId,
+          threadId,
+          claimed: {
+            channel: "mobile_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Mobile",
+          },
+          principal: owner,
+        });
+        yield* service.recordMessageIngress({
+          commandId: "cmd-turn-desktop",
+          messageId: desktopMessageId,
+          threadId,
+          claimed: {
+            channel: "interactive_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Manual · MacBook",
+          },
+          principal: owner,
+        });
+
+        assert.deepStrictEqual(yield* service.readMessageOrigin(jarvisMessageId), {
+          messageId: jarvisMessageId,
+          channel: "voice_wake",
+          originLabel: "Jarvis · MacBook\nspoof",
+        });
+        assert.isUndefined(yield* service.readMessageOrigin(MessageId.make("message-missing")));
+
+        // Recorded Jarvis voice message gets a sanitized server-authored marker.
+        const jarvisPrompt = yield* withMessageOriginNote({
+          message: {
+            id: jarvisMessageId,
+            text: "hey uh check the build logs",
+            createdBy: "user",
+            creationSource: "server",
+          },
+          text: "hey uh check the build logs",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          jarvisPrompt,
+          '[Jones Code message origin: channel=voice_wake, label="Jarvis · MacBook spoof"]\n\nhey uh check the build logs',
+        );
+
+        // Carried steer turn items resolve via messageId rather than their TurnItemId.
+        const carriedSteerPrompt = yield* withMessageOriginNote({
+          message: {
+            id: "turn-item-1",
+            messageId: jarvisMessageId,
+            text: "wait hold on",
+            createdBy: "user",
+            creationSource: "server",
+          },
+          text: "wait hold on",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          carriedSteerPrompt,
+          '[Jones Code message origin: channel=voice_wake, label="Jarvis · MacBook spoof"]\n\nwait hold on',
+        );
+
+        // Recorded Mobile message gets mobile_ui marker; recorded desktop stays untouched.
+        const mobilePrompt = yield* withMessageOriginNote({
+          message: {
+            id: mobileMessageId,
+            text: "Check PR status",
+            createdBy: "user",
+            creationSource: "mobile",
+          },
+          text: "Check PR status",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          mobilePrompt,
+          '[Jones Code message origin: channel=mobile_ui, label="Mobile"]\n\nCheck PR status',
+        );
+        const desktopPrompt = yield* withMessageOriginNote({
+          message: {
+            id: desktopMessageId,
+            text: "Ship it",
+            createdBy: "user",
+            creationSource: "web",
+          },
+          text: "Ship it",
+          ingressProvenance: service,
+        });
+        assert.equal(desktopPrompt, "Ship it");
+
+        // Slash commands and agent/scheduled messages stay unchanged.
+        assert.equal(
+          applyMessageOriginNote(
+            formatMessageOriginNote({
+              message: {
+                id: jarvisMessageId,
+                text: "/compact",
+                createdBy: "user",
+                creationSource: "server",
+              },
+              origin: { messageId: jarvisMessageId, channel: "voice_wake", originLabel: "Jarvis" },
+            }),
+            "/compact",
+          ),
+          "/compact",
+        );
+        assert.isUndefined(
+          formatMessageOriginNote({
+            message: {
+              id: MessageId.make("vcp-message-agent"),
+              text: "Agent note",
+              createdBy: "agent",
+              creationSource: "mcp",
+            },
+          }),
+        );
+
+        // Legacy direct Jarvis and mobile fallbacks work without a provenance row.
+        assert.equal(
+          yield* withMessageOriginNote({
+            message: {
+              id: MessageId.make("vcp-message-abc123"),
+              text: "hello jarvis",
+              createdBy: "user",
+              creationSource: "server",
+            },
+            text: "hello jarvis",
+            ingressProvenance: service,
+          }),
+          '[Jones Code message origin: channel=voice, label="Jarvis"]\n\nhello jarvis',
+        );
+        assert.equal(
+          yield* withMessageOriginNote({
+            message: {
+              id: MessageId.make("message-mobile-legacy"),
+              text: "Quick check",
+              createdBy: "user",
+              creationSource: "mobile",
+            },
+            text: "Quick check",
+            ingressProvenance: service,
+          }),
+          '[Jones Code message origin: channel=mobile_ui, label="Mobile"]\n\nQuick check',
+        );
+
+        // Queued steer batches preserve the server-authored origin marker inside each item.
+        const batched = formatQueuedSteerBatch([
+          {
+            text: "actually cancel that",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+            originNote: '[Jones Code message origin: channel=voice_wake, label="Jarvis"]',
+          },
+        ]);
+        assert.equal(
+          batched.text,
+          '[Queued message 1/1; sender: user; source: server]\n[Jones Code message origin: channel=voice_wake, label="Jarvis"]\n\nactually cancel that',
+        );
+      }),
+    ),
   );
 });

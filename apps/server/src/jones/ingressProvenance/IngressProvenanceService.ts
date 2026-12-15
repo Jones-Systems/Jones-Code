@@ -82,6 +82,10 @@ export class IngressProvenanceService extends Context.Service<
         readonly claimed: IngressProvenance;
       },
     ) => Effect.Effect<IngressProvenance, IngressProvenanceError>;
+    /** Public message origin label recorded for one message, if any. */
+    readonly readMessageOrigin: (
+      messageId: MessageId,
+    ) => Effect.Effect<MessageOrigin | undefined, IngressProvenanceError>;
     /** Public message origin labels recorded for a thread, keyed by message ID. */
     readonly listMessageOrigins: (
       threadId: ThreadId,
@@ -178,6 +182,21 @@ const make = Effect.gen(function* () {
     ) {
       return yield* recordIngressWithPublish(input);
     },
+  );
+
+  const readMessageOrigin = Effect.fn("IngressProvenanceService.readMessageOrigin")(
+    function* (messageId: MessageId) {
+      const row = yield* Store.readIngressByMessage(messageId);
+      return row === undefined
+        ? undefined
+        : ({
+            messageId,
+            channel: row.provenance.channel,
+            originLabel: row.provenance.originLabel,
+          } satisfies MessageOrigin);
+    },
+    withSql,
+    Effect.mapError(storageError),
   );
 
   const listMessageOrigins = Effect.fn("IngressProvenanceService.listMessageOrigins")(
@@ -301,6 +320,7 @@ const make = Effect.gen(function* () {
   return IngressProvenanceService.of({
     recordQueueIngress,
     recordMessageIngress,
+    readMessageOrigin,
     listMessageOrigins,
     subscribeMessageOrigins,
     lineageForRun,
