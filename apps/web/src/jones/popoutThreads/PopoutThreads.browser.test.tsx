@@ -23,11 +23,11 @@ import {
 import { setActiveFocusArrangement, useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
+import { MAIN_RIGHT_INSET_PROPERTY } from "../focusMode/mainWorkspaceInsets";
 import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot } from "./popoutSlots";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 import { usePopoutCommandPaletteItems } from "./usePopoutCommandPaletteItems";
-import { setDockedMainOutletWidth, usePopoutAwareSheetPreference } from "./windowedDockLayout";
 
 // What the pop-outs read from the app, held where the tests can change it.
 const harness = vi.hoisted(() => {
@@ -282,7 +282,6 @@ function resetState() {
   harness.setMain(null);
   harness.navigate.mockClear();
   harness.shortcuts.length = 0;
-  setDockedMainOutletWidth(null);
 }
 
 async function fixture(options: {
@@ -601,132 +600,74 @@ describe("Focus Mode gutters", () => {
   });
 });
 
-describe("windowed dock", () => {
+describe("outside Focus Mode", () => {
   const dock = () => document.querySelector<HTMLElement>("[data-jones-popout-dock]");
+  const anySlotPane = () => document.querySelector<HTMLElement>("[data-jones-popout-slot]");
 
-  it("docks a column beside the chat, within the room the sidebar leaves", async () => {
-    await using _fixture = await fixture({ viewport: 1512 });
-    usePopoutSlotStore.getState().openThreadInSlot("right", b);
-    harness.setMain(c);
-    await using _screen = await render(<App />, { router: "/" });
-    await expect.poll(dock).not.toBeNull();
-
-    expect(gutterState()).toBe("off");
-    expect(rect("[data-jones-popout-dock]")).toMatchObject({ width: 420, right: 1512 });
-    // The main chat keeps its minimum beside the sidebar and the dock.
-    expect(rect('[data-testid="chat-column"]').width).toBeGreaterThanOrEqual(640);
-    expect(rect('[data-testid="chat-column"]').right).toBeLessThanOrEqual(
-      rect("[data-jones-popout-dock]").left,
-    );
-    expect(composer("thread-b")).not.toBeNull();
-    // A single slot needs no switcher; its own header closes it.
-    expect(document.querySelector("[data-jones-popout-switcher]")).toBeNull();
-    await userEvent.click(closeButtonIn("right")!);
-    await expect.poll(dock).toBeNull();
-    expect(usePopoutSlotStore.getState().right).toBeNull();
-  });
-
-  it("switches between two slots with icon toggles in the pane's top bar, and closes the one shown", async () => {
+  it("renders the plain standard UI with no dock or right-edge inset when slots are occupied", async () => {
     await using _fixture = await fixture({ viewport: 1512 });
     usePopoutSlotStore.getState().openThreadInSlot("left", a);
     usePopoutSlotStore.getState().openThreadInSlot("right", b);
-    harness.setMain(c);
-    await using _screen = await render(<App />, { router: "/" });
-    await expect.poll(dock).not.toBeNull();
-
-    expect(slotPane("left")).not.toBeNull();
-    expect(slotPane("right")).toBeNull();
-    // The switcher sits in the pane's top bar, which still reads no slot name.
-    const switcher = document.querySelector("[data-jones-popout-switcher]");
-    expect(headerIn("left")!.contains(switcher)).toBe(true);
-    expect(headerIn("left")!.textContent).not.toMatch(/\b(left|right)\b/i);
-    expect(
-      page
-        .getByRole("button", { name: "Left pop-out", exact: true })
-        .element()
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    await userEvent.fill(page.getByRole("textbox", { name: "Message thread-a" }), "kept");
-
-    await userEvent.click(page.getByRole("button", { name: "Right pop-out", exact: true }));
-    await expect.poll(() => slotPane("right")).not.toBeNull();
-    expect(composer("thread-b")).not.toBeNull();
-
-    // Closing the slot shown leaves the other docked, with its draft.
-    await userEvent.click(closeButtonIn("right")!);
-    await expect.poll(() => usePopoutSlotStore.getState().right).toBeNull();
-    expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
-    expect(dock()).not.toBeNull();
-    await expect.poll(() => composer("thread-a")?.value).toBe("kept");
-    expect(document.querySelector("[data-jones-popout-switcher]")).toBeNull();
-  });
-
-  it("stays closed, keeping its slots, when the window cannot hold it", async () => {
-    await using _fixture = await fixture({ viewport: 1100 });
-    usePopoutSlotStore.getState().openThreadInSlot("left", a);
     harness.setMain(c);
     await using _screen = await render(<App />, { router: "/" });
     await expect.poll(() => composer("thread-c")).not.toBeNull();
 
+    expect(gutterState()).toBe("off");
     expect(dock()).toBeNull();
-    expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
+    expect(anySlotPane()).toBeNull();
+    expect(composer("thread-a")).toBeNull();
+    expect(composer("thread-b")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
+    // The main chat fills the space beside the sidebar without any right-edge dock column.
+    expect(rect('[data-testid="chat-column"]')).toMatchObject({
+      width: 1512 - SIDEBAR_WIDTH,
+      right: 1512,
+    });
 
-    await setViewport(1512);
-    await expect.poll(dock).not.toBeNull();
+    // Both slots stay persisted in the store and localStorage.
+    expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
+    expect(usePopoutSlotStore.getState().right).toEqual(threadSlot(b));
+    const stored = JSON.parse(localStorage.getItem(POPOUT_SLOTS_STORAGE_KEY) ?? "null") as {
+      readonly state?: { readonly left?: unknown; readonly right?: unknown };
+    } | null;
+    expect(stored?.state).toEqual({ left: threadSlot(a), right: threadSlot(b) });
   });
 
-  it("is not there in Focus Mode, which has its gutters, or while the slot's thread is the main chat's", async () => {
+  it("hides both gutters when leaving Focus Mode, keeps slots persisted, and restores them on re-entry", async () => {
     await using _fixture = await fixture({ viewport: 1512, focus: true });
     usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
     harness.setMain(c);
     await using _screen = await render(<App />, { router: "/" });
     await expect.poll(gutterState).toBe("active");
-    expect(dock()).toBeNull();
+    await expect.poll(() => composer("thread-a")).not.toBeNull();
+    await expect.poll(() => composer("thread-b")).not.toBeNull();
+    await userEvent.fill(page.getByRole("textbox", { name: "Message thread-a" }), "left draft");
+    await userEvent.fill(page.getByRole("textbox", { name: "Message thread-b" }), "right draft");
 
-    await act(async () => writeFocusModePreferences({ manualFocusModeEnabled: false }));
-    await expect.poll(gutterState).toBe("off");
-    await expect.poll(dock).not.toBeNull();
-
-    await act(async () => harness.setMain(a));
-    await expect.poll(dock).toBeNull();
-    expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
-    expect(document.querySelectorAll('textarea[aria-label="Message thread-a"]')).toHaveLength(1);
-  });
-
-  function SheetProbe() {
-    return <output data-testid="sheet">{String(usePopoutAwareSheetPreference(false))}</output>;
-  }
-
-  it("turns the right panel into a sheet when the open dock leaves it too little room", async () => {
-    await using _fixture = await fixture({ viewport: 1300 });
-    usePopoutSlotStore.getState().openThreadInSlot("right", b);
-    harness.setMain(c);
-    await using _screen = await render(
-      <AppSidebarLayout>
-        <SheetProbe />
-      </AppSidebarLayout>,
-      { router: "/" },
+    // Leaving Focus Mode returns the plain standard UI without mounting a windowed dock.
+    await act(async () =>
+      writeFocusModePreferences({ manualFocusModeEnabled: false, focusModeLayout: "centered" }),
     );
-    await expect.poll(dock).not.toBeNull();
-    // 1300 wide has an inline panel on its own, but not beside a 404px dock.
-    expect(rect("[data-jones-popout-dock]").width).toBe(404);
-    await expect
-      .poll(() => document.querySelector("[data-testid=sheet]")?.textContent)
-      .toBe("true");
+    await expect.poll(gutterState).toBe("off");
+    expect(dock()).toBeNull();
+    expect(anySlotPane()).toBeNull();
+    expect(composer("thread-a")).toBeNull();
+    expect(composer("thread-b")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
+    expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
+    expect(usePopoutSlotStore.getState().right).toEqual(threadSlot(b));
 
-    await setViewport(1920);
-    await expect
-      .poll(() => document.querySelector("[data-testid=sheet]")?.textContent)
-      .toBe("false");
-
-    await setViewport(1512);
-    await expect
-      .poll(() => document.querySelector("[data-testid=sheet]")?.textContent)
-      .toBe("true");
-
-    await userEvent.click(closeButtonIn("right")!);
-    await expect.poll(dock).toBeNull();
-    expect(document.querySelector("[data-testid=sheet]")?.textContent).toBe("false");
+    // Re-entering Focus Mode restores both gutter panes and their drafts.
+    await act(async () =>
+      writeFocusModePreferences({ manualFocusModeEnabled: true, focusModeLayout: "centered" }),
+    );
+    await expect.poll(gutterState).toBe("active");
+    await expect.poll(() => composer("thread-a")?.value).toBe("left draft");
+    await expect.poll(() => composer("thread-b")?.value).toBe("right draft");
+    expect(slotPane("left")).not.toBeNull();
+    expect(slotPane("right")).not.toBeNull();
+    expect(dock()).toBeNull();
   });
 });
 

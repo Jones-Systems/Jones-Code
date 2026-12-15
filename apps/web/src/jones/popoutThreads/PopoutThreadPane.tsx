@@ -196,7 +196,7 @@ export function PopoutPaneHeader({
   readonly projectId: ProjectId | null;
   readonly title: string;
   readonly mountHeader?: ((node: HTMLDivElement | null) => void) | undefined;
-  /** Shown before the breadcrumb, such as the windowed dock's slot switcher. */
+  /** Shown before the breadcrumb, such as the Workstream sidebar toggle. */
   readonly leading?: ReactNode;
   readonly drop: PopoutPaneDrop;
   readonly onOpenInMain?: (() => void) | undefined;
@@ -575,8 +575,6 @@ export function PopoutThreadBody(props: {
 export function PopoutThreadPane(props: {
   readonly slot: PopoutSlotName;
   readonly threadRef: ScopedThreadRef;
-  /** Shown at the start of the header, such as the windowed dock's slot switcher. */
-  readonly headerLeading?: ReactNode;
 }) {
   const { slot, threadRef } = props;
   const drop = usePopoutPaneDrop(slot);
@@ -593,7 +591,6 @@ export function PopoutThreadPane(props: {
         projectId={controller.projectId}
         title={controller.title}
         mountHeader={live ? controller.mountHeader : undefined}
-        leading={props.headerLeading}
         drop={drop}
         onOpenInMain={live ? controller.openInMain : undefined}
         onClose={() => closeSlot(slot)}

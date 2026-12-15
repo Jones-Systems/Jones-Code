@@ -2,7 +2,6 @@ import { createPortal } from "react-dom";
 import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
 import { useReportFocusRightPanel } from "../jones/focusMode/FocusModeLayoutContext";
 import { useThreadPaneDrop } from "../jones/popoutThreads/useThreadPaneDrop";
-import { usePopoutAwareSheetPreference } from "../jones/popoutThreads/windowedDockLayout";
 import {
   provenPendingThread,
   canSendAfterInitialMessageRejection,
@@ -992,8 +991,7 @@ export default function ChatView(props: ChatViewProps) {
     const clearWorkspaceFileDrag = () => setIsWorkspaceFileDragActive(false);
     return listenForWorkspaceFileDragEnd(clearWorkspaceFileDrag, view);
   }, [isWorkspaceFileDragActive, view]);
-  // A docked pop-out column takes width from the workspace, so the sheet breakpoint counts it.
-  const prefersPlanSidebarSheet = usePopoutAwareSheetPreference(useRightPanelSheetLayout());
+  const prefersPlanSidebarSheet = useRightPanelSheetLayout();
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
