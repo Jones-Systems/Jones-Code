@@ -1,8 +1,10 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
-const cacheEndpoint = "repos/Jones-Systems/Jones-Code/actions/caches";
+const repo = "Jones-Systems/Jones-Code";
+const cacheEndpoint = `repos/${repo}/actions/caches`;
 const targetBytes = 9 * 1024 ** 3;
+const prMergeRef = /^refs\/pull\/([1-9]\d*)\/merge$/;
 const versionDigest = /^[a-f0-9]{64}$/;
 const storeKey = /^vite-plus-Linux-(?:x64|arm64)-pnpm-[a-f0-9]{64}$/;
 const resultKey = /^(jones-server-results-v1-pr-([1-9]\d*)-[a-f0-9]{64}-)[1-9]\d*-[1-9]\d*$/;
@@ -66,7 +68,39 @@ function evictionOrder(caches, candidates, excess) {
   return [...copies.slice(0, count), ...superseded, ...copies.slice(count), ...ordinary];
 }
 
-function planEviction(pages, limit) {
+function readOpenPrNumbers(api) {
+  try {
+    const response = api(["--paginate", "--slurp", `repos/${repo}/pulls?state=open&per_page=100`]);
+    let pages;
+    try {
+      pages = JSON.parse(response);
+    } catch {
+      throw new Error("Response was not valid JSON.");
+    }
+    if (!Array.isArray(pages) || pages.length === 0) {
+      throw new Error("Expected a nonempty array of PR pages.");
+    }
+
+    const numbers = new Set();
+    for (const [pageIndex, page] of pages.entries()) {
+      if (!Array.isArray(page)) throw new Error(`PR page ${pageIndex + 1} was not an array.`);
+      for (const [index, pr] of page.entries()) {
+        if (!Number.isSafeInteger(pr?.number) || pr.number <= 0) {
+          throw new Error(`Invalid PR number at page ${pageIndex + 1}, entry ${index + 1}.`);
+        }
+        const number = String(pr.number);
+        if (numbers.has(number)) throw new Error(`Duplicate open PR number ${number}.`);
+        numbers.add(number);
+      }
+    }
+    return numbers;
+  } catch (error) {
+    // An incomplete listing cannot distinguish closed PRs from unseen open PRs.
+    throw new Error(`No caches deleted. Open PR lookup failed: ${error.message}`);
+  }
+}
+
+function planEviction(pages, limit, api) {
   const caches = pages.flatMap(({ actions_caches }) => actions_caches);
   const ids = new Set(caches.map(({ id }) => id));
 
@@ -90,20 +124,33 @@ function planEviction(pages, limit) {
   let remainingBytes = usedBytes;
   const evict = [];
   if (remainingBytes > limit) {
-    const candidates = caches
-      .filter(
-        ({ ref, size_in_bytes }) => /^refs\/pull\/[1-9]\d*\/merge$/.test(ref) && size_in_bytes > 0,
-      )
-      .map((cache) => {
-        const lastAccess = Date.parse(cache.last_accessed_at);
-        if (!Number.isFinite(lastAccess)) {
-          throw new Error(`Missing last-access timestamp for cache ${cache.id}.`);
-        }
-        return { ...cache, lastAccess, result: serverResult(cache) };
-      })
-      .sort((a, b) => a.lastAccess - b.lastAccess || a.id - b.id);
+    const candidates = [];
+    for (const cache of caches) {
+      const ref = prMergeRef.exec(cache.ref);
+      if (!ref || cache.size_in_bytes === 0) continue;
+      const lastAccess = Date.parse(cache.last_accessed_at);
+      if (!Number.isFinite(lastAccess)) {
+        throw new Error(`Missing last-access timestamp for cache ${cache.id}.`);
+      }
+      candidates.push({ ...cache, lastAccess, prNumber: ref[1] });
+    }
+    candidates.sort((a, b) => a.lastAccess - b.lastAccess || a.id - b.id);
 
-    for (const { id, ref, size_in_bytes } of evictionOrder(caches, candidates, usedBytes - limit)) {
+    const openPrNumbers = readOpenPrNumbers(api);
+    const closed = [];
+    const open = [];
+    let openExcess = usedBytes - limit;
+    for (const cache of candidates) {
+      if (openPrNumbers.has(cache.prNumber)) {
+        open.push({ ...cache, result: serverResult(cache) });
+      } else {
+        closed.push(cache);
+        openExcess -= cache.size_in_bytes;
+      }
+    }
+
+    const ordered = openExcess > 0 ? [...closed, ...evictionOrder(caches, open, openExcess)] : closed;
+    for (const { id, ref, size_in_bytes } of ordered) {
       evict.push({ id, ref, bytes: size_in_bytes });
       remainingBytes -= size_in_bytes;
       if (remainingBytes <= limit) break;
@@ -122,7 +169,7 @@ export function managePrCaches(api, { apply = false, limit = targetBytes } = {})
       `${cacheEndpoint}?per_page=100`,
     ]),
   );
-  const plan = planEviction(pages, limit);
+  const plan = planEviction(pages, limit, api);
   if (apply) {
     for (const { id } of plan.evict) {
       api(["--method", "DELETE", `${cacheEndpoint}/${id}`]);
@@ -136,16 +183,28 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
   if (args.length > 1 || (args.length === 1 && args[0] !== "--apply")) {
     throw new Error("Usage: node scripts/jones/ci/pr-cache-capacity.mjs [--apply]");
   }
-  const report = managePrCaches(
-    (apiArgs) =>
-      NodeChildProcess.execFileSync("gh", ["api", ...apiArgs], {
-        encoding: "utf8",
-        timeout: 10_000,
-      }),
-    { apply: args[0] === "--apply" },
-  );
-  console.log(JSON.stringify(report, null, 2));
-  if (report.remainingBytes > report.limit) {
-    console.log("Shared caches alone exceed the target. They remain eligible for GitHub eviction.");
+  try {
+    const report = managePrCaches(
+      (apiArgs) => {
+        try {
+          return NodeChildProcess.execFileSync("gh", ["api", ...apiArgs], {
+            encoding: "utf8",
+            maxBuffer: 32 * 1024 ** 2,
+            stdio: ["ignore", "pipe", "pipe"],
+            timeout: 10_000,
+          });
+        } catch (error) {
+          throw new Error(error.stderr?.trim() || error.message);
+        }
+      },
+      { apply: args[0] === "--apply" },
+    );
+    console.log(JSON.stringify(report, null, 2));
+    if (report.remainingBytes > report.limit) {
+      console.log("Shared caches alone exceed the target. They remain eligible for GitHub eviction.");
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
   }
 }
