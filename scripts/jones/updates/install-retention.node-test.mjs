@@ -924,19 +924,110 @@ else: raise AssertionError('generic retention accepted uncertain state')
   );
 }
 
-NodeTest.test("reconciliation rechecks the original retirement after device renumbering", () =>
-  databasePython(String.raw`
+const renumberedPlan = String.raw`
 plan = database_fresh_plan(active, database_selection(selection))
 for snap in plan['snapshots']:
     for key in ('directoryIdentity', 'pairIdentity'): snap[key][0] += 4
     for item in [snap['pairFile']] + snap['targets'] + snap['preserved']: item['device'] = str(snap['pairIdentity'][0])
+`;
+const publishIntent = String.raw`
 p = retirement_digest(plan)
 directory = manifest_path.parent / DATABASE_RETIREMENT_STORE
 directory.mkdir()
 (directory / (p + '.json')).write_bytes(database_record(plan, p, 'intent'))
+`;
+
+NodeTest.test("reconciliation rechecks the original retirement after device renumbering", () =>
+  databasePython(String.raw`
+${renumberedPlan}
+${publishIntent}
 assert ready() == p
 complete(p)
+for pair in pairs:
+    for target in read(pair / DATABASE_RETIREMENT_MARKER)['targets']:
+        assert target['sha256'] == hashlib.sha256(b'{}').hexdigest()
 assert install_retention_plan()['mode'] == 'propose'
+`),
+);
+
+NodeTest.test("interrupted retirement requires fresh approval without target digests", () =>
+  databasePython(String.raw`
+${renumberedPlan}
+for snap in plan['snapshots']:
+    for target in snap['targets']: target.pop('sha256', None)
+${publishIntent}
+before = tree()
+for result in (inspect(), retire(p)):
+    assert result.get('reason') == 'target-digest-missing-fresh-approval-required', result
+assert tree() == before
+`),
+);
+
+NodeTest.test("reconciliation and unlink reject same-length edits with restored mtime", () =>
+  databasePython(String.raw`
+${renumberedPlan}
+${publishIntent}
+path = pairs[0] / 'state.sqlite'
+info = path.stat()
+original = database_unlink
+def change_before_unlink(pair, identity, target):
+    path.write_bytes(b'[]')
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert path.stat().st_ino == info.st_ino and path.stat().st_size == info.st_size
+    original(pair, identity, target)
+database_unlink = change_before_unlink
+result = retire(p)
+assert result.get('reason') == 'target-content-changed', result
+assert path.read_bytes() == b'[]'
+before = tree()
+assert inspect()['reason'] == 'target-content-changed'
+assert tree() == before
+`),
+);
+
+NodeTest.test("approved hashes avoid redundant reads and cannot override the plan", () =>
+  databasePython(String.raw`
+original = database_target_digest
+reads = []
+def count(path, metadata, parent=None):
+    reads.append(metadata['inode'])
+    return original(path, metadata, parent)
+database_target_digest = count
+install_retention_plan()
+assert not reads
+plan = database_fresh_plan(active, database_selection(selection))
+hashes = ''.join(t['sha256'] for s in plan['snapshots'] for t in s['targets'])
+p = retirement_digest(plan)
+before = tree()
+bad = database_retirement_command(True, selection, p, approved_hashes='0' * len(hashes))
+assert bad['status'] == 'refused' and tree() == before, bad
+result = database_retirement_command(True, selection, p, approved_hashes=hashes)
+assert result['status'] == 'retired', result
+assert len(set(reads)) == 9 and all(reads.count(i) == 2 for i in reads), reads
+`),
+);
+
+NodeTest.test("marker and target lookup errors hold retirement", () =>
+  databasePython(String.raw`
+import errno
+pair = pairs[0]
+marker = pair / DATABASE_RETIREMENT_MARKER
+target = pair / 'state.sqlite'
+raw = (pair / 'pair.json').read_bytes()
+plan = database_fresh_plan(active, database_selection(selection))
+marker.write_bytes(database_marker(plan['snapshots'][0], retirement_digest(plan), 'retired'))
+original = os.lstat
+for failed, field in ((marker, 'marker'), (target, 'targets.state.sqlite')):
+    for code in (errno.EIO, errno.EACCES):
+        def lookup(path, *args, **kwargs):
+            if path == failed: raise OSError(code, 'injected')
+            return original(path, *args, **kwargs)
+        os.lstat = lookup
+        try: database_marker_state(pair, 'manual', pair.parent.name, raw)
+        except RetentionHold as error:
+            assert error.details['field'] == field + '.lookup.' + errno.errorcode[code], error
+        else: raise AssertionError('lookup error treated as absence')
+        finally: os.lstat = original
 `),
 );
 
@@ -1491,7 +1582,12 @@ for name in chain[:-1]: previous_of(name).rename(root / name)
 NodeTest.test("R1: automatic bounded GC retires through the real helper, then is a no-op", () =>
   fixture(async (root) => {
     const { manifestPath, calls, run } = await automaticRetentionFixture(root);
-    const gc = () => runBoundedInstallRetention({ manifestPath, helper: run });
+    const helper = (args) => {
+      if (args[0] === "--retire-database-snapshots")
+        NodeAssert.strict.ok(args.includes("--target-hashes"));
+      return run(args);
+    };
+    const gc = () => runBoundedInstallRetention({ manifestPath, helper });
     const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
     const previous = (id) =>
       id === "bootstrap"

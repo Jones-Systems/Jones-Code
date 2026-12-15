@@ -3,7 +3,7 @@ import { jonesPairedStateSource } from "./jonesPairedStateSource.ts";
 
 /** Kept outside the app bundle before handoff so quitting Electron cannot stop activation. */
 export const jonesNativeHelperSource = String.raw`#!/usr/bin/env python3
-import argparse, fcntl, hashlib, json, os, pathlib, signal, sqlite3, subprocess, sys, time, uuid, shutil, stat, plistlib, struct
+import argparse, errno, fcntl, hashlib, json, os, pathlib, signal, sqlite3, subprocess, sys, time, uuid, shutil, stat, plistlib, struct
 
 PROTOCOL = 1
 STARTUP_GATE_PROTOCOL = 1
@@ -2434,10 +2434,24 @@ def database_canon(value):
 
 def database_file(path):
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_dev != path.parent.stat().st_dev:
+    return database_metadata(path.name, info, path.parent.stat().st_dev)
+
+def database_metadata(name, info, device):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_dev != device:
         raise SelectionRefused('pair-inventory-changed')
-    return {'name': path.name, 'device': str(info.st_dev), 'inode': str(info.st_ino), 'bytes': info.st_size,
+    return {'name': name, 'device': str(info.st_dev), 'inode': str(info.st_ino), 'bytes': info.st_size,
             'mode': stat.S_IMODE(info.st_mode), 'mtimeNs': info.st_mtime_ns}
+
+def database_target_digest(path, metadata, parent=None):
+    # A snapshot can exceed 25 GB. Stream only for approval, explicit recovery inspection and final unlink.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(fd)
+        if database_metadata(metadata['name'], before, int(metadata['device'])) != metadata: raise SelectionRefused('plan-changed')
+        result = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b''): result.update(block)
+        if os.fstat(fd).st_ctime_ns != before.st_ctime_ns: raise SelectionRefused('plan-changed')
+        return result.hexdigest()
 
 def database_read(path, limit=1024 * 1024):
     value, raw, _ = bounded_native_json(path, limit)
@@ -2556,6 +2570,11 @@ def database_retirement_pending():
         if record['status'] != 'retired':
             raise RetentionHold('database-retirement-pending:' + key, directory / (key + '.json'), 'status')
 
+def database_present(path):
+    try: os.lstat(path)
+    except FileNotFoundError: return False
+    return True
+
 def database_marker_state(pair, store, identifier, pair_raw):
     marker = pair / DATABASE_RETIREMENT_MARKER
     def mismatch(field):
@@ -2566,8 +2585,8 @@ def database_marker_state(pair, store, identifier, pair_raw):
         if device != pair.parent.parent.stat().st_dev or device != pair.parent.stat().st_dev: mismatch(field)
         field = 'publication'
         if any(c.name.startswith('.' + DATABASE_RETIREMENT_MARKER + '.') for c in pair.iterdir()): mismatch(field)
-        if not os.path.lexists(marker): return None
         field = 'marker'
+        if not database_present(marker): return None
         value, _ = database_read(marker)
         for key, expected in {'protocol': 1, 'operation': 'database-retirement', 'status': 'retired',
                               'store': store, 'transactionId': identifier, 'pairSha256': hashlib.sha256(pair_raw).hexdigest()}.items():
@@ -2586,10 +2605,13 @@ def database_marker_state(pair, store, identifier, pair_raw):
         names = ['state.sqlite' + suffix for suffix, exists in advertised.items() if exists is True and suffix in DATABASE_SUFFIXES]
         targets = value.get('targets')
         if not isinstance(targets, list) or sorted(t['name'] for t in targets) != sorted(names): mismatch(field)
-        if any(os.path.lexists(pair / name) for name in names): mismatch('targets.present')
+        for name in names:
+            field = 'targets.' + name
+            if database_present(pair / name): mismatch('targets.present')
         return 'retired'
     except RetentionHold: raise
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, SelectionRefused):
+    except OSError as error: mismatch(field + '.lookup.' + errno.errorcode.get(error.errno, str(error.errno)))
+    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, SelectionRefused):
         mismatch(field)
 
 def retention_marker(pair, store, identifier, raw, holds):
@@ -2682,8 +2704,9 @@ def database_live_exclusion(active, pair, targets):
         except FileNotFoundError: continue
         if any((str(info.st_dev), str(info.st_ino)) == (t['device'], t['inode']) for t in targets): raise SelectionRefused('live-identity-collision')
 
-def database_fresh_plan(active, selection):
+def database_fresh_plan(active, selection, approved_hashes=None):
     snapshots = []
+    offset = 0
     for store, identifier in selection:
         pair, value, snap = database_pair_metadata(active, store, identifier)
         names = {'state.sqlite' + s for s in DATABASE_SUFFIXES if value['files'][s]}
@@ -2693,10 +2716,18 @@ def database_fresh_plan(active, selection):
         if actual != allowed: raise SelectionRefused('pair-inventory-changed')
         snap['targets'] = [database_file(pair / name) for name in sorted(names)]
         database_live_exclusion(active, pair, snap['targets'])
+        for target in snap['targets']:
+            if approved_hashes is None:
+                target['sha256'] = database_target_digest(pair / target['name'], target)
+            else:
+                target['sha256'] = approved_hashes[offset:offset + 64]
+                if not database_hex(target['sha256']): raise SelectionRefused('plan-changed')
+                offset += 64
         snapshots.append(snap)
+    if approved_hashes is not None and offset != len(approved_hashes): raise SelectionRefused('plan-changed')
     return {'protocol': 1, 'operation': 'database-retirement', 'stateBinding': database_binding(active), 'snapshots': snapshots}
 
-def database_reconcile(plan, snap, p, inspecting=False):
+def database_reconcile(plan, snap, p, inspecting=False, *, verify_content=True):
     require_retention_exclusion()
     active, _ = database_read(manifest_path)
     if database_binding(active) != plan['stateBinding']: raise SelectionRefused('plan-changed')
@@ -2717,7 +2748,7 @@ def database_reconcile(plan, snap, p, inspecting=False):
     actual = {c.name for c in pair.iterdir()}
     if actual - (set(advertised) | {v['name'] for v in snap['preserved']} | {'pair.json', DATABASE_RETIREMENT_MARKER} | set(artifacts)): raise SelectionRefused('pair-inventory-changed')
     status = None
-    if marker.exists() or marker.is_symlink():
+    if database_present(marker):
         _, raw = database_read(marker)
         matches = [s for s, wanted in raws.items() if raw == wanted]
         if len(matches) != 1: raise SelectionRefused('unknown-retirement')
@@ -2725,27 +2756,34 @@ def database_reconcile(plan, snap, p, inspecting=False):
     remaining = []
     for target in targets:
         path = pair / target['name']
-        if path.exists() or path.is_symlink():
+        expected = target.pop('sha256', None)
+        if status != 'retired' and not database_hex(expected): raise SelectionRefused('target-digest-missing-fresh-approval-required')
+        if database_present(path):
             if database_file(path) != target or status == 'retired': raise SelectionRefused('plan-changed')
+            if verify_content and database_target_digest(path, target) != expected: raise SelectionRefused('target-content-changed')
             remaining.append(target['name'])
         elif status is None: raise SelectionRefused('reconciliation-required')
     database_live_exclusion(active, pair, targets)
     return {'store': snap['store'], 'transactionId': snap['transactionId'], 'marker': status, 'remaining': remaining, 'artifacts': artifacts,
             'role': 'active-rollback' if (snap['store'] == 'manual' and active.get('transactionId') == 'manual-' + snap['transactionId']) or active.get('transactionId') == snap['transactionId'] else 'historical'}
 
-def database_unlink(pair, identity, target):
+def database_unlink(pair, identity, target, *, manual_abort=False):
     descriptor = os.open(pair, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         opened = os.fstat(descriptor)
         if opened.st_dev != pair.parent.parent.stat().st_dev or opened.st_ino != identity[1]: raise SelectionRefused('plan-changed')
         target = dict(target, device=str(opened.st_dev))
+        if not manual_abort:
+            expected = target.pop('sha256', None)
+            if not database_hex(expected): raise SelectionRefused('target-digest-missing-fresh-approval-required')
+            if database_target_digest(target['name'], target, descriptor) != expected: raise SelectionRefused('target-content-changed')
         info = os.stat(target['name'], dir_fd=descriptor, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or {'name': target['name'], 'device': str(info.st_dev), 'inode': str(info.st_ino), 'bytes': info.st_size, 'mode': stat.S_IMODE(info.st_mode), 'mtimeNs': info.st_mtime_ns} != target: raise SelectionRefused('plan-changed')
+        if database_metadata(target['name'], info, opened.st_dev) != target: raise SelectionRefused('plan-changed')
         os.unlink(target['name'], dir_fd=descriptor)
         os.fsync(descriptor)
     finally: os.close(descriptor)
 
-def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=False):
+def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=False, approved_hashes=None):
     result = {'protocol': 1, 'operation': 'database-retirement'}
     affected = False
     try:
@@ -2768,6 +2806,8 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
             p, record = matches[0]
             if execute and plan_sha != p: raise SelectionRefused('database-retirement-pending')
             plan = record['plan']; affected = True
+            if record['status'] == 'intent' and any(not database_hex(t.get('sha256')) for s in plan['snapshots'] for t in s['targets']):
+                raise SelectionRefused('target-digest-missing-fresh-approval-required')
         else:
             record = None
             plan = None
@@ -2779,7 +2819,8 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
                 p = next(iter(pending))
         database_admission(active, exempt=p)
         if plan is None:
-            plan = database_fresh_plan(active, selection)
+            # The plan hash authenticates the ordered digests passed back by the automatic driver.
+            plan = database_fresh_plan(active, selection, approved_hashes if execute else None)
             expected = retirement_digest(plan)
             if p is not None and p != expected: raise SelectionRefused('plan-changed')
             p = expected
@@ -2789,11 +2830,13 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
         raws = {s: database_record(plan, p, s) for s in ('intent', 'retired')}
         artifacts = database_artifacts(rec, p, raws) if directory.exists() else []
         affected = affected or bool(artifacts)
-        states = [database_reconcile(plan, snap, p, inspecting=True) for snap in plan['snapshots']]
+        states = [database_reconcile(plan, snap, p, inspecting=True, verify_content=record is not None and not execute) for snap in plan['snapshots']]
         if record is None and any(s['marker'] is not None or s['artifacts'] for s in states): raise SelectionRefused('unknown-retirement')
         if record is not None and record['status'] == 'retired' and (artifacts or any(s['marker'] != 'retired' or s['remaining'] or s['artifacts'] for s in states)): raise SelectionRefused('reconciliation-required')
         result.update(logicalBytes=sum(t['bytes'] for s in plan['snapshots'] for t in s['targets']), snapshots=[dict(state, targets=[{k: t[k] for k in ('name', 'bytes', 'device', 'inode')} for t in snap['targets']]) for state, snap in zip(states, plan['snapshots'])], artifacts=artifacts)
         if not execute:
+            if automatic and record is None:
+                result['targetHashes'] = ''.join(t['sha256'] for s in plan['snapshots'] for t in s['targets'])
             return dict(result, status='retired' if record and record['status'] == 'retired' else 'ready', reconciliation=bool(record or artifacts or directory.exists()))
         if not database_hex(plan_sha) or p != plan_sha: raise SelectionRefused('plan-changed')
         before = os.statvfs(manifest_path.parent)
@@ -2813,15 +2856,15 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
                 pair = database_directory(snap['store'], snap['transactionId']) / 'previous-pair'
                 marker = pair / DATABASE_RETIREMENT_MARKER
                 marker_raws = {s: database_marker(snap, p, s) for s in ('retiring', 'retired')}
-                database_reconcile(plan, snap, p, inspecting=True)
+                database_reconcile(plan, snap, p, inspecting=True, verify_content=False)
                 database_artifacts(marker, p, marker_raws, recover=True)
-                state = database_reconcile(plan, snap, p)
+                state = database_reconcile(plan, snap, p, verify_content=False)
                 if state['marker'] is None: database_publish(marker, marker_raws['retiring'], p, 'retiring', first=True)
                 sync_parent(marker)
                 for target in snap['targets']:
                     current, _ = database_read(rec, 32 * 1024 * 1024)
                     if current != record: raise SelectionRefused('plan-changed')
-                    state = database_reconcile(plan, snap, p)
+                    state = database_reconcile(plan, snap, p, verify_content=False)
                     if target['name'] in state['remaining']: database_unlink(pair, snap['pairIdentity'], target)
                 state = database_reconcile(plan, snap, p)
                 if state['remaining']: raise SelectionRefused('reconciliation-required')
@@ -3557,7 +3600,7 @@ def manual_release_abort(directory, record):
             pair_path = directory / 'previous-pair'
             files = item['files'] + ([item['metadata']] if item.get('metadata') else [])
             for target in files:
-                if os.path.lexists(pair_path / target['name']): database_unlink(pair_path, item['identity'], target)
+                if os.path.lexists(pair_path / target['name']): database_unlink(pair_path, item['identity'], target, manual_abort=True)
             manual_check(retention_identity(pair_path) == item['identity'] and not any(pair_path.iterdir()), 'pair-inventory-changed')
             pair_path.rmdir()
             sync_parent(pair_path)
@@ -4103,6 +4146,7 @@ parser.add_argument('--plan-sha256')
 parser.add_argument('--manifest-sha256')
 parser.add_argument('--manual-plan')
 parser.add_argument('--snapshot', action='append')
+parser.add_argument('--target-hashes')
 parser.add_argument('--automatic-install-retention', action='store_true')
 parser.add_argument('--require-clone', action='store_true')
 migration = parser.add_mutually_exclusive_group()
@@ -4142,10 +4186,11 @@ if settlement is not None:
         parser.error('Manual settlement apply requires the inspected proof digest.')
 database_action = args.inspect_database_retirement or args.retire_database_snapshots
 if args.snapshot is not None and not database_action: parser.error('--snapshot requires a database retirement action')
+if args.target_hashes is not None and not args.retire_database_snapshots: parser.error('--target-hashes requires --retire-database-snapshots')
 if args.automatic_install_retention and not database_action: parser.error('--automatic-install-retention requires a database retirement action')
 if database_action:
     if not args.snapshot: parser.error('--snapshot is required for database retirement')
-    allowed = {'manifest', 'snapshot', 'inspect_database_retirement', 'retire_database_snapshots', 'plan_sha256', 'automatic_install_retention'}
+    allowed = {'manifest', 'snapshot', 'inspect_database_retirement', 'retire_database_snapshots', 'plan_sha256', 'automatic_install_retention', 'target_hashes'}
     if any(value not in (None, False, []) for key, value in vars(args).items() if key not in allowed): parser.error('unrelated flags are not allowed for database retirement')
     if args.retire_database_snapshots and not database_hex(args.plan_sha256): parser.error('--retire-database-snapshots requires --plan-sha256 with 64 lowercase hex characters')
     if args.inspect_database_retirement and args.plan_sha256 is not None: parser.error('--plan-sha256 requires --retire-database-snapshots')
@@ -4251,7 +4296,7 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         print(json.dumps(manual_settlement(settlement, args.manual_plan, args.plan_sha256)))
         raise SystemExit(0)
     if database_action:
-        print(json.dumps(database_retirement_command(args.retire_database_snapshots, args.snapshot, args.plan_sha256, automatic=args.automatic_install_retention)))
+        print(json.dumps(database_retirement_command(args.retire_database_snapshots, args.snapshot, args.plan_sha256, automatic=args.automatic_install_retention, approved_hashes=args.target_hashes)))
         raise SystemExit(0)
     if args.settle_interrupted_activation:
         print(json.dumps(settle_interrupted_activation(args.settle_interrupted_activation)))

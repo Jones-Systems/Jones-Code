@@ -190,12 +190,13 @@ export async function runBoundedInstallRetention(input: {
           "--automatic-install-retention",
           ...plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]),
         ];
-        const inspected = await call(["--inspect-database-retirement", ...selection]);
+        const inspected = await call(["--inspect-database-retirement", ...selection], 600_000);
         if (inspected.status === "ready" && typeof inspected.planSha256 === "string") {
-          const retired = await call(
-            ["--retire-database-snapshots", ...selection, "--plan-sha256", inspected.planSha256],
-            600_000,
-          );
+          const args = ["--retire-database-snapshots", ...selection];
+          args.push("--plan-sha256", inspected.planSha256);
+          if (typeof inspected.targetHashes === "string")
+            args.push("--target-hashes", inspected.targetHashes);
+          const retired = await call(args, 600_000);
           if (retired.status !== "retired")
             throw new Held(reasonOf(retired, "Database snapshot retirement did not complete."));
           retiredDatabaseSnapshots.push(...plan.databaseCandidates);
