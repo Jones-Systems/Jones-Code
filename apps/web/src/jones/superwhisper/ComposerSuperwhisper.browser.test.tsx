@@ -277,6 +277,44 @@ it("auto-dismisses the sent toast in half the default time while keeping warning
   await page.getByRole("button", { name: "Dismiss notification" }).click();
 });
 
+it("recovers a pending delivery while focused when delivery-ready was missed", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture(target, "missed-delivery-ready");
+  const deliveringArm = {
+    ...armFixture(target, delivery.armId),
+    state: "delivering" as const,
+    deliveryId: delivery.deliveryId,
+  };
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+
+  bridge.listPendingDeliveries.mockResolvedValue([delivery]);
+  bridge.getStatus.mockResolvedValue({
+    supported: true,
+    root: {
+      status: "ready",
+      recordingsDir: "/recordings",
+      overrideDir: null,
+      candidates: ["/recordings"],
+      message: null,
+    },
+    activeArms: [deliveringArm],
+  });
+  await act(() => emit({ type: "arm-updated", arm: deliveringArm }));
+  expect(sendTurn).not.toHaveBeenCalled();
+
+  await expect
+    .element(page.getByText("Sent Superwhisper recording", { exact: true }), { timeout: 5_000 })
+    .toBeVisible();
+  expect(sendTurn).toHaveBeenCalledOnce();
+  expect(bridge.acknowledgeDelivery).toHaveBeenCalledWith({
+    armId: delivery.armId,
+    deliveryId: delivery.deliveryId,
+  });
+});
+
 it("drops the clickable button when a toast's draft is discarded", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();

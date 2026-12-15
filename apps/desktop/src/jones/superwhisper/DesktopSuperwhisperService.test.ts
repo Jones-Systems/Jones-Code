@@ -803,6 +803,89 @@ describe("DesktopSuperwhisperService", () => {
       ),
   );
 
+  it.effect(
+    "retries instead of holding when output.wav arrives during the provisional empty check",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, replaceMeta, tick, events } = yield* fixture();
+          const arm = yield* service.arm({ target: draft("toctou"), modeProfile: "raw" });
+          const raceDir = NodePath.join(dir, "race");
+          yield* Effect.promise(() => NodeFSP.mkdir(raceDir));
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "race");
+
+          const readFiles = MetaParser.readRecordingFiles;
+          let raced = false;
+          using _files = vi
+            .spyOn(MetaParser, "readRecordingFiles")
+            .mockImplementation(async (path) => {
+              const result = await readFiles(path);
+              if (path === raceDir && !raced) {
+                raced = true;
+                await NodeFSP.writeFile(NodePath.join(raceDir, "output.wav"), "wave");
+              }
+              return result;
+            });
+          yield* tick();
+          assert.isTrue(raced);
+          assert.isFalse(events.some((event) => event.type === "arm-ended"));
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "race");
+
+          yield* replaceMeta("race", { rawResult: "captured" });
+          yield* tick();
+          yield* tick(500);
+          assert.include((yield* service.listPendingDeliveries)[0], {
+            armId: arm.armId,
+            folderId: "race",
+            text: "captured",
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "delivers a finished empty recording instead of stalling and excludes prior empty ones",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, writeFolder, tick, jumpWall } = yield* fixture();
+          yield* writeFolder("prior-empty", {
+            modeName: "Custom",
+            languageModelName: "Sonnet 5.5",
+            duration: 17_538,
+            processingTime: 20_466,
+            rawResult: "",
+            result: "",
+          });
+          jumpWall(5_000);
+          const arm = yield* service.arm({ target: draft("empty-done"), modeProfile: "auto" });
+          assert.equal(arm.state, "armed");
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+
+          yield* writeFolder("current-empty", {
+            modeName: "Custom",
+            languageModelName: "Sonnet 5.5",
+            duration: 17_538,
+            processingTime: 20_466,
+            rawResult: "",
+            result: "",
+          });
+          yield* tick();
+          yield* tick();
+          yield* tick(500);
+          assert.include((yield* service.listPendingDeliveries)[0], {
+            armId: arm.armId,
+            folderId: "current-empty",
+            text: "",
+            rawText: "",
+            durationMs: 17_538,
+          });
+        }),
+      ),
+  );
+
   it.effect("delivers delayed Superwhisper 2.18.5 Voice to text files in auto mode", () =>
     withFs(
       Effect.gen(function* () {

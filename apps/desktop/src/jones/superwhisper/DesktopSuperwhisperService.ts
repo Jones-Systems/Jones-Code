@@ -235,7 +235,9 @@ async function observeFolder(
     files.bothMissing &&
     !(await isEmptyDirectory(directory))
   ) {
-    return { kind: "invalid" };
+    // Re-check in case output.wav or meta.json arrived between reading files and checking emptiness.
+    const recheck = await readRecordingFiles(directory);
+    return { kind: recheck.bothMissing ? "invalid" : "transient" };
   }
   const after = await readPathStats(directory);
   if (after.kind !== "ready") return { kind: after.kind === "invalid" ? "transient" : after.kind };

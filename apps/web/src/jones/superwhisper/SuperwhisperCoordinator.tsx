@@ -13,9 +13,14 @@ import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
+const DELIVERING_RECONCILE_INTERVAL_MS = 3_000;
+
 export function SuperwhisperCoordinator() {
   const router = useRouter();
   const sendTurn = usePendingTurn();
+  const hasDeliveringArm = useSuperwhisperStore((state) =>
+    Object.values(state.armsById).some((arm) => arm.state === "delivering"),
+  );
   const deliver = useEffectEvent(
     (bridge: DesktopSuperwhisperBridge, delivery: SuperwhisperDeliveryPayload) => {
       void dispatchSuperwhisperTranscript(delivery, { bridge, router, sendTurn });
@@ -110,5 +115,16 @@ export function SuperwhisperCoordinator() {
       unsubscribeReturn();
     };
   }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Periodically reconciles pending deliveries if a delivery-ready IPC event was missed while focused.
+  useEffect(() => {
+    if (!hasDeliveringArm) return;
+    const intervalId = window.setInterval(() => {
+      useSuperwhisperStore.getState().reconcile?.();
+    }, DELIVERING_RECONCILE_INTERVAL_MS);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [hasDeliveringArm]);
+
   return null;
 }
