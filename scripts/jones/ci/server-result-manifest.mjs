@@ -954,10 +954,7 @@ function nodeRuntime() {
   return { node: process.version, platform: process.platform, arch: process.arch };
 }
 
-if (
-  process.argv[1] &&
-  NodeURL.pathToFileURL(NodeFS.realpathSync(process.argv[1])).href === import.meta.url
-) {
+async function runCli() {
   const [, , command, flag, count] = process.argv;
   if (command === "fetch") {
     const prepared = await prepareManifest({ env: process.env, runtime: nodeRuntime() });
@@ -974,4 +971,15 @@ if (
   } else if (command === "publish" && flag === "--expected-shards" && /^[1-9]\d*$/.test(count)) {
     await publish(process.env, { expectedShards: Number(count) });
   } else throw new Error("Expected fetch, environment or publish --expected-shards N");
+}
+
+if (
+  process.argv[1] &&
+  NodeURL.pathToFileURL(NodeFS.realpathSync(process.argv[1])).href === import.meta.url
+) {
+  // Finish evaluating this module before publish loads the inputs module that imports it.
+  runCli().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }
