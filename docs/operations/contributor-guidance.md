@@ -643,22 +643,22 @@ or unknown and there is no usable archive, the shard runs fresh.
 
 #### Server results shared through the Jones task cache (R2)
 
-Fresh main shards are the only source. After every serial shard of a
-canonical `ci.yml` push to `main` pass, the advisory `Server Cache (main R2
-publisher)` job reads that run's shard receipts and stores one compact manifest
-in the already-deployed `jones-task-cache` Worker. Each reusable file has an
-input digest, its case digest and its passed, skipped and failed counts. The
-digest covers the test file, the sorted transitive local imports, fixtures and
-paths the sources name, the shared Vitest setup, the shard planner and lock
-files, and the Node, platform and Vite+ versions. A test with an input it
-cannot resolve statically, a fixture tree over 400 files or 8 MiB, or an
-always-fresh test is not reusable and runs fresh. The manifest is about 0.3 MiB
-(0.1 MiB gzipped) against the Worker's 4 MiB value limit and uses no blob
-upload. It is the only server job with `id-token: write`; it uploads an immutable artifact
-named `jones-server-r2-manifest-v1-<sha12>-a<attempt>-<sha256>` after the store
-succeeds. `test_server` keeps `contents: read` and `actions: read` and no OIDC
-permission. A Cloudflare outage makes the publisher warn and skip the marker;
-it never fails main.
+After all eight serial shards of a canonical `ci.yml` push to `main` pass,
+the advisory `Server Cache (main R2 publisher)` job checks that the receipts
+agree on the commit, run, attempt and test environment. It stores one compact
+manifest in the `jones-task-cache` Worker. Each reusable file has an input
+digest, a case digest and its passed, skipped and failed counts. Inputs include
+the test, its transitive runtime imports and package manifests, named fixtures,
+merged Vitest setup, TypeScript configuration, test environment, shard planner,
+lock files and toolchain versions. Unresolved inputs, unbounded directory
+scans, fixture trees over 400 entries or 8 MiB and designated always-fresh
+tests require fresh execution. The manifest must fit the Worker's 4 MiB
+value limit. Only the publisher has `id-token: write` among server jobs.
+After storing the manifest, it uploads an immutable artifact
+named `jones-server-r2-manifest-v1-<sha12>-a<attempt>-<sha256>`.
+`test_server` keeps `contents: read` and `actions: read` and no OIDC permission.
+A Cloudflare outage makes the publisher warn and skip the marker without
+failing main.
 
 A trusted same-repository pull request shard (not a fork or Dependabot, with
 `T3_TASK_CACHE_READ_TOKEN` present) asks the Actions API for the newest
@@ -668,8 +668,9 @@ to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,
 plus one deterministically rotated reused file as a mandatory audit, in one
-Vitest invocation with the same lane layout; the cache credentials and
-`T3_CACHED_TEST_INCLUDE` are removed from Vitest's environment. The audit's
+Vitest invocation with the same lane layout. Only the manifest preparation
+step receives the R2 read token and GitHub token together. Discovery and execution
+run in a separate step with `T3_CACHED_TEST_INCLUDE` removed. The audit's
 fresh case digest and counts must equal the manifest's, or the shard fails.
 Every cache or GitHub problem (missing token, rate limit, 5xx, Cloudflare 1027,
 timeout, redirect, malformed CBOR, SHA-256 or metadata mismatch, no marker)
@@ -678,17 +679,12 @@ The shard's `server-result-cache.json` records each file as fresh or cached with
 its producer, and the Vitest JSON stays fresh evidence only. These shards do
 not contribute timings; fresh serial main shards still produce the weights.
 
-For a rollback of the R2 path, set `JONES_SERVER_R2_CACHE` to `off`. The
-next shard attempt reads the variable again, skips the publisher and runs the
-full shard. Re-run the affected jobs to replace a shard's result with fresh
-evidence.
-
-For a rollback, go to **Settings → Secrets and variables → Actions → Variables**
-and set `JONES_SERVER_RESULT_CACHE` to `off` or remove it. Re-run the affected
-CI jobs at the same commit. Each restarted server shard reads the switch
-again and uses the original full-shard command when it is off. To replace
-every shard's result with fresh evidence, choose **Re-run all jobs**. Reruns
-that predate the rollout retain their original workflow definition.
+To disable Phase 2 R2 reuse and publication, set `JONES_SERVER_R2_CACHE` to
+`off` under **Settings → Secrets and variables → Actions → Variables**. If
+`JONES_SERVER_RESULT_CACHE` is `on`, shards may still restore legacy GitHub
+Actions archives. For a fully fresh run, set both switches to `off` and choose
+**Re-run all jobs**. Each shard reads the switches again on each attempt.
+Reruns that predate the rollout retain their original workflow definition.
 
 Apple Silicon jobs install dependencies from the lockfile on every run.
 They do not restore or save the pnpm package-store archive. In recent CI runs,

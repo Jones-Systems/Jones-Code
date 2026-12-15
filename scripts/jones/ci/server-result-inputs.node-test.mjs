@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -26,6 +27,13 @@ const base = {
   "pnpm-lock.yaml": "lockfileVersion: 9\n",
   "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
   "package.json": '{"name":"root"}\n',
+  "tsconfig.base.json": "{}",
+  "apps/server/tsconfig.json": '{"extends":"../../tsconfig.base.json"}',
+  "packages/shared/src/testing/longTempDir.ts": 'import "../HostProcess.ts";',
+  "packages/shared/src/HostProcess.ts": "export {};",
+  "packages/shared/src/testing/gitEnv.ts": 'import "./gitRepositoryEnv.ts";',
+  "packages/shared/src/testing/gitRepositoryEnv.ts": "export {};",
+  "packages/shared/src/testing/providerEnv.ts": "export {};",
   "vite.config.ts": "export default {};\n",
   "apps/server/package.json": '{"name":"t3"}\n',
   "apps/server/vite.config.ts": "export default { test: {} };\n",
@@ -109,6 +117,13 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "pnpm-workspace.yaml",
     "package.json",
     "vite.config.ts",
+    "tsconfig.base.json",
+    "apps/server/tsconfig.json",
+    "packages/shared/src/testing/longTempDir.ts",
+    "packages/shared/src/HostProcess.ts",
+    "packages/shared/src/testing/gitEnv.ts",
+    "packages/shared/src/testing/gitRepositoryEnv.ts",
+    "packages/shared/src/testing/providerEnv.ts",
     "apps/server/package.json",
     "apps/server/vite.config.ts",
     "scripts/lib/sharded-tests.ts",
@@ -286,19 +301,165 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "an import that does not resolve yet is recorded, so adding it changes the digest",
-  (t) => {
-    const root = repository(t, {
-      "apps/server/src/feature.ts": 'import "./later.ts";\nexport const feature = () => 1;\n',
-    });
-    const before = digest(root);
-    write(root, "apps/server/src/later.ts", "export const later = 1;\n");
-    NodeAssert.notEqual(digest(root), before);
+  "shared setup clears the current launcher context without loading the launcher",
+  () => {
+    const root = NodePath.resolve(import.meta.dirname, "../../../apps/server/src");
+    NodeChildProcess.execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+    import assert from "node:assert/strict";
+    import {SERVICE_LAUNCHER_CONTEXT_ENV, SERVICE_UNIT_ENV} from "./cloud/serviceProtocol.ts";
+    const keys = ["T3CODE_HOME", SERVICE_UNIT_ENV, SERVICE_LAUNCHER_CONTEXT_ENV];
+    for (const key of keys) process.env[key] = "synthetic";
+    await import("./testUtils/managedServiceEnv.setup.ts");
+    for (const key of keys) assert.equal(process.env[key], undefined);
+  `,
+      ],
+      { cwd: root, env: {} },
+    );
   },
 );
 
+NodeTest.test("all setup entries in the merged server config are shared roots", async () => {
+  const root = NodePath.resolve(import.meta.dirname, "../../..");
+  const server = NodePath.join(root, "apps/server");
+  const { createVitest } = await import("vite-plus/test/node");
+  const context = await createVitest("test", { root: server, watch: false });
+  try {
+    const config = context.projects[0].config;
+    const defaults = serverInputDefaults(root);
+    for (const key of ["setupFiles", "globalSetup"]) {
+      NodeAssert.ok(config[key].length > 0, key);
+      for (const path of config[key]) {
+        const file = NodePath.relative(root, NodePath.resolve(server, path));
+        NodeAssert.ok(defaults.globalRoots.includes(file), file);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+NodeTest.test("only stable test environment inputs affect reuse", (t) => {
+  const root = repository(t);
+  const key = (env) => digest(root, undefined, { env });
+  const main = {
+    CI: "true",
+    RUNNER_TEMP: "/main",
+    JONES_CHECKOUT_TEST_SCRATCH: "/main/jones-checkout-scratch",
+  };
+  const pr = {
+    ...main,
+    RUNNER_TEMP: "/pr",
+    JONES_CHECKOUT_TEST_SCRATCH: "/pr/jones-checkout-scratch",
+    GH_TOKEN: "synthetic",
+    T3_TASK_CACHE_READ_TOKEN: "synthetic",
+    GITHUB_RUN_ID: "90",
+    GITHUB_SHA: "different",
+    GITHUB_EVENT_NAME: "pull_request",
+    TEST_COMMAND: "--shard 2/8",
+    JONES_RESULT_CACHE_SHARD: "2/8",
+  };
+  NodeAssert.equal(key(main), key(pr));
+  for (const change of [
+    { JONES_CHECKOUT_TEST_SCRATCH: undefined },
+    { JONES_CHECKOUT_TEST_SCRATCH: "/tmp/invalid" },
+    { CI: "false" },
+    { TZ: "UTC" },
+    { NODE_OPTIONS: "--no-warnings" },
+  ])
+    NodeAssert.notEqual(key(pr), key({ ...pr, ...change }));
+});
+
+NodeTest.test("anchored path segments cover files, directories and dynamic lookups", (t) => {
+  for (const expression of [
+    'join(import.meta.dirname, "fixtures", "vectors", "one")',
+    'path.resolve(__dirname, "fixtures", "vectors")',
+    'join(import.meta.url, "fixtures", "vectors")',
+    'resolve(repoRoot, "apps", "server", "src", "fixtures", "vectors")',
+  ]) {
+    const root = repository(t, {
+      "apps/server/src/helper.ts": expression,
+      "apps/server/src/fixtures/vectors/one": "before",
+    });
+    const before = digest(root);
+    append(root, "apps/server/src/fixtures/vectors/one");
+    NodeAssert.notEqual(before, digest(root), expression);
+  }
+  for (const expression of [
+    'join(import.meta.dirname, "fixtures", variable)',
+    "path.resolve(__dirname, ...segments)",
+    'import {join as fixture} from "node:path"; fixture(import.meta.dirname, name)',
+    "resolve(repoRoot, name)",
+    "join(process.cwd(), name)",
+    "fs.readdirSync(import.meta.dirname)",
+    "fs.promises.opendir(parent)",
+    'globSync("**/*")',
+    "const scan = fs.readdir; scan(root)",
+    "const {readdirSync: scan} = fs; scan(root)",
+    'import {readdir as list} from "node:fs/promises"; list(root)',
+  ]) {
+    const root = repository(t, { "apps/server/src/helper.ts": expression });
+    NodeAssert.equal(inspector(root).inspect("src/feature.test.ts").eligible, false, expression);
+    write(root, "apps/server/src/child/new.ts", "export {};");
+    NodeAssert.equal(inspector(root).inspect("src/feature.test.ts").eligible, false, expression);
+  }
+});
+
+NodeTest.test("workspace imports require a runtime export and bind its package.json", (t) => {
+  const root = repository(t, {
+    "apps/server/src/helper.ts": 'import "@t3tools/shared/testing/symlinks";',
+    "packages/shared/src/testing/symlinks.ts": "export {};",
+  });
+  const modules = NodePath.join(root, "apps/server/node_modules/@t3tools");
+  NodeFS.mkdirSync(modules, { recursive: true });
+  NodeFS.symlinkSync(
+    NodePath.join(root, "packages/shared"),
+    NodePath.join(modules, "shared"),
+    "dir",
+  );
+  const target = "./src/testing/symlinks.ts";
+  const manifest = (conditions) =>
+    write(
+      root,
+      "packages/shared/package.json",
+      JSON.stringify({
+        name: "@t3tools/shared",
+        exports: { "./testing/symlinks": { types: target, ...conditions } },
+      }),
+    );
+  manifest({ import: target });
+  const before = digest(root);
+  manifest({ node: { import: target } });
+  NodeAssert.notEqual(before, digest(root));
+  for (const conditions of [{}, { require: target }, { import: "./missing.ts", default: target }]) {
+    manifest(conditions);
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^unresolved-import:/);
+  }
+});
+
+NodeTest.test("unresolved runtime imports always run fresh", (t) => {
+  for (const specifier of [
+    "./later.ts",
+    "#absent",
+    "missing-package",
+    "node:missing",
+    "fs/missing",
+  ]) {
+    const root = repository(t, { "apps/server/src/feature.ts": `import "${specifier}";` });
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^unresolved-import:/);
+  }
+  const root = repository(t, {
+    "apps/server/src/feature.ts": 'import type { T } from "./later.ts";',
+  });
+  NodeAssert.ok(inspector(root).inspect("src/feature.test.ts").eligible);
+});
+
 NodeTest.test(
-  "most real server tests are reusable and the manifest is far below the Worker limit",
+  "real server tests have bounded inputs or run fresh and the manifest fits the Worker",
   { timeout: 300_000 },
   async (t) => {
     const root = NodePath.resolve(import.meta.dirname, "../../..");
@@ -354,7 +515,37 @@ NodeTest.test(
 
     NodeAssert.ok(files.length > 1000, "the planned server tests were discovered");
     NodeAssert.equal(entries.size + excluded.size, files.length);
-    NodeAssert.ok(entries.size / files.length >= 0.9, "most server tests have analyzable inputs");
+    // Transitive directory enumeration intentionally forces whole helper graphs fresh.
+    const scanning = [...excluded.values()].filter((reason) =>
+      reason.startsWith("directory-scan:"),
+    );
+    NodeAssert.ok(
+      entries.size >= 350,
+      "a substantial set remains reusable after excluding directory scans",
+    );
+    NodeAssert.ok(
+      entries.size / (files.length - scanning.length) >= 0.9,
+      "most non-scanning tests have analyzable inputs",
+    );
+    for (const file of [
+      "src/jones/composition/BootWorkers.test.ts",
+      "src/jones/simulation/launchIntentSim.dst.test.ts",
+    ])
+      NodeAssert.equal(excluded.get(file), "directory-scan:apps/server/" + file, file);
+    for (const [file, fixture] of [
+      ["src/provider/CodexCliAuth.test.ts", "src/provider/testFixtures/codexLoginMockPeer.mjs"],
+      ["src/provider/ProviderInstanceRegistry.test.ts", "src/provider/testFixtures"],
+      [
+        "src/jones/accountRouting/policy.diff.test.ts",
+        "src/jones/accountRouting/fixtures/routing-vectors",
+      ],
+    ]) {
+      NodeAssert.ok(files.includes(file), file);
+      const result = inputs.inspect(file);
+      if (result.eligible)
+        NodeAssert.ok(result.paths().includes("apps/server/" + fixture), fixture);
+      else NodeAssert.match(result.reason, /^directory-scan:/, file);
+    }
     for (const fresh of [
       "integration/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",

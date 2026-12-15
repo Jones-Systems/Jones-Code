@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import { caseResults } from "./server-result-cache.mjs";
+import { caseResults } from "./server-result-cases.mjs";
 
 // Server-relative tests that always run fresh. The pilot driver keeps the same list.
 export const alwaysFresh = [
@@ -542,6 +542,32 @@ export async function resolveProducer({
   throw new CacheFallback("no-canonical-producer", examined + " candidates");
 }
 
+// Only test-affecting settings belong here. Run identity, shards, output
+// paths and credentials must never enter the environment fingerprint.
+export function serverEnvironmentDigest(env) {
+  const scratch = env.JONES_CHECKOUT_TEST_SCRATCH;
+  const mode =
+    scratch &&
+    env.RUNNER_TEMP &&
+    NodePath.isAbsolute(scratch) &&
+    !scratch.startsWith("/tmp/") &&
+    scratch === NodePath.join(env.RUNNER_TEMP, "jones-checkout-scratch")
+      ? ["runner-temp", "jones-checkout-scratch"]
+      : (scratch ?? null);
+  return sha256(
+    JSON.stringify([
+      env.CI,
+      env.GITHUB_ACTIONS,
+      env.NODE_ENV,
+      env.NODE_OPTIONS,
+      env.TZ,
+      env.LANG,
+      env.LC_ALL,
+      mode,
+    ]),
+  );
+}
+
 /** Whether this shard may read the cache, from the runner environment alone. */
 export function cacheEnvironment(env, { allowLoopbackHttp = false } = {}) {
   const no = (reason) => ({ enabled: false, reason });
@@ -603,20 +629,12 @@ export function freshPlan(files, reason, detail) {
   };
 }
 
-export async function planShard({
-  files,
-  shard,
-  env,
-  inputs,
-  runtime,
-  fetchImpl,
-  allowLoopbackHttp,
-  timeoutMs,
-}) {
-  const fresh = (reason, detail) => freshPlan(files, reason, detail);
+// The credential-bearing step loads only Node builtins and the pure case digest helper.
+// Preserve the exact bytes so the next process can repeat the integrity checks.
+export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHttp, timeoutMs }) {
   try {
     const config = cacheEnvironment(env, { allowLoopbackHttp });
-    if (!config.enabled) return fresh(config.reason);
+    if (!config.enabled) return { reason: config.reason };
     const producer = await resolveProducer({
       api: config.api,
       repository: config.repository,
@@ -633,6 +651,21 @@ export async function planShard({
       fetchImpl,
       timeoutMs,
     });
+    parseManifest(bytes, producer, runtime);
+    return { producer, value: bytes.toString("base64") };
+  } catch (error) {
+    return { reason: error instanceof CacheFallback ? error.reason : "prepare-error" };
+  }
+}
+
+export function planShard({ files, shard, env, inputs, runtime, prepared }) {
+  const fresh = (reason, detail) => freshPlan(files, reason, detail);
+  try {
+    if (prepared.reason) return fresh(prepared.reason);
+    const { producer, value } = prepared;
+    const bytes = Buffer.from(value, "base64");
+    if (producer.repository !== canonicalRepository || sha256(bytes) !== producer.manifestSha256)
+      return fresh("sha256-mismatch");
     const manifest = parseManifest(bytes, producer, runtime);
     const cached = [];
     const misses = [];
@@ -670,7 +703,7 @@ export function childEnvironment(env) {
   const child = { ...env };
   for (const name of Object.keys(child)) {
     if (
-      /^(?:VP_REMOTE_CACHE|JONES_TASK_CACHE|JONES_SERVER_R2_CACHE|T3_TASK_CACHE|ACTIONS_ID_TOKEN)/.test(
+      /^(?:VP_REMOTE_CACHE|JONES_TASK_CACHE|JONES_SERVER_R2_|T3_TASK_CACHE|ACTIONS_ID_TOKEN)/.test(
         name,
       ) ||
       name === "GH_TOKEN" ||
@@ -763,7 +796,10 @@ export function shardEvidence({
   };
 }
 
-function readReceipts(directory, { attempt, repository, commit, run }) {
+function readReceipts(directory, { attempt, repository, commit, run }, expectedShards) {
+  if (!Number.isSafeInteger(expectedShards) || expectedShards < 1)
+    throw new Error("Expected --expected-shards with a positive shard count");
+  let environmentDigest;
   const shards = new Map();
   const names = NodeFS.readdirSync(directory).filter((name) =>
     new RegExp(`^test-cases-test_server-a${attempt}-s\\d+$`).test(name),
@@ -773,7 +809,11 @@ function readReceipts(directory, { attempt, repository, commit, run }) {
       NodeFS.readFileSync(NodePath.join(directory, name, "test-receipt.json"), "utf8"),
     );
     const reportBytes = NodeFS.readFileSync(NodePath.join(directory, name, "test-results.json"));
-    const shard = /--shard (\d+)\/(\d+) /.exec(receipt.command ?? "");
+    // Only the serial test command and its reporting options are valid evidence.
+    const shard =
+      /^vp run --filter t3 test --shard ([1-9]\d*)\/([1-9]\d*)(?: --reporter=[\w./-]+)+(?: --outputFile\.json="\$RUNNER_TEMP\/test-results\.json")?$/.exec(
+        receipt.command ?? "",
+      );
     if (
       receipt.schema !== "jones.ci-test-receipt/v1" ||
       receipt.job !== "test_server" ||
@@ -787,33 +827,41 @@ function readReceipts(directory, { attempt, repository, commit, run }) {
       receipt.ref !== "refs/heads/main" ||
       receipt.reportSha256 !== sha256(reportBytes) ||
       !shard ||
-      receipt.command.includes("server-hosted-run") ||
-      receipt.command.includes("server-result-cache.mjs")
+      Number(shard[2]) !== expectedShards ||
+      Number(shard[1]) > expectedShards ||
+      !sha256Pattern.test(receipt.serverEnvironmentDigest ?? "") ||
+      (environmentDigest && environmentDigest !== receipt.serverEnvironmentDigest)
     )
       throw new Error("Receipt does not belong to this fresh main run: " + name);
+    environmentDigest = receipt.serverEnvironmentDigest;
     const index = Number(shard[1]);
     if (shards.has(index)) throw new Error("Duplicate shard receipt " + index);
-    shards.set(index, { count: Number(shard[2]), report: JSON.parse(reportBytes) });
+    shards.set(index, JSON.parse(reportBytes));
   }
-  const count = [...shards.values()][0]?.count;
-  if (!count || [...shards.values()].some((item) => item.count !== count) || shards.size !== count)
-    throw new Error(`Expected ${count ?? "all"} fresh shard receipts, found ${shards.size}`);
-  for (let index = 1; index <= count; index += 1)
-    if (!shards.has(index)) throw new Error("Missing shard receipt " + index);
-  return { shards, count };
+  if (shards.size !== expectedShards)
+    throw new Error(`Expected ${expectedShards} fresh shard receipts, found ${shards.size}`);
+  return { shards, environmentDigest };
 }
 
 /** Build the manifest for one fresh main run from its downloaded shard receipts. */
-export function buildRunManifest({ directory, env, serverRoot, inputs, runtime }) {
+export function buildRunManifest({
+  directory,
+  env,
+  serverRoot,
+  inputsFor,
+  runtime,
+  expectedShards,
+}) {
   const producer = {
     repository: env.GITHUB_REPOSITORY,
     commit: env.GITHUB_SHA,
     run: env.GITHUB_RUN_ID,
     attempt: env.GITHUB_RUN_ATTEMPT,
   };
-  const { shards, count } = readReceipts(directory, producer);
+  const { shards, environmentDigest } = readReceipts(directory, producer, expectedShards);
+  const inputs = inputsFor(environmentDigest);
   const outcomes = new Map();
-  for (const { report } of shards.values()) {
+  for (const report of shards.values()) {
     for (const [file, outcome] of caseOutcomes(report, serverRoot)) {
       if (outcomes.has(file)) throw new Error("File ran in two shards: " + file);
       outcomes.set(file, outcome);
@@ -827,7 +875,7 @@ export function buildRunManifest({ directory, env, serverRoot, inputs, runtime }
     else if (!input.eligible) excluded.set(file, input.reason.split(":")[0]);
     else entries.set(file, { ...outcome, inputDigest: input.inputDigest });
   }
-  const manifest = buildManifest({ producer, runtime, shardCount: count, entries });
+  const manifest = buildManifest({ producer, runtime, shardCount: expectedShards, entries });
   return { ...manifest, producer, files: outcomes.size, entries: entries.size, excluded };
 }
 
@@ -837,6 +885,7 @@ export async function publish(
   {
     root = NodePath.resolve(import.meta.dirname, "../../.."),
     inputs,
+    expectedShards,
     runtime,
     fetchImpl,
     allowLoopbackHttp = false,
@@ -849,18 +898,15 @@ export async function publish(
     env.GITHUB_REF !== "refs/heads/main"
   )
     throw new Error("Only a canonical main push publishes the server result manifest");
-  if (!inputs || !runtime) {
-    const module = await import("./server-result-inputs.mjs");
-    inputs ??= module.serverInputs(root);
-    const toolchain = inputs.toolchain;
-    runtime ??= { node: toolchain.node, platform: toolchain.platform, arch: toolchain.arch };
-  }
+  const { serverInputs } = inputs ? {} : await import("./server-result-inputs.mjs");
   const built = buildRunManifest({
     directory: env.JONES_SERVER_RECEIPTS_DIR,
     env,
     serverRoot: NodePath.join(root, "apps/server"),
-    inputs,
-    runtime,
+    inputsFor: (environmentDigest) =>
+      inputs ?? serverInputs(root, { options: { environmentDigest } }),
+    expectedShards,
+    runtime: runtime ?? nodeRuntime(),
   });
   const summary =
     `Server result manifest: ${built.entries} of ${built.files} files reusable, ` +
@@ -903,10 +949,29 @@ export async function publish(
   append(env.GITHUB_STEP_SUMMARY, `${summary}\n\nPublished with marker \`${name}\`.\n`);
 }
 
+function nodeRuntime() {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Match the runner used by the manifest consumer without importing Vite.
+  return { node: process.version, platform: process.platform, arch: process.arch };
+}
+
 if (
   process.argv[1] &&
   NodeURL.pathToFileURL(NodeFS.realpathSync(process.argv[1])).href === import.meta.url
 ) {
-  if (process.argv[2] !== "publish") throw new Error("Unknown server result manifest command");
-  await publish(process.env);
+  const [, , command, flag, count] = process.argv;
+  if (command === "fetch") {
+    const prepared = await prepareManifest({ env: process.env, runtime: nodeRuntime() });
+    NodeFS.writeFileSync(
+      NodePath.join(process.env.RUNNER_TEMP, "jones-server-r2-manifest.json"),
+      JSON.stringify(prepared),
+      { flag: "wx", mode: 0o600 },
+    );
+  } else if (command === "environment") {
+    NodeFS.appendFileSync(
+      process.env.GITHUB_ENV,
+      `JONES_SERVER_ENVIRONMENT_DIGEST=${serverEnvironmentDigest(process.env)}\n`,
+    );
+  } else if (command === "publish" && flag === "--expected-shards" && /^[1-9]\d*$/.test(count)) {
+    await publish(process.env, { expectedShards: Number(count) });
+  } else throw new Error("Expected fetch, environment or publish --expected-shards N");
 }

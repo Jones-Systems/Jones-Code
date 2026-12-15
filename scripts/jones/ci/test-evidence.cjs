@@ -93,6 +93,7 @@ function main() {
     attempt: process.env.GITHUB_RUN_ATTEMPT,
     job: process.env.GITHUB_JOB,
     command: process.env.TEST_COMMAND,
+    serverEnvironmentDigest: process.env.JONES_SERVER_ENVIRONMENT_DIGEST,
     outcome: process.env.TEST_OUTCOME,
     node: process.version,
     // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone CI receipt records the executing runner's actual platform without loading application services.

@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
@@ -18,11 +19,13 @@ import {
   markerName,
   parseManifest,
   parseMarkerName,
-  planShard,
+  planShard as planPreparedShard,
+  prepareManifest,
   publish,
   reconcileShard,
   resolveProducer,
   sha256,
+  serverEnvironmentDigest,
   shardEvidence,
   storeRequestBody,
   verifyAudit,
@@ -60,6 +63,54 @@ import {
   twoShards,
   writeReceipts,
 } from "./server-result-stubs.node-test-support.mjs";
+
+async function planShard(options) {
+  return planPreparedShard({ ...options, prepared: await prepareManifest(options) });
+}
+
+NodeTest.test("manifest preparation and environment capture run without Vite or the app", (t) => {
+  const directory = scratch(t);
+  for (const file of ["server-result-manifest.mjs", "server-result-cases.mjs"])
+    NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), NodePath.join(directory, file));
+  const env = {
+    RUNNER_TEMP: directory,
+    GITHUB_ENV: NodePath.join(directory, "env"),
+    CI: "true",
+    GH_TOKEN: "synthetic",
+    T3_TASK_CACHE_READ_TOKEN: "synthetic",
+  };
+  for (const command of ["fetch", "environment"])
+    NodeChildProcess.execFileSync(process.execPath, ["server-result-manifest.mjs", command], {
+      cwd: directory,
+      env,
+    });
+  const receipt = NodeFS.readFileSync(
+    NodePath.join(directory, "jones-server-r2-manifest.json"),
+    "utf8",
+  );
+  NodeAssert.deepEqual(JSON.parse(receipt), { reason: "missing-endpoint" });
+  NodeAssert.equal(
+    NodeFS.readFileSync(env.GITHUB_ENV, "utf8"),
+    `JONES_SERVER_ENVIRONMENT_DIGEST=${serverEnvironmentDigest(env)}\n`,
+  );
+});
+
+NodeTest.test("the planning process rejects a changed manifest handoff", async (t) => {
+  const setup = await planning(t, { manifestFiles: everyFile() });
+  const env = prEnvironment(setup.directory, setup.urls);
+  const prepared = await prepareManifest({ env, runtime, allowLoopbackHttp: true });
+  NodeAssert.ok(prepared.value);
+  const plan = planPreparedShard({
+    files: planned,
+    shard: "1/8",
+    env: childEnvironment(env),
+    runtime,
+    inputs: stubInputs(),
+    prepared: { ...prepared, value: Buffer.from("{}").toString("base64") },
+  });
+  NodeAssert.equal(plan.reason, "sha256-mismatch");
+  NodeAssert.deepEqual(plan.freshFiles, planned);
+});
 
 NodeTest.test("the envelope writes definite CBOR heads at every length boundary", () => {
   for (const length of [0, 23, 24, 255, 256, 65_535, 65_536]) {
@@ -914,6 +965,7 @@ NodeTest.test(
     });
     await publish(env, {
       root: directory,
+      expectedShards: 2,
       inputs: publisherInputs,
       runtime,
       allowLoopbackHttp: true,
@@ -982,6 +1034,7 @@ NodeTest.test(
     });
     await publish(env, {
       root: directory,
+      expectedShards: 2,
       inputs: publisherInputs,
       runtime,
       allowLoopbackHttp: true,
@@ -994,6 +1047,7 @@ NodeTest.test(
     });
     await publish(without, {
       root: directory,
+      expectedShards: 2,
       inputs: publisherInputs,
       runtime,
       allowLoopbackHttp: true,
@@ -1020,7 +1074,8 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
       directory: NodePath.join(directory, "receipts"),
       env: runEnvironment(directory, environment),
       serverRoot: server(directory),
-      inputs: publisherInputs,
+      expectedShards: 2,
+      inputsFor: () => publisherInputs,
       runtime,
       ...change,
     });
@@ -1030,7 +1085,14 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
   };
   const good = fresh();
   writeReceipts(NodePath.join(good, "receipts"), twoShards(good));
-  const built = build(good);
+  NodeAssert.throws(() => build(good, { expectedShards: 8 }), /does not belong/);
+  NodeAssert.throws(() => build(good, { expectedShards: undefined }), /expected-shards/);
+  const built = build(good, {
+    inputsFor: (environmentDigest) => {
+      NodeAssert.equal(environmentDigest, sha256("test environment"));
+      return publisherInputs;
+    },
+  });
   NodeAssert.equal(built.entries, 2);
   NodeAssert.equal(built.files, 4);
   NodeAssert.deepEqual(
@@ -1051,6 +1113,27 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
         });
       },
       /Expected 2/,
+    ],
+    [
+      "a receipt names another run",
+      (d) => writeReceipts(NodePath.join(d, "receipts"), twoShards(d), { 1: { run: "999" } }),
+      /does not belong/,
+    ],
+    [
+      "shard test environments disagree",
+      (d) =>
+        writeReceipts(NodePath.join(d, "receipts"), twoShards(d), {
+          1: { serverEnvironmentDigest: sha256("different") },
+        }),
+      /does not belong/,
+    ],
+    [
+      "a shard used parallel execution",
+      (d) =>
+        writeReceipts(NodePath.join(d, "receipts"), twoShards(d), {
+          1: { command: "vp run --filter t3 test --shard 2/2 --reporter=default --parallel" },
+        }),
+      /does not belong/,
     ],
     [
       "a receipt names another commit",
@@ -1111,7 +1194,7 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
       "two receipts claim one shard",
       (d) =>
         writeReceipts(NodePath.join(d, "receipts"), twoShards(d), {
-          1: { command: "vp run --filter t3 test --shard 1/2 --x" },
+          1: { command: "vp run --filter t3 test --shard 1/2 --reporter=default" },
         }),
       /Duplicate/,
     ],

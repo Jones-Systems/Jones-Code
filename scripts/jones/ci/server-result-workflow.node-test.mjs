@@ -2,7 +2,16 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
-import { cacheEnvironment } from "./server-result-manifest.mjs";
+import { buildRunManifest, cacheEnvironment } from "./server-result-manifest.mjs";
+
+import {
+  publisherInputs,
+  runEnvironment,
+  runtime,
+  scratch,
+  server,
+  writeReceipts,
+} from "./server-result-stubs.node-test-support.mjs";
 
 const workflow = NodeFS.readFileSync(
   NodePath.resolve(import.meta.dirname, "../../../.github/workflows/ci.yml"),
@@ -84,7 +93,10 @@ NodeTest.test("the publisher runs only for a canonical main push after fresh sha
       publisher.indexOf("Publish the server result manifest") <
         publisher.indexOf("Upload the manifest marker"),
   );
-  NodeAssert.match(publisher, /run: node scripts\/jones\/ci\/server-result-manifest\.mjs publish/);
+  NodeAssert.match(
+    publisher,
+    /run: node scripts\/jones\/ci\/server-result-manifest\.mjs publish --expected-shards 8$/m,
+  );
   NodeAssert.match(publisher, /if: steps\.publish\.outputs\.published == 'true'/);
   NodeAssert.match(publisher, /name: \$\{\{ steps\.publish\.outputs\.marker_name \}\}/);
   NodeAssert.match(
@@ -94,53 +106,35 @@ NodeTest.test("the publisher runs only for a canonical main push after fresh sha
   NodeAssert.doesNotMatch(publisher, /T3_TASK_CACHE_READ_TOKEN|secrets\./);
 });
 
-NodeTest.test(
-  "the read token reaches only the hosted shard command of a trusted same-repository pull request",
-  () => {
-    const body = jobs.test_server;
-    const names = ["JONES_SERVER_R2_READ_TOKEN", "JONES_SERVER_R2_GITHUB_TOKEN"];
-    for (const name of names) {
-      const expression = body.match(
-        new RegExp(`^ +${name}: >-\\n([\\s\\S]*?)\\n {8}run: \\|`, "m"),
-      )?.[1];
-      NodeAssert.ok(expression, name);
-      const flat = expression.replace(/\s+/g, " ");
-      for (const required of [
-        "github.repository == 'Jones-Systems/Jones-Code'",
-        "github.event_name == 'pull_request'",
-        "github.event.pull_request.head.repo.full_name == github.repository",
-        "github.actor != 'dependabot[bot]'",
-        "github.event.pull_request.user.login != 'dependabot[bot]'",
-        R2_ENABLED,
-      ])
-        NodeAssert.ok(flat.includes(required), `${name}: ${required}`);
-    }
-    NodeAssert.equal(body.match(/secrets\.T3_TASK_CACHE_READ_TOKEN/g).length, 1);
-    // The carriers are unset before any branch; only the hosted command maps them back.
-    const run = body.slice(body.indexOf('r2_read_token="${JONES_SERVER_R2_READ_TOKEN:-}"'));
-    NodeAssert.ok(
-      run.indexOf("unset JONES_SERVER_R2_READ_TOKEN JONES_SERVER_R2_GITHUB_TOKEN") <
-        run.indexOf("run_shard() {"),
-    );
-    const hosted = run.match(
-      /T3_TASK_CACHE_READ_TOKEN="\$r2_read_token" GH_TOKEN="\$r2_github_token" \\\n +node scripts\/jones\/ci\/server-hosted-run\.mjs/,
-    );
-    NodeAssert.ok(hosted);
-    NodeAssert.equal(body.match(/T3_TASK_CACHE_READ_TOKEN/g).length, 2);
-    // The serial and legacy branches get neither carrier nor token.
-    const branches = run.slice(0, run.indexOf("server-hosted-run.mjs"));
-    NodeAssert.doesNotMatch(branches, /\$r2_|T3_TASK_CACHE_READ_TOKEN/);
-    const fresh = run.slice(run.indexOf('echo "Running the server shard fresh."'));
-    NodeAssert.match(
-      fresh,
-      /^echo "Running the server shard fresh\."\n +\$\{\{ env\.TEST_COMMAND \}\}/,
-    );
-    NodeAssert.doesNotMatch(
-      fresh.slice(0, fresh.indexOf("fi\n")),
-      /\$r2_|T3_TASK_CACHE_READ_TOKEN/,
-    );
-  },
-);
+NodeTest.test("only the trusted manifest step receives tokens, before Vitest discovery", () => {
+  const body = jobs.test_server;
+  const start = body.indexOf("- name: Prepare R2 server manifest");
+  const tests = body.indexOf("- name: Run server tests");
+  NodeAssert.ok(start > 0 && tests > start);
+  const prepare = body.slice(start, tests).replace(/\s+/g, " ");
+  for (const required of [
+    "github.repository == 'Jones-Systems/Jones-Code'",
+    "github.event_name == 'pull_request'",
+    "github.event.pull_request.head.repo.full_name == github.repository",
+    "github.actor != 'dependabot[bot]'",
+    "github.event.pull_request.user.login != 'dependabot[bot]'",
+    R2_ENABLED,
+    "T3_TASK_CACHE_READ_TOKEN: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}",
+    "GH_TOKEN: ${{ github.token }}",
+    "run: node scripts/jones/ci/server-result-manifest.mjs fetch",
+  ])
+    NodeAssert.ok(prepare.includes(required), required);
+  NodeAssert.equal(body.match(/secrets\.T3_TASK_CACHE_READ_TOKEN/g).length, 1);
+  const run = body.slice(tests, body.indexOf("- *test_receipt", tests));
+  NodeAssert.doesNotMatch(
+    run,
+    /T3_TASK_CACHE|GH_TOKEN|GITHUB_TOKEN|JONES_SERVER_R2_|github\.token|secrets\./,
+  );
+  NodeAssert.match(run, /steps\.server_manifest\.outcome == 'success'/);
+  NodeAssert.match(run, /server-hosted-run\.mjs --shard .* --r2-manifest-path "\$manifest"/);
+  NodeAssert.match(run, /server-result-manifest\.mjs environment/);
+  NodeAssert.match(run, /echo "Running the server shard fresh\."\n +\$\{\{ env\.TEST_COMMAND \}\}/);
+});
 
 NodeTest.test(
   "JONES_SERVER_R2_CACHE=off restores the archive path and disables every R2 step",
@@ -183,6 +177,31 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test("the publisher accepts all eight serial commands from the actual workflow", (t) => {
+  const directory = scratch(t);
+  const command = jobs.test_server.match(/TEST_COMMAND: (vp run .*)/)[1];
+  const expectedShards = Number(jobs.server_r2_publisher.match(/--expected-shards (\d+)/)[1]);
+  const shards = Array.from({ length: 8 }, (_, index) => [
+    [NodePath.join(server(directory), "src", index + ".test.ts"), [["passes", "passed"]]],
+  ]);
+  const overrides = shards.map((_, index) => ({
+    command: command
+      .replace("${{ matrix.shard }}", String(index + 1))
+      .replace("${{ strategy.job-total }}", String(shards.length)),
+  }));
+  const env = runEnvironment(directory);
+  writeReceipts(env.JONES_SERVER_RECEIPTS_DIR, shards, overrides);
+  const built = buildRunManifest({
+    directory: env.JONES_SERVER_RECEIPTS_DIR,
+    env,
+    serverRoot: server(directory),
+    inputsFor: () => publisherInputs,
+    runtime,
+    expectedShards,
+  });
+  NodeAssert.equal(built.entries, 8);
+});
 
 NodeTest.test("main keeps its serial fresh shards and receipts that name the event", () => {
   NodeAssert.match(

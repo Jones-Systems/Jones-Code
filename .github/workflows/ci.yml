@@ -1260,7 +1260,24 @@ jobs:
             echo "Result cache storage headroom is low or unknown. Skipping new archives."
           fi
 
-      - name: Test
+      # Only this Node process can read the cache. Vitest loads PR configuration
+      # during discovery as well as execution, so neither can share this step.
+      - name: Prepare R2 server manifest
+        id: server_manifest
+        if: >-
+          ${{ github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
+              vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off' }}
+        continue-on-error: true
+        env:
+          JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
+          JONES_SERVER_R2_CACHE: ${{ vars.JONES_SERVER_R2_CACHE }}
+          T3_TASK_CACHE_READ_TOKEN: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/jones/ci/server-result-manifest.mjs fetch
+
+      - name: Run server tests
         id: tests
         env:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
@@ -1280,30 +1297,15 @@ jobs:
           # Private parent for the checkout-ownership SQLite and filesystem cases,
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
-          # Per-file R2 result reuse reads main's manifest for trusted same-repository
-          # pull requests only. Credentials ride carrier names that only the hosted
-          # command below receives; Vitest and every other branch never see them.
-          JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
-          JONES_SERVER_R2_CACHE: ${{ vars.JONES_SERVER_R2_CACHE }}
-          JONES_SERVER_R2_READ_TOKEN: >-
-            ${{ github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'pull_request' &&
-                github.event.pull_request.head.repo.full_name == github.repository &&
-                github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-                vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off' &&
-                secrets.T3_TASK_CACHE_READ_TOKEN || '' }}
-          JONES_SERVER_R2_GITHUB_TOKEN: >-
-            ${{ github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'pull_request' &&
-                github.event.pull_request.head.repo.full_name == github.repository &&
-                github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-                vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off' &&
-                github.token || '' }}
+          JONES_SERVER_MANIFEST_READY: ${{ steps.server_manifest.outcome == 'success' }}
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
           mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
-          r2_read_token="${JONES_SERVER_R2_READ_TOKEN:-}"
-          r2_github_token="${JONES_SERVER_R2_GITHUB_TOKEN:-}"
-          unset JONES_SERVER_R2_READ_TOKEN JONES_SERVER_R2_GITHUB_TOKEN
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            # Bind publication to the actual test step environment on every shard.
+            node scripts/jones/ci/server-result-manifest.mjs environment || echo "Server cache environment unavailable"
+          fi
           # The runner's trace writer can crash on surrogate pairs in test output
           # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
           # report and the timings files are written directly by the test run.
@@ -1315,8 +1317,11 @@ jobs:
             elif [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux && "${ImageOS:-}" == ubuntu24 &&
                     "$GITHUB_EVENT_NAME" == pull_request && "$JONES_SERVER_FRESH_CONTROL" != true ]]; then
               echo "TEST_COMMAND=node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
-              T3_TASK_CACHE_READ_TOKEN="$r2_read_token" GH_TOKEN="$r2_github_token" \
-                node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+              local manifest=""
+              if [[ "$JONES_SERVER_MANIFEST_READY" == true ]]; then
+                manifest="$RUNNER_TEMP/jones-server-r2-manifest.json"
+              fi
+              node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --r2-manifest-path "$manifest"
             else
               echo "Running the server shard fresh."
               ${{ env.TEST_COMMAND }}
@@ -1446,7 +1451,7 @@ jobs:
         env:
           JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
           JONES_SERVER_RECEIPTS_DIR: ${{ runner.temp }}/server-receipts
-        run: node scripts/jones/ci/server-result-manifest.mjs publish
+        run: node scripts/jones/ci/server-result-manifest.mjs publish --expected-shards 8
 
       - name: Upload the manifest marker
         if: steps.publish.outputs.published == 'true'

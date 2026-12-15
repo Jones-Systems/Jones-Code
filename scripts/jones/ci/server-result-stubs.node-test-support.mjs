@@ -278,6 +278,7 @@ export function writeReceipts(directory, shards, overrides = {}) {
         run: "500",
         attempt: "1",
         job: "test_server",
+        serverEnvironmentDigest: sha256("test environment"),
         command: `vp run --filter t3 test --shard ${index + 1}/${count} --reporter=default`,
         outcome: "success",
         reportSha256: sha256(raw),

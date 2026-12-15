@@ -7,6 +7,7 @@ import { runHostedShard } from "./server-hosted-run.mjs";
 import {
   caseOutcomes,
   cacheEnvironment,
+  prepareManifest,
   canonicalRepository,
   sha256,
 } from "./server-result-manifest.mjs";
@@ -123,18 +124,20 @@ async function environment(t, { manifest, worker, ancestors, artifacts } = {}) {
   return { directory, built, github, cache, urls };
 }
 
-const run = (setup, double, extra = {}, options = {}) =>
-  runHostedShard({
-    env: hostedEnvironment(setup.directory, setup.urls, extra),
+async function run(setup, double, extra = {}, options = {}) {
+  const env = hostedEnvironment(setup.directory, setup.urls, extra);
+  const prepared = await prepareManifest({ env, runtime, allowLoopbackHttp: true, timeoutMs: 400 });
+  return runHostedShard({
+    env,
+    prepared,
     root: setup.directory,
     shard,
     planned,
     spawn: double.spawn,
     inputsFor: async () => stubInputs(),
-    allowLoopbackHttp: true,
-    timeoutMs: 400,
     ...options,
   });
+}
 
 const assertOneFullFreshInvocation = (double, setup, reason) => {
   NodeAssert.equal(double.calls.length, 1, "one Vitest invocation");
@@ -173,8 +176,14 @@ NodeTest.test(
       double,
       {},
       {
-        inputsFor: async () =>
-          stubInputs({ [changed]: { eligible: true, inputDigest: "7".repeat(64), inputs: 1 } }),
+        inputsFor: async (_, snapshot) => {
+          NodeAssert.equal(snapshot.GH_TOKEN, undefined);
+          NodeAssert.equal(snapshot.T3_TASK_CACHE_READ_TOKEN, undefined);
+          NodeAssert.equal(snapshot.NODE_ENV, undefined);
+          return stubInputs({
+            [changed]: { eligible: true, inputDigest: "7".repeat(64), inputs: 1 },
+          });
+        },
       },
     );
 
@@ -474,13 +483,13 @@ async function realVitest(t) {
     };
     const result = await runHostedShard({
       env,
+      prepared: await prepareManifest({ env, runtime, allowLoopbackHttp: true }),
       root: directory,
       shard: "1/1",
       planned: files,
       spawn,
       inputsFor: async () => stubInputs(),
       config: NodePath.join(directory, "scripts/jones/ci/server-hosted-parallel.vitest.mjs"),
-      allowLoopbackHttp: true,
       ...options,
     });
     const reported = JSON.parse(

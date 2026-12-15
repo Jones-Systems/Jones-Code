@@ -2,9 +2,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import { hostedServer } from "./server-hosted-lanes.mjs";
 import {
-  cacheEnvironment,
   caseOutcomes,
   childEnvironment,
   freshPlan,
@@ -18,9 +16,9 @@ const hostedConfig = NodeURL.fileURLToPath(
   new URL("./server-hosted-parallel.vitest.mjs", import.meta.url),
 );
 
-async function serverInputsFor(root) {
+async function serverInputsFor(root, env) {
   const { serverInputs } = await import("./server-result-inputs.mjs");
-  return serverInputs(root);
+  return serverInputs(root, { options: { env } });
 }
 
 function report(plan, planned) {
@@ -59,32 +57,30 @@ export async function runHostedShard({
   planned,
   spawn = NodeChildProcess.spawnSync,
   inputsFor = serverInputsFor,
-  fetchImpl,
-  allowLoopbackHttp = false,
-  timeoutMs,
+  prepared,
   config = hostedConfig,
   now = Date.now,
 }) {
+  const { hostedServer } = await import("./server-hosted-lanes.mjs");
   if (!hostedServer(env)) throw new Error("Expected a GitHub-hosted Ubuntu 24.04 PR");
   const server = NodePath.join(root, "apps/server");
   const started = now();
 
   let plan;
-  const cache = cacheEnvironment(env, { allowLoopbackHttp });
-  if (!cache.enabled) plan = freshPlan(planned, cache.reason);
+  if (!prepared || prepared.reason)
+    plan = freshPlan(planned, prepared?.reason ?? "missing-manifest");
   else {
     try {
-      const inputs = await inputsFor(root);
+      // Discovery can set NODE_ENV. Fingerprint the original test step snapshot.
+      const inputs = await inputsFor(root, childEnvironment(env));
       const { node, platform, arch } = inputs.toolchain;
-      plan = await planShard({
+      plan = planShard({
         files: planned,
         shard,
         env,
         inputs,
         runtime: { node, platform, arch },
-        fetchImpl,
-        allowLoopbackHttp,
-        timeoutMs,
+        prepared,
       });
     } catch (error) {
       plan = freshPlan(planned, "inputs-unavailable", error?.name);
@@ -157,13 +153,25 @@ if (
   process.argv[1] &&
   NodeURL.pathToFileURL(NodeFS.realpathSync(process.argv[1])).href === import.meta.url
 ) {
+  // Scrub before importing any Vitest tooling, including discovery. The workflow
+  // never supplies these names, even to the original process environment.
+  const env = childEnvironment(process.env);
+  for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
+  const [, , flag, shard, pathFlag, path] = process.argv;
+  if (flag !== "--shard") throw new Error("Expected --shard index/count");
+  let prepared;
+  if (pathFlag === "--r2-manifest-path" && path) {
+    try {
+      prepared = JSON.parse(NodeFS.readFileSync(path, "utf8"));
+    } catch {
+      prepared = { reason: "manifest-unavailable" };
+    }
+  }
   const { shardedTestFiles } = await import("../../lib/sharded-tests.ts");
   const root = NodePath.resolve(import.meta.dirname, "../../..");
   const server = NodePath.join(root, "apps/server");
-  const [, , flag, shard] = process.argv;
-  if (flag !== "--shard") throw new Error("Expected --shard index/count");
   const planned = (await shardedTestFiles(server, shard)).map((file) =>
     NodePath.relative(server, file),
   );
-  await runHostedShard({ env: process.env, root, shard, planned });
+  await runHostedShard({ env, root, shard, planned, prepared });
 }
