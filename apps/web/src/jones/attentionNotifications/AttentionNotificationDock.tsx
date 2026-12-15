@@ -179,7 +179,7 @@ export function AttentionNotificationDock({
    * `floating` sits at the bottom right of the main workspace, `floating-top` at its top right
    * (the pop-out panel inside a page, where there is no window of its own); `fill` fills a window
    * of its own. Floating cards stay inside the main workspace's insets, so they never cover a
-   * Focus Mode gutter or the windowed pop-out dock.
+   * Focus Mode gutter or an inline right panel.
    */
   layout?: "floating" | "floating-top" | "fill";
   onOpenThread: (entry: AttentionEntry) => void;

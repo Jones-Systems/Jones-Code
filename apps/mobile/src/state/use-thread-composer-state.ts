@@ -1,4 +1,5 @@
 import { uploadedComposerContext } from "../lib/composerContext";
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import { captureFollowUpModelSelection } from "../jones/threadConfiguration/modelSelection";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
@@ -189,7 +190,7 @@ export function appendReviewCommentToDraft(input: {
   readonly threadId: ThreadId;
   readonly draft: UpgradedLegacyContext;
   readonly attachments?: ReadonlyArray<DraftComposerImageAttachment>;
-}): void {
+}): boolean {
   const threadKey = scopedThreadKey(input.environmentId, input.threadId);
   if (
     !insertComposerDraftContext(
@@ -201,7 +202,7 @@ export function appendReviewCommentToDraft(input: {
       m(msg("Too many context items")),
       m(msg("Remove some context from the draft and try again.")),
     );
-    return;
+    return false;
   }
   if (input.attachments && input.attachments.length > 0) {
     const rejectedCount = appendComposerDraftAttachments(threadKey, input.attachments, {
@@ -221,6 +222,7 @@ export function appendReviewCommentToDraft(input: {
       );
     }
   }
+  return true;
 }
 
 /** Resolve per call so callbacks created before editing still target the current draft. */
@@ -1003,6 +1005,7 @@ export function useThreadComposerState(input: {
             commandId: CommandId.make(metadata.commandId),
             threadId: thread.id,
             creationSource: "mobile",
+            ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
             message: {
               messageId,
               role: "user",
@@ -1203,6 +1206,7 @@ export function useThreadComposerState(input: {
   } = useComposerAttachmentActions({
     draftKey: selectedThreadShell ? activeComposerDraftKey(selectedThreadShell) : null,
     serverConfig: selectedEnvironmentRuntime?.serverConfig,
+    existingAttachmentNames: queuedRunEdit?.existingAttachments.map(({ name }) => name),
   });
 
   const onRemoveDraftImage = (imageId: string) => {

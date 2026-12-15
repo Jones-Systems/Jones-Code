@@ -650,10 +650,15 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         lease.dir,
         `screenshot-${(yield* Random.nextIntBetween(0, 0xffffff)).toString(16)}.png`,
       );
-      yield* agentDevice(lease, ["screenshot", file]);
-      return yield* fs
-        .readFile(file)
-        .pipe(Effect.ensuring(fs.remove(file, { force: true }).pipe(Effect.ignore)));
+      // The default iOS simulator capture is normalized to points. XCTest keeps its source pixels.
+      const options =
+        lease.platform === "ios" && !lease.physical
+          ? ["--capture-backend", "runner", "--scale", "1"]
+          : [];
+      return yield* agentDevice(lease, ["screenshot", file, ...options]).pipe(
+        Effect.andThen(fs.readFile(file)),
+        Effect.ensuring(fs.remove(file, { force: true }).pipe(Effect.ignore)),
+      );
     },
     Effect.mapError(operationError("screenshot")),
   );

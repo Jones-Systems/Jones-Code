@@ -406,6 +406,18 @@ Use a literal file path and no extra flags. Vitest treats paths as substring
 filters, so the guard rejects ambiguous names. Only the owner should use
 `JONES_ALLOW_LAPTOP_TESTS=all` for a manual run. Keep overrides local to one command.
 
+For local `vp test run`, the [worker default](../../scripts/jones/ci/local-vitest-workers.ts)
+is one worker on macOS and half the available cores on other platforms, rounded
+down to at least one. It applies to named files at the root and to direct web,
+desktop, client-runtime and mobile-nitro runs. When `VITEST_POOL_ID` is set, the
+helper configures one worker before checking any opt-outs, including CI and
+`VITEST_MAX_WORKERS`.
+Other runs share one decision across configs. Root runs that load `apps/mobile`
+(including broad discovery), GitHub-hosted Actions, and CI outside macOS keep
+their existing defaults. Self-hosted macOS CI uses the serial default.
+Host wrappers can export `VITEST_MAX_WORKERS` to set their own limit, and users
+can pass `--maxWorkers=2` to choose a limit for one run.
+
 `vp run check:changed` runs CI's fast checks for your branch's changes: format and lint of the
 changed files, `knip:check` when code or a manifest changes, the generated GraphQL checks, typecheck
 of the affected packages and their dependents, and the test files beside the changed files. It maps
@@ -623,3 +635,30 @@ rustup target add aarch64-apple-darwin
 
 Follow the [Jones macOS signing guide](./macos-signing.md) for signing identity and verification.
 For local signed builds and passkeys, see the [Connect setup](./02_connect-setup.md#desktop-passkeys).
+
+## Publishing UI variations
+
+When M Jones asks to try Jones Code UI changes or compare UI variations in his running app without rebuilding desktop, build `apps/web` on an eligible build host (with `VITE_HTTP_URL` and `VITE_WS_URL` unset) and publish the built `dist` output into `~/.t3/ui-variations/<slug>/` (outside `~/.t3/userdata`) instead of asking him to type paths or URLs into **View → Use Custom Frontend…**:
+
+```sh
+node scripts/jones/publish-ui-variation.ts \
+  --source apps/web/dist \
+  --id <short-kebab-slug> \
+  --name "<Clear Display Name>" \
+  --description "<One-line summary of what changed>" \
+  --branch <branch-name> \
+  --commit <short-sha> \
+  --source-label "PR #<number>"
+```
+
+Metadata and lifecycle rules:
+
+- **Fill out metadata clearly.** Always supply `--id` (short, stable kebab-case slug), `--name` (readable title shown in the switcher), `--description` (concise plain-language summary of the visible change), `--branch`, `--commit`, and `--source-label` (for example `PR #1713` or `Variation A`).
+- **Reuse the same `--id` on updates.** Republishing into an existing slug automatically preserves the original `createdAt` in `variation.json` and advances `updatedAt`. Because Jones Code sorts variations by `createdAt` (newest created first), list order stays stable while the green unseen-update dot alerts the owner that the variation has new changes to view.
+- **Clean up after merge or abandonment.** Removing a published variation once its PR has merged into `main` (or once the owner rejects/abandons that variation) is part of task closeout so `~/.t3/ui-variations/` does not accumulate stale builds:
+
+```sh
+node scripts/jones/publish-ui-variation.ts --remove <short-kebab-slug>
+```
+
+Avoid deleting a variation folder while the owner is actively testing it unless they asked to remove it or have already switched back / merged. The script omits `.map` files by default, writes `variation.json`, and swaps the destination directory atomically so the desktop app and server discover updates immediately under **Settings → Jones Code → Appearance → UI variations**, the sidebar quick switcher, and **View → UI Variations**. See [UI variations](../user/ui-variations.md).

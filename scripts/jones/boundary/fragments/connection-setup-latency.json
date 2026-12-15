@@ -2,12 +2,41 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "connection-setup-latency",
   "jonesOwnedPaths": [
+    "apps/server/src/jones/auth/SessionInvalidation.testkit.ts",
     "apps/server/src/jones/auth/connectionBookkeeping.ts",
     "apps/server/src/jones/auth/connectionBookkeeping.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/device/DeviceHubProxy.stream.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/device/DeviceHubProxy.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/milestones/MilestoneEvents.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/preview/PreviewTunnel.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowserStream.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "apps/server/src/jones/auth/SessionInvalidation.testkit.ts"
+    },
     {
       "from": "apps/server/src/auth/SessionStore.ts",
       "to": "apps/server/src/jones/auth/connectionBookkeeping.ts"

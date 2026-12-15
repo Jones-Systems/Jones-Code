@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -14,7 +15,14 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useState,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 
 import ChatView from "../../components/ChatView";
 import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
@@ -34,15 +42,17 @@ import { isElectron } from "../../env";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { cn } from "../../lib/utils";
 import { environmentUnreachableAtom } from "../../state/presentation";
-import { useProject, useQuietThreadShell } from "../../state/entities";
+import { useProject, useQuietThreadShell, useThreadStatus } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { useEnvironmentThread } from "../../state/threads";
+import { ThreadUpdatesHeldContext } from "../../state/threadUpdateHold";
 import { textDirection } from "../../textDirection";
 import {
   buildThreadRouteParams,
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
+import { closeThreadPopout, revealThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName } from "./popoutSlots";
 import { setPopoutThreadDetailsOpen, usePopoutThreadDetailsOpen } from "./popoutThreadDetails";
@@ -187,7 +197,7 @@ export function PopoutPaneHeader({
   readonly projectId: ProjectId | null;
   readonly title: string;
   readonly mountHeader?: ((node: HTMLDivElement | null) => void) | undefined;
-  /** Shown before the breadcrumb, such as the windowed dock's slot switcher. */
+  /** Shown before the breadcrumb, such as the Workstream sidebar toggle. */
   readonly leading?: ReactNode;
   readonly drop: PopoutPaneDrop;
   readonly onOpenInMain?: (() => void) | undefined;
@@ -272,10 +282,11 @@ export function PopoutPaneFrame(props: {
   );
 }
 
-type PopoutNoticeKind = "parked" | "loading" | "unreachable" | "missing" | "empty";
+type PopoutNoticeKind = "parked" | "windowed" | "loading" | "unreachable" | "missing" | "empty";
 
 const NOTICE_ICONS: Record<PopoutNoticeKind, LucideIcon> = {
   parked: AppWindowMacIcon,
+  windowed: AppWindowMacIcon,
   loading: LoaderCircleIcon,
   unreachable: UnplugIcon,
   missing: MessageSquareOffIcon,
@@ -293,6 +304,7 @@ export function PopoutPaneNotice(props: {
   readonly drop: PopoutPaneDrop;
   readonly title: string;
   readonly description?: string | undefined;
+  readonly actions?: ReactNode;
   /** The line under the description that names what a drop does; the default is for a thread. */
   readonly hint?: string | undefined;
 }) {
@@ -329,6 +341,9 @@ export function PopoutPaneNotice(props: {
             <p className="text-xs/relaxed text-muted-foreground text-pretty">{props.description}</p>
           ) : null}
         </div>
+        {props.actions ? (
+          <div className="flex flex-wrap items-center justify-center gap-2">{props.actions}</div>
+        ) : null}
         {props.kind === "loading" ? null : (
           <p className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground/80">
             <ArrowLeftRightIcon aria-hidden className="size-3" />
@@ -403,6 +418,56 @@ export function usePopoutThreadController(slot: PopoutSlotName, threadRef: Scope
 type PopoutThreadController = ReturnType<typeof usePopoutThreadController>;
 
 /**
+ * Whether the user is attending to a pane: the pointer is over it, focus is inside it, or a touch
+ * landed in it more recently than anywhere else. Hovering is enough, so reading a pane shows it
+ * live without a click.
+ */
+function usePaneAttention() {
+  const paneId = useId();
+  const [pointerInside, setPointerInside] = useState(false);
+  const [focusInside, setFocusInside] = useState(false);
+  const [touchInside, setTouchInside] = useState(false);
+  // A touch leaves the pane as soon as the finger lifts, so it counts until one lands elsewhere.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen on the document for a pointerdown outside the pane while a touch keeps it live, and remove the listener when it clears.
+  useEffect(() => {
+    if (!touchInside) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const inPane =
+        event.target instanceof Element &&
+        event.target.closest(`[data-jones-popout-attention="${CSS.escape(paneId)}"]`) !== null;
+      if (!inPane) {
+        setTouchInside(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [touchInside, paneId]);
+  return {
+    active: pointerInside || focusInside || touchInside,
+    props: {
+      "data-jones-popout-attention": paneId,
+      onPointerEnter: (event: PointerEvent<HTMLDivElement>) => {
+        if (event.pointerType !== "touch") setPointerInside(true);
+      },
+      onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+        if (event.pointerType === "touch") setTouchInside(true);
+      },
+      onPointerLeave: (event: PointerEvent<HTMLDivElement>) => {
+        setPointerInside(false);
+        // Some browsers send no blur when the focused element is removed, such as an answered
+        // approval's button, so focus is checked again here rather than trusted.
+        setFocusInside(event.currentTarget.contains(document.activeElement));
+      },
+      onFocus: () => setFocusInside(true),
+      onBlur: (event: FocusEvent<HTMLDivElement>) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !event.currentTarget.contains(next)) setFocusInside(false);
+      },
+    },
+  };
+}
+
+/**
  * The live chat of a pop-out thread, or the notice that stands in for it while the thread loads, is
  * unreachable or is gone. Every notice stays a drop target for the pane.
  */
@@ -415,23 +480,59 @@ export function PopoutThreadBody(props: {
   readonly noticeHint?: string | undefined;
 }) {
   const { threadRef, controller, drop, noticeHint } = props;
-  const { live, panel, mountDetails, renderState } = controller;
+  const { live, panel, mountDetails, renderState, shell } = controller;
   const gt = useGT();
   const dropScope = threadDropScope(threadRef);
+  const attention = usePaneAttention();
+  const detailStatus = useThreadStatus(threadRef);
+  // An unattended pane holds its transcript while a turn runs and catches up in one update. It
+  // holds only a loaded, live detail, and only while a run is active and asks nothing of the user:
+  // a finished turn that waits on background work, an approval, a question or a subagent request
+  // all show live.
+  const turnRunning =
+    shell !== null &&
+    !shell.hasPendingApprovals &&
+    !shell.hasPendingUserInput &&
+    shell.pendingSubagentRequest == null &&
+    (shell.remoteWorking === true || threadRuntimeIsActive(shell.runtime));
+  const held = !attention.active && detailStatus === "live" && turnRunning;
+  const heldThreadKey = held ? scopedThreadKey(threadRef) : null;
   if (live && panel !== null) {
     return (
       <BackgroundThreadContext value>
         <ComposerHandleContext value={null}>
           <PopoutPaneDropContext value={drop}>
-            <div className="flex min-h-0 min-w-0 flex-1" data-jones-popout-body="">
+            <div
+              className="relative flex min-h-0 min-w-0 flex-1"
+              data-jones-popout-body=""
+              data-jones-popout-updates={held ? "held" : "live"}
+              {...attention.props}
+            >
+              {held ? (
+                <div
+                  className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center"
+                  data-jones-popout-held=""
+                  role="status"
+                >
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/95 px-2.5 py-1 text-2xs text-muted-foreground shadow-xs/5">
+                    <LoaderCircleIcon
+                      aria-hidden
+                      className="size-3 animate-spin motion-reduce:animate-none"
+                    />
+                    {gt`Working…`}
+                  </span>
+                </div>
+              ) : null}
               <div data-jones-popout-layout="">
                 <div className="flex min-h-0 min-w-0 flex-1" data-jones-popout-chat="">
-                  <ChatView
-                    environmentId={threadRef.environmentId}
-                    threadId={threadRef.threadId}
-                    routeKind="server"
-                    embedded={panel}
-                  />
+                  <ThreadUpdatesHeldContext value={heldThreadKey}>
+                    <ChatView
+                      environmentId={threadRef.environmentId}
+                      threadId={threadRef.threadId}
+                      routeKind="server"
+                      embedded={panel}
+                    />
+                  </ThreadUpdatesHeldContext>
                 </div>
                 <div ref={mountDetails} data-jones-popout-details="" />
               </div>
@@ -480,8 +581,6 @@ export function PopoutThreadBody(props: {
 export function PopoutThreadPane(props: {
   readonly slot: PopoutSlotName;
   readonly threadRef: ScopedThreadRef;
-  /** Shown at the start of the header, such as the windowed dock's slot switcher. */
-  readonly headerLeading?: ReactNode;
 }) {
   const { slot, threadRef } = props;
   const drop = usePopoutPaneDrop(slot);
@@ -498,7 +597,6 @@ export function PopoutThreadPane(props: {
         projectId={controller.projectId}
         title={controller.title}
         mountHeader={live ? controller.mountHeader : undefined}
-        leading={props.headerLeading}
         drop={drop}
         onOpenInMain={live ? controller.openInMain : undefined}
         onClose={() => closeSlot(slot)}
@@ -557,6 +655,67 @@ export function PopoutParkedPane(props: {
         onClose={() => closeSlot(slot)}
       />
       <PopoutParkedNotice threadRef={threadRef} drop={drop} />
+    </PopoutPaneFrame>
+  );
+}
+
+/**
+ * The notice a gutter shows while its thread is already open in a desktop pop-out window: no
+ * second chat mounts, preventing duplicate editors and draft races, and the user can bring it
+ * back into the gutter or raise the window.
+ */
+export function PopoutWindowedNotice(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly drop: PopoutPaneDrop;
+  readonly hint?: string | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <PopoutPaneNotice
+      kind="windowed"
+      dropScope={threadDropScope(props.threadRef)}
+      drop={props.drop}
+      hint={props.hint}
+      title={gt`This thread is in its own window`}
+      actions={
+        <>
+          <Button size="sm" onClick={() => closeThreadPopout(props.threadRef)}>
+            {gt`Bring back here`}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => revealThreadPopout(props.threadRef)}>
+            {gt`Show window`}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * A gutter slot whose thread is open in an upstream desktop pop-out window. Keeps the slot and
+ * header controls without mounting a second chat.
+ */
+export function PopoutWindowedPane(props: {
+  readonly slot: PopoutSlotName;
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const { slot, threadRef } = props;
+  const gt = useGT();
+  const drop = usePopoutPaneDrop(slot);
+  const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
+  const shell = useQuietThreadShell(threadRef);
+  return (
+    <PopoutPaneFrame slot={slot} state="parked">
+      <PopoutPaneHeader
+        slot={slot}
+        threadRef={threadRef}
+        dropScope={threadDropScope(threadRef)}
+        projectId={shell?.projectId ?? null}
+        title={shell?.title ?? gt`Thread`}
+        drop={drop}
+        onClose={() => closeSlot(slot)}
+      />
+      <PopoutWindowedNotice threadRef={threadRef} drop={drop} />
     </PopoutPaneFrame>
   );
 }
