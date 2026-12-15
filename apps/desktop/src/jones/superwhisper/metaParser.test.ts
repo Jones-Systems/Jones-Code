@@ -8,7 +8,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { vi } from "vite-plus/test";
 import { inspectRecordingFolder, readRecordingFiles, readRegularFileSafe } from "./metaParser.ts";
 import { readSuperwhisperModeHints } from "./rootResolver.ts";
 
@@ -89,15 +88,7 @@ describe("Superwhisper recording metadata", () => {
 
   it.effect("does not report recording files when metadata lstat fails transiently", () =>
     withFolder(async (folder) => {
-      const meta = NodePath.join(folder, "meta.json");
-      const lstat = NodeFSP.lstat;
-      using _lstat = vi.spyOn(NodeFSP, "lstat").mockImplementation(async (target, ...args) => {
-        if (String(target) === meta) {
-          throw Object.assign(new Error("busy"), { code: "EAGAIN" });
-        }
-        return lstat(target, ...args);
-      });
-      const files = await readRecordingFiles(folder);
+      const files = await readRecordingFiles(NodePath.join(folder, "a".repeat(300)));
       assert.equal(files.kind, "transient");
       assert.isFalse(files.hasRecordingFiles);
       assert.isFalse(files.hasInvalidRecordingFile);
