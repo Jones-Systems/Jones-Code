@@ -1316,6 +1316,7 @@
     "apps/server/src/jones/workstreams/testing/sourceRenewalArtifacts.ts": "jones-owned",
     "apps/server/src/jones/workstreams/testing/sourceRenewalWorker.mjs": "jones-owned",
     "apps/server/src/mcp/AcpMcpStdioBridge.ts": "accepted-shared",
+    "apps/server/src/mcp/AgentMcpServers.ts": "accepted-shared",
     "apps/server/src/mcp/McpDeviceToolkit.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/McpHttpServer.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/McpHttpServer.ts": "hook",

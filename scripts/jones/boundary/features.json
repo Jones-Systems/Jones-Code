@@ -5196,6 +5196,16 @@
         "apps/server/src/resourceTelemetry/HostResources.test.ts"
       ],
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
+    },
+    {
+      "id": "asset-url-session-binding",
+      "tests": ["apps/server/src/assets/AssetAccess.test.ts"],
+      "scope": "A signed asset URL minted over a client socket carries that client's session id inside its signature, and redemption serves it only while the session would still be admitted to a socket: present, unrevoked, unexpired, and for the reusable dev credential still the current one. Revoking a client or peer, or a lapsed session, turns its outstanding URLs into 403 at once; an unreadable session record fails closed. The Jones module owns the claim field, the liveness check and its error. The AssetAccess hook adds the optional claim and calls the check; ws.ts passes the minting session, http.ts maps the error to 403, and server.ts provides the layer above SessionStore. URLs minted without a session, including those issued before this change, keep their one-hour expiry."
+    },
+    {
+      "id": "antigravity-mcp-discovery-parity",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "scope": "Settings MCP discovery reads the Antigravity user file each T3-managed profile links or copies (~/.gemini/config/mcp_config.json, under USERPROFILE on Windows), not the IDE's ~/.gemini/antigravity/mcp_config.json that no T3 profile loads. The shared discovery file reuses the profile helper's user-home rule, and the existing profile tests prove discovery and the runtime collision filter see the same servers."
     }
   ]
 }
