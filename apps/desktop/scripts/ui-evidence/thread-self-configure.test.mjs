@@ -5,10 +5,7 @@ import * as NodePath from "node:path";
 import { loadScenario } from "./scenario-api.mjs";
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
-import {
-  configureFollowUpBehavior,
-  closeSettingsModal,
-} from "./scenarios/thread-self-configure.mjs";
+import { configureFollowUpBehavior, closeSettingsModal } from "./support/native-ui.mjs";
 import {
   installCheckpointWorktree,
   issuedConnection,
@@ -321,9 +318,11 @@ NodeTest.test(
   async () => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jcue-staged-self-config-"));
     try {
+      await NodeFSP.mkdir(NodePath.join(root, "support"));
       for (const [source, target] of [
         ["./scenarios/thread-self-configure.mjs", "scenario.mjs"],
         ["./thread-self-configure-support.mjs", "thread-self-configure-support.mjs"],
+        ["./support/native-ui.mjs", "support/native-ui.mjs"],
       ])
         await NodeFSP.copyFile(new URL(source, import.meta.url), NodePath.join(root, target));
       const scenario = await loadScenario(NodePath.join(root, "scenario.mjs"));

@@ -490,10 +490,11 @@ NodeTest.test("staged scenario resolves support when the loader adds its hash qu
   options.scenario = NodeURL.fileURLToPath(
     new URL("./scenarios/two-clients-one-server.mjs", import.meta.url),
   );
-  await NodeFSP.copyFile(
-    new URL("./support/node-client.mjs", import.meta.url),
-    NodePath.join(options.support, "node-client.mjs"),
-  );
+  for (const name of ["node-client.mjs", "native-ui.mjs"])
+    await NodeFSP.copyFile(
+      new URL(`./support/${name}`, import.meta.url),
+      NodePath.join(options.support, name),
+    );
   try {
     const stage = await stageRun(options);
     const loaded = await loadScenario(NodePath.join(stage, "harness/scenario.mjs"));

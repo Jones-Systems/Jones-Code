@@ -2,11 +2,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
 // The runner stages this entry as /harness/scenario.mjs and stages top-level
-// harness modules alongside it. Source imports retain the same support module.
+// harness modules and the support directory alongside it. Source imports retain the same modules.
+const staged = new URL(import.meta.url).pathname.endsWith("/scenario.mjs");
 const support = new URL(
-  new URL(import.meta.url).pathname.endsWith("/scenario.mjs")
-    ? "./thread-self-configure-support.mjs"
-    : "../thread-self-configure-support.mjs",
+  staged ? "./thread-self-configure-support.mjs" : "../thread-self-configure-support.mjs",
   import.meta.url,
 );
 const {
@@ -21,31 +20,9 @@ const {
   assertFreshAdmission,
 } = await import(support.href);
 
-export async function configureFollowUpBehavior(ctx, behavior = "Steer") {
-  await ctx.page.getByRole("button", { name: "Settings", exact: true }).click();
-  const settingsDialog = ctx.page.getByRole("dialog", { name: "Settings", exact: true });
-  await settingsDialog.waitFor({ state: "visible" });
-  await settingsDialog
-    .getByRole("navigation", { name: "Settings sections", exact: true })
-    .getByRole("button", { name: "Chat", exact: true })
-    .click();
-  const followUp = settingsDialog.getByRole("combobox", {
-    name: "Follow-up behavior",
-    exact: true,
-  });
-  await followUp.click();
-  await ctx.page.getByRole("option", { name: behavior, exact: true }).click();
-  ctx.assert(
-    (await followUp.textContent()).trim() === behavior,
-    `Disposable UI follow-up preference is ${behavior}`,
-  );
-  return settingsDialog;
-}
-
-export async function closeSettingsModal(settingsDialog) {
-  await settingsDialog.getByRole("button", { name: "Close", exact: true }).click();
-  await settingsDialog.waitFor({ state: "hidden" });
-}
+const { closeSettingsModal, configureFollowUpBehavior, waitForRowToSettle } = await import(
+  new URL(staged ? "./support/native-ui.mjs" : "../support/native-ui.mjs", import.meta.url).href
+);
 
 export default async function threadSelfConfigure(ctx) {
   const id = () => NodeCrypto.randomUUID();
@@ -81,10 +58,9 @@ export default async function threadSelfConfigure(ctx) {
     };
   };
   const open = async (name, target) => {
-    await ctx.page
-      .getByRole("button", { name: new RegExp("^" + name + "(?:,|$)") })
-      .first()
-      .click();
+    const row = ctx.page.getByRole("button", { name: new RegExp("^" + name + "(?:,|$)") }).first();
+    await waitForRowToSettle(row);
+    await row.click();
     await ctx.page.waitForFunction(
       (id) => location.pathname.includes(id) || location.hash.includes(id),
       target,
@@ -167,6 +143,8 @@ export default async function threadSelfConfigure(ctx) {
           worktreePath: evidence.git.worktreePath,
         });
       evidence.controlBefore = await snapshot(controlId);
+      // The picker control is the last arrival; once it shows, seeding moves the target no further.
+      await ctx.page.locator(`li[data-thread-item$=":${pickerId}"]`).waitFor();
       await open(title, threadId);
       await picker().filter({ hasText: "Synthetic model A" }).waitFor();
       await picker().click();

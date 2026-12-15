@@ -364,6 +364,7 @@
     "apps/desktop/scripts/ui-evidence/startup-diagnostics.mjs": "jones-owned",
     "apps/desktop/scripts/ui-evidence/startup-diagnostics.test.mjs": "jones-owned",
     "apps/desktop/scripts/ui-evidence/support/endpoint-trace.mjs": "jones-owned",
+    "apps/desktop/scripts/ui-evidence/support/native-ui.mjs": "jones-owned",
     "apps/desktop/scripts/ui-evidence/support/node-client.mjs": "jones-owned",
     "apps/desktop/scripts/ui-evidence/support/pin-oracle.mjs": "jones-owned",
     "apps/desktop/scripts/ui-evidence/support/secondary-server.mjs": "jones-owned",

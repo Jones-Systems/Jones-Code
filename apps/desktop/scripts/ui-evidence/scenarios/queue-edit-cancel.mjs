@@ -4,6 +4,13 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 
+// The harness stages the selected scenario at /harness/scenario.mjs beside /harness/support.
+const { closeSettingsModal, configureFollowUpBehavior } = await import(
+  new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs")
+    ? "./support/native-ui.mjs"
+    : "../support/native-ui.mjs"
+);
+
 const digest = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
 const TABLES = {
   threads: "orchestration_v2_projection_threads",
@@ -566,6 +573,8 @@ export default async function queueEditCancel(ctx, options = {}) {
         "Configure the synthetic Local ACP provider through ordinary Settings",
         async () => {
           await ctx.completeOnboarding();
+          // Follow-ups steer a running turn by default; JE-06 exercises the queue.
+          await closeSettingsModal(await configureFollowUpBehavior(ctx, "Queue"));
           await openProviderSettings(ctx);
           const dialog = await openLocalAcpProviderForm(ctx);
           await dialog.getByLabel("Executable", { exact: true }).fill("/usr/bin/node");
