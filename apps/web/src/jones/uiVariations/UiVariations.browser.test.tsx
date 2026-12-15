@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { DesktopBridge, UiVariationEntry, UiVariationsSnapshot } from "@t3tools/contracts";
 import { render } from "../../../test/render";
 import { searchSettings } from "../../components/settings/settingsSearch";
+import { computeUiVariationsPopoverContentWidth } from "./SidebarUiVariationsButton";
 import { UiVariationsSettingsSection } from "./UiVariationsSettingsSection";
 import "~/index.css";
 
@@ -27,6 +28,35 @@ describe("UiVariationsSettingsSection", () => {
       id: "ui-variations",
       to: "/settings/jones-code/appearance",
     });
+  });
+
+  it("sizes the sidebar popover symmetrically to stop at the composer edge without touching the left border", () => {
+    // Icon center at 240px, composer border at 420px -> 176px each side (352px total - 26px chrome = 326px).
+    expect(
+      computeUiVariationsPopoverContentWidth({
+        triggerLeft: 226,
+        triggerWidth: 28,
+        composerLeft: 420,
+      }),
+    ).toBe(326);
+
+    // Near the left edge (icon center at 180px) -> capped to 164px each side (328px total - 26px = 302px).
+    expect(
+      computeUiVariationsPopoverContentWidth({
+        triggerLeft: 166,
+        triggerWidth: 28,
+        composerLeft: 420,
+      }),
+    ).toBe(302);
+
+    // Without a composer on screen, falls back to 384px total (358px content).
+    expect(
+      computeUiVariationsPopoverContentWidth({
+        triggerLeft: 226,
+        triggerWidth: 28,
+        composerLeft: null,
+      }),
+    ).toBe(358);
   });
 
   it("lists named variations, marks unseen updates, swaps, removes, restores default, and opens the folder", async () => {
