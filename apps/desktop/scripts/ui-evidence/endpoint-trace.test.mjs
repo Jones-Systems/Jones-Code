@@ -1,7 +1,12 @@
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeEvents from "node:events";
-import { EndpointTrace, assertCrossover, assertPinRouting } from "./support/endpoint-trace.mjs";
+import {
+  EndpointTrace,
+  assertCrossover,
+  assertPinRouting,
+  catalogCredentialProbe,
+} from "./support/endpoint-trace.mjs";
 
 const A = "http://127.0.0.1:43773",
   B = "http://127.0.0.1:43774";
@@ -892,5 +897,150 @@ NodeTest.test(
     await trace.flush();
     NodeAssert.throws(() => assertCrossover(trace.entries, expected), /unexpected-origin/);
     trace.dispose();
+  },
+);
+
+const environmentId = "env-b";
+const connectionId = `bearer:${environmentId}:${B}`;
+function catalogDocument(stored) {
+  return {
+    schemaVersion: 1,
+    targets: [{ _tag: "BearerConnectionTarget", environmentId, label: "B", connectionId }],
+    profiles: [
+      {
+        _tag: "BearerConnectionProfile",
+        connectionId,
+        environmentId,
+        label: "B",
+        httpBaseUrl: `${B}/`,
+        wsBaseUrl: "ws://127.0.0.1:43774/",
+      },
+    ],
+    credentials: [],
+    remoteDpopTokens: [],
+    disabledEnvironmentIds: [],
+    pinnedEnvironmentIds: [],
+    ...stored,
+  };
+}
+const bearerCredential = (token) => ({
+  connectionId,
+  credential: { _tag: "BearerConnectionCredential", token },
+});
+const dpopCredential = (accessToken) => ({
+  connectionId,
+  credential: { _tag: "DpopConnectionCredential", accessToken, expiresAtEpochMs: 1 },
+});
+
+// Runs the renderer probe in-process against one fake desktop bridge per test.
+function rendererBridge(t) {
+  let raw = null;
+  globalThis.desktopBridge = {
+    getLocalEnvironmentBearerToken: async () => "local-a",
+    getConnectionCatalogSnapshot: async () => raw,
+  };
+  t.after(() => delete globalThis.desktopBridge);
+  return (next) => {
+    raw = next;
+    return { evaluate: (work, argument) => work(argument) };
+  };
+}
+
+NodeTest.test(
+  "catalog binds a direct DPoP link to its DPoP authorization without crossover",
+  async (t) => {
+    const trace = new EndpointTrace("t", { key: Buffer.alloc(32, 3) });
+    t.after(() => trace.dispose());
+    const page = new NodeEvents.EventEmitter();
+    page.evaluate = rendererBridge(t)(
+      JSON.stringify(catalogDocument({ directDpopCredentials: [dpopCredential("dpop-b")] })),
+    ).evaluate;
+    trace.attach(page);
+    const value = await trace.catalog(page, environmentId);
+    NodeAssert.deepEqual(value, {
+      a: trace.fingerprint("Bearer local-a"),
+      b: trace.fingerprint("DPoP dpop-b"),
+      target: true,
+      profile: true,
+      credential: true,
+      disabled: false,
+    });
+    page.emit("request", {
+      url: () => `${B}/api`,
+      method: () => "GET",
+      allHeaders: async () => ({ authorization: "DPoP dpop-b" }),
+    });
+    NodeAssert.deepEqual(await trace.checkpoint(), { ok: true });
+    page.emit("request", {
+      url: () => `${B}/api`,
+      method: () => "GET",
+      allHeaders: async () => ({ authorization: "Bearer dpop-b" }),
+    });
+    await NodeAssert.rejects(trace.checkpoint(), /renderer-credential-crossover/);
+  },
+);
+
+NodeTest.test("catalog keeps binding a bearer link to its bearer authorization", async (t) => {
+  const raw = JSON.stringify(
+    catalogDocument({
+      credentials: [bearerCredential("bearer-b")],
+      disabledEnvironmentIds: [environmentId],
+    }),
+  );
+  const keyBytes = [...Buffer.alloc(32, 3)];
+  const value = await rendererBridge(t)(raw).evaluate(catalogCredentialProbe, {
+    keyBytes,
+    environmentId,
+    origin: B,
+  });
+  const trace = new EndpointTrace("t", { key: Buffer.alloc(32, 3) });
+  t.after(() => trace.dispose());
+  NodeAssert.equal(value.b, trace.fingerprint("Bearer bearer-b"));
+  NodeAssert.equal(value.disabled, true);
+});
+
+NodeTest.test(
+  "catalog rejects missing, ambiguous, mislabeled and unreadable credentials",
+  async (t) => {
+    const cases = [
+      [catalogDocument({}), "catalog-credential-unbound"],
+      [
+        catalogDocument({
+          credentials: [bearerCredential("bearer-b")],
+          directDpopCredentials: [dpopCredential("dpop-b")],
+        }),
+        "catalog-credential-unbound",
+      ],
+      [
+        catalogDocument({ credentials: [bearerCredential("a"), bearerCredential("b")] }),
+        "catalog-credential-unbound",
+      ],
+      [catalogDocument({ credentials: [dpopCredential("dpop-b")] }), "catalog-credential-unbound"],
+      [
+        catalogDocument({ directDpopCredentials: [bearerCredential("bearer-b")] }),
+        "catalog-credential-unbound",
+      ],
+      [
+        catalogDocument({ directDpopCredentials: [dpopCredential("")] }),
+        "catalog-credential-unbound",
+      ],
+    ];
+    const renderer = rendererBridge(t);
+    for (const [document, code] of cases) {
+      const trace = new EndpointTrace("t");
+      t.after(() => trace.dispose());
+      const page = renderer(JSON.stringify(document));
+      await NodeAssert.rejects(trace.catalog(page, environmentId), new RegExp(`^Error: ${code}$`));
+    }
+    const trace = new EndpointTrace("t");
+    t.after(() => trace.dispose());
+    await NodeAssert.rejects(
+      trace.catalog(renderer("{"), environmentId),
+      /^Error: catalog-unreadable$/,
+    );
+    await NodeAssert.rejects(
+      trace.catalog({ evaluate: async () => ({ failure: "token: secret" }) }, environmentId),
+      /^Error: catalog-unreadable$/,
+    );
   },
 );

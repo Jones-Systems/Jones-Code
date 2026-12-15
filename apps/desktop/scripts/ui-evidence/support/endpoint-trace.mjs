@@ -119,6 +119,90 @@ export function assertPinRouting(entries, from, through, generation) {
   return { ok: true, count: pins.length, origin: B };
 }
 
+const CATALOG_PROBE_FAILURES = new Set(["catalog-credential-unbound", "catalog-unreadable"]);
+
+/**
+ * Runs in the renderer through page.evaluate, so it may use only its argument and page globals.
+ * A direct link pairs with the device key when its host can renew the session; that credential
+ * is stored under directDpopCredentials and sent as `DPoP <accessToken>`. Otherwise it is a
+ * bearer credential sent as `Bearer <token>`. Exactly one stored credential may bind the route.
+ */
+export async function catalogCredentialProbe({ keyBytes, environmentId, origin }) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new Uint8Array(keyBytes),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const fp = async (text) =>
+    Array.from(
+      new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text))),
+    )
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("")
+      .slice(0, 16);
+  const bridge = globalThis.desktopBridge;
+  const a = await bridge?.getLocalEnvironmentBearerToken?.();
+  const raw = await bridge?.getConnectionCatalogSnapshot?.();
+  if (typeof a !== "string" || !a || typeof raw !== "string")
+    return { failure: "catalog-credential-unbound" };
+  let bound;
+  try {
+    const document = JSON.parse(raw);
+    const id = `bearer:${environmentId}:${origin}`;
+    const targets = document.targets.filter(
+      (target) =>
+        target.connectionId === id &&
+        target.environmentId === environmentId &&
+        target._tag === "BearerConnectionTarget",
+    );
+    const profiles = document.profiles.filter(
+      (profile) =>
+        profile.connectionId === id &&
+        profile.environmentId === environmentId &&
+        profile._tag === "BearerConnectionProfile" &&
+        new URL(profile.httpBaseUrl).origin === origin &&
+        new URL(profile.wsBaseUrl).host === new URL(origin).host &&
+        new URL(profile.wsBaseUrl).protocol === "ws:",
+    );
+    const bearer = document.credentials.filter((entry) => entry.connectionId === id);
+    const dpop = (document.directDpopCredentials ?? []).filter(
+      (entry) => entry.connectionId === id,
+    );
+    const credential =
+      bearer.length + dpop.length === 1 ? (bearer[0] ?? dpop[0]).credential : undefined;
+    const authorization =
+      bearer.length === 1 &&
+      credential?._tag === "BearerConnectionCredential" &&
+      typeof credential.token === "string" &&
+      credential.token
+        ? `Bearer ${credential.token}`
+        : dpop.length === 1 &&
+            credential?._tag === "DpopConnectionCredential" &&
+            typeof credential.accessToken === "string" &&
+            credential.accessToken
+          ? `DPoP ${credential.accessToken}`
+          : null;
+    if (targets.length !== 1 || profiles.length !== 1 || authorization === null)
+      return { failure: "catalog-credential-unbound" };
+    bound = {
+      authorization,
+      disabled: document.disabledEnvironmentIds.includes(environmentId),
+    };
+  } catch {
+    return { failure: "catalog-unreadable" };
+  }
+  return {
+    a: await fp(`Bearer ${a}`),
+    b: await fp(bound.authorization),
+    target: true,
+    profile: true,
+    credential: true,
+    disabled: bound.disabled,
+  };
+}
+
 export class EndpointTrace {
   #key;
   #threadId;
@@ -437,67 +521,17 @@ export class EndpointTrace {
   async catalog(page, environmentId) {
     if (this.#sealed) throw new Error(this.#failure ?? "renderer-trace-disposed");
     const generation = this.#generation;
-    const value = await page.evaluate(
-      async ({ keyBytes, environmentId, origin }) => {
-        const key = await crypto.subtle.importKey(
-          "raw",
-          new Uint8Array(keyBytes),
-          { name: "HMAC", hash: "SHA-256" },
-          false,
-          ["sign"],
-        );
-        const fp = async (text) =>
-          Array.from(
-            new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text))),
-          )
-            .map((byte) => byte.toString(16).padStart(2, "0"))
-            .join("")
-            .slice(0, 16);
-        const a = await window.desktopBridge.getLocalEnvironmentBearerToken();
-        const raw = await window.desktopBridge.getConnectionCatalogSnapshot();
-        if (typeof a !== "string" || !a || typeof raw !== "string")
-          throw new Error("catalog-credential-unbound");
-        const document = JSON.parse(raw);
-        const id = `bearer:${environmentId}:${origin}`;
-        const targets = document.targets.filter(
-          (target) =>
-            target.connectionId === id &&
-            target.environmentId === environmentId &&
-            target._tag === "BearerConnectionTarget",
-        );
-        const profiles = document.profiles.filter(
-          (profile) =>
-            profile.connectionId === id &&
-            profile.environmentId === environmentId &&
-            profile._tag === "BearerConnectionProfile" &&
-            new URL(profile.httpBaseUrl).origin === origin &&
-            new URL(profile.wsBaseUrl).host === new URL(origin).host &&
-            new URL(profile.wsBaseUrl).protocol === "ws:",
-        );
-        const credentials = document.credentials.filter(
-          (entry) =>
-            entry.connectionId === id && entry.credential?._tag === "BearerConnectionCredential",
-        );
-        if (
-          targets.length !== 1 ||
-          profiles.length !== 1 ||
-          credentials.length !== 1 ||
-          typeof credentials[0].credential.token !== "string" ||
-          !credentials[0].credential.token
-        )
-          throw new Error("catalog-credential-unbound");
-        return {
-          a: await fp(`Bearer ${a}`),
-          b: await fp(`Bearer ${credentials[0].credential.token}`),
-          target: true,
-          profile: true,
-          credential: true,
-          disabled: document.disabledEnvironmentIds.includes(environmentId),
-        };
-      },
-      { keyBytes: [...this.#key], environmentId, origin: B },
-    );
+    const value = await page.evaluate(catalogCredentialProbe, {
+      keyBytes: [...this.#key],
+      environmentId,
+      origin: B,
+    });
     if (this.#sealed) throw new Error(this.#failure ?? "renderer-trace-disposed");
+    // Errors thrown inside page.evaluate reach the scenario only as an opaque step failure.
+    if (value?.failure !== undefined)
+      throw new Error(
+        CATALOG_PROBE_FAILURES.has(value.failure) ? value.failure : "catalog-unreadable",
+      );
     if (generation !== this.#generation) throw new Error("catalog-generation-changed");
     const previous = this.#expected[generation];
     if (previous && (previous.a !== value.a || previous.b !== value.b))
