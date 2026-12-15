@@ -12,6 +12,7 @@ import {
   type CommandPaletteActionItem,
 } from "../../components/CommandPalette.logic";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import { reclaimPopoutForActiveGutter } from "./focusGutterPopoutBridge";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
@@ -57,7 +58,10 @@ export function usePopoutCommandPaletteItems(
         ) : (
           <PanelRightIcon className={ITEM_ICON_CLASS} />
         ),
-      run: async () => openThreadInSlot(slot, activeThreadRef),
+      run: async () => {
+        reclaimPopoutForActiveGutter(slot, activeThreadRef);
+        openThreadInSlot(slot, activeThreadRef);
+      },
     };
   };
   const closeItem = (slot: PopoutSlotName): CommandPaletteActionItem | null => {

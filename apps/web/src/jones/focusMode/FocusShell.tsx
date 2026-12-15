@@ -16,6 +16,7 @@ import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { getLocalStorageItem } from "../../hooks/useLocalStorage";
 import { cn, isMacPlatform } from "../../lib/utils";
+import { useFocusGutterPopoutBridge } from "../popoutThreads/focusGutterPopoutBridge";
 import { PopoutGutterSlot } from "../popoutThreads/PopoutGutterSlot";
 import {
   FocusModeLayoutContext,
@@ -106,6 +107,8 @@ export function FocusShell({ children }: FocusShellProps) {
     setActiveFocusArrangement(activeArrangement);
     return () => setActiveFocusArrangement(null);
   }, [activeArrangement]);
+
+  useFocusGutterPopoutBridge({ active, arrangement: activeArrangement });
 
   // Toasts and input requests stay over the core column, even where the right panel spans the
   // right gutter, so they never jump as the panel opens or float over a pop-out.
