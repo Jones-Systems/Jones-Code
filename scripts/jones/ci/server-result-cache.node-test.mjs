@@ -463,38 +463,65 @@ function temporary(t) {
   return dir;
 }
 
-NodeTest.test("unverified files and dependencies stay out of the pure lane", (t) => {
+NodeTest.test("unverified files and dependencies stay out of the pure and isolated lanes", (t) => {
   const root = temporary(t);
-  NodeFS.mkdirSync(NodePath.join(root, "src"));
-  const inputs = {
-    "pure.test.ts": 'import {it} from "vite-plus/test"; import "./logic.ts"; it("adds", () => {});',
-    "helper.test.ts": 'import "./reexport.ts";',
-    "config.test.ts": "process.env.DEBUG = '1';",
-    "mutation.test.ts": "globalThis.x = 1;",
-    "net.test.ts": 'import {createServer} from "node:net";',
-    "browser.test.ts": 'import {chromium} from "playwright";',
-    "sql.test.ts": 'import "node:sqlite";',
-    "db.test.ts": 'import "./migration.ts";',
-    "git.test.ts": 'import "node:child_process";',
-    "spawn.test.ts": 'import "node:child_process";',
-    "mock.test.ts": 'vi.mock("some-module");',
-    "unknown.test.ts": 'import "unreviewed";',
-    "lazy.test.ts": "import(variable);",
-    "broken.test.ts": "import {",
-    "cycle.test.ts": 'import "./cycle.test.ts";',
+  NodeFS.mkdirSync(NodePath.join(root, "src/git"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(root, "integration"), { recursive: true });
+  const pureInputs = {
+    "src/pure.test.ts":
+      'import {it} from "vite-plus/test"; import "./logic.ts"; it("adds", () => {});',
   };
+  const isolatedInputs = {
+    "src/helper.test.ts": 'import "./reexport.ts";',
+    "src/config.test.ts": "process.env.DEBUG = '1';",
+    "src/mutation.test.ts": "globalThis.x = 1;",
+    "src/sql.test.ts": 'import "node:sqlite";',
+    "src/db.test.ts": 'import "./migration.ts";',
+    "src/mock.test.ts": 'vi.mock("some-module");',
+    "src/cycle.test.ts": 'import "./cycle.test.ts";',
+  };
+  const statefulInputs = {
+    "src/net.test.ts": 'import {createServer} from "node:net";',
+    "src/browser.test.ts": 'import {chromium} from "playwright";',
+    "src/git.test.ts": 'import "node:child_process";',
+    "src/spawn.test.ts": 'import "node:child_process";',
+    "src/unknown.test.ts": 'import "unreviewed";',
+    "src/lazy.test.ts": "import(variable);",
+    "src/broken.test.ts": "import {",
+    "src/AccountJournalBootstrap.test.ts": 'import "node:sqlite";',
+    "src/git/repo.test.ts": 'import "node:fs";',
+    "src/replay.integration.test.ts": 'import "node:sqlite";',
+    "src/flow.story.ts": 'import "node:sqlite";',
+    "src/heap.memory.test.ts": 'import "node:sqlite";',
+    "src/timing.test.ts": 'import "node:fs"; const start = performance.now();',
+    "src/viaTestkit.test.ts": 'import "./heavy.testkit.ts";',
+    "src/viaDep.test.ts": 'import "./runnerDep.ts";',
+    "integration/budget.test.ts": 'import "node:sqlite";',
+  };
+  const inputs = { ...pureInputs, ...isolatedInputs, ...statefulInputs };
   for (const [file, source] of Object.entries({
     ...inputs,
-    "logic.ts": "export const n=1;",
-    "reexport.ts": 'export * from "./io.ts";',
-    "io.ts": 'import "node:fs";',
-    "migration.ts": "export const schema = 1;",
+    "src/logic.ts": "export const n=1;",
+    "src/reexport.ts": 'export * from "./io.ts";',
+    "src/io.ts": 'import "node:fs";',
+    "src/migration.ts": "export const schema = 1;",
+    "src/heavy.testkit.ts": 'import "node:child_process"; export const run = () => {};',
+    "src/runnerDep.ts": 'import "node:child_process"; export const exec = () => {};',
   }))
-    NodeFS.writeFileSync(NodePath.join(root, "src", file), source);
-  const files = [...Object.keys(inputs), "missing.test.ts"].map((file) => "src/" + file);
-  const [pure, stateful] = serverLanes(files, root, hosted);
-  NodeAssert.deepEqual(pure, { name: "pure", workers: 4, files: files.slice(0, 1) });
-  NodeAssert.deepEqual(stateful.files, files.slice(1));
+    NodeFS.writeFileSync(NodePath.join(root, file), source);
+  const files = [...Object.keys(inputs), "src/missing.test.ts"];
+  const [pure, isolated, stateful] = serverLanes(files, root, hosted);
+  NodeAssert.deepEqual(pure, { name: "pure", workers: 4, files: Object.keys(pureInputs) });
+  NodeAssert.deepEqual(isolated, {
+    name: "isolated",
+    workers: 3,
+    files: Object.keys(isolatedInputs),
+  });
+  NodeAssert.deepEqual(stateful, {
+    name: "stateful",
+    workers: 2,
+    files: [...Object.keys(statefulInputs), "src/missing.test.ts"],
+  });
   NodeAssert.throws(() => serverLanes([...files, files[0]], root, hosted), /duplicate/);
   NodeAssert.throws(() => serverLanes([], root, hosted), /nonempty/);
   for (const override of [
@@ -512,7 +539,7 @@ NodeTest.test("unverified files and dependencies stay out of the pure lane", (t)
 });
 
 NodeTest.test(
-  "a hosted shard reports failures in both groups and fresh receipts after repair",
+  "a hosted shard reports failures across all three groups and fresh receipts after repair",
   (t) => {
     const dir = temporary(t);
     const root = NodePath.resolve(import.meta.dirname, "../../..");
@@ -543,13 +570,18 @@ NodeTest.test(
       NodePath.join(server, "vite.config.ts"),
       'export default {test:{fileParallelism:false,include:["src/**/*.test.ts"],globals:true}};',
     );
-    const files = ["src/logic.test.ts", "src/migration.test.ts"];
+    const files = ["src/logic.test.ts", "src/migration.test.ts", "src/bootstrap.test.ts"];
     for (const failed of [true, false]) {
-      for (const file of files)
+      for (const file of files) {
+        const prefix = file === "src/bootstrap.test.ts" ? 'import "node:child_process";' : "";
         NodeFS.writeFileSync(
           NodePath.join(server, file),
-          'test("case",()=>expect(1).toBe(' + (failed ? 0 : 1) + '));test.skip("pending",()=>{});',
+          prefix +
+            'test("case",()=>expect(1).toBe(' +
+            (failed ? 0 : 1) +
+            '));test.skip("pending",()=>{});',
         );
+      }
       const captures = NodePath.join(dir, failed ? "failed" : "passing");
       const work = NodePath.join(captures, captureArtifactName(1, 1, 1));
       NodeFS.mkdirSync(work, { recursive: true });
@@ -575,9 +607,9 @@ NodeTest.test(
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(work, "test-results.json")), log);
       const report = NodeFS.readFileSync(NodePath.join(work, "test-results.json"), "utf8");
       const summary = receipt(report, { outcome: failed ? "failure" : "success" });
-      NodeAssert.equal(summary.totalTests, 4);
-      NodeAssert.equal(summary.failedTests, failed ? 2 : 0);
-      NodeAssert.equal(summary.pendingTests, 2);
+      NodeAssert.equal(summary.totalTests, 6);
+      NodeAssert.equal(summary.failedTests, failed ? 3 : 0);
+      NodeAssert.equal(summary.pendingTests, 3);
       const events = NodeFS.readFileSync(
         NodePath.join(work, "hosted/server-timings.ndjson"),
         "utf8",
@@ -590,17 +622,25 @@ NodeTest.test(
         files,
       );
       NodeAssert.deepEqual(
-        events[0].lanes.map((lane) => lane.name),
-        ["pure", "stateful"],
+        events[0].lanes.map((lane) => ({ name: lane.name, workers: lane.workers })),
+        [
+          { name: "pure", workers: 4 },
+          { name: "isolated", workers: 3 },
+          { name: "stateful", workers: 2 },
+        ],
       );
       NodeAssert.ok(
-        events.findIndex((e) => e.event === "end") <
+        events.findIndex((e) => e.event === "end" && e.path === files[0]) <
           events.findIndex((e) => e.event === "start" && e.path === files[1]),
+      );
+      NodeAssert.ok(
+        events.findIndex((e) => e.event === "end" && e.path === files[1]) <
+          events.findIndex((e) => e.event === "start" && e.path === files[2]),
       );
       NodeAssert.equal(events.at(-1).reason, failed ? "failed" : "passed");
       NodeAssert.equal(NodeFS.existsSync(NodePath.join(work, "server-result-cache.json")), !failed);
       if (failed) continue;
-      NodeAssert.equal(caseResults(JSON.parse(report), server).size, 2);
+      NodeAssert.equal(caseResults(JSON.parse(report), server).size, 3);
       const attempt = { attempt: 1, shardCount: 1 };
       const outcome = decideAggregate({
         testResult: "success",
