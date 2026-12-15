@@ -155,9 +155,7 @@ describe("UiVariations HTTP and static override", () => {
           removeRes.headers.get("set-cookie") ?? "",
           `${UI_VARIATIONS_COOKIE_NAME}=; Path=/; Max-Age=0`,
         );
-        const afterRemove = (yield* Effect.promise(() =>
-          removeRes.json(),
-        )) as UiVariationsSnapshot;
+        const afterRemove = (yield* Effect.promise(() => removeRes.json())) as UiVariationsSnapshot;
         assert.strictEqual(afterRemove.variations.length, 0);
         assert.strictEqual(afterRemove.activeVariationId, null);
       }).pipe(Effect.provide(NodeServices.layer)),

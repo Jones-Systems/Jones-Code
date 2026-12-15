@@ -68,17 +68,13 @@ describe("UiVariationsSettingsSection", () => {
       for (const listener of listeners) listener();
     });
 
-    const list = vi.fn(
-      async (): Promise<UiVariationsSnapshot> => ({
-        variationsDir: "/Users/example/.t3/ui-variations",
-        activeVariationId,
-        activeCustomFrontend:
-          activeVariationId === null
-            ? null
-            : `/Users/example/.t3/ui-variations/${activeVariationId}`,
-        variations,
-      }),
-    );
+    const list = vi.fn(async (): Promise<UiVariationsSnapshot> => ({
+      variationsDir: "/Users/example/.t3/ui-variations",
+      activeVariationId,
+      activeCustomFrontend:
+        activeVariationId === null ? null : `/Users/example/.t3/ui-variations/${activeVariationId}`,
+      variations,
+    }));
 
     using _bridge = installDesktopBridge({
       uiVariations: {
