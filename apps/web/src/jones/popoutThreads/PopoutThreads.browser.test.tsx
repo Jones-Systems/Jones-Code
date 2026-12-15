@@ -4,7 +4,7 @@ import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import { useSyncExternalStore } from "react";
+import { Profiler, useSyncExternalStore } from "react";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -854,18 +854,22 @@ describe("transcript update hold", () => {
     onTestFinished(() => registry.dispose());
     const text = Atom.make<string | null>(initial).pipe(Atom.keepAlive);
     const renders = { count: 0 };
+    const probe = () => (
+      <Profiler id="hold-probe" onRender={() => (renders.count += 1)}>
+        <Probe />
+      </Profiler>
+    );
     function Probe() {
-      renders.count += 1;
       return <p data-testid="value">{useHoldableAtomValue(text, reader) ?? "loading"}</p>;
     }
     /** `undefined` renders outside any pane, as the main chat does. */
     const ui = (held: boolean | undefined) => (
       <RegistryContext.Provider value={registry}>
         {held === undefined ? (
-          <Probe />
+          probe()
         ) : (
           <ThreadUpdatesHeldContext value={held ? scopedThreadKey(holdPaneThread) : null}>
-            <Probe />
+            {probe()}
           </ThreadUpdatesHeldContext>
         )}
       </RegistryContext.Provider>
