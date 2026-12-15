@@ -324,4 +324,32 @@ describe("showContextMenuFallback", () => {
     expect(beta?.attributes.get("aria-checked")).toBe("false");
     expect(hasIconImage(beta)).toBe(true);
   });
+
+  it("renders shortcut items right-aligned and dimmed as kbd elements", async () => {
+    const selectionPromise = showContextMenuFallback([
+      { id: "pin", label: "Pin thread", detail: "⇧⌘P", accelerator: "Shift+Command+P" },
+      { id: "snooze:hour", label: "In 1 hour", detail: "3:00 PM" },
+    ]);
+
+    const pinButton = findButton("Pin thread");
+    const pinShortcut = pinButton?.children.find((child) => child.tagName.toLowerCase() === "kbd");
+    expect(pinButton?.attributes.get("aria-keyshortcuts")).toBe("Shift+Command+P");
+    expect(pinButton?.attributes.get("aria-label")).toBe("Pin thread, ⇧⌘P");
+    expect(pinShortcut?.textContent).toBe("⇧⌘P");
+    expect(pinShortcut?.dataset.slot).toBe("menu-shortcut");
+    expect(pinShortcut?.className).toContain("ms-auto");
+    expect(pinShortcut?.className).toContain("text-secondary-label");
+    expect(pinShortcut?.style.cssText).toContain("margin-inline-start:auto");
+
+    const snoozeButton = findButton("In 1 hour");
+    const snoozeDetail = snoozeButton?.children.find(
+      (child) => child.dataset.slot === "menu-item-detail",
+    );
+    expect(snoozeButton?.attributes.get("aria-keyshortcuts")).toBeUndefined();
+    expect(snoozeDetail?.tagName.toLowerCase()).toBe("span");
+    expect(snoozeDetail?.textContent).toBe("3:00 PM");
+
+    dismissContextMenu();
+    await expect(selectionPromise).resolves.toBeNull();
+  });
 });

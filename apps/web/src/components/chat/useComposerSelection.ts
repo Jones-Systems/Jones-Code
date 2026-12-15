@@ -6,7 +6,7 @@ import { matchesProviderModelLock } from "../../jones/composer/ProviderInstanceS
 import { type ProviderInstanceEntry, isProviderInstancePickerReady } from "../../providerInstances";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts";
-import { resolveSelectableModel } from "@t3tools/shared/model";
+import { normalizeSelectionOptions, resolveSelectableModel } from "@t3tools/shared/model";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -267,10 +267,15 @@ export function useComposerSelection(input: ComposerSelectionInput) {
               currentSelection,
               rememberedOptions,
             });
-    const nextModelSelection = options?.effort
+    const shortcutSelection = options?.effort
       ? withShortcutEffort(pickerSelection, resolvedModel, entry.models, options.effort)
       : pickerSelection;
-    if (!nextModelSelection) return;
+    if (!shortcutSelection) return;
+    const nextModelSelection = normalizeSelectionOptions(
+      shortcutSelection,
+      entry.driver,
+      entry.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
+    );
     const modelChangeBlockReason = getStartedThreadModelChangeBlockReason({
       hasStartedSession: activeRuntime !== null,
       supportsProviderSwitchingViaHandoff,

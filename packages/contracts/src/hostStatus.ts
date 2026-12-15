@@ -18,6 +18,18 @@ export const HostStatus = Schema.Union([
       Schema.isGreaterThanOrEqualTo(0),
       Schema.isLessThanOrEqualTo(100),
     ),
+    /** Normalized 1-minute load demand: `(load1 / logicalCpuCount) * 100`; may exceed 100%. */
+    cpuDemandPercent: Schema.optional(
+      Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
+    ),
+    /** Linux CPU PSI `some 10` percentage (0-100): share of the last 10s with runnable tasks waiting. */
+    cpuWaitPercent: Schema.optional(
+      Schema.Number.check(
+        Schema.isFinite(),
+        Schema.isGreaterThanOrEqualTo(0),
+        Schema.isLessThanOrEqualTo(100),
+      ),
+    ),
     logicalCpuCount: PositiveInt,
     // Occupied is total minus free, including reclaimable memory.
     occupiedMemoryBytes: NonNegativeInt,

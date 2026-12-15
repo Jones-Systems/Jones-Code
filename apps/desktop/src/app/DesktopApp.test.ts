@@ -68,6 +68,7 @@ import * as CompanionUplink from "../jones/previewCompanion/CompanionUplink.ts";
 import * as DesktopDeviceMediaTunnel from "../jones/deviceMedia/DesktopDeviceMediaTunnel.ts";
 import * as DesktopSuperwhisperService from "../jones/superwhisper/DesktopSuperwhisperService.ts";
 import * as DesktopJarvisStatusService from "../jones/jarvis/DesktopJarvisStatusService.ts";
+import * as DesktopUiVariationsService from "../jones/uiVariations/DesktopUiVariationsService.ts";
 
 import * as BrowserImport from "../preview/BrowserImport/BrowserImport.ts";
 import * as DesktopBackendConfiguration from "../backend/DesktopBackendConfiguration.ts";
@@ -86,7 +87,6 @@ import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublish
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
-import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -169,7 +169,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           relaunch: () => Effect.void,
         }),
         Effect.provideService(DesktopClerk.DesktopClerk, {
-          configure: Effect.void,
+          configure: () => Effect.void,
         } as DesktopClerk.DesktopClerk["Service"]),
         Effect.provideService(ElectronSafeStorage.ElectronSafeStorage, {
           selectedStorageBackend: Effect.succeedNone,
@@ -257,6 +257,10 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopDeviceMediaTunnel.DesktopDeviceMediaTunnel, {}),
           Layer.mock(DesktopSuperwhisperService.DesktopSuperwhisperService, {}),
           Layer.mock(DesktopJarvisStatusService.DesktopJarvisStatusService, {}),
+          Layer.mock(DesktopUiVariationsService.DesktopUiVariationsService, {
+            variationsDir: "/tmp/ui-variations",
+            onChange: () => Effect.void,
+          }),
           Layer.mock(DesktopIpc.DesktopIpc, {}),
           Layer.mock(DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth, {
             getBearerToken: stub
@@ -279,10 +283,6 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopWebLinks.DesktopWebLinks, {}),
           Layer.mock(DesktopWslEnvironment.DesktopWslEnvironment, {}),
           Layer.mock(ElectronMenu.ElectronMenu, {}),
-          Layer.succeed(ElectronPowerMonitor.ElectronPowerMonitor, {
-            ...ElectronPowerMonitor.make,
-            onSimpleEvent: () => Effect.void,
-          }),
           Layer.mock(ElectronShell.ElectronShell, {}),
           Layer.mock(ElectronTheme.ElectronTheme, {}),
           Layer.mock(ElectronWindow.ElectronWindow, {}),

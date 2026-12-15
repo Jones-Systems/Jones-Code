@@ -17,6 +17,8 @@ import {
   type AcknowledgeRoutedPersonalWorkstreamArrival,
   type AcknowledgeRoutedPersonalWorkstreamInput,
   type AcknowledgeRoutedPersonalWorkstreamResult,
+  type SetPersonalWorkstreamAlwaysShowInput,
+  type SetPersonalWorkstreamAlwaysShowResult,
   type PersonalWorkstreamFleet,
   type PersonalWorkstreamFleetAction,
   type PersonalWorkstreamOperationResult,
@@ -59,6 +61,21 @@ export function isPersonalThreadRoutedUnseen(
   thread: PersonalThreadRef,
 ): boolean {
   return getPersonalThreadRoutedUnseen(state, thread) !== null;
+}
+
+export function isPersonalThreadAlwaysShow(
+  state: PersonalWorkstreamsState,
+  thread: PersonalThreadRef,
+): boolean {
+  return state.alwaysShowThreadKeys?.has(personalThreadKey(thread)) === true;
+}
+
+export function environmentSupportsPersonalAlwaysShow(
+  state: PersonalWorkstreamsState,
+  environmentId: EnvironmentId,
+): boolean {
+  const environment = state.environments.find((entry) => entry.environmentId === environmentId);
+  return environment?.confirmed === true && environment.supportsAlwaysShow === true;
 }
 
 export function getPersonalWorkstreamRoutedUnseenArrivals(
@@ -172,6 +189,10 @@ export interface PersonalWorkstreamsTransport {
     connection: PersonalConnection,
     input: AcknowledgeRoutedPersonalWorkstreamInput,
   ): Promise<AcknowledgeRoutedPersonalWorkstreamResult>;
+  setAlwaysShow?(
+    connection: PersonalConnection,
+    input: SetPersonalWorkstreamAlwaysShowInput,
+  ): Promise<SetPersonalWorkstreamAlwaysShowResult>;
   request?(
     connection: PersonalConnection,
     input: RequestPersonalWorkstreamOperation,
@@ -209,6 +230,7 @@ interface Entry {
   confirmed: boolean;
   sequence: number;
   observations: Map<string, { sequence: number; reply: PersonalPutResult | PersonalAssignResult }>;
+  alwaysShowObservations: Map<string, { sequence: number; alwaysShow: boolean }>;
   fleetReplies: Map<string, FleetObservation>;
   routedAcknowledgments: Map<string, RoutedAcknowledgment>;
   stop?: () => void;
@@ -225,6 +247,7 @@ interface Overlay {
   definition?: PersonalWorkstream;
   thread?: PersonalThreadRef;
   target?: string | null;
+  alwaysShow?: { readonly thread: PersonalThreadRef; readonly value: boolean };
 }
 const empty = (): PersonalWorkstreamsState => ({
   workstreams: [],
@@ -233,6 +256,8 @@ const empty = (): PersonalWorkstreamsState => ({
   pendingThreadKeys: new Set(),
   autoAssignedThreadKeys: new Set(),
   routedUnseenByThreadKey: new Map(),
+  alwaysShowThreadKeys: new Set(),
+  pendingAlwaysShowThreadKeys: new Set(),
   canCreate: false,
 });
 const compareString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -334,6 +359,7 @@ export function createPersonalWorkstreamsController(options: {
     e.connection.writable &&
     e.confirmed;
   const supportsRoutedUnseen = (e: Entry) => e.confirmed && e.snapshot?.routedUnseen !== undefined;
+  const supportsAlwaysShow = (e: Entry) => e.confirmed && e.snapshot?.alwaysShow !== undefined;
   const reconcileRoutedAcknowledgments = (e: Entry) => {
     if (!e.routedAcknowledgments.size || !supportsRoutedUnseen(e)) return;
     const remaining = new Set(e.snapshot?.routedUnseen?.map(routedArrivalKey));
@@ -584,6 +610,31 @@ export function createPersonalWorkstreamsController(options: {
         }
       }
     }
+    const alwaysShowKeys = new Set<string>();
+    const pendingAlwaysShowKeys = new Set<string>();
+    for (const e of entries.values()) {
+      if (!e.connection.capable) continue;
+      for (const item of e.snapshot?.alwaysShow ?? []) {
+        alwaysShowKeys.add(
+          personalThreadKey({ environmentId: e.connection.environmentId, id: item.threadId }),
+        );
+      }
+      for (const [threadId, observation] of e.alwaysShowObservations) {
+        const key = personalThreadKey({
+          environmentId: e.connection.environmentId,
+          id: threadId as PersonalThreadRef["id"],
+        });
+        if (observation.alwaysShow) alwaysShowKeys.add(key);
+        else alwaysShowKeys.delete(key);
+      }
+    }
+    for (const overlay of overlays.values()) {
+      if (!overlay.alwaysShow) continue;
+      const key = personalThreadKey(overlay.alwaysShow.thread);
+      pendingAlwaysShowKeys.add(key);
+      if (overlay.alwaysShow.value) alwaysShowKeys.add(key);
+      else alwaysShowKeys.delete(key);
+    }
     options.registry.set(state, {
       workstreams: [...merged.values()]
         .filter((w) => w.deletedAt === null)
@@ -592,6 +643,8 @@ export function createPersonalWorkstreamsController(options: {
       pendingThreadKeys: pending,
       autoAssignedThreadKeys: autoAssigned,
       routedUnseenByThreadKey: routedUnseen,
+      alwaysShowThreadKeys: alwaysShowKeys,
+      pendingAlwaysShowThreadKeys: pendingAlwaysShowKeys,
       ...(authority
         ? {
             canCreate: authority.status === "ready" && !!options.transport.request,
@@ -631,6 +684,7 @@ export function createPersonalWorkstreamsController(options: {
                   : "ready",
           confirmed: e.confirmed,
           supportsRoutedUnseen: supportsRoutedUnseen(e),
+          supportsAlwaysShow: supportsAlwaysShow(e),
           workstreamCount: workstreams.length,
           workstreams,
           ...(e.confirmed && !e.failed && e.connection.fleetCapable && e.snapshot?.fleetProposals
@@ -1458,6 +1512,47 @@ export function createPersonalWorkstreamsController(options: {
       }
     },
     assign,
+    canAlwaysShow: (thread) => {
+      const e = entries.get(thread.environmentId);
+      return !!options.transport.setAlwaysShow && !!e && writable(e) && supportsAlwaysShow(e);
+    },
+    setAlwaysShow: async (thread, alwaysShow) => {
+      const key = personalThreadKey(thread);
+      const send = options.transport.setAlwaysShow;
+      const e = entries.get(thread.environmentId);
+      if (!e || !e.connection.connected)
+        return fail("alwaysShow", key, "offline", thread.environmentId);
+      if (!e.connection.capable || !send || (e.confirmed && !supportsAlwaysShow(e)))
+        return fail("alwaysShow", key, "update_required", thread.environmentId);
+      if (!e.connection.writable) return fail("alwaysShow", key, "read_only", thread.environmentId);
+      if (!e.confirmed) return fail("alwaysShow", key, "unconfirmed", thread.environmentId);
+      const id = ++actionId;
+      overlays.set(id, { alwaysShow: { thread, value: alwaysShow } });
+      publish();
+      try {
+        const reply = await send(e.connection, { threadId: thread.id, alwaysShow });
+        overlays.delete(id);
+        if (current(e) && reply.sequence > e.sequence) {
+          e.alwaysShowObservations.set(thread.id, {
+            sequence: reply.sequence,
+            alwaysShow: reply.alwaysShow,
+          });
+        }
+        publish();
+        return current(e)
+          ? { ok: true, value: reply.alwaysShow }
+          : fail("alwaysShow", key, "unconfirmed", thread.environmentId);
+      } catch (error) {
+        overlays.delete(id);
+        publish();
+        return fail(
+          "alwaysShow",
+          key,
+          current(e) ? errorReason(error) : "unconfirmed",
+          thread.environmentId,
+        );
+      }
+    },
     acknowledgeRouted,
     createAndAssign: async (thread, name) => {
       const isFleet = fleetMode();
@@ -1507,6 +1602,7 @@ export function createPersonalWorkstreamsController(options: {
           confirmed: false,
           sequence: -1,
           observations: new Map(),
+          alwaysShowObservations: new Map(),
           fleetReplies: new Map(),
           routedAcknowledgments: new Map(
             [...(old?.routedAcknowledgments ?? [])].filter(
@@ -1550,6 +1646,10 @@ export function createPersonalWorkstreamsController(options: {
                 for (const [key, observation] of e.observations) {
                   if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
                   else mergeReply(e, observation.reply);
+                }
+                for (const [threadId, observation] of e.alwaysShowObservations) {
+                  if (observation.sequence <= snapshot.sequence)
+                    e.alwaysShowObservations.delete(threadId);
                 }
                 publish();
                 repair();

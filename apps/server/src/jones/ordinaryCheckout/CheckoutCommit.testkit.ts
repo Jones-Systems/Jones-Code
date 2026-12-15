@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
@@ -32,11 +33,20 @@ import { CheckoutError, digest } from "./CheckoutProtocol.ts";
 // Only the physical/preparation custody boundary is synthetic. SQLite, common
 // journal, bridge, intent, certificates, sink and orchestrator are real services.
 export const makeCommitFixture = Effect.fn("CheckoutCommitFixture.make")(function* (
-  options: { readonly lostSharedAck?: boolean } = {},
+  options: { readonly lostSharedAck?: boolean; readonly reuseMigratedSchema?: boolean } = {},
 ) {
-  const f = yield* fixture();
+  const migrations = runMigrations();
+  const f = yield* fixture(
+    options.reuseMigratedSchema
+      ? (sql: SqlClient.SqlClient) =>
+          withTestMigrationTemplate(migrations).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          )
+      : undefined,
+  );
   const sql = f.b.local;
-  yield* runMigrations().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+  if (!options.reuseMigratedSchema)
+    yield* migrations.pipe(Effect.provideService(SqlClient.SqlClient, sql));
   const database = Layer.succeed(SqlClient.SqlClient, sql);
   let observations = 0;
   let publications = 0;

@@ -123,6 +123,8 @@ export function createScriptedInstallPlan(input: {
   readonly nextLaptopOutcome?: (action: "download" | "install") => "accept" | "reject" | "refuse";
   readonly confirmManualClosure?: (message: string) => Promise<boolean>;
   readonly recoveryHistory?: boolean;
+  readonly laptopOptions?: boolean;
+  readonly migrationLimit?: boolean;
 }) {
   const now = input.now ?? Date.now;
   const iso = () => new Date(now()).toISOString();
@@ -174,7 +176,12 @@ export function createScriptedInstallPlan(input: {
     schema: 1,
     current: null,
     last: null,
-    laptop: { environmentId: FIXTURE_LAPTOP, observedAt: iso(), activationBlocked: false },
+    laptop: {
+      environmentId: FIXTURE_LAPTOP,
+      observedAt: iso(),
+      activationBlocked: false,
+      ...(input.migrationLimit ? { activeGeneration: "fixture-generation-1" } : {}),
+    },
     view: { complete: false, autoInstall: 1 },
   };
   if (input.storageKey !== undefined) {
@@ -242,6 +249,8 @@ export function createScriptedInstallPlan(input: {
         complete: native.current !== null && isPlanComplete(native.current),
         boundAdmission: 1,
         autoInstall: 1,
+        ...(input.laptopOptions ? { laptopAutoInstall: 1 } : {}),
+        ...(input.migrationLimit ? { migrationLimit: 1 } : {}),
         ...(native.current === null ? {} : { cancelPlan: 1 }),
         ...(input.recoveryHistory ? { recoveryHistory: 1 } : {}),
       },
@@ -314,6 +323,7 @@ export function createScriptedInstallPlan(input: {
         observedAt: iso(),
         activationBlocked: jones.phase === "preparing" || jones.phase === "installing",
         activeVersion: desktop.currentVersion,
+        ...(input.migrationLimit ? { activeGeneration: "fixture-generation-1" } : {}),
         ...(jones.installedSource === undefined
           ? {}
           : { activeSource: jones.installedSource.sha, activeTree: jones.installedSource.tree }),
@@ -403,7 +413,14 @@ export function createScriptedInstallPlan(input: {
         at: iso(),
       },
     };
-    revise({ ...plan, laptop: { ...plan.laptop, operations: [...plan.laptop.operations, op] } });
+    revise({
+      ...plan,
+      laptop: {
+        ...plan.laptop,
+        ...(action === "install" && input.laptopOptions ? { autoInstall: false } : {}),
+        operations: [...plan.laptop.operations, op],
+      },
+    });
     input.record(`fixture-laptop-${action}`, {
       planId: plan.planId,
       operationId: op.operationId,
@@ -453,6 +470,28 @@ export function createScriptedInstallPlan(input: {
   async function request(request: JonesInstallPlanRequest): Promise<JonesInstallPlanResult> {
     input.record("fixture-installPlan", request);
     if (request.type === "read") return result();
+    if (request.type === "set-migration-limit") {
+      if (
+        !input.migrationLimit ||
+        native.current ||
+        request.expectedGeneration !== native.laptop.activeGeneration
+      )
+        return refuse("unsupported", "Only preview limits are scripted.");
+      native = {
+        ...native,
+        view: {
+          ...native.view,
+          pendingMigration: {
+            target: request.target,
+            environmentId: request.environmentId,
+            generation: request.expectedGeneration,
+            migrationSeconds: request.migrationSeconds,
+          },
+        },
+      };
+      notify();
+      return result();
+    }
     if (request.type === "read-history") {
       const historyPlan =
         archived.get(request.planId) ??
@@ -499,18 +538,44 @@ export function createScriptedInstallPlan(input: {
           "laptop-action-required",
           "Start with Download on Laptop; review staged installation from Install status.",
         );
+      const started = startPlan({
+        planId: uuid(),
+        origin: request.origin,
+        target: request.target,
+        from: { version: input.readDesktop().currentVersion },
+        laptopEnvironmentId: FIXTURE_LAPTOP,
+        select: request.select,
+        now: iso(),
+      });
+      const { pendingMigration, ...view } = native.view;
+      const migrationSeconds =
+        request.laptop?.migrationSeconds ??
+        (pendingMigration &&
+        pendingMigration.environmentId === native.laptop.environmentId &&
+        pendingMigration.generation === native.laptop.activeGeneration &&
+        pendingMigration.target.laptopArtifactId === request.target.laptopArtifactId &&
+        pendingMigration.target.version === request.target.version &&
+        pendingMigration.target.sourceTree === request.target.sourceTree &&
+        pendingMigration.target.sourceSha === request.target.sourceSha
+          ? pendingMigration.migrationSeconds
+          : undefined);
       native = {
         ...native,
+        view,
         last: native.current ?? native.last,
-        current: startPlan({
-          planId: uuid(),
-          origin: request.origin,
-          target: request.target,
-          from: { version: input.readDesktop().currentVersion },
-          laptopEnvironmentId: FIXTURE_LAPTOP,
-          select: request.select,
-          now: iso(),
-        }),
+        current:
+          input.laptopOptions && request.laptop !== undefined
+            ? {
+                ...started,
+                laptop: {
+                  ...started.laptop,
+                  autoInstall: request.laptop.autoInstall === true,
+                  ...(migrationSeconds === undefined
+                    ? { extendedMigration: request.laptop.extendedMigration === true }
+                    : { migrationSeconds }),
+                },
+              }
+            : started,
       };
       notify();
       return request.laptop === undefined
@@ -534,7 +599,15 @@ export function createScriptedInstallPlan(input: {
       const edit = applyEdit(plan, request, iso());
       if (edit.refused !== undefined)
         return refuse(edit.refused, "The plan changed during Edit. Review the current rows.");
-      native = { ...native, current: edit.plan };
+      const current =
+        input.laptopOptions && request.laptop
+          ? {
+              ...edit.plan,
+              revision: plan.revision + 1,
+              laptop: { ...edit.plan.laptop, ...request.laptop },
+            }
+          : edit.plan;
+      native = { ...native, current };
       notify();
       return result({ applied: edit.applied });
     }
@@ -1551,6 +1624,27 @@ export function createScriptedInstallPlan(input: {
     publishHostReceipt: publishReceipt,
     settleHost,
     settleLaptopStop,
+    // Supply the native side of the restart boundary, without a renderer install request.
+    beginAutomaticLaptopInstall() {
+      const plan = native.current;
+      const desktop = input.readDesktop();
+      const stage = desktop.jones?.stagedHandle;
+      const from = desktop.jones?.installedSource;
+      if (
+        !plan?.laptop.autoInstall ||
+        !stage ||
+        !from ||
+        plan.laptop.operations.at(-1)?.result?.status !== "completed"
+      )
+        throw new Error("Missing scripted Laptop consent or stage.");
+      return laptop("install", {
+        stagedHandle: stage,
+        targetSource: plan.target.sourceSha,
+        currentVersion: desktop.currentVersion,
+        expectedInstalledSource: from.sha,
+        reviewedAt: iso(),
+      });
+    },
     setLaptopGatePaused(paused: boolean) {
       const plan = native.current;
       if (plan?.laptop.gate === undefined) throw new Error("Fixture Laptop was never verified.");

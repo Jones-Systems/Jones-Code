@@ -82,6 +82,7 @@ import * as PreviewPasskeys from "./preview/Passkeys.ts";
 import * as DesktopDeviceMediaTunnel from "./jones/deviceMedia/DesktopDeviceMediaTunnel.ts";
 import * as DesktopSuperwhisperService from "./jones/superwhisper/DesktopSuperwhisperService.ts";
 import * as DesktopJarvisStatusService from "./jones/jarvis/DesktopJarvisStatusService.ts";
+import * as DesktopUiVariationsService from "./jones/uiVariations/DesktopUiVariationsService.ts";
 import * as CompanionConfig from "./jones/previewCompanion/CompanionConfig.ts";
 import * as CompanionProduct from "./jones/previewCompanion/CompanionProduct.ts";
 import * as CompanionUplink from "./jones/previewCompanion/CompanionUplink.ts";
@@ -254,6 +255,7 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopLinuxUrlHandler.layer,
   DesktopCliCommand.layer,
 ).pipe(
+  Layer.provideMerge(DesktopUiVariationsService.layer),
   Layer.provideMerge(DesktopCustomFrontend.layer),
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(

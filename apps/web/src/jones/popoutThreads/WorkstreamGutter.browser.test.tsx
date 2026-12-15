@@ -2,7 +2,7 @@
 import "~/index.css";
 
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   personalThreadKey,
   type PersonalWorkstreamsState,
@@ -39,13 +39,15 @@ import {
   writeFocusModePreferences,
 } from "../focusMode/focusModePreferences";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
 } from "../workstreams/workstreamReferenceDrop";
+import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
-import { workstreamSlot, type PopoutSlots } from "./popoutSlots";
+import { threadSlot, workstreamSlot, type PopoutSlots } from "./popoutSlots";
 import { WORKSTREAM_GUTTER_WIDE_PX } from "./WorkstreamGutterPane";
 import { setWorkstreamGutterFilter } from "./workstreamGutterFilter";
 
@@ -128,6 +130,7 @@ interface Options {
   readonly assigned?: ReadonlyArray<string>;
   readonly viewport?: number;
   readonly focusPercent?: number;
+  readonly focusLayout?: FocusModeLayoutPreference;
   readonly lifecycle?: "active" | "completed";
 }
 
@@ -217,6 +220,7 @@ async function renderGutter(options: Options = {}) {
   });
   writeFocusModePreferences({
     manualFocusModeEnabled: true,
+    focusModeLayout: options.focusLayout ?? "centered",
     ...(options.focusPercent === undefined ? {} : { focusModeWidthPercent: options.focusPercent }),
   });
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
@@ -688,4 +692,61 @@ it("starts another Workstream in the slot from the baseline filter", async () =>
   expect(
     rail()?.querySelector('[data-status-pill-segment="working"][aria-pressed="true"]'),
   ).toBeNull();
+});
+
+it("does not park a Workstream thread in the right gutter for an unmounted left slot in left-aligned mode", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({
+    viewport: 1512,
+    focusLayout: "auto",
+    slots: { left: threadSlot(ref("beta")), right: workstreamSlot(WORKSTREAM) },
+  });
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("beta");
+  expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+  await expect
+    .poll(
+      () =>
+        rail("right")?.closest<HTMLElement>("[data-jones-workstream-rail]")?.dataset
+          .jonesWorkstreamRail,
+    )
+    .toBe("docked");
+});
+
+it("parks a Workstream gutter chat when its picked thread is in a desktop pop-out window and brings it back", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  const closeWindow = vi.fn();
+  const stopMirroringStyles = vi.fn();
+  const betaRef = ref("beta");
+  const fakeDoc = document.implementation.createHTMLDocument("popout");
+  const fakePopout = {
+    key: scopedThreadKey(betaRef),
+    name: "t3-thread-popout:ws-test",
+    threadRef: betaRef,
+    window: {
+      document: fakeDoc,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      close: closeWindow,
+    } as unknown as Window,
+    chat: fakeDoc.createElement("div"),
+    popups: fakeDoc.createElement("div"),
+    ChatView: (() => null) as unknown as ThreadPopout["ChatView"],
+    stopMirroringStyles,
+  } satisfies ThreadPopout;
+  await using _gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  try {
+    useThreadPopoutStore.setState({ popouts: [fakePopout], citations: {}, workingKey: null });
+    await expect.poll(() => notice("windowed")).not.toBeNull();
+    expect(paneChat()).toBeNull();
+    expect(rail()).not.toBeNull();
+
+    await userEvent.click(
+      page.elementLocator(pane()!).getByRole("button", { name: "Bring back here" }),
+    );
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  } finally {
+    useThreadPopoutStore.setState({ popouts: [], citations: {}, workingKey: null });
+  }
 });

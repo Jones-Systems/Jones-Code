@@ -68,22 +68,37 @@ function useAttentionEntries(): {
   const loadedEnvironmentIds = new Set<string>();
   const threadKeys = new Set<string>();
   const pendingRequestKeys = new Set<string>();
-  const threads = new Map<string, InboxThreadContext>();
+  // Only inbox items need thread context. An absent shell leaves the server's title in use.
+  const threads = new Map<string, InboxThreadContext | undefined>();
+  const liveHoldKeys = new Set<string>();
+  for (const inbox of inboxes.byEnvironment.values()) {
+    loadedEnvironmentIds.add(inbox.environmentId);
+    for (const item of inbox.items) {
+      threads.set(`${item.environmentId}:${item.threadId}`, undefined);
+      if (item.kind === "guard_hold") {
+        liveHoldKeys.add(dismissedNotificationKey(item.environmentId, item.hold.holdId));
+      } else if (item.kind === "user_input") {
+        pendingRequestKeys.add(dismissedNotificationKey(item.environmentId, item.requestId));
+      }
+    }
+  }
   for (const shell of shells) {
     loadedEnvironmentIds.add(shell.environmentId);
-    threadKeys.add(`${shell.environmentId}:${shell.id}`);
-    const { request, requestId } = resolveBackgroundThreadRequest(shell);
-    if (request === "input" && requestId !== null) {
-      pendingRequestKeys.add(dismissedNotificationKey(shell.environmentId, requestId));
+    const key = `${shell.environmentId}:${shell.id}`;
+    threadKeys.add(key);
+    if (threads.has(key)) {
+      threads.set(key, {
+        title: shell.title,
+        projectId: shell.projectId,
+        archived: shell.archivedAt !== null,
+        snoozed: isSnoozedForNotification(shell, null, now),
+      });
     }
-    const archived = shell.archivedAt !== null;
-    const snoozed = isSnoozedForNotification(shell, null, now);
-    threads.set(`${shell.environmentId}:${shell.id}`, {
-      title: shell.title,
-      projectId: shell.projectId,
-      archived,
-      snoozed,
-    });
+    // Even hidden questions protect drafts from being marked as answered elsewhere.
+    const { request, requestId } = resolveBackgroundThreadRequest(shell);
+    if (request !== "input" || requestId === null) continue;
+    pendingRequestKeys.add(dismissedNotificationKey(shell.environmentId, requestId));
+    if (inboxes.byEnvironment.has(shell.environmentId)) continue;
     threadInputs.push({
       environmentId: shell.environmentId,
       threadId: shell.id,
@@ -92,20 +107,9 @@ function useAttentionEntries(): {
       request,
       requestId,
       waitingSince: shell.pendingUserInputAt ?? null,
-      archived,
-      snoozed,
+      archived: shell.archivedAt !== null,
+      snoozed: isSnoozedForNotification(shell, null, now),
     });
-  }
-  const liveHoldKeys = new Set<string>();
-  for (const inbox of inboxes.byEnvironment.values()) {
-    loadedEnvironmentIds.add(inbox.environmentId);
-    for (const item of inbox.items) {
-      if (item.kind === "guard_hold") {
-        liveHoldKeys.add(dismissedNotificationKey(item.environmentId, item.hold.holdId));
-      } else if (item.kind === "user_input") {
-        pendingRequestKeys.add(dismissedNotificationKey(item.environmentId, item.requestId));
-      }
-    }
   }
   const entries = deriveAttentionEntries({
     threads: threadInputs,
@@ -122,32 +126,41 @@ function useAttentionEntries(): {
 }
 
 /**
- * Keeps this window's answer drafts in step with the app's other windows. Mount it once per
- * window, whatever number of stack surfaces the window shows.
+ * Read the complete shell list and inboxes once per window. The dock and the in-page
+ * pop-out share these inputs even when a desktop panel is showing the popped-out entries.
  */
-export function useAnswerDraftBridge(): void {
+export function useAttentionStack() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors this window's answer drafts to the app's other windows for as long as it is mounted
   useEffect(() => startAnswerDraftBridge(getAnswerDraftStore()), []);
+  const { liveHoldKeys, ...attention } = useAttentionEntries();
+  const dismissedKeys = useDismissedNotificationKeys();
+  const activeThread = useThreadRouteRef();
+  const draftsByKey = useAnswerDrafts();
+
+  // Holds this window answered stay hidden only until the server stops listing them.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets local answers and reloaded copies of holds the server no longer lists
+  useEffect(() => {
+    getGuardHoldOverlay().retain(liveHoldKeys);
+  }, [liveHoldKeys]);
+
+  return { ...attention, dismissedKeys, activeThread, draftsByKey };
 }
 
-/**
- * What one surface of the notification stack shows, and what it does to the shared state: which
- * requests it lists, how it hides, pops out and docks them, and the tidying of state for
- * requests that have resolved.
- */
-export function useAttentionStack(surface: "dock" | "popout") {
+/** Each surface applies its own visibility rules and tracks the drafts it was editing. */
+export function useAttentionSurface(
+  stack: ReturnType<typeof useAttentionStack>,
+  surface: "dock" | "popout",
+) {
   const {
     entries: allEntries,
     loadedEnvironmentIds,
     threadKeys,
     pendingRequestKeys,
-    liveHoldKeys,
-  } = useAttentionEntries();
-  const dismissedKeys = useDismissedNotificationKeys();
-  const activeThread = useThreadRouteRef();
+    dismissedKeys,
+    activeThread,
+    draftsByKey,
+  } = stack;
   const drafts = getAnswerDraftStore();
-  const draftsByKey = useAnswerDrafts();
-
   const visible = visibleAttentionEntries({
     entries: allEntries,
     dismissedKeys,
@@ -182,12 +195,6 @@ export function useAttentionStack(surface: "dock" | "popout") {
     );
   }, [allEntries, drafts, loadedEnvironmentIds, surface]);
 
-  // Holds this window answered stay hidden only until the server stops listing them.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets local answers and reloaded copies of holds the server no longer lists
-  useEffect(() => {
-    getGuardHoldOverlay().retain(liveHoldKeys);
-  }, [liveHoldKeys]);
-
   // A request that resolves in another window while this one holds an unsent draft for it leaves
   // a tombstone with the draft; the tracker decides, this feeds it each change.
   const [tracker] = useState(createTombstoneTracker);
@@ -206,7 +213,6 @@ export function useAttentionStack(surface: "dock" | "popout") {
 
   return {
     entries: visible,
-    allEntries,
     tombstones,
     dismissTombstone: tracker.dismiss,
     hide: (entry: AttentionEntry) => getDismissedNotificationsStore().dismiss(entry.key),

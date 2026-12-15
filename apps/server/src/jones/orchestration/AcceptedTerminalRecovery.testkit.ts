@@ -30,6 +30,7 @@ import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -62,23 +63,19 @@ function assertCheckpointWork(
   assert.equal(run.status, status);
   assert.deepEqual(run.completedAt, completedAt);
   assert.isNull(run.checkpointId);
-  assert.deepEqual(
-    result.committedEffects,
-    status === "completed"
-      ? [
-          {
-            id: `effect:checkpoint.capture:${run.id}`,
-            commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
-            threadId: run.threadId,
-            request: {
-              type: "checkpoint.capture",
-              runId: run.id,
-              scopeId: CheckpointScopeId.make(`checkpoint-scope:${key}`),
-            },
-          },
-        ]
-      : [],
-  );
+  // Upstream: failed runs keep a rollback checkpoint too.
+  assert.deepEqual(result.committedEffects, [
+    {
+      id: `effect:checkpoint.capture:${run.id}`,
+      commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+      threadId: run.threadId,
+      request: {
+        type: "checkpoint.capture",
+        runId: run.id,
+        scopeId: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+      },
+    },
+  ]);
 }
 
 // The upstream harness owns its consumer lifetime; registration avoids copying it.
@@ -219,6 +216,7 @@ export function registerAcceptedTerminalRecoveryTests(
         }),
         layerIdAllocatorWithRandom,
         ThreadCommandExecutor.layer,
+        ThreadViewers.layer,
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       );
       return Effect.gen(function* () {

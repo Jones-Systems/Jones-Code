@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as WriterRegistry from "./WriterRegistry.ts";
+import { refuseLocalRegistryFallback } from "../jones/deploymentProfile.ts";
 
 const encodeWriters = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
@@ -15,6 +16,8 @@ const encodeWriters = Schema.encodeEffect(
 // An absent registry must fail deployment rather than revoke every existing writer.
 export const WriterSecrets = ConfigProvider.layerAdd(
   Effect.gen(function* () {
+    // The Jones deployment uses its own credential layer; this one reads ~/.config registries.
+    yield* refuseLocalRegistryFallback;
     const configured = yield* Config.Redacted("DEVELOPER_KEYS").pipe(Config.option);
     const readers = yield* Config.Redacted("READER_KEYS").pipe(Config.option);
     const fs = yield* FileSystem.FileSystem;
