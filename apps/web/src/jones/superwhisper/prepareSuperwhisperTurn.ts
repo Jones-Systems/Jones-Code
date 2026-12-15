@@ -1,13 +1,20 @@
 import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { threadSupportsProviderHandoff } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  AuthOrchestrationOperateScope,
+  missingWorkspacePath,
+  WORKSPACE_MISSING_ERROR_CODE,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings, resolveSendEnvMode } from "@t3tools/shared/projectSettings";
@@ -43,7 +50,6 @@ import {
   formatInlineContextReference,
 } from "../../lib/composerContextReferences";
 import { buildMessageContext, responseContextReference } from "../../lib/composerContextRecords";
-import { isProviderInstancePickerReady } from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { derivePhase } from "../../session-logic";
 import { readProject, readThreadShell } from "../../state/entities";
@@ -52,7 +58,7 @@ import { offersLinkedEnvironmentsAtom, peerLinkEnvironment } from "../../state/p
 import { environmentPresentations } from "../../state/presentation";
 import { ensureEnvironmentScope } from "../../state/session";
 import { environmentShell } from "../../state/shell";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
@@ -290,6 +296,24 @@ export async function prepareSuperwhisperTurn(args: {
     throw new Error(m(msg("The draft is already being sent.")));
   }
   if (!project) throw new Error(m(msg("The destination project is unavailable.")));
+  if (session === null && thread !== null) {
+    const workspacePath = thread.worktreePath ?? project.workspaceRoot;
+    const missingPath = missingWorkspacePath(thread.runtime?.lastError);
+    const hasCheckoutRecoveryRequest =
+      thread.source?.pendingRuntimeRequest?.id.startsWith("checkout-recovery:") === true;
+    const hasCheckoutRecoveryError =
+      thread.runtime?.lastErrorCode === "checkout_recovery_needed" ||
+      thread.runtime?.lastErrorCode === "checkout_recovery_failed";
+    const workspaceMissing =
+      hasCheckoutRecoveryRequest ||
+      hasCheckoutRecoveryError ||
+      (thread.runtime?.lastErrorCode === WORKSPACE_MISSING_ERROR_CODE
+        ? missingPath === undefined || missingPath === workspacePath
+        : missingPath !== undefined && missingPath === workspacePath);
+    if (workspaceMissing) {
+      throw new Error(m(msg("The workspace folder could not be accessed.")));
+    }
+  }
   if (countPreparingComposerImages(composerTargetKey(target)) > 0) {
     throw new Error(m(msg("Attachments are still preparing. Review the draft and send again.")));
   }
@@ -317,11 +341,43 @@ export async function prepareSuperwhisperTurn(args: {
     )
       throw new Error(m(msg("An attached thread is unavailable on the destination environment.")));
   }
-  const providers = readEnvironmentProviders(environmentId) ?? [];
+  let rawProviders = readEnvironmentProviders(environmentId);
+  if (rawProviders === undefined) {
+    await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: environmentPresentations.providersByEnvironmentAtom,
+      predicate: (providersByEnv) => providersByEnv.has(environmentId),
+      timeoutMs: 5_000,
+    });
+    rawProviders = readEnvironmentProviders(environmentId);
+  }
+  const providers = resolveProvidersForCwd(
+    rawProviders ?? [],
+    thread?.worktreePath ?? project.workspaceRoot,
+  );
   const settings = mergeEnvironmentSettings(config.settings, getClientSettings());
   const projectSettings = resolveProjectSettings(settings, project.id, project).settings;
   const projectModelSelection = projectSettings.defaultModelSelection;
   const threadModelSelection = thread?.modelSelection;
+  const threadProjection =
+    thread === null
+      ? null
+      : (appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null);
+  const supportsProviderSwitchingViaHandoff =
+    threadProjection !== null
+      ? threadSupportsProviderHandoff(threadProjection)
+      : thread !== null &&
+        thread.runtime?.activeRunId == null &&
+        (thread.activeProviderThreadId !== null ||
+          thread.source?.historyOrigin === "v1_import" ||
+          !threadHasStarted(thread));
+  const derivedLockedProvider = deriveLockedProvider({
+    thread,
+    selectedProvider: draft.activeProvider,
+    threadProvider:
+      threadModelSelection?.instanceId ?? projectModelSelection?.instanceId ?? null,
+    providers,
+  });
   const provider = resolveComposerProviderModel(
     {
       providerStatuses: providers,
@@ -339,19 +395,13 @@ export async function prepareSuperwhisperTurn(args: {
         threadModelSelection?.instanceId,
         projectModelSelection?.instanceId,
       ],
-      lockedProvider: deriveLockedProvider({
-        thread,
-        selectedProvider: draft.activeProvider,
-        threadProvider:
-          threadModelSelection?.instanceId ?? projectModelSelection?.instanceId ?? null,
-        providers,
-      }),
+      lockedProvider: supportsProviderSwitchingViaHandoff ? null : derivedLockedProvider,
       lockedInstanceId: thread?.runtime?.providerInstanceId ?? threadModelSelection?.instanceId,
     },
     draft,
   );
   const selected = provider.selectedProviderEntry;
-  if (!selected || !isProviderInstancePickerReady(selected)) {
+  if (!selected) {
     throw new Error(m(msg("The selected provider is unavailable on the destination environment.")));
   }
   const providerBlock = getAntigravitySendBlockReason(selected.snapshot, provider.selectedModel);

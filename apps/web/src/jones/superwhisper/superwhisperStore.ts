@@ -17,6 +17,96 @@ type PendingAction =
 
 type ArmsById = Record<string, SuperwhisperArmStatus>;
 
+interface SuperwhisperAutoSendRecord {
+  readonly folderId: string;
+  readonly deliveryId: string;
+  readonly sentAt: string;
+}
+
+interface PersistedAutoSendLedger {
+  readonly version: 1;
+  readonly lastAutoSent: SuperwhisperAutoSendRecord | null;
+  readonly folders: ReadonlyArray<SuperwhisperAutoSendRecord>;
+}
+
+const LAST_AUTO_SEND_STORAGE_KEY = "jones.superwhisper.lastAutoSend.v1";
+const MAX_AUTO_SENT_FOLDERS = 64;
+
+function parseAutoSendRecord(value: unknown): SuperwhisperAutoSendRecord | null {
+  if (typeof value !== "object" || value === null) return null;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.folderId !== "string" ||
+    candidate.folderId.length === 0 ||
+    typeof candidate.deliveryId !== "string" ||
+    candidate.deliveryId.length === 0 ||
+    typeof candidate.sentAt !== "string" ||
+    candidate.sentAt.length === 0
+  ) {
+    return null;
+  }
+  return {
+    folderId: candidate.folderId,
+    deliveryId: candidate.deliveryId,
+    sentAt: candidate.sentAt,
+  };
+}
+
+function readPersistedAutoSendLedger(): {
+  folders: Map<string, SuperwhisperAutoSendRecord>;
+  lastAutoSent: SuperwhisperAutoSendRecord | null;
+} {
+  const folders = new Map<string, SuperwhisperAutoSendRecord>();
+  let lastAutoSent: SuperwhisperAutoSendRecord | null = null;
+  if (typeof localStorage === "undefined") return { folders, lastAutoSent };
+  try {
+    const raw = localStorage.getItem(LAST_AUTO_SEND_STORAGE_KEY);
+    if (!raw) return { folders, lastAutoSent };
+    const parsed = JSON.parse(raw) as Partial<PersistedAutoSendLedger> | null;
+    if (!parsed || parsed.version !== 1) return { folders, lastAutoSent };
+    if (Array.isArray(parsed.folders)) {
+      for (const item of parsed.folders) {
+        const record = parseAutoSendRecord(item);
+        if (!record) continue;
+        folders.delete(record.folderId);
+        folders.set(record.folderId, record);
+      }
+      while (folders.size > MAX_AUTO_SENT_FOLDERS) {
+        const oldest = folders.keys().next().value;
+        if (oldest === undefined) break;
+        folders.delete(oldest);
+      }
+    }
+    const persistedLast = parseAutoSendRecord(parsed.lastAutoSent);
+    if (persistedLast) {
+      lastAutoSent = persistedLast;
+      if (!folders.has(persistedLast.folderId)) {
+        folders.set(persistedLast.folderId, persistedLast);
+      }
+    }
+  } catch {
+    // Ignore storage read failures or malformed payloads.
+  }
+  return { folders, lastAutoSent };
+}
+
+function writePersistedAutoSendLedger(
+  folders: Map<string, SuperwhisperAutoSendRecord>,
+  lastAutoSent: SuperwhisperAutoSendRecord | null,
+) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const payload: PersistedAutoSendLedger = {
+      version: 1,
+      lastAutoSent,
+      folders: [...folders.values()],
+    };
+    localStorage.setItem(LAST_AUTO_SEND_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or privacy-mode failures.
+  }
+}
+
 interface SuperwhisperState {
   pendingByTarget: Record<string, PendingAction>;
   setPending(key: string, action: PendingAction): void;
@@ -25,6 +115,7 @@ interface SuperwhisperState {
   root: SuperwhisperRootResolution | null;
   armsById: ArmsById;
   armIdByTargetKey: Record<string, string>;
+  lastAutoSentRecording: SuperwhisperAutoSendRecord | null;
   refreshStatus(bridge: DesktopSuperwhisperBridge, isActive?: () => boolean): Promise<void>;
   reconcile: (() => void) | null;
   setStatus(status: SuperwhisperStatus, before?: ArmsById, snapshotStartSeq?: number): void;
@@ -34,6 +125,8 @@ interface SuperwhisperState {
     reason: SuperwhisperArmStatus["state"] | "missing" | "acknowledged",
   ): void;
   isDeliveryBlocked(delivery: SuperwhisperDeliveryPayload): boolean;
+  recordAutoSentFolder(folderId: string, deliveryId: string, sentAt?: string): void;
+  isDuplicateAutoSentFolder(folderId: string, deliveryId: string): boolean;
   reset(): void;
   resetForTests(): void;
 }
@@ -52,6 +145,8 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
   const ended = new Set<string>();
   // A missing arm or a delivered event can precede the local acknowledgement.
   const blocked = new Set<string>();
+  const initialLedger = readPersistedAutoSendLedger();
+  let autoSentByFolder = initialLedger.folders;
   let eventSeq = 0;
   const lastLiveEventSeqByArmId = new Map<string, number>();
   let latestRead: symbol | undefined;
@@ -92,6 +187,7 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
   return {
     ...emptyState,
     pendingByTarget: {},
+    lastAutoSentRecording: initialLedger.lastAutoSent,
     setPending: (key, action) =>
       set((state) => ({ pendingByTarget: { ...state.pendingByTarget, [key]: action } })),
     clearPending: (key, id) =>
@@ -150,6 +246,35 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
         (pending?.phase === "cancelling" && pending.armId === armId)
       );
     },
+    recordAutoSentFolder: (folderId, deliveryId, sentAt = new Date().toISOString()) => {
+      if (!folderId) return;
+      const existing = autoSentByFolder.get(folderId);
+      const record: SuperwhisperAutoSendRecord =
+        existing?.deliveryId === deliveryId ? existing : { folderId, deliveryId, sentAt };
+      autoSentByFolder.delete(folderId);
+      autoSentByFolder.set(folderId, record);
+      while (autoSentByFolder.size > MAX_AUTO_SENT_FOLDERS) {
+        const oldest = autoSentByFolder.keys().next().value;
+        if (oldest === undefined) break;
+        autoSentByFolder.delete(oldest);
+      }
+      writePersistedAutoSendLedger(autoSentByFolder, record);
+      set({ lastAutoSentRecording: record });
+    },
+    isDuplicateAutoSentFolder: (folderId, deliveryId) => {
+      if (!folderId) return false;
+      if (autoSentByFolder.size === 0 && get().lastAutoSentRecording === null) {
+        const hydrated = readPersistedAutoSendLedger();
+        if (hydrated.folders.size > 0 || hydrated.lastAutoSent !== null) {
+          autoSentByFolder = hydrated.folders;
+          set({ lastAutoSentRecording: hydrated.lastAutoSent });
+        }
+      }
+      const existing = autoSentByFolder.get(folderId);
+      if (existing !== undefined && existing.deliveryId !== deliveryId) return true;
+      const last = get().lastAutoSentRecording;
+      return last !== null && last.folderId === folderId && last.deliveryId !== deliveryId;
+    },
     removeArm: (armId, reason) => {
       if (reason !== "missing" && reason !== "acknowledged") recordEvent(armId);
       ended.add(armId);
@@ -184,8 +309,16 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
     },
     resetForTests: () => {
       blocked.clear();
+      autoSentByFolder.clear();
+      if (typeof localStorage !== "undefined") {
+        try {
+          localStorage.removeItem(LAST_AUTO_SEND_STORAGE_KEY);
+        } catch {
+          // Ignore storage removal errors in restricted environments.
+        }
+      }
       get().reset();
-      set({ pendingByTarget: {} });
+      set({ pendingByTarget: {}, lastAutoSentRecording: null });
     },
   };
 });

@@ -191,6 +191,29 @@ async function sendTranscript(
   const store = useComposerDraftStore.getState();
   const blocked = () => useSuperwhisperStore.getState().isDeliveryBlocked(delivery);
   if (blocked()) return;
+  if (
+    useSuperwhisperStore
+      .getState()
+      .isDuplicateAutoSentFolder(delivery.folderId, delivery.deliveryId)
+  ) {
+    console.warn("Skipped duplicate Superwhisper recording delivery.", {
+      folderId: delivery.folderId,
+      deliveryId: delivery.deliveryId,
+    });
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "warning",
+        title: m(msg("Couldn't send Superwhisper recording")),
+        description: m(
+          msg("No message was sent. The recording is still available in Superwhisper."),
+        ),
+        router,
+        target,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+    return;
+  }
   if (typeof target === "string") store.retainDraftThread(target);
   const existing = store.getComposerDraft(target)?.prompt ?? "";
   const prompt = existing.trim() ? `${existing.trimEnd()}\n\n${delivery.text}` : delivery.text;
@@ -250,6 +273,9 @@ async function sendTranscript(
       const accept = () => {
         if (accepted) return;
         accepted = true;
+        useSuperwhisperStore
+          .getState()
+          .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
         const live = resolveTarget(target) ?? ref;
         if (restored && !composerDraftContentChanged(restored, store.getComposerDraft(live))) {
           store.clearComposerContent(live);
@@ -318,6 +344,9 @@ async function sendTranscript(
             stillCurrent ? store.getComposerDraft(target) : null,
           );
           if (draftId) store.markDraftThreadPromoting(draftId, ref);
+          useSuperwhisperStore
+            .getState()
+            .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
           store.clearComposerContent(target);
           pendingSends.whenAccepted(ref.environmentId, ref.threadId, messageId, accept);
         },

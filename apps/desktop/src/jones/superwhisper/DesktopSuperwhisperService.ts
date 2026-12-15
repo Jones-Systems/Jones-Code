@@ -28,6 +28,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import { loadConsumedLedger } from "./consumedLedger.ts";
 import {
   assessRecording,
   readPathStats,
@@ -58,6 +59,7 @@ export class DesktopSuperwhisperService extends Context.Service<
 interface ServiceOptions {
   readonly platform: string;
   readonly homeDir: string;
+  readonly stateFilePath?: string;
   readonly nowMonotonicMs?: () => number;
   readonly nowWallIso?: () => string;
   readonly pollIntervalMs?: number;
@@ -265,6 +267,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
   function* ({
     platform,
     homeDir,
+    stateFilePath,
     nowMonotonicMs = () => performance.now(),
     nowWallIso = () => DateTime.formatIso(DateTime.nowUnsafe()),
     pollIntervalMs = 250,
@@ -278,6 +281,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
   }: ServiceOptions) {
     const settings = yield* DesktopAppSettings.DesktopAppSettings;
     const window = yield* DesktopWindow.DesktopWindow;
+    const consumedLedger = yield* Effect.promise(() => loadConsumedLedger(stateFilePath));
     const mutex = yield* Semaphore.make(1);
     const scanRequests = yield* Queue.sliding<void>(1);
     const activeArms = new Map<string, Arm>();
@@ -327,6 +331,22 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       }
     }
 
+    function recordConsumedBinding(
+      arm: Arm,
+      binding: Binding,
+      outcome: "delivered" | "cancelled" | "held" | "expired",
+      metaSha256: string | null = binding.lastMetaSha256,
+    ) {
+      consumedLedger.record({
+        rootDir: arm.root.dir,
+        folderId: binding.id,
+        folderKey: folderKey(binding.stats),
+        metaSha256,
+        consumedAt: nowWallIso(),
+        outcome,
+      });
+    }
+
     const finish = Effect.fn("desktop.superwhisper.finish")(function (
       arm: Arm,
       state: "held" | "expired" | "cancelled" | "delivered",
@@ -336,6 +356,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       activeArms.delete(armId);
       pendingDeliveries.delete(armId);
       if (arm.binding !== null) {
+        if (
+          deliveryId === null &&
+          (arm.binding.hasObservedRecordingFiles || state === "cancelled" || state === "held")
+        ) {
+          recordConsumedBinding(arm, arm.binding, state);
+        }
         if (state !== "delivered") excludeFolderFromWaitingArms(arm, arm.binding.id);
         claimedFolders.delete(folderKey(arm.binding.stats));
       }
@@ -481,6 +507,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 languageModelName,
                 durationMs: duration !== null && duration >= 0 ? Math.round(duration) : null,
               };
+              recordConsumedBinding(arm, binding, "delivered", result.metaSha256);
               deliveredKeys.add(key);
               pendingDeliveries.set(armId, delivery);
               arm.status = { ...arm.status, state: "delivering", deliveryId };
@@ -578,6 +605,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
               if (id === arm.binding?.id) continue;
               const baseline = arm.baseline.get(id);
               if (baseline === null) continue;
+              if (consumedLedger.isFolderIdConsumed(arm.root.dir, id)) {
+                arm.baseline.set(id, null);
+                continue;
+              }
               const observed = yield* Effect.promise(() =>
                 observeFolder(
                   arm.root,
@@ -594,7 +625,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 continue;
               }
               const { folder } = observed;
-              const claim = claimedFolders.get(folderKey(folder.stats));
+              const candidateKey = folderKey(folder.stats);
+              if (consumedLedger.isConsumed(arm.root.dir, id, candidateKey)) {
+                arm.baseline.set(id, null);
+                continue;
+              }
+              const claim = claimedFolders.get(candidateKey);
               if (claim) {
                 if (claim.hasObservedRecordingFiles) arm.baseline.set(id, null);
                 continue;
@@ -659,7 +695,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         pendingDeliveries.clear();
         deliveredKeys.clear();
         syncWatchers();
-      }),
+      }).pipe(Effect.andThen(Effect.promise(() => consumedLedger.flush()))),
     );
     yield* Effect.forever(Queue.take(scanRequests).pipe(Effect.andThen(scanNow))).pipe(
       Effect.forkScoped,
@@ -699,6 +735,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const baselineWindow = { started, cutoff: started - baselineLookbackMs };
       const candidates: Array<{ id: string; timestamp: number }> = [];
       for (const id of ids) {
+        if (consumedLedger.isFolderIdConsumed(root.dir, id)) {
+          baseline.set(id, null);
+          continue;
+        }
         const timestamp = folderTimestampMs(id);
         if (timestamp !== null && timestamp < baselineWindow.cutoff - FOLDER_CLOCK_SKEW_MS) {
           baseline.set(id, null);
@@ -722,6 +762,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         }
         if (
           observed.kind !== "ready" ||
+          consumedLedger.isConsumed(root.dir, id, folderKey(observed.folder.stats)) ||
           claimedFolders.get(folderKey(observed.folder.stats))?.hasObservedRecordingFiles
         ) {
           baseline.set(id, null);
@@ -881,6 +922,7 @@ export const layer = Layer.effect(
     return yield* makeDesktopSuperwhisperService({
       platform: environment.platform,
       homeDir: environment.homeDirectory,
+      stateFilePath: NodePath.join(environment.stateDir, "superwhisper-consumed.json"),
     });
   }),
 );
