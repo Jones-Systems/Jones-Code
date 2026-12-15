@@ -8,7 +8,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { inspectRecordingFolder, readRegularFileSafe } from "./metaParser.ts";
+import { vi } from "vite-plus/test";
+import { inspectRecordingFolder, readRecordingFiles, readRegularFileSafe } from "./metaParser.ts";
 import { readSuperwhisperModeHints } from "./rootResolver.ts";
 
 const withFolder = (run: (folder: string) => Promise<void>) =>
@@ -38,7 +39,10 @@ describe("Superwhisper recording metadata", () => {
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "missing" });
       await NodeFSP.writeFile(target, JSON.stringify({ rawResult: "private", modeName: "Voice" }));
       await NodeFSP.symlink(target, meta);
-      assert.isFalse((await inspect(folder)).bothMissing);
+      const symlinked = await inspect(folder);
+      assert.isFalse(symlinked.bothMissing);
+      assert.isFalse(symlinked.hasRecordingFiles);
+      assert.isTrue(symlinked.hasInvalidRecordingFile);
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "invalid" });
       assert.deepEqual(await readRegularFileSafe(folder, max), { kind: "invalid" });
       await NodeFSP.writeFile(target, Buffer.alloc(max + 1));
@@ -58,6 +62,7 @@ describe("Superwhisper recording metadata", () => {
       await NodeFSP.writeFile(file, partial);
       const incomplete = await inspect(folder, "raw");
       assert.equal(incomplete.kind, "transient");
+      assert.isTrue(incomplete.hasRecordingFiles);
       assert.equal(
         incomplete.metaSha256,
         NodeCrypto.createHash("sha256").update(partial).digest("hex"),
@@ -79,6 +84,24 @@ describe("Superwhisper recording metadata", () => {
         NodeCrypto.createHash("sha256").update(finalBytes).digest("hex"),
       );
       assert.isNull(complete.wavStats);
+    }),
+  );
+
+  it.effect("does not report recording files when metadata lstat fails transiently", () =>
+    withFolder(async (folder) => {
+      const meta = NodePath.join(folder, "meta.json");
+      const lstat = NodeFSP.lstat;
+      using _lstat = vi.spyOn(NodeFSP, "lstat").mockImplementation(async (target, ...args) => {
+        if (String(target) === meta) {
+          throw Object.assign(new Error("busy"), { code: "EAGAIN" });
+        }
+        return lstat(target, ...args);
+      });
+      const files = await readRecordingFiles(folder);
+      assert.equal(files.kind, "transient");
+      assert.isFalse(files.hasRecordingFiles);
+      assert.isFalse(files.hasInvalidRecordingFile);
+      assert.isFalse(files.bothMissing);
     }),
   );
 

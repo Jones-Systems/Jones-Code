@@ -90,6 +90,7 @@ interface Binding {
   readonly id: string;
   readonly stats: NodeFS.Stats;
   readonly boundAtMs: number;
+  hasObservedRecordingFiles: boolean;
   lastProgressAtMs: number;
   lastMetaSha256: string | null;
   lastWavFingerprint: string;
@@ -207,6 +208,7 @@ async function observeFolder(
   options?: {
     readonly boundTo?: NodeFS.Stats;
     readonly newFolder?: boolean;
+    readonly provisional?: boolean;
     readonly baselineWindow?: { readonly started: number; readonly cutoff: number };
   },
 ): Promise<FolderObservation> {
@@ -228,7 +230,11 @@ async function observeFolder(
     if (Math.max(birthtimeMs, mtimeMs) < options.baselineWindow.cutoff) return { kind: "old" };
   }
   const files = await readRecordingFiles(directory);
-  if (options?.newFolder && files.bothMissing && !(await isEmptyDirectory(directory))) {
+  if (
+    (options?.newFolder || options?.provisional) &&
+    files.bothMissing &&
+    !(await isEmptyDirectory(directory))
+  ) {
     return { kind: "invalid" };
   }
   const after = await readPathStats(directory);
@@ -247,6 +253,10 @@ function startWatcher(dir: string, onChange: () => void) {
 
 function canScan(arm: Arm): boolean {
   return arm.status.state !== "delivering";
+}
+
+function waitingForRecording(arm: Arm): boolean {
+  return !arm.binding?.hasObservedRecordingFiles;
 }
 
 export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperService.make")(
@@ -269,7 +279,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     const mutex = yield* Semaphore.make(1);
     const scanRequests = yield* Queue.sliding<void>(1);
     const activeArms = new Map<string, Arm>();
-    const claimedFolders = new Map<string, string>();
+    const claimedFolders = new Map<string, Binding>();
     const pendingDeliveries = new Map<string, SuperwhisperDeliveryPayload>();
     const deliveredKeys = new Set<string>();
     const watchers = new Map<string, { close(): void } | null>();
@@ -306,6 +316,15 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       }
     };
 
+    function excludeFolderFromWaitingArms(source: Arm, folderId: string) {
+      for (const waiting of activeArms.values()) {
+        if (waitingForRecording(waiting) && sameFile(waiting.root.stats, source.root.stats)) {
+          // A waiting arm must not take this recording after its claim is released.
+          waiting.baseline.set(folderId, null);
+        }
+      }
+    }
+
     const finish = Effect.fn("desktop.superwhisper.finish")(function (
       arm: Arm,
       state: "held" | "expired" | "cancelled" | "delivered",
@@ -314,31 +333,40 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const { armId, boundFolderId, deliveryId } = arm.status;
       activeArms.delete(armId);
       pendingDeliveries.delete(armId);
-      if (arm.binding !== null) claimedFolders.delete(folderKey(arm.binding.stats));
+      if (arm.binding !== null) {
+        if (state !== "delivered") excludeFolderFromWaitingArms(arm, arm.binding.id);
+        claimedFolders.delete(folderKey(arm.binding.stats));
+      }
       if (deliveryId !== null) deliveredKeys.delete(`${armId}:${boundFolderId}:${deliveryId}`);
       arm.status = { ...arm.status, state, reason };
       syncWatchers();
       return dispatch({ type: "arm-ended", arm: arm.status });
     });
 
-    function bind(arm: Arm, folder: RecordingFolder, now: number) {
-      claimedFolders.set(folderKey(folder.stats), arm.status.armId);
-      for (const waiting of activeArms.values()) {
-        if (waiting.status.state === "armed" && sameFile(waiting.root.stats, arm.root.stats)) {
-          // A waiting arm must not take this recording after its claim is released.
-          waiting.baseline.set(folder.id, null);
-        }
-      }
+    function commitBinding(arm: Arm, binding: Binding) {
+      binding.hasObservedRecordingFiles = true;
       arm.baseline.clear();
+      excludeFolderFromWaitingArms(arm, binding.id);
+    }
+
+    function bind(arm: Arm, folder: RecordingFolder, now: number) {
+      if (arm.binding !== null) {
+        claimedFolders.delete(folderKey(arm.binding.stats));
+        arm.baseline.set(arm.binding.id, null);
+      }
       arm.binding = {
         id: folder.id,
         stats: folder.stats,
         boundAtMs: now,
+        hasObservedRecordingFiles: folder.files.hasRecordingFiles,
         lastProgressAtMs: now,
         lastMetaSha256: folder.files.metaSha256,
         lastWavFingerprint: wavFingerprint(folder.files.wavStats),
         stability: null,
       };
+      claimedFolders.set(folderKey(folder.stats), arm.binding);
+      // Superwhisper can abandon an empty folder before writing to a different one.
+      if (arm.binding.hasObservedRecordingFiles) commitBinding(arm, arm.binding);
       arm.status = {
         ...arm.status,
         state: "bound",
@@ -352,7 +380,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
 
     const scanBound = Effect.fnUntraced(function* (arm: Arm, binding: Binding) {
       const observed = yield* Effect.promise(() =>
-        observeFolder(arm.root, binding.id, { boundTo: binding.stats }),
+        observeFolder(arm.root, binding.id, {
+          boundTo: binding.stats,
+          provisional: !binding.hasObservedRecordingFiles,
+        }),
       );
       const now = nowMonotonicMs();
       if (now - binding.boundAtMs >= boundHardTimeoutMs) {
@@ -361,6 +392,27 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           "expired",
           "The Superwhisper recording reached the maximum capture time.",
         );
+      }
+      if (observed.kind === "missing" && !binding.hasObservedRecordingFiles) {
+        claimedFolders.delete(folderKey(binding.stats));
+        arm.binding = null;
+        if (now - arm.armedAtMs >= armStartTimeoutMs) {
+          return yield* finish(
+            arm,
+            "expired",
+            "No Superwhisper recording started before the arm timed out.",
+          );
+        }
+        arm.status = {
+          ...arm.status,
+          state: "armed",
+          boundFolderId: null,
+          boundAt: null,
+          modeName: null,
+          languageModelName: null,
+        };
+        yield* dispatch({ type: "arm-updated", arm: arm.status });
+        return "search" as const;
       }
       if (observed.kind === "missing" || observed.kind === "invalid") {
         return yield* finish(
@@ -373,6 +425,15 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const previousStatus = arm.status;
       if (observed.kind === "ready") {
         const files = observed.folder.files;
+        if (!binding.hasObservedRecordingFiles && files.hasRecordingFiles) {
+          commitBinding(arm, binding);
+        } else if (!binding.hasObservedRecordingFiles && files.hasInvalidRecordingFile) {
+          return yield* finish(
+            arm,
+            "held",
+            "The bound Superwhisper recording folder disappeared or changed.",
+          );
+        }
         const wave = wavFingerprint(files.wavStats);
         if (files.wavObserved && wave !== binding.lastWavFingerprint) {
           binding.lastProgressAtMs = now;
@@ -438,6 +499,13 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       }
 
       binding.stability = null;
+      if (!binding.hasObservedRecordingFiles && now - arm.armedAtMs >= armStartTimeoutMs) {
+        return yield* finish(
+          arm,
+          "expired",
+          "No Superwhisper recording started before the arm timed out.",
+        );
+      }
       if (now - binding.lastProgressAtMs >= boundStallTimeoutMs) {
         return yield* finish(
           arm,
@@ -447,15 +515,25 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       }
       if (arm.status.state !== "bound") arm.status = { ...arm.status, state: "bound" };
       if (arm.status !== previousStatus) yield* dispatch({ type: "arm-updated", arm: arm.status });
+      if (observed.kind === "ready" && !binding.hasObservedRecordingFiles) return "search" as const;
     });
 
     const scanNow = mutex
       .withPermit(
         Effect.gen(function* () {
           const foldersByRoot = new Map<string, string[] | null>();
+          const rootsWithWaitingArm = new Set<string>();
           // Map iteration is insertion ordered. Concurrent arm calls take the same mutex.
           for (const arm of activeArms.values()) {
             if (!canScan(arm)) continue;
+            const key = folderKey(arm.root.stats);
+            const startExpired = () =>
+              waitingForRecording(arm) && nowMonotonicMs() - arm.armedAtMs >= armStartTimeoutMs;
+            const noteWaiting = () => {
+              if (activeArms.has(arm.status.armId) && waitingForRecording(arm)) {
+                rootsWithWaitingArm.add(key);
+              }
+            };
             if (arm.binding !== null) {
               if (nowMonotonicMs() - arm.binding.boundAtMs >= boundHardTimeoutMs) {
                 yield* finish(
@@ -463,12 +541,13 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                   "expired",
                   "The Superwhisper recording reached the maximum capture time.",
                 );
-              } else {
-                yield* scanBound(arm, arm.binding);
+                continue;
               }
-              continue;
+              if ((yield* scanBound(arm, arm.binding)) !== "search") {
+                noteWaiting();
+                continue;
+              }
             }
-            const startExpired = () => nowMonotonicMs() - arm.armedAtMs >= armStartTimeoutMs;
             if (startExpired()) {
               yield* finish(
                 arm,
@@ -477,17 +556,24 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
               );
               continue;
             }
+            if (rootsWithWaitingArm.has(key)) {
+              noteWaiting();
+              continue;
+            }
 
-            const key = folderKey(arm.root.stats);
             if (!foldersByRoot.has(key)) {
               foldersByRoot.set(key, yield* Effect.promise(() => listFolders(arm.root)));
             }
             const ids = foldersByRoot.get(key);
-            if (!ids) continue;
+            if (!ids) {
+              noteWaiting();
+              continue;
+            }
             const newFoldersWithFiles: RecordingFolder[] = [];
             const newEmptyFolders: RecordingFolder[] = [];
             const progressedFolders: RecordingFolder[] = [];
             for (const id of ids) {
+              if (id === arm.binding?.id) continue;
               const baseline = arm.baseline.get(id);
               if (baseline === null) continue;
               const observed = yield* Effect.promise(() =>
@@ -506,8 +592,9 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 continue;
               }
               const { folder } = observed;
-              if (claimedFolders.has(folderKey(folder.stats))) {
-                arm.baseline.set(id, null);
+              const claim = claimedFolders.get(folderKey(folder.stats));
+              if (claim) {
+                if (claim.hasObservedRecordingFiles) arm.baseline.set(id, null);
                 continue;
               }
               if (baseline?.kind === "unresolved") {
@@ -516,7 +603,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 else arm.baseline.set(id, entry);
               } else if (baseline === undefined) {
                 if (folder.files.hasRecordingFiles) newFoldersWithFiles.push(folder);
-                else if (folder.files.bothMissing) newEmptyFolders.push(folder);
+                else if (arm.binding === null && folder.files.bothMissing)
+                  newEmptyFolders.push(folder);
               } else if (progressedFrom(folder.files, baseline)) {
                 progressedFolders.push(folder);
               }
@@ -540,9 +628,23 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
               (progressedFolders.length === 1 ? progressedFolders[0] : undefined) ??
               (progressedFolders.length === 0 ? newEmptyFolders.sort(oldestFirst)[0] : undefined);
             if (folder !== undefined) {
+              // The original folder may have received its first write during the root scan.
+              if (arm.binding !== null && (yield* scanBound(arm, arm.binding)) !== "search") {
+                noteWaiting();
+                continue;
+              }
+              if (startExpired()) {
+                yield* finish(
+                  arm,
+                  "expired",
+                  "No Superwhisper recording started before the arm timed out.",
+                );
+                continue;
+              }
               bind(arm, folder, nowMonotonicMs());
               yield* dispatch({ type: "arm-updated", arm: arm.status });
             }
+            noteWaiting();
           }
         }),
       )
@@ -616,7 +718,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           baseline.set(id, { kind: "unresolved" });
           return;
         }
-        if (observed.kind !== "ready" || claimedFolders.has(folderKey(observed.folder.stats))) {
+        if (
+          observed.kind !== "ready" ||
+          claimedFolders.get(folderKey(observed.folder.stats))?.hasObservedRecordingFiles
+        ) {
           baseline.set(id, null);
           return;
         }
@@ -703,7 +808,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         const { root, modeHints, baseline, liveFolder } = prepared;
         const arm: Arm = { status, root, modeHints, armedAtMs, baseline, binding: null };
         const earlierWaiting = [...activeArms.values()].some(
-          (other) => other.status.state === "armed" && sameFile(other.root.stats, root.stats),
+          (other) => waitingForRecording(other) && sameFile(other.root.stats, root.stats),
         );
         activeArms.set(status.armId, arm);
         if (liveFolder && !earlierWaiting) bind(arm, liveFolder, nowMonotonicMs());

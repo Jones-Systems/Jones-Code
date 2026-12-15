@@ -429,6 +429,366 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
+  it.effect("re-arms after an empty folder disappears without replaying a past recording", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, tick, events } = yield* fixture();
+        yield* writeFolder("past", { rawResult: "old speech" });
+        const arm = yield* service.arm({ target: draft("retry"), modeProfile: "raw" });
+        const ghost = NodePath.join(dir, "ghost");
+        yield* Effect.promise(() => NodeFSP.mkdir(ghost));
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "ghost");
+
+        yield* Effect.promise(() => NodeFSP.rm(ghost, { recursive: true }));
+        yield* tick();
+        assert.deepEqual(events.at(-1), { type: "arm-updated", arm });
+        yield* tick();
+        yield* tick(500);
+        assert.deepEqual(yield* service.listActiveArms, [arm]);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+
+        yield* writeFolder("real", { rawResult: "new speech" });
+        yield* tick();
+        yield* tick();
+        yield* tick(500);
+        assert.include((yield* service.listPendingDeliveries)[0], {
+          armId: arm.armId,
+          folderId: "real",
+          text: "new speech",
+        });
+        assert.isFalse(events.some((event) => event.type === "arm-ended"));
+      }),
+    ),
+  );
+
+  it.effect.each(["new", "progressed"] as const)(
+    "switches directly from an empty folder to a %s recording",
+    (source) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, writeFolder, replaceMeta, tick, events, jumpWall } =
+            yield* fixture();
+          if (source === "progressed") {
+            yield* writeFolder("real");
+            jumpWall(30_000);
+          }
+          const arm = yield* service.arm({ target: draft(source), modeProfile: "raw" });
+          yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "ghost")));
+          yield* tick();
+          yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "another-empty")));
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "ghost");
+
+          const metadata = { rawResult: "actual speech" };
+          if (source === "new") yield* writeFolder("real", metadata);
+          else yield* replaceMeta("real", metadata);
+          yield* tick(23);
+          assert.deepEqual(
+            events.map((event) =>
+              event.type === "arm-updated" ? event.arm.boundFolderId : event.type,
+            ),
+            [null, "ghost", "real"],
+          );
+          yield* tick();
+          yield* tick(500);
+          assert.include((yield* service.listPendingDeliveries)[0], {
+            armId: arm.armId,
+            folderId: "real",
+            text: "actual speech",
+          });
+        }),
+      ),
+  );
+
+  it.effect("keeps the original folder if its first WAV arrives during the search", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, tick } = yield* fixture();
+        yield* service.arm({ target: draft("first-write") });
+        const original = NodePath.join(dir, "original");
+        yield* Effect.promise(() => NodeFSP.mkdir(original));
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "original");
+
+        yield* writeFolder("other");
+        const readFiles = MetaParser.readRecordingFiles;
+        let flushed = false;
+        using _files = vi
+          .spyOn(MetaParser, "readRecordingFiles")
+          .mockImplementation(async (path) => {
+            if (path === NodePath.join(dir, "other")) {
+              await NodeFSP.writeFile(NodePath.join(original, "output.wav"), "wave");
+              flushed = true;
+            }
+            return readFiles(path);
+          });
+        yield* tick();
+        assert.isTrue(flushed);
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "original");
+      }),
+    ),
+  );
+
+  it.effect("preserves FIFO while an empty claim is pending and releases it on rebind", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, replaceMeta, tick } = yield* fixture();
+        const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "empty")));
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+        yield* writeFolder("live");
+        const second = yield* service.arm({ target: thread("second"), modeProfile: "raw" });
+        assert.equal(second.state, "armed");
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "live");
+
+        yield* replaceMeta("live", { rawResult: "first speech" });
+        yield* replaceMeta("empty", { rawResult: "second speech" });
+        yield* tick();
+        yield* tick();
+        yield* tick(500);
+        assert.deepEqual(
+          (yield* service.listPendingDeliveries).map(({ armId, folderId }) => [armId, folderId]),
+          [
+            [first.armId, "live"],
+            [second.armId, "empty"],
+          ],
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "preserves FIFO when a second empty folder appears while an earlier claim is empty",
+    () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, tick } = yield* fixture();
+        const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "empty-a")));
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty-a");
+
+        const second = yield* service.arm({ target: thread("second"), modeProfile: "raw" });
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "empty-b")));
+        yield* tick();
+        assert.deepEqual(
+          (yield* service.listActiveArms).map(({ armId, boundFolderId }) => [armId, boundFolderId]),
+          [
+            [first.armId, "empty-a"],
+            [second.armId, null],
+          ],
+        );
+
+        yield* Effect.promise(() => NodeFSP.rm(NodePath.join(dir, "empty-a"), { recursive: true }));
+        yield* writeFolder("empty-b", { rawResult: "for first" });
+        yield* tick();
+        yield* tick();
+        yield* tick(500);
+        assert.deepEqual(
+          (yield* service.listPendingDeliveries).map(({ armId, folderId, text }) => [
+            armId,
+            folderId,
+            text,
+          ]),
+          [[first.armId, "empty-b", "for first"]],
+        );
+        assert.equal((yield* service.listActiveArms)[1]?.state, "armed");
+      }),
+    ),
+  );
+
+  it.effect.each(["before write", "after write"] as const)(
+    "excludes a cancelled provisional folder from waiting arms (%s)",
+    (timing) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, writeFolder, tick } = yield* fixture();
+          const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+          yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "cancelled-empty")));
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "cancelled-empty");
+
+          const second = yield* service.arm({ target: thread("second"), modeProfile: "raw" });
+          if (timing === "after write") {
+            yield* writeFolder("cancelled-empty", { rawResult: "cancelled speech" });
+          }
+          assert.isTrue((yield* service.cancel({ armId: first.armId })).cancelled);
+          if (timing === "before write") {
+            yield* writeFolder("cancelled-empty", { rawResult: "cancelled speech" });
+          }
+          yield* tick();
+          yield* tick();
+          yield* tick(500);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+          assert.deepEqual(
+            (yield* service.listActiveArms).map(({ armId, state, boundFolderId }) => [
+              armId,
+              state,
+              boundFolderId,
+            ]),
+            [[second.armId, "armed", null]],
+          );
+        }),
+      ),
+  );
+
+  it.effect.each(["surviving empty", "late disappearance"] as const)(
+    "enforces the start deadline on a provisional empty folder (%s)",
+    (scenario) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, writeFolder, tick, events } = yield* fixture({
+            armStartTimeoutMs: 5_000,
+            boundStallTimeoutMs: 120_000,
+          });
+          yield* service.arm({ target: draft("deadline"), modeProfile: "raw" });
+          const emptyDir = NodePath.join(dir, "empty");
+          yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
+          yield* tick(1_000);
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+
+          if (scenario === "surviving empty") {
+            yield* writeFolder("late", { rawResult: "too late" });
+            yield* tick(4_000);
+          } else {
+            yield* writeFolder("late", { rawResult: "too late" });
+            const readFiles = MetaParser.readRecordingFiles;
+            let removed = false;
+            using _files = vi
+              .spyOn(MetaParser, "readRecordingFiles")
+              .mockImplementation(async (path) => {
+                if (path === NodePath.join(dir, "late") && !removed) {
+                  removed = true;
+                  await NodeFSP.rm(emptyDir, { recursive: true });
+                }
+                return readFiles(path);
+              });
+            yield* tick(3_999);
+            assert.isTrue(removed);
+            assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "late");
+            return;
+          }
+          assert.include(events.at(-1)?.type === "arm-ended" ? events.at(-1)?.arm : null, {
+            state: "expired",
+            reason: "No Superwhisper recording started before the arm timed out.",
+          });
+          assert.deepEqual(yield* service.listActiveArms, []);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+        }),
+      ),
+  );
+
+  it.effect(
+    "expires instead of rebinding when a provisional folder disappears after the deadline",
+    () =>
+    withFs(
+      Effect.gen(function* () {
+        let now = 0;
+        const { service, dir, writeFolder, events } = yield* fixture({
+          nowMonotonicMs: () => now,
+          armStartTimeoutMs: 5_000,
+          boundStallTimeoutMs: 120_000,
+        });
+        yield* service.arm({ target: draft("late-rm"), modeProfile: "raw" });
+        const emptyDir = NodePath.join(dir, "empty");
+        yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
+        now = 1_000;
+        yield* service.scanNow;
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+
+        yield* writeFolder("late", { rawResult: "too late" });
+        const readFiles = MetaParser.readRecordingFiles;
+        let removed = false;
+        using _files = vi
+          .spyOn(MetaParser, "readRecordingFiles")
+          .mockImplementation(async (path) => {
+            if (path === NodePath.join(dir, "late") && !removed) {
+              removed = true;
+              now = 5_000;
+              await NodeFSP.rm(emptyDir, { recursive: true });
+            }
+            return readFiles(path);
+          });
+        now = 4_999;
+        yield* service.scanNow;
+        assert.isTrue(removed);
+        assert.include(events.at(-1)?.type === "arm-ended" ? events.at(-1)?.arm : null, {
+          state: "expired",
+          reason: "No Superwhisper recording started before the arm timed out.",
+        });
+        assert.deepEqual(yield* service.listActiveArms, []);
+      }),
+    ),
+  );
+
+  it.effect("does not commit a provisional empty folder on a transient metadata stat failure", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, tick, events } = yield* fixture();
+        yield* service.arm({ target: draft("transient-empty"), modeProfile: "raw" });
+        const emptyDir = NodePath.join(dir, "empty");
+        yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+
+        const readFiles = MetaParser.readRecordingFiles;
+        using _files = vi
+          .spyOn(MetaParser, "readRecordingFiles")
+          .mockImplementationOnce(async (path) => ({
+            ...(await readFiles(path)),
+            kind: "transient",
+            hasRecordingFiles: false,
+            bothMissing: false,
+            metaObserved: false,
+          }));
+        yield* tick();
+        yield* Effect.promise(() => NodeFSP.rm(emptyDir, { recursive: true }));
+        yield* tick();
+        assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+        assert.isFalse(events.some((event) => event.type === "arm-ended"));
+      }),
+    ),
+  );
+
+  it.effect.each(["invalid meta symlink", "unrelated file"] as const)(
+    "holds a provisional empty folder when an %s appears",
+    (kind) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, writeFolder, tick, events } = yield* fixture();
+          yield* service.arm({ target: draft(kind), modeProfile: "raw" });
+          const emptyDir = NodePath.join(dir, "empty");
+          yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+
+          yield* writeFolder("other", { rawResult: "unrelated" });
+          if (kind === "invalid meta symlink") {
+            yield* Effect.promise(() =>
+              NodeFSP.symlink(
+                NodePath.join(dir, "other", "meta.json"),
+                NodePath.join(emptyDir, "meta.json"),
+              ),
+            );
+          } else {
+            yield* Effect.promise(() =>
+              NodeFSP.writeFile(NodePath.join(emptyDir, "notes.txt"), "unrelated"),
+            );
+          }
+          yield* tick();
+          assert.include(events.at(-1)?.type === "arm-ended" ? events.at(-1)?.arm : null, {
+            state: "held",
+            reason: "The bound Superwhisper recording folder disappeared or changed.",
+          });
+          assert.deepEqual(yield* service.listActiveArms, []);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+        }),
+      ),
+  );
+
   it.effect("delivers delayed Superwhisper 2.18.5 Voice to text files in auto mode", () =>
     withFs(
       Effect.gen(function* () {
@@ -802,6 +1162,45 @@ describe("DesktopSuperwhisperService", () => {
         });
       }),
     ),
+  );
+
+  it.effect.each(["symlink", "missing after WAV"] as const)(
+    "holds an initially empty folder on %s even when another recording is available",
+    (change) =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, writeFolder, tick, events } = yield* fixture();
+          yield* service.arm({ target: draft("lost"), modeProfile: "raw" });
+          const folder = NodePath.join(dir, "initial");
+          yield* Effect.promise(() => NodeFSP.mkdir(folder));
+          yield* tick();
+          const [bound] = yield* service.listActiveArms;
+          assert.include(bound, { state: "bound", boundFolderId: "initial" });
+          if (change === "missing after WAV") {
+            const wav = NodePath.join(folder, "output.wav");
+            yield* Effect.promise(() => NodeFSP.writeFile(wav, "wave"));
+            yield* tick();
+            yield* Effect.promise(() => NodeFSP.rm(wav));
+            yield* tick();
+          }
+          yield* writeFolder("other", { rawResult: "unrelated" });
+          yield* Effect.promise(async () => {
+            await NodeFSP.rm(folder, { recursive: true });
+            if (change === "symlink") await NodeFSP.symlink(NodePath.join(dir, "other"), folder);
+          });
+          yield* tick();
+          assert.deepEqual(events.at(-1), {
+            type: "arm-ended",
+            arm: {
+              ...bound,
+              state: "held",
+              reason: "The bound Superwhisper recording folder disappeared or changed.",
+            },
+          });
+          assert.deepEqual(yield* service.listActiveArms, []);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+        }),
+      ),
   );
 
   it.effect("holds the original binding when a folder disappears", () =>
