@@ -31,7 +31,7 @@ import { readLiveServerRuntimeState } from "../../serverRuntimeState.ts";
  * is revoked when the command ends. It never opens the server's database.
  */
 
-export const HISTORY_MIRROR_CLI_SUBJECT = "jones-history-mirror-cli";
+const HISTORY_MIRROR_CLI_SUBJECT = "jones-history-mirror-cli";
 const SESSION_TTL = Duration.minutes(5);
 
 /** Every failure the CLI reports. `code` is stable for `--json` callers. */

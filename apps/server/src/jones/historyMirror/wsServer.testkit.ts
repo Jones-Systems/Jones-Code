@@ -288,10 +288,10 @@ const layerConfigSources = () =>
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-export const HISTORY_MIRROR_WS_SELF = EnvironmentId.make("synthetic-ws-mirror-self");
+const HISTORY_MIRROR_WS_SELF = EnvironmentId.make("synthetic-ws-mirror-self");
 
 /** Every scope the history mirror RPCs and peer-link names need. */
-export const HISTORY_MIRROR_WS_FULL_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
+const HISTORY_MIRROR_WS_FULL_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
