@@ -250,6 +250,33 @@ it("updates the toast link title after promotion", async () => {
   }
 });
 
+it("auto-dismisses the sent toast in half the default time while keeping warnings up", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture({ ...target, label: "Speedups" }, "toast-auto-dismiss");
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(
+    <ToastProvider>
+      <SuperwhisperCoordinator />
+    </ToastProvider>,
+  );
+  const warningArm = {
+    ...armFixture(target, "toast-warning-duration"),
+    state: "expired" as const,
+    reason: "Timed out warning",
+  };
+  await act(() => emit({ type: "arm-ended", arm: warningArm }));
+  const warning = page.getByText("Superwhisper recording timed out", { exact: true });
+  await expect.element(warning).toBeVisible();
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  const sent = page.getByText("Sent Superwhisper recording", { exact: true });
+  await expect.element(sent).toBeVisible();
+  await expect.element(sent, { timeout: 4_500 }).not.toBeInTheDocument();
+  await expect.element(warning).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
+});
+
 it("drops the clickable button when a toast's draft is discarded", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();

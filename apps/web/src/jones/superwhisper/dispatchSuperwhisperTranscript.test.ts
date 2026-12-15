@@ -336,6 +336,7 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
   expect(toast?.type).toBe("success");
   expect(toast?.title).toBeDefined();
   expect(toast?.description).toBeUndefined();
+  expect(toast?.timeout).toBe(2_500);
   expect(toast?.actionProps).toBeUndefined();
   expect(options.navigate).not.toHaveBeenCalled();
 });
@@ -537,6 +538,7 @@ it.each(["disconnected", "rejected"] as const)(
     const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
     expect(toast?.type).toBe("error");
     expect(toast?.description).toEqual(expect.any(String));
+    expect(toast?.timeout).toBeUndefined();
     expect(toast?.actionProps).toBeUndefined();
     expect(options.navigate).not.toHaveBeenCalled();
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
