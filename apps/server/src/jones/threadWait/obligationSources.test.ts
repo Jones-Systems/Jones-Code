@@ -1,4 +1,4 @@
-import { ObligationId, ObligationKind } from "@t3tools/contracts";
+import { ObligationId, ObligationKind } from "@t3tools/contracts/jones/threadWait";
 import { describe, expect, it } from "@effect/vitest";
 
 import {

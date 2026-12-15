@@ -7,6 +7,7 @@ import { ThreadBoardAppearanceSettings } from "../sidebarAppearance/ThreadBoardA
 import { ThreadTitleBrightnessSettings } from "../sidebarAppearance/ThreadTitleBrightnessSettings";
 import { HistoryNavigationButtonsSettingRow } from "../sidebarHeader/HistoryNavigationButtonsSettings";
 import { WorkButtonSettings } from "../workMode/WorkButtonSettings";
+import { UiVariationsSettingsSection } from "../uiVariations/UiVariationsSettingsSection";
 
 const TITLE_BRIGHTNESS_ANCHOR = "sidebar-thread-title-brightness";
 
@@ -22,6 +23,7 @@ function SidebarThreadTitleAppearanceSettings() {
 export function JonesCodeAppearanceSettings() {
   return (
     <SettingsPageContainer>
+      <UiVariationsSettingsSection />
       <ThreadBoardAppearanceSettings />
       <SidebarThreadTitleAppearanceSettings />
       <WorkButtonSettings>

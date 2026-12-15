@@ -1,0 +1,579 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+import { runHostedShard } from "./server-hosted-run.mjs";
+import {
+  caseOutcomes,
+  cacheEnvironment,
+  prepareManifest,
+  canonicalRepository,
+  sha256,
+} from "./server-result-manifest.mjs";
+import {
+  baseCommit,
+  commit,
+  exact,
+  fileEntry,
+  githubStub,
+  mainRun,
+  makeManifest,
+  marker,
+  prEnvironment,
+  report,
+  runtime,
+  scratch,
+  send,
+  serve,
+  server,
+  stubInputs,
+} from "./server-result-stubs.node-test-support.mjs";
+
+const planned = [
+  "src/a.test.ts",
+  "src/b.test.ts",
+  "src/c.test.ts",
+  "src/d.test.ts",
+  "src/e.test.ts",
+  "src/f.test.ts",
+];
+const shard = "4/8";
+const cases = [
+  ["adds", "passed"],
+  ["skips", "skipped"],
+];
+
+// What a fresh Vitest run would report for these files, as the hosted reporter writes it.
+function freshReport(directory, files) {
+  return report(files.map((file) => [NodePath.join(server(directory), file), cases]));
+}
+function freshOutcome(directory, file) {
+  return caseOutcomes(freshReport(directory, [file]), server(directory)).get(file);
+}
+const digestFor = (file) => sha256("input:" + file);
+
+function manifestFor(directory, mutate = (entry) => entry) {
+  return makeManifest(
+    Object.fromEntries(
+      planned.map((file) => {
+        const { caseDigest, passed, skipped, failed } = freshOutcome(directory, file);
+        return [
+          file,
+          mutate({ inputDigest: digestFor(file), caseDigest, passed, skipped, failed }, file),
+        ];
+      }),
+    ),
+  );
+}
+
+// A spawn double: it records every Vitest invocation and writes the report a fresh run would.
+function spawnDouble(directory, { status = 0, mutate } = {}) {
+  const calls = [];
+  const spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    if (status === 0) {
+      const { files } = JSON.parse(options.env.JONES_HOSTED_SERVER_PLAN);
+      NodeFS.writeFileSync(
+        NodePath.join(options.env.RUNNER_TEMP, "test-results.json"),
+        JSON.stringify(
+          mutate ? mutate(freshReport(directory, files)) : freshReport(directory, files),
+        ),
+      );
+    }
+    return { status };
+  };
+  return { spawn, calls };
+}
+
+function hostedEnvironment(directory, urls, extra = {}) {
+  NodeFS.mkdirSync(NodePath.join(directory, "temp"), { recursive: true });
+  return {
+    ...prEnvironment(directory, urls),
+    RUNNER_ENVIRONMENT: "github-hosted",
+    RUNNER_OS: "Linux",
+    ImageOS: "ubuntu24",
+    GITHUB_JOB: "test_server",
+    RUNNER_TEMP: NodePath.join(directory, "temp"),
+    GITHUB_STEP_SUMMARY: NodePath.join(directory, "summary.md"),
+    JONES_SERVER_R2_CACHE: "on",
+    JONES_SERVER_SHARD_WEIGHTS_DIGEST: "",
+    // Both would change what Vitest runs or reveal credentials.
+    T3_CACHED_TEST_INCLUDE: "1",
+    VP_REMOTE_CACHE: "on",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+    ...extra,
+  };
+}
+
+async function environment(t, { manifest, worker, ancestors, artifacts } = {}) {
+  const directory = scratch(t);
+  const built = manifest?.(directory) ?? manifestFor(directory);
+  const github = await githubStub(t, {
+    runs: [mainRun()],
+    ancestors: ancestors ?? [commit],
+    artifacts: artifacts ?? { 500: [marker(commit, "1", built.sha256)] },
+  });
+  const cache = await serve(
+    t,
+    worker ??
+      ((_request, response) =>
+        send(response, 200, exact(built.bytes), { "Content-Type": "application/cbor" })),
+  );
+  const urls = { github: github.url, worker: cache.url };
+  return { directory, built, github, cache, urls };
+}
+
+async function run(setup, double, extra = {}, options = {}) {
+  const env = hostedEnvironment(setup.directory, setup.urls, extra);
+  const prepared = await prepareManifest({ env, runtime, allowLoopbackHttp: true, timeoutMs: 400 });
+  return runHostedShard({
+    env,
+    prepared,
+    root: setup.directory,
+    shard,
+    planned,
+    spawn: double.spawn,
+    inputsFor: async () => stubInputs(),
+    ...options,
+  });
+}
+
+const assertOneFullFreshInvocation = (double, setup, reason) => {
+  NodeAssert.equal(double.calls.length, 1, "one Vitest invocation");
+  const [{ options }] = double.calls;
+  NodeAssert.deepEqual(JSON.parse(options.env.JONES_HOSTED_SERVER_PLAN), { shard, files: planned });
+  NodeAssert.ok(!("T3_CACHED_TEST_INCLUDE" in options.env));
+  for (const name of [
+    "T3_TASK_CACHE_READ_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "JONES_TASK_CACHE_URL",
+    "JONES_SERVER_R2_CACHE",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "VP_REMOTE_CACHE",
+  ])
+    NodeAssert.ok(!(name in options.env), name);
+  const evidence = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(setup.directory, "temp/server-result-cache.json"), "utf8"),
+  );
+  NodeAssert.equal(evidence.r2.mode, "fallback");
+  NodeAssert.equal(evidence.r2.reason, reason);
+  NodeAssert.equal(evidence.cacheHits, 0);
+  NodeAssert.equal(evidence.audit, null);
+  NodeAssert.deepEqual(Object.keys(evidence.files).sort(), planned);
+  NodeAssert.ok(Object.values(evidence.files).every((file) => file.execution === "fresh"));
+};
+
+NodeTest.test(
+  "a shard runs the changed files and one audit in a single Vitest invocation",
+  async (t) => {
+    const setup = await environment(t);
+    const double = spawnDouble(setup.directory);
+    const changed = "src/d.test.ts";
+    const { plan, evidence } = await run(
+      setup,
+      double,
+      {},
+      {
+        inputsFor: async (_, snapshot) => {
+          NodeAssert.equal(snapshot.GH_TOKEN, undefined);
+          NodeAssert.equal(snapshot.T3_TASK_CACHE_READ_TOKEN, undefined);
+          NodeAssert.equal(snapshot.NODE_ENV, undefined);
+          return stubInputs({
+            [changed]: { eligible: true, inputDigest: "7".repeat(64), inputs: 1 },
+          });
+        },
+      },
+    );
+
+    NodeAssert.equal(plan.mode, "r2");
+    NodeAssert.ok(plan.audit && plan.audit !== changed);
+    NodeAssert.equal(double.calls.length, 1);
+    const [{ command, args, options }] = double.calls;
+    NodeAssert.equal(NodePath.basename(command), "vp");
+    NodeAssert.deepEqual(args.slice(0, 2), ["test", "run"]);
+    NodeAssert.match(args[2], /^--config=.*server-hosted-parallel\.vitest\.mjs$/);
+    NodeAssert.equal(options.cwd, server(setup.directory));
+    // Exactly the fresh files, never an include marker or a credential.
+    NodeAssert.deepEqual(JSON.parse(options.env.JONES_HOSTED_SERVER_PLAN), {
+      shard,
+      files: [changed, plan.audit].sort(),
+    });
+    NodeAssert.ok(!("T3_CACHED_TEST_INCLUDE" in options.env));
+    for (const name of [
+      "T3_TASK_CACHE_READ_TOKEN",
+      "GH_TOKEN",
+      "JONES_TASK_CACHE_URL",
+      "JONES_SERVER_R2_CACHE",
+      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+      "VP_REMOTE_CACHE",
+    ])
+      NodeAssert.ok(!(name in options.env), name);
+    NodeAssert.equal(options.env.GITHUB_RUN_ID, "900");
+
+    // Every planned file is accounted for once; the audit counts as fresh evidence.
+    NodeAssert.deepEqual(Object.keys(evidence.files).sort(), planned);
+    const reused = planned.filter((file) => evidence.files[file].execution === "cached");
+    NodeAssert.equal(reused.length, planned.length - 2);
+    NodeAssert.ok(!reused.includes(plan.audit) && !reused.includes(changed));
+    NodeAssert.equal(evidence.files[plan.audit].execution, "fresh");
+    NodeAssert.equal(evidence.audit.matched, true);
+    NodeAssert.equal(evidence.audit.file, plan.audit);
+    NodeAssert.equal(evidence.cacheHits, reused.length);
+    NodeAssert.deepEqual(evidence.r2.producer, {
+      repository: canonicalRepository,
+      commit,
+      run: "500",
+      attempt: "1",
+      manifestSha256: setup.built.sha256,
+    });
+    for (const file of reused) {
+      NodeAssert.equal(evidence.files[file].producer.commit, commit);
+      NodeAssert.equal(
+        evidence.files[file].caseDigest,
+        freshOutcome(setup.directory, file).caseDigest,
+      );
+    }
+    const written = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(setup.directory, "temp/server-result-cache.json"), "utf8"),
+    );
+    NodeAssert.deepEqual(written, JSON.parse(JSON.stringify(evidence)));
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(setup.directory, "summary.md"), "utf8"),
+      /reused 4 of 6 files/,
+    );
+    // The cache was read once: one manifest fetch for the shard.
+    NodeAssert.equal(setup.cache.requests.length, 1);
+  },
+);
+
+NodeTest.test(
+  "an audit that disagrees with the cached result fails the shard loudly",
+  async (t) => {
+    const setup = await environment(t, {
+      manifest: (directory) =>
+        manifestFor(directory, (entry) => ({ ...entry, caseDigest: "e".repeat(64) })),
+    });
+    const double = spawnDouble(setup.directory);
+    await NodeAssert.rejects(run(setup, double), (error) => {
+      NodeAssert.match(
+        error.message,
+        /Fresh audit disagreed with the cached result for src\/[a-f]\.test\.ts \(caseDigest\)/,
+      );
+      return true;
+    });
+    const evidence = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(setup.directory, "temp/server-result-cache.json"), "utf8"),
+    );
+    NodeAssert.equal(evidence.audit.matched, false);
+    NodeAssert.equal(double.calls.length, 1);
+
+    // A different count disagrees as well.
+    const counts = await environment(t, {
+      manifest: (directory) =>
+        manifestFor(directory, (entry) => ({ ...entry, passed: entry.passed + 1 })),
+    });
+    await NodeAssert.rejects(run(counts, spawnDouble(counts.directory)), /disagreed.*\(passed\)/);
+  },
+);
+
+NodeTest.test("a matching audit passes and an incomplete fresh report is rejected", async (t) => {
+  const setup = await environment(t);
+  await run(setup, spawnDouble(setup.directory));
+  const dropped = await environment(t);
+  await NodeAssert.rejects(
+    run(
+      dropped,
+      spawnDouble(dropped.directory, {
+        mutate: (value) => ({
+          ...value,
+          numTotalTests: value.numTotalTests - value.testResults[0].assertionResults.length,
+          testResults: value.testResults.slice(1),
+        }),
+      }),
+    ),
+    /does not match the fresh files/,
+  );
+});
+
+NodeTest.test("every cache failure runs the whole shard fresh in one invocation", async (t) => {
+  const scenarios = [
+    ["rate-limited", { worker: (_request, response) => send(response, 429, "slow down") }],
+    ["server-error-500", { worker: (_request, response) => send(response, 500, "boom") }],
+    [
+      "server-error-503",
+      {
+        worker: (_request, response) =>
+          send(response, 503, "Service unavailable (db)", { "Retry-After": "60" }),
+      },
+    ],
+    [
+      "cloudflare-1027",
+      { worker: (_request, response) => send(response, 403, "error code: 1027") },
+    ],
+    ["timeout", { worker: () => {} }],
+    [
+      "redirect",
+      {
+        worker: (_request, response) =>
+          send(response, 302, "", { Location: "https://elsewhere.invalid/" }),
+      },
+    ],
+    [
+      "malformed-cbor",
+      { worker: (_request, response) => send(response, 200, Buffer.from("garbage")) },
+    ],
+    ["sha256-mismatch", { artifacts: { 500: [marker(commit, "1", sha256("another manifest"))] } }],
+    ["no-canonical-producer", { artifacts: { 500: [] } }],
+    ["no-canonical-producer", { ancestors: [baseCommit] }],
+    [
+      "metadata-mismatch",
+      {
+        manifest: (directory) => {
+          const forged = manifestFor(directory);
+          const value = JSON.parse(forged.bytes);
+          value.producer.run = "501";
+          const bytes = Buffer.from(JSON.stringify(value));
+          return { bytes, sha256: sha256(bytes) };
+        },
+      },
+    ],
+  ];
+  for (const [reason, options] of scenarios) {
+    const setup = await environment(t, options);
+    const double = spawnDouble(setup.directory);
+    const { plan } = await run(setup, double);
+    NodeAssert.equal(plan.reason, reason);
+    assertOneFullFreshInvocation(double, setup, reason);
+  }
+  // A GitHub outage is a cache outage too.
+  const outage = await environment(t);
+  const double = spawnDouble(outage.directory);
+  const failing = await serve(t, (_request, response) => send(response, 502, "bad gateway"));
+  await run({ ...outage, urls: { ...outage.urls, github: failing.url } }, double);
+  assertOneFullFreshInvocation(double, outage, "github-server-error-502");
+});
+
+NodeTest.test("missing configuration, token or trust never reads the cache", async (t) => {
+  const scenarios = [
+    ["disabled", { JONES_SERVER_R2_CACHE: "off" }],
+    ["missing-endpoint", { JONES_TASK_CACHE_URL: "" }],
+    ["missing-read-token", { T3_TASK_CACHE_READ_TOKEN: "" }],
+    ["missing-github-token", { GH_TOKEN: "" }],
+    ["untrusted-actor", { GITHUB_ACTOR: "dependabot[bot]" }],
+    ["foreign-repository", { GITHUB_REPOSITORY: "stranger/Jones-Code" }],
+  ];
+  for (const [reason, extra] of scenarios) {
+    const setup = await environment(t);
+    const double = spawnDouble(setup.directory);
+    await run(setup, double, extra);
+    assertOneFullFreshInvocation(double, setup, reason);
+    NodeAssert.equal(setup.cache.requests.length, 0, reason);
+    NodeAssert.equal(setup.github.requests.length, 0, reason);
+  }
+  // Rollback by repository variable: the off switch outranks everything else.
+  NodeAssert.equal(
+    cacheEnvironment({
+      JONES_SERVER_R2_CACHE: "off",
+      JONES_TASK_CACHE_URL: "https://cache.example/p",
+    }).reason,
+    "disabled",
+  );
+});
+
+NodeTest.test(
+  "an unusable input digest module also falls back to a full fresh shard",
+  async (t) => {
+    const setup = await environment(t);
+    const double = spawnDouble(setup.directory);
+    await run(
+      setup,
+      double,
+      {},
+      { inputsFor: async () => Promise.reject(new TypeError("parser unavailable")) },
+    );
+    assertOneFullFreshInvocation(double, setup, "inputs-unavailable");
+  },
+);
+
+NodeTest.test("real test failures still fail the shard, with or without the cache", async (t) => {
+  for (const extra of [{}, { JONES_SERVER_R2_CACHE: "off" }]) {
+    const setup = await environment(t);
+    const double = spawnDouble(setup.directory, { status: 1 });
+    await NodeAssert.rejects(run(setup, double, extra), /Server shard failed: 1/);
+    NodeAssert.equal(double.calls.length, 1);
+    NodeAssert.ok(
+      !NodeFS.existsSync(NodePath.join(setup.directory, "temp/server-result-cache.json")),
+    );
+  }
+  const setup = await environment(t);
+  await NodeAssert.rejects(
+    runHostedShard({
+      env: { ...hostedEnvironment(setup.directory, setup.urls), RUNNER_ENVIRONMENT: "self-hosted" },
+      root: setup.directory,
+      shard,
+      planned,
+      spawn: () => ({ status: 0 }),
+    }),
+    /GitHub-hosted Ubuntu 24\.04 PR/,
+  );
+});
+
+NodeTest.test("the runtime of the producer must match the consumer", async (t) => {
+  const setup = await environment(t);
+  const double = spawnDouble(setup.directory);
+  await run(
+    setup,
+    double,
+    {},
+    {
+      inputsFor: async () => ({ ...stubInputs(), toolchain: { ...runtime, node: "v26.0.0" } }),
+    },
+  );
+  assertOneFullFreshInvocation(double, setup, "runtime-mismatch");
+});
+
+// The same planner and runner against real Vitest in a miniature repository.
+async function realVitest(t) {
+  const directory = scratch(t);
+  const root = NodePath.resolve(import.meta.dirname, "../../..");
+  const server = NodePath.join(directory, "apps/server");
+  NodeFS.mkdirSync(NodePath.join(server, "src"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(directory, "scripts/jones/ci"), { recursive: true });
+  NodeFS.symlinkSync(
+    NodePath.join(root, "node_modules"),
+    NodePath.join(directory, "node_modules"),
+    "dir",
+  );
+  for (const file of ["server-hosted-lanes.mjs", "server-hosted-parallel.vitest.mjs"])
+    NodeFS.copyFileSync(
+      NodePath.join(import.meta.dirname, file),
+      NodePath.join(directory, "scripts/jones/ci", file),
+    );
+  NodeFS.writeFileSync(NodePath.join(directory, "package.json"), '{"type":"module"}');
+  NodeFS.writeFileSync(
+    NodePath.join(server, "vite.config.ts"),
+    'export default {test:{fileParallelism:false,include:["src/**/*.test.ts"],globals:true}};',
+  );
+  const files = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts"];
+  for (const file of files)
+    NodeFS.writeFileSync(
+      NodePath.join(server, file),
+      'test("case",()=>expect(1).toBe(1));test.skip("pending",()=>{});',
+    );
+  const calls = [];
+  const spawn = (command, args, options) => {
+    calls.push(options.env);
+    const result = NodeChildProcess.spawnSync(command, args, {
+      ...options,
+      stdio: "pipe",
+      encoding: "utf8",
+    });
+    if (result.status !== 0) console.log(result.stdout + result.stderr);
+    return result;
+  };
+  let count = 0;
+  const run = async (urls, extra, options = {}) => {
+    const temp = NodePath.join(directory, `run-${count++}`);
+    NodeFS.mkdirSync(temp);
+    const env = {
+      ...process.env,
+      ...hostedEnvironment(directory, urls, { RUNNER_TEMP: temp, ...extra }),
+    };
+    const result = await runHostedShard({
+      env,
+      prepared: await prepareManifest({ env, runtime, allowLoopbackHttp: true }),
+      root: directory,
+      shard: "1/1",
+      planned: files,
+      spawn,
+      inputsFor: async () => stubInputs(),
+      config: NodePath.join(directory, "scripts/jones/ci/server-hosted-parallel.vitest.mjs"),
+      ...options,
+    });
+    const reported = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(temp, "test-results.json"), "utf8"),
+    );
+    return { ...result, temp, reported };
+  };
+  return { directory, files, calls, run };
+}
+
+NodeTest.test(
+  "real Vitest runs only the audit when every other file has a verified hit",
+  { timeout: 300_000 },
+  async (t) => {
+    const { directory, files, calls, run } = await realVitest(t);
+    const none = { github: "http://127.0.0.1:1", worker: "http://127.0.0.1:1" };
+    const baseline = await run(none, { JONES_SERVER_R2_CACHE: "off" });
+    NodeAssert.equal(baseline.plan.reason, "disabled");
+    NodeAssert.equal(baseline.reported.testResults.length, 3);
+    NodeAssert.deepEqual(Object.keys(baseline.evidence.files).sort(), files);
+
+    const manifest = makeManifest(
+      Object.fromEntries(
+        files.map((file) => {
+          const { caseDigest, passed, skipped, failed } = baseline.evidence.files[file];
+          return [file, { inputDigest: digestFor(file), caseDigest, passed, skipped, failed }];
+        }),
+      ),
+    );
+    const setup = await environment(t, { manifest: () => manifest });
+    const reused = await run(setup.urls, {});
+    NodeAssert.equal(reused.plan.mode, "r2", reused.plan.reason ?? "");
+    NodeAssert.deepEqual(reused.plan.freshFiles, [reused.plan.audit]);
+    NodeAssert.equal(reused.reported.testResults.length, 1);
+    NodeAssert.ok(reused.reported.testResults[0].name.endsWith(reused.plan.audit));
+    NodeAssert.equal(reused.evidence.audit.matched, true);
+    NodeAssert.equal(
+      Object.values(reused.evidence.files).filter((file) => file.execution === "cached").length,
+      2,
+    );
+    const hosted = NodeFS.readFileSync(
+      NodePath.join(reused.temp, "hosted/server-timings.ndjson"),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    NodeAssert.deepEqual(
+      hosted.filter((event) => event.event === "end").map((event) => event.path),
+      [reused.plan.audit],
+    );
+    NodeAssert.equal(calls.length, 2);
+    NodeAssert.ok(
+      !("T3_TASK_CACHE_READ_TOKEN" in calls[1]) && !("T3_CACHED_TEST_INCLUDE" in calls[1]),
+    );
+
+    // A cache whose result disagrees with the fresh audit fails the shard.
+    const wrong = makeManifest(
+      Object.fromEntries(
+        files.map((file) => [
+          file,
+          { ...fileEntry({ inputDigest: digestFor(file) }), caseDigest: "e".repeat(64) },
+        ]),
+      ),
+    );
+    const disagreeing = await environment(t, { manifest: () => wrong });
+    await NodeAssert.rejects(run(disagreeing.urls, {}), /Fresh audit disagreed/);
+    NodeAssert.ok(directory);
+  },
+);
+
+NodeTest.test(
+  "real Vitest still runs the whole shard in one invocation when the cache is down",
+  { timeout: 300_000 },
+  async (t) => {
+    const { files, calls, run } = await realVitest(t);
+    const down = await serve(t, (_request, response) =>
+      send(response, 503, "Service unavailable (db)"),
+    );
+    const github = await githubStub(t, { runs: [mainRun()], artifacts: { 500: [marker(commit)] } });
+    const result = await run({ github: github.url, worker: down.url }, {});
+    NodeAssert.equal(result.plan.reason, "server-error-503");
+    NodeAssert.equal(result.reported.testResults.length, files.length);
+    NodeAssert.equal(calls.length, 1);
+    NodeAssert.ok(Object.values(result.evidence.files).every((file) => file.execution === "fresh"));
+  },
+);

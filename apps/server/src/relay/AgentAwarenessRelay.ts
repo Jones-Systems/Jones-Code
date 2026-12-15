@@ -1,4 +1,5 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
   DISPATCHER_AWARENESS_THREAD_KEY,
@@ -83,10 +84,13 @@ function isTurnItemPayload(
   );
 }
 
-export function shouldPublishAgentAwarenessEvent(event: {
-  readonly type: OrchestrationV2DomainEvent["type"] | "provider-session.detach-requested";
-  readonly payload?: unknown;
-}): boolean {
+export function shouldPublishAgentAwarenessEvent(
+  event: {
+    readonly type: OrchestrationV2DomainEvent["type"] | "provider-session.detach-requested";
+    readonly payload?: unknown;
+  },
+  foreground = false,
+): boolean {
   if (
     event.type === "thread.created" &&
     typeof event.payload === "object" &&
@@ -140,11 +144,12 @@ export function shouldPublishAgentAwarenessEvent(event: {
     case "provider-session.updated":
     case "provider-session.detached":
     case "provider-turn.updated":
+      return false;
     case "turn-item.updated":
       return (
         isTurnItemPayload(event.payload) &&
-        (turnItemUpdateCanEndBackgroundWork(event.payload) ||
-          turnItemCanChangeUserWait(event.payload))
+        (turnItemCanChangeUserWait(event.payload) ||
+          (!foreground && turnItemUpdateCanEndBackgroundWork(event.payload)))
       );
     case "provider-session.detach-requested":
     case "message.updated":
@@ -1135,10 +1140,11 @@ export const make = Effect.gen(function* () {
           ),
         ),
       );
+      const isForegroundItem = makeForegroundWorkTracker();
       yield* forkParked(
         Stream.runForEach(threads.streamDomainEvents, (event) => {
           const threadId = eventThreadId(event);
-          if (!shouldPublishAgentAwarenessEvent(event)) {
+          if (!shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
             return Effect.void;
           }
           return Effect.logDebug("agent activity publishing queued thread publish", {

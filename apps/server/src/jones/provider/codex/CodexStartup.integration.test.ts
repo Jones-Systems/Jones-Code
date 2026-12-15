@@ -7,6 +7,7 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -925,7 +926,13 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
       const cancelledHandoff = mode === "cancelled-cache-handoff";
       const finalOrdinal = cancelledHandoff ? 3 : 2;
       const originalRunId = `run:thread:${threadId}:ordinal:1`;
-      const originalProviderThreadId = `provider-thread:provider:codex:native-thread:${encodeURIComponent(`pending:${originalRunId}`)}`;
+      const originalProviderThreadId = IdAllocator.derive.pendingProviderThread({
+        driver: ProviderDriverKind.make("codex"),
+        attemptId: IdAllocator.derive.runAttempt({
+          runId: RunId.make(originalRunId),
+          attemptOrdinal: 1,
+        }),
+      });
       const originalMessageItemId = "turn-item:message:publication-new-send%3Afailed-original";
       const originalErrorItemId = `turn-item:run:${encodeURIComponent(originalRunId)}:signal:provider-thread-load-failure`;
       const historicalItems = [
@@ -951,7 +958,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           content: [
             {
               type: "input_text",
-              text: `[Historical user; user_message; thread=${threadId}; run=${originalRunId}; item=${originalMessageItemId}; provider-thread=${originalProviderThreadId}; status=completed; run-status=failed]\n${originalPrompt}`,
+              text: `[Historical user; user_message; thread=${threadId}; run=${originalRunId}; provider-thread=${originalProviderThreadId}; item=${originalMessageItemId}; status=completed; run-status=failed]\n${originalPrompt}`,
             },
           ],
         },
@@ -961,7 +968,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           content: [
             {
               type: "output_text",
-              text: `[Historical assistant; error; thread=${threadId}; run=${originalRunId}; item=${originalErrorItemId}; provider-thread=${originalProviderThreadId}; status=failed; run-status=failed]\nProvider runtime binding failed [binding_establishment_failed].`,
+              text: `[Historical assistant; error; same thread and run; item=${originalErrorItemId}; status=failed; run-status=failed]\nProvider runtime binding failed [binding_establishment_failed].`,
             },
           ],
         },
@@ -973,7 +980,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
                 content: [
                   {
                     type: "input_text",
-                    text: `[Historical user; user_message; thread=${threadId}; run=${cancelledRunId}; item=${cancelledMessageItemId}; provider-thread=${originalProviderThreadId}; status=completed; run-status=failed]\n${cancelledPrompt}`,
+                    text: `[Historical user; user_message; thread=${threadId}; run=${cancelledRunId}; provider-thread=${originalProviderThreadId}; item=${cancelledMessageItemId}; status=completed; run-status=failed]\n${cancelledPrompt}`,
                   },
                 ],
               },
@@ -983,7 +990,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
                 content: [
                   {
                     type: "output_text",
-                    text: `[Historical assistant; error; thread=${threadId}; run=${cancelledRunId}; item=${cancelledErrorItemId}; provider-thread=${originalProviderThreadId}; status=failed; run-status=failed]\nProvider start could not retain its original execution authority.`,
+                    text: `[Historical assistant; error; same thread and run; item=${cancelledErrorItemId}; status=failed; run-status=failed]\nProvider start could not retain its original execution authority.`,
                   },
                 ],
               },

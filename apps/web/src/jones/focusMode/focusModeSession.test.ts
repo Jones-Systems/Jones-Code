@@ -12,6 +12,7 @@ import {
 } from "./focusModePreferences";
 import {
   resolveFocusModeWanted,
+  setActiveFocusArrangement,
   setWindowFullscreen,
   toggleFocusMode,
   updateFocusModePreferences,
@@ -20,7 +21,11 @@ import {
 
 function resetFocusModeState() {
   removeLocalStorageItem(FOCUS_MODE_PREFERENCES_KEY);
-  useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
+  useFocusModeSessionStore.setState({
+    windowFullscreen: false,
+    fullscreenOverride: null,
+    activeArrangement: null,
+  });
 }
 
 const wanted = (overrides: {
@@ -42,32 +47,57 @@ const wanted = (overrides: {
 describe("focus mode preferences", () => {
   beforeEach(resetFocusModeState);
 
-  it("defaults to fullscreen-activated, manual off, 40% wide", () => {
+  it("defaults to fullscreen-activated, manual off, auto layout, 40% centered and 55% single-gutter", () => {
     expect(readFocusModePreferences()).toEqual({
       fullscreenFocusModeEnabled: true,
       manualFocusModeEnabled: false,
+      focusModeLayout: "auto",
       focusModeWidthPercent: 40,
+      focusModeSingleGutterWidthPercent: 55,
     });
   });
 
   it("round-trips through device storage and merges patches over stored fields", () => {
     writeFocusModePreferences({ manualFocusModeEnabled: true });
     writeFocusModePreferences({ focusModeWidthPercent: 55 });
+    writeFocusModePreferences({
+      focusModeLayout: "left-aligned",
+      focusModeSingleGutterWidthPercent: 60,
+    });
     expect(readFocusModePreferences()).toEqual({
       fullscreenFocusModeEnabled: true,
       manualFocusModeEnabled: true,
+      focusModeLayout: "left-aligned",
       focusModeWidthPercent: 55,
+      focusModeSingleGutterWidthPercent: 60,
     });
   });
 
-  it("clamps the width to 35-70 on write and on read", () => {
-    writeFocusModePreferences({ focusModeWidthPercent: 5 });
+  it("clamps both widths to 35-70 on write and on read", () => {
+    writeFocusModePreferences({ focusModeWidthPercent: 5, focusModeSingleGutterWidthPercent: 5 });
     expect(readFocusModePreferences().focusModeWidthPercent).toBe(35);
-    writeFocusModePreferences({ focusModeWidthPercent: 500 });
+    expect(readFocusModePreferences().focusModeSingleGutterWidthPercent).toBe(35);
+    writeFocusModePreferences({
+      focusModeWidthPercent: 500,
+      focusModeSingleGutterWidthPercent: 500,
+    });
     expect(readFocusModePreferences().focusModeWidthPercent).toBe(70);
+    expect(readFocusModePreferences().focusModeSingleGutterWidthPercent).toBe(70);
     expect(resolveFocusModePreferences({ focusModeWidthPercent: 12 }).focusModeWidthPercent).toBe(
       35,
     );
+    expect(
+      resolveFocusModePreferences({ focusModeSingleGutterWidthPercent: 99 })
+        .focusModeSingleGutterWidthPercent,
+    ).toBe(70);
+  });
+
+  it("tracks active arrangement updates cleanly", () => {
+    expect(useFocusModeSessionStore.getState().activeArrangement).toBeNull();
+    setActiveFocusArrangement("left-aligned");
+    expect(useFocusModeSessionStore.getState().activeArrangement).toBe("left-aligned");
+    setActiveFocusArrangement(null);
+    expect(useFocusModeSessionStore.getState().activeArrangement).toBeNull();
   });
 
   it("falls back to the defaults when the stored record cannot be decoded", () => {

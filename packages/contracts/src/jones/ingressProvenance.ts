@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { IsoDateTime, MessageId, ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
 
 /**
  * Where an instruction entered the system. The channel says how it arrived; the trust tier says how
@@ -102,3 +102,47 @@ export const UNATTESTED_INGRESS_PROVENANCE: IngressProvenance = {
   trustTier: "unattested",
   originLabel: "Unattested",
 };
+
+/** Public display projection of a message's recorded ingress provenance (omits voice transcripts). */
+export const MessageOrigin = Schema.Struct({
+  messageId: MessageId,
+  channel: IngressChannel,
+  originLabel: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+});
+export type MessageOrigin = typeof MessageOrigin.Type;
+
+export const MessageOriginsListInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type MessageOriginsListInput = typeof MessageOriginsListInput.Type;
+
+export const MessageOriginsListResult = Schema.Struct({
+  threadId: ThreadId,
+  origins: Schema.Array(MessageOrigin),
+});
+export type MessageOriginsListResult = typeof MessageOriginsListResult.Type;
+
+export const MessageOriginsEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("snapshot"),
+    threadId: ThreadId,
+    origins: Schema.Array(MessageOrigin),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("upsert"),
+    threadId: ThreadId,
+    origin: MessageOrigin,
+  }),
+]);
+export type MessageOriginsEvent = typeof MessageOriginsEvent.Type;
+
+export class MessageOriginsError extends Schema.TaggedError<MessageOriginsError>()(
+  "MessageOriginsError",
+  {
+    code: Schema.Literals(["storage_unavailable"]),
+  },
+) {
+  override get message() {
+    return "Message origins are unavailable.";
+  }
+}

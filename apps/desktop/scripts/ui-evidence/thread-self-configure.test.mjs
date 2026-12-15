@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { loadScenario } from "./scenario-api.mjs";
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
+import { configureFollowUpBehavior, closeSettingsModal } from "./support/native-ui.mjs";
 import {
   installCheckpointWorktree,
   issuedConnection,
@@ -317,9 +318,11 @@ NodeTest.test(
   async () => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jcue-staged-self-config-"));
     try {
+      await NodeFSP.mkdir(NodePath.join(root, "support"));
       for (const [source, target] of [
         ["./scenarios/thread-self-configure.mjs", "scenario.mjs"],
         ["./thread-self-configure-support.mjs", "thread-self-configure-support.mjs"],
+        ["./support/native-ui.mjs", "support/native-ui.mjs"],
       ])
         await NodeFSP.copyFile(new URL(source, import.meta.url), NodePath.join(root, target));
       const scenario = await loadScenario(NodePath.join(root, "scenario.mjs"));
@@ -352,5 +355,109 @@ NodeTest.test(
     } finally {
       await NodeFSP.rm(root, { recursive: true, force: true });
     }
+  },
+);
+
+NodeTest.test(
+  "follow-up preference selects Chat settings inside the Settings modal and closes it via Close",
+  async () => {
+    const events = [];
+    let section = "General";
+    let followUpValue = "Queue";
+    let modalOpen = false;
+    const settingsDialog = {
+      waitFor: async ({ state }) => {
+        events.push(`dialog:${state}`);
+        if (state === "visible") NodeAssert.equal(modalOpen, true);
+        if (state === "hidden") NodeAssert.equal(modalOpen, false);
+      },
+      getByRole: (role, options) => {
+        if (role === "navigation") {
+          NodeAssert.deepEqual(options, { name: "Settings sections", exact: true });
+          return {
+            getByRole: (buttonRole, buttonOptions) => {
+              NodeAssert.equal(buttonRole, "button");
+              NodeAssert.deepEqual(buttonOptions, { name: "Chat", exact: true });
+              return {
+                click: async () => {
+                  section = "Chat";
+                  events.push("nav:Chat");
+                },
+              };
+            },
+          };
+        }
+        if (role === "combobox") {
+          NodeAssert.deepEqual(options, { name: "Follow-up behavior", exact: true });
+          return {
+            click: async () => {
+              NodeAssert.equal(section, "Chat", "Follow-up behavior lives in Chat settings");
+              events.push("open:Follow-up behavior");
+            },
+            textContent: async () => ` ${followUpValue} `,
+          };
+        }
+        if (role === "button") {
+          NodeAssert.deepEqual(options, { name: "Close", exact: true });
+          return {
+            click: async () => {
+              modalOpen = false;
+              events.push("close:Settings");
+            },
+          };
+        }
+        throw new Error(`Unexpected settingsDialog role: ${role}`);
+      },
+    };
+    const assertions = [];
+    const dialog = await configureFollowUpBehavior(
+      {
+        assert: (condition, message) => {
+          assertions.push({ condition, message });
+          NodeAssert.ok(condition, message);
+        },
+        page: {
+          getByRole: (role, options) => {
+            if (role === "button") {
+              NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+              return {
+                click: async () => {
+                  modalOpen = true;
+                  events.push("open:Settings");
+                },
+              };
+            }
+            if (role === "dialog") {
+              NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+              return settingsDialog;
+            }
+            if (role === "option") {
+              NodeAssert.deepEqual(options, { name: "Steer", exact: true });
+              return {
+                click: async () => {
+                  followUpValue = "Steer";
+                  events.push("option:Steer");
+                },
+              };
+            }
+            throw new Error(`Unexpected page role: ${role}`);
+          },
+        },
+      },
+      "Steer",
+    );
+    await closeSettingsModal(dialog);
+    NodeAssert.deepEqual(events, [
+      "open:Settings",
+      "dialog:visible",
+      "nav:Chat",
+      "open:Follow-up behavior",
+      "option:Steer",
+      "close:Settings",
+      "dialog:hidden",
+    ]);
+    NodeAssert.deepEqual(assertions, [
+      { condition: true, message: "Disposable UI follow-up preference is Steer" },
+    ]);
   },
 );

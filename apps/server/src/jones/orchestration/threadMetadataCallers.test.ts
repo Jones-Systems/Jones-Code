@@ -290,7 +290,9 @@ it.effect(
         }: Extract<OrchestrationV2ServerCommand, { type: "thread.pull-request.sync" }>) => command;
         const syncCommands = () =>
           commands.filter((command) => command.type === "thread.pull-request.sync").map(withoutId);
-        assert.deepEqual(queries, [{ location: "active", unsettledOnly: false }]);
+        assert.deepEqual(queries, [
+          { location: "active", excludeSubagents: true, unsettledOnly: false },
+        ]);
         assert.deepEqual(
           syncCommands(),
           oracle.threads.map((row) => expected(row.id, sequence)),
@@ -326,7 +328,11 @@ it.effect(
         yield* Queue.take(listStarted);
         yield* Queue.take(listStarted);
         yield* service.drain;
-        assert.deepEqual(queries.at(-1), { location: "active", unsettledOnly: true });
+        assert.deepEqual(queries.at(-1), {
+          location: "active",
+          excludeSubagents: true,
+          unsettledOnly: true,
+        });
         assert.deepEqual(syncCommands(), [expected(active.id, sequence)]);
       }).pipe(
         Effect.provide(dependencies),

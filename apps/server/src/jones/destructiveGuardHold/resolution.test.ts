@@ -3,7 +3,7 @@ import {
   DestructiveGuardHold,
   DestructiveGuardHoldId,
   type DestructiveGuardHoldResolution,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as Schema from "effect/Schema";
 
 import { planResolution } from "./resolution.ts";

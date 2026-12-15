@@ -3,7 +3,15 @@ import {
   GoalNotificationDeliveryUnknown,
   isGoalNotificationNotDelivered,
 } from "../jones/goals/GoalNotificationDelivery.ts";
-import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
+import {
+  planQueuedSteerBatch,
+  type QueuedSteerBatchMessage,
+} from "@t3tools/shared/jones/queuedSteerBatch";
+import { IngressProvenanceService } from "../jones/ingressProvenance/IngressProvenanceService.ts";
+import {
+  resolveMessageOriginNote,
+  withMessageOriginNote,
+} from "../jones/ingressProvenance/turnOriginNote.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
@@ -141,6 +149,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const ingressProvenance = yield* Effect.serviceOption(IngressProvenanceService);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -642,9 +651,21 @@ export const layer: Layer.Layer<
                 providerTurnId: input.providerTurnId,
                 cause: "The persisted batch membership changed.",
               });
-            const plan = planQueuedSteerBatch(
-              messages.map((row) => ({ message: row!, eligible: true })),
-            );
+            const batchCandidates: Array<{
+              readonly message: QueuedSteerBatchMessage;
+              readonly eligible: boolean;
+            }> = [];
+            for (const row of messages) {
+              const originNote = yield* resolveMessageOriginNote({
+                message: row!,
+                ingressProvenance: Option.getOrUndefined(ingressProvenance),
+              });
+              batchCandidates.push({
+                message: originNote === undefined ? row! : { ...row!, originNote },
+                eligible: true,
+              });
+            }
+            const plan = planQueuedSteerBatch(batchCandidates);
             if (plan.count !== messages.length)
               return yield* new ProviderTurnControlError({
                 threadId: input.threadId,
@@ -718,6 +739,19 @@ export const layer: Layer.Layer<
               cause: "Captured runtime Stop reached this turn before native steer dispatch.",
             });
           }
+          const steerText =
+            batchPayload?.text ??
+            (yield* withMessageOriginNote({
+              message,
+              text: withMessageSenderNote(
+                message,
+                projectComposerContextForProvider({
+                  text: message.text,
+                  records: message.context?.records ?? [],
+                }),
+              ),
+              ingressProvenance: Option.getOrUndefined(ingressProvenance),
+            }));
           return yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -736,15 +770,7 @@ export const layer: Layer.Layer<
                 : {}),
               message: {
                 messageId: message.id,
-                text:
-                  batchPayload?.text ??
-                  withMessageSenderNote(
-                    message,
-                    projectComposerContextForProvider({
-                      text: message.text,
-                      records: message.context?.records ?? [],
-                    }),
-                  ),
+                text: steerText,
                 attachments: batchPayload?.attachments ?? message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

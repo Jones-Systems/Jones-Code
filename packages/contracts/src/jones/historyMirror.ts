@@ -50,6 +50,8 @@ export const HISTORY_MIRROR_LIMITS = {
   defaultMaxBytes: 2 * 1024 * 1024 * 1024,
   defaultPollSeconds: 240,
   defaultRetentionDays: 7,
+  /** Longest offline retention a grant may set. */
+  maxRetentionDays: 90,
 } as const;
 
 export const HistorySource = Schema.Literals(["auto", "live", "mirror"]);
@@ -315,7 +317,9 @@ export const SetHistoryMirrorGrantInput = Schema.Struct({
   allowMirrorSync: Schema.Boolean,
   allowOfflineMirrorRead: Schema.Boolean,
   excludedProjectIds: Schema.Array(ProjectId).check(Schema.isMaxLength(500)),
-  offlineRetentionDays: PositiveInt.check(Schema.isLessThanOrEqualTo(90)),
+  offlineRetentionDays: PositiveInt.check(
+    Schema.isLessThanOrEqualTo(HISTORY_MIRROR_LIMITS.maxRetentionDays),
+  ),
 });
 export type SetHistoryMirrorGrantInput = typeof SetHistoryMirrorGrantInput.Type;
 

@@ -63,6 +63,7 @@ import {
 } from "./ProjectedDispatcherFailure";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
 import { resolveRequestIdentity } from "./requestIdentity";
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
 import { orchestratorRequest, recoverOrchestratorDraft } from "./draft";
@@ -673,6 +674,7 @@ function DispatcherFailureCard({
         input: {
           threadId: target.threadId,
           creationSource: "mobile",
+          ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
           commandId: CommandId.make(metadata.commandId),
           createdAt: metadata.createdAt,
           message: {
