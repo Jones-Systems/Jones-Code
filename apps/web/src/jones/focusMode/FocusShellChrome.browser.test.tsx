@@ -9,7 +9,6 @@ import { page } from "vite-plus/test/browser";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { render } from "../../../test/render";
 import { usePopoutSlotStore } from "../popoutThreads/popoutSlotStore";
-import { WindowedPopoutDock } from "../popoutThreads/WindowedPopoutDock";
 import { FocusShell } from "./FocusShell";
 import { FOCUS_MODE_PREFERENCES_KEY, writeFocusModePreferences } from "./focusModePreferences";
 import { useFocusModeSessionStore } from "./focusModeSession";
@@ -33,10 +32,6 @@ vi.mock("../popoutThreads/PopoutThreadPane", () => ({
     </section>
   ),
   PopoutParkedPane: () => null,
-}));
-vi.mock("../../components/ui/sidebar", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../components/ui/sidebar")>()),
-  useSidebar: () => ({ isMobile: false, open: true }),
 }));
 
 const ENVIRONMENT = EnvironmentId.make("environment-local");
@@ -143,31 +138,19 @@ describe("Focus Mode pop-out chrome", () => {
     expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
   });
 
-  it("publishes no insets outside Focus Mode", async () => {
+  it("publishes no insets outside Focus Mode even when pop-out slots are occupied", async () => {
     await using _fixture = await chromeFixture({ viewport: 1512, focus: false });
+    usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-left"));
+    usePopoutSlotStore.getState().openThreadInSlot("right", threadRef("thread-right"));
     await using _screen = await render(
       <FocusShell>
         <div data-testid="core" />
       </FocusShell>,
     );
     expect(document.querySelector("[data-focus-gutter]")).toBeNull();
+    expect(document.querySelector("[data-jones-popout-dock]")).toBeNull();
+    expect(document.querySelector("[data-jones-popout-slot]")).toBeNull();
     expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("");
-    expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
-  });
-
-  it("publishes the windowed dock's width as the right inset", async () => {
-    await using _fixture = await chromeFixture({ viewport: 1512, focus: false });
-    usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-left"));
-    await using screen = await render(<WindowedPopoutDock sidebarWidth={256} />);
-
-    const dock = document.querySelector<HTMLElement>("[data-jones-popout-dock]");
-    expect(dock).not.toBeNull();
-    expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("");
-    expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe(
-      `${dock!.getBoundingClientRect().width}px`,
-    );
-
-    await screen.unmount();
     expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
   });
 });
@@ -176,19 +159,19 @@ describe("main workspace insets", () => {
   it("keeps the larger share of each side, so one source never clobbers another", () => {
     try {
       setMainWorkspaceInsets("focus-mode", { left: 240, right: 200 });
-      setMainWorkspaceInsets("windowed-popout-dock", { left: 0, right: 320 });
-      expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("240px");
-      expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("320px");
-
-      setMainWorkspaceInsets("windowed-popout-dock", null);
+      setMainWorkspaceInsets("sidebar", { left: 320, right: 0 });
+      expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("320px");
       expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("200px");
+
+      setMainWorkspaceInsets("sidebar", null);
+      expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("240px");
 
       setMainWorkspaceInsets("focus-mode", null);
       expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("");
       expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
     } finally {
       setMainWorkspaceInsets("focus-mode", null);
-      setMainWorkspaceInsets("windowed-popout-dock", null);
+      setMainWorkspaceInsets("sidebar", null);
     }
   });
 });

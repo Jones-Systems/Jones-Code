@@ -18,10 +18,9 @@ import {
 } from "./popoutSlots";
 
 /**
- * Pop-out slots are device-local, like Focus Mode: what sits beside the chat belongs to one
- * display, so it is saved in this browser's storage and needs no server or contract change. A
- * Workstream slot keeps its Workstream, the thread picked in it and its sidebar choice here too, so
- * leaving Focus Mode or restarting brings the same gutters back.
+ * Pop-out slots are device-local, saved in browser storage with no server or contract change.
+ * Thread and Workstream slots (including picked thread and sidebar state) stay persisted when
+ * leaving Focus Mode or restarting so re-entering Focus Mode restores the same gutters.
  */
 export const POPOUT_SLOTS_STORAGE_KEY = "jones:popout-threads:v1";
 

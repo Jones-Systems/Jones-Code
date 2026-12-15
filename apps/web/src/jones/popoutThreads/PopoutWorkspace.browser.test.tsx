@@ -44,7 +44,9 @@ import {
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
-import { usePopoutSlotStore } from "./popoutSlotStore";
+import { MAIN_RIGHT_INSET_PROPERTY } from "../focusMode/mainWorkspaceInsets";
+import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
+import { threadSlot } from "./popoutSlots";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 
 // The app, routes, panes and placement hooks all run against the normal client runtime.
@@ -346,27 +348,38 @@ it("restores the gutter draft and Details after the main panel takes over", asyn
   expect(chat()!.getBoundingClientRect().toJSON()).toEqual(closedChat);
 });
 
-it("keeps the panel in a sheet while the sidebar and dock leave a narrow outlet", async () => {
+it("returns the plain standard UI outside Focus Mode and restores saved gutters when re-entering Focus Mode", async () => {
   await using _fixture = workspaceFixture();
-  await page.viewport(1366, 900);
+  await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(false);
-  await expect.poll(() => document.querySelector("[data-jones-popout-dock]")).not.toBeNull();
   await expect.poll(() => document.querySelector("[data-right-panel-toggle]")).not.toBeNull();
-  await panelToggle().click();
-  await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("sheet");
 
-  await userEvent.keyboard("{Escape}");
-  await expect.poll(panel).toBeNull();
-  await page.viewport(1512, 982);
-  await expect.poll(() => chat()?.getBoundingClientRect().width).toBe(836);
-  await panelToggle().click();
-  await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("sheet");
-  expect(chat()?.getBoundingClientRect().width).toBe(836);
+  // Outside Focus Mode, occupied slots render no right-edge dock or pop-out pane and add no inset.
+  expect(document.querySelector("[data-jones-popout-dock]")).toBeNull();
+  expect(document.querySelector("[data-jones-popout-slot]")).toBeNull();
+  expect(document.documentElement.style.getPropertyValue(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
 
-  await page.viewport(1920, 1080);
+  // Standard right panel layout applies directly without any windowed dock squeeze.
+  await panelToggle().click();
   await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("inline");
-  await expect.poll(() => chat()?.getBoundingClientRect().width).toBe(704);
+  await panelToggle().click();
+  await expect.poll(panel).toBeNull();
+
+  // Both occupied slots remain persisted in the store and localStorage.
+  const expectedLeft = threadSlot(scopeThreadRef(ENVIRONMENT_ID, beta.id));
+  const expectedRight = threadSlot(scopeThreadRef(ENVIRONMENT_ID, gamma.id));
+  expect(usePopoutSlotStore.getState().left).toEqual(expectedLeft);
+  expect(usePopoutSlotStore.getState().right).toEqual(expectedRight);
+  const stored = JSON.parse(localStorage.getItem(POPOUT_SLOTS_STORAGE_KEY) ?? "null") as {
+    readonly state?: { readonly left?: unknown; readonly right?: unknown };
+  } | null;
+  expect(stored?.state).toEqual({ left: expectedLeft, right: expectedRight });
+
+  // Re-entering Focus Mode restores both gutter panes.
+  writeFocusModePreferences({ manualFocusModeEnabled: true, focusModeLayout: "centered" });
+  await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
+  await expect.poll(() => slot("right")?.textContent).toContain(gamma.title);
 });
 
 it("leaves room for the active title alongside unavailable host status in Focus Mode", async () => {

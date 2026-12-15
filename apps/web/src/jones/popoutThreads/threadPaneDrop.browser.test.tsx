@@ -29,7 +29,6 @@ import {
 } from "../workstreams/workstreamReferenceDrop";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot, workstreamSlot } from "./popoutSlots";
-import { setDockedMainOutletWidth } from "./windowedDockLayout";
 
 // What the panes read from the app, held where the tests can change it. `navigate` moves the main
 // chat the way the router would, so a drop that opens a thread in main changes what is mounted.
@@ -422,7 +421,6 @@ function resetState() {
   harness.composerDrops.length = 0;
   harness.workstreamLinks.length = 0;
   finishWorkstreamReferenceDrag();
-  setDockedMainOutletWidth(null);
 }
 
 /** A wide enough window that the chat column is much wider than the composer in it. */
@@ -834,56 +832,28 @@ describe("occupied pop-out panes", () => {
   });
 });
 
-describe("the windowed dock", () => {
-  it("swaps a thread into the docked pane and still opens one in the main chat", async () => {
+describe("outside Focus Mode", () => {
+  it("renders no pop-out dock while still letting a drop open a thread in the main chat and preserving saved slots", async () => {
     await using _fixture = await fixture({ focus: false });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
     usePopoutSlotStore.getState().openThreadInSlot("right", b);
     await using _screen = await mount(<App />, {
       main: c,
-      ready: [
-        () => document.querySelector("[data-jones-popout-dock]"),
-        () => paneTimeline("right"),
-      ],
+      ready: [mainTimeline],
     });
     expect(document.querySelector("[data-focus-mode='off']")).not.toBeNull();
-
-    const onDock = pointIn(paneTimeline("right"));
-    await dragTo(d, onDock);
-    expect(labelOf(paneTimeline("right")!)).toBe("Drop to swap thread");
-    await release(onDock);
-    expect(slots()).toEqual({ left: null, right: threadSlot(d) });
-    expect(harness.navigate).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-jones-popout-dock]")).toBeNull();
+    expect(document.querySelector("[data-jones-popout-slot]")).toBeNull();
 
     const onMain = pointIn(mainTimeline(), 0.5, 0.2);
-    await dragTo(a, onMain);
+    await dragTo(d, onMain);
     expect(labelOf(mainTimeline()!)).toBe("Drop to open thread");
     await release(onMain);
     expect(harness.navigate).toHaveBeenCalledExactlyOnceWith({
       to: "/$environmentId/$threadId",
-      params: { environmentId: env, threadId: "thread-a" },
+      params: { environmentId: env, threadId: "thread-d" },
     });
-    expect(slots()).toEqual({ left: null, right: threadSlot(d) });
-  });
-
-  it("takes no drop in the dock's composer margin either", async () => {
-    await using _fixture = await fixture({ focus: false });
-    usePopoutSlotStore.getState().openThreadInSlot("right", b);
-    await using _screen = await mount(<App />, {
-      main: c,
-      ready: [() => paneTimeline("right")],
-    });
-
-    const dock = slotPane("right")!.getBoundingClientRect();
-    const form = paneComposer("right")!.getBoundingClientRect();
-    // The dock is barely wider than the editor, so use the strip under the editor's top edge.
-    const beside = { x: dock.left + 4, y: form.top + form.height / 2 };
-    await dragTo(d, beside);
-    expect(overElements()).toEqual([]);
-    await release(beside);
-
-    expect(slots()).toEqual({ left: null, right: threadSlot(b) });
-    expect(harness.navigate).not.toHaveBeenCalled();
-    expect(harness.composerDrops).toEqual([]);
+    expect(slots()).toEqual({ left: threadSlot(a), right: threadSlot(b) });
   });
 });
 

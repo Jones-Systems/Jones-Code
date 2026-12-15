@@ -3,9 +3,9 @@ import { ScopedThreadRef } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
- * Pop-out slots hold a thread or a Workstream beside the main chat: the left and right gutters in
- * Focus Mode, one docked column (threads only) when windowed. This module is the pure model; the
- * store persists it.
+ * Pop-out slots hold a thread or a Workstream in the left and right gutters in Focus Mode.
+ * Leaving Focus Mode hides the gutters while keeping slots persisted in storage so re-entering
+ * Focus Mode restores them. This module is the pure model; the store persists it.
  */
 export type PopoutSlotName = "left" | "right";
 
