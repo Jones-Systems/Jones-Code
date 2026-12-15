@@ -212,6 +212,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 workstream assign",
   "t3 workstream unassign",
   "t3 workstream read",
+  "t3 workstream always-show",
   "t3 settings",
   "t3 settings list",
   "t3 settings get",
