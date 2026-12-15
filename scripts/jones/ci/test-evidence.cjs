@@ -86,6 +86,9 @@ function main() {
     repository: process.env.GITHUB_REPOSITORY,
     commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     eventCommit: process.env.GITHUB_SHA,
+    // Result reuse accepts a receipt only from a canonical main push.
+    event: process.env.GITHUB_EVENT_NAME ?? null,
+    ref: process.env.GITHUB_REF ?? null,
     run: process.env.GITHUB_RUN_ID,
     attempt: process.env.GITHUB_RUN_ATTEMPT,
     job: process.env.GITHUB_JOB,

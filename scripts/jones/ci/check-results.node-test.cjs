@@ -129,7 +129,7 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     Object.keys(jobs)
       .filter((name) => name !== "check")
       .sort(),
-    [...REQUIRED_JOBS, "server_cache_cold", "server_cache_warm"].sort(),
+    [...REQUIRED_JOBS, "server_cache_cold", "server_cache_warm", "server_r2_publisher"].sort(),
   );
   const needed = jobs.check
     .match(/needs:\s*\[([\s\S]*?)\]/)[1]

@@ -838,6 +838,17 @@
       "scope": "The advisory Linux pilot compares a cold and restored weighted shard with the required fresh run. Per-file Vite+ tasks can optionally declare their case reports as cache outputs. The existing upstream task fixture proves report replay, dependency invalidation and failure propagation. The Jones evidence adapter compares file and case identities, keeps transfer evidence fresh, and audits a hit without caching."
     },
     {
+      "id": "server-r2-result-cache",
+      "tests": [
+        "scripts/jones/ci/server-hosted-run.node-test.mjs",
+        "scripts/jones/ci/server-result-inputs.node-test.mjs",
+        "scripts/jones/ci/server-result-manifest.node-test.mjs",
+        "scripts/jones/ci/server-result-wire.test.ts",
+        "scripts/jones/ci/server-result-workflow.node-test.mjs"
+      ],
+      "scope": "Per-file server test results travel through the deployed Jones task cache Worker as one manifest per canonical main run, without Worker changes. The wire test drives the client against the Worker's vendored CBOR and multipart parsers, read-only. Input digests cover each test, its transitive imports, named fixtures, shared setup and the toolchain; unresolvable inputs make a file ineligible, and the real tree is sized against the 4 MiB value limit. A pull request shard resolves the marker artifact through the Actions API, verifies the manifest bytes and producer metadata, reuses only matching files and always audits one fresh. Every cache failure, including 429, 5xx, Cloudflare 1027, timeout and redirect, runs the whole shard in one Vitest invocation with the cache credentials and include marker removed. The workflow tests keep OIDC on the publisher job only and the off switch effective."
+    },
+    {
       "id": "jones-update-qualification-gates",
       "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
       "scope": "Every Jones-owned module imported by the install and update entry points selects the update qualification workflow, its macOS gate and, for the renderer fixture's imports, its Preview gate. The test parses the three path gates from the workflow and walks Jones-owned imports, stopping at listed shared infrastructure. It runs in the required Test job."

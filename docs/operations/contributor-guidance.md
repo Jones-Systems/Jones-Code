@@ -575,6 +575,9 @@ Every other check is advisory:
   and installed SEA measurements; failed or unknown evidence is not qualification);
 - `Server Result Cache` cold and warm pilots (one weighted Linux shard against
   the ordinary fresh run, using GitHub Actions cache);
+- `Server Cache (main R2 publisher)` (after all fresh main server shards pass,
+  stores one per-file result manifest in the Jones task cache and leaves a marker
+  artifact; it never fails main);
 - `Native enrollment candidate`;
 - `Linux CLI artifacts`;
 - `Mac Desktop Artifact`, including the opt-in #873 original-worker reproduction job;
@@ -598,6 +601,12 @@ If the selected shard includes the system service control test, that test also
 runs fresh because Vite's cache tracer would alter the environment it checks.
 The warm job summary records the comparison and elapsed times. The pilot
 result archive is scoped to the experiment.
+
+When the repository Actions variable `JONES_TASK_CACHE_URL` is set and
+`JONES_SERVER_R2_CACHE` is not `off`, server shards use the per-file R2
+manifest described below and bypass the GitHub Actions archive path that
+the next two paragraphs describe. Set `JONES_SERVER_R2_CACHE=off` to return
+to that archive path, which `JONES_SERVER_RESULT_CACHE=on` enables.
 
 Set the repository Actions variable `JONES_SERVER_RESULT_CACHE=on` to enable
 per-file result reuse on every selected Linux server shard of eligible
@@ -631,6 +640,48 @@ each group and stops at 9 GiB or when PR archives run out. A failed open PR
 lookup skips cleanup. Shared branch caches stay outside this cleanup. GitHub's
 own repository-wide eviction still applies at its limit. When headroom is low
 or unknown and there is no usable archive, the shard runs fresh.
+
+#### Server results shared through the Jones task cache (R2)
+
+Fresh main shards are the only source. After every serial shard of a
+canonical `ci.yml` push to `main` pass, the advisory `Server Cache (main R2
+publisher)` job reads that run's shard receipts and stores one compact manifest
+in the already-deployed `jones-task-cache` Worker. Each reusable file has an
+input digest, its case digest and its passed, skipped and failed counts. The
+digest covers the test file, the sorted transitive local imports, fixtures and
+paths the sources name, the shared Vitest setup, the shard planner and lock
+files, and the Node, platform and Vite+ versions. A test with an input it
+cannot resolve statically, a fixture tree over 400 files or 8 MiB, or an
+always-fresh test is not reusable and runs fresh. The manifest is about 0.3 MiB
+(0.1 MiB gzipped) against the Worker's 4 MiB value limit and uses no blob
+upload. It is the only server job with `id-token: write`; it uploads an immutable artifact
+named `jones-server-r2-manifest-v1-<sha12>-a<attempt>-<sha256>` after the store
+succeeds. `test_server` keeps `contents: read` and `actions: read` and no OIDC
+permission. A Cloudflare outage makes the publisher warn and skip the marker;
+it never fails main.
+
+A trusted same-repository pull request shard (not a fork or Dependabot, with
+`T3_TASK_CACHE_READ_TOKEN` present) asks the Actions API for the newest
+successful canonical main `ci.yml` push that is an ancestor of the pull request
+base and has such a marker. It makes one `/fetch`, requires the bytes to hash
+to the marker's SHA-256, and requires the manifest's repository, commit, run,
+attempt, Node, platform and architecture to match. Files whose current input
+digest equals the manifest's are reused. The shard then runs every other file,
+plus one deterministically rotated reused file as a mandatory audit, in one
+Vitest invocation with the same lane layout; the cache credentials and
+`T3_CACHED_TEST_INCLUDE` are removed from Vitest's environment. The audit's
+fresh case digest and counts must equal the manifest's, or the shard fails.
+Every cache or GitHub problem (missing token, rate limit, 5xx, Cloudflare 1027,
+timeout, redirect, malformed CBOR, SHA-256 or metadata mismatch, no marker)
+is logged as a structured fallback reason and runs the whole shard fresh.
+The shard's `server-result-cache.json` records each file as fresh or cached with
+its producer, and the Vitest JSON stays fresh evidence only. These shards do
+not contribute timings; fresh serial main shards still produce the weights.
+
+For a rollback of the R2 path, set `JONES_SERVER_R2_CACHE` to `off`. The
+next shard attempt reads the variable again, skips the publisher and runs the
+full shard. Re-run the affected jobs to replace a shard's result with fresh
+evidence.
 
 For a rollback, go to **Settings → Secrets and variables → Actions → Variables**
 and set `JONES_SERVER_RESULT_CACHE` to `off` or remove it. Re-run the affected

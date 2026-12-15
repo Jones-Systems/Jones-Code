@@ -557,6 +557,7 @@ NodeTest.test(
       "server-hosted-parallel.vitest.mjs",
       "server-hosted-run.mjs",
       "server-result-cache.mjs",
+      "server-result-manifest.mjs",
       "../../lib/sharded-tests.ts",
       "../../lib/cached-tests.ts",
     ]) {
