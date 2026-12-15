@@ -2788,12 +2788,22 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const conversationTurn =
+      const conversationTurnResult =
         !preparedCheckoutRequired &&
         Option.isSome(conversations) &&
         projection.thread.worktreePath === null
-          ? yield* conversations.value.startTurn(projection.thread.id, run.id)
-          : null;
+          ? yield* conversations.value.startTurn(projection.thread.id, run.id).pipe(Effect.result)
+          : undefined;
+      if (conversationTurnResult?._tag === "Failure") {
+        if (input.willRetry === true) return yield* conversationTurnResult.failure;
+        yield* settleStartFailure({
+          signal: "conversation-workspace-failure",
+          title: "Couldn't open conversation workspace",
+          error: conversationTurnResult.failure,
+        });
+        return;
+      }
+      const conversationTurn = conversationTurnResult?.success ?? null;
       if (conversationTurn !== null) {
         const instance = Option.isSome(instanceRegistry)
           ? yield* instanceRegistry.value.getInstance(run.modelSelection.instanceId)
