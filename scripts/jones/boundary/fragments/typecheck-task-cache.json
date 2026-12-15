@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "typecheck-task-cache",
+  "jonesOwnedPaths": [".github/actions/jones-setup-task-cache/action.yml"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}
