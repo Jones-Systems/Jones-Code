@@ -8,6 +8,7 @@ const support = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mj
   : "../support/";
 const { SecondaryServer, SECONDARY } = await import(`${support}secondary-server.mjs`);
 const { EndpointTrace, assertPinRouting } = await import(`${support}endpoint-trace.mjs`);
+const { waitForRowToSettle } = await import(`${support}native-ui.mjs`);
 const A = "http://127.0.0.1:43773";
 const B = SECONDARY.origin;
 const hash = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -606,11 +607,13 @@ export default async function twoServersOneClient(ctx) {
       assertPinSnapshot(await take(() => b.readSnapshot()), fixture, false);
       await uiPin(identity.environmentId, fixture.threadId, false);
       await uiPin(identity.primaryEnvironmentId, fixture.threadId, false);
-      await take(() =>
-        row(identity.environmentId, fixture.threadId, false)
-          .getByRole("button", { name: fixture.title })
-          .click({ timeout: 5000 }),
-      );
+      const openTarget = row(identity.environmentId, fixture.threadId, false).getByRole("button", {
+        name: fixture.title,
+      });
+      // Pairing B inserts its rows among A's, and the sidebar shift guard drops a press on a row
+      // that moved within the last 500 ms.
+      await take(() => waitForRowToSettle(openTarget, { timeoutMs: 5000 }));
+      await take(() => openTarget.click({ timeout: 5000 }));
       await take(() =>
         ctx.page.waitForFunction(
           ({ environmentId, threadId }) => location.hash === `#/${environmentId}/${threadId}`,

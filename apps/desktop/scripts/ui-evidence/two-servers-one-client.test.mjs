@@ -43,11 +43,17 @@ function finalizationFixture({
   const page = new NodeEvents.EventEmitter();
   const trace = new EndpointTrace("t", { drainTimeoutMs: 10 });
   trace.attach(page);
-  if (pending)
-    page.emit("request", {
+  if (pending) {
+    const request = {
       url: () => "http://127.0.0.1:43773/api",
+      method: () => "GET",
+      headers: () => ({}),
       allHeaders: () => new Promise(() => {}),
-    });
+    };
+    page.emit("request", request);
+    // A finished request has sent headers; never reading them must fail the drain.
+    page.emit("requestfinished", request);
+  }
   const writes = [],
     events = [];
   let stops = 0,
@@ -173,20 +179,18 @@ NodeTest.test(
   "observations completed during drain are secret-scanned before cleanup wipes matchers",
   async () => {
     const f = finalizationFixture();
-    let resolve;
-    f.page.emit("request", {
-      url: () => "http://private-secret/api",
-      method: () => "GET",
-      allHeaders: () =>
-        new Promise((done) => {
-          resolve = done;
-        }),
-    });
+    // Draining may change the summary after the first scan; the second scan must see it.
+    let drained = false;
     const flush = f.trace.flush.bind(f.trace);
-    f.trace.flush = () => {
-      resolve({});
-      return flush();
+    const summary = f.trace.summary.bind(f.trace);
+    f.trace.flush = async () => {
+      await flush();
+      drained = true;
     };
+    f.trace.summary = () => ({
+      ...summary(),
+      ...(drained ? { lateObservation: "http://private-secret/api" } : {}),
+    });
     NodeAssert.equal((await f.run()).message, "secret-in-evidence-or-write-failed");
     NodeAssert.equal(f.stops(), 1);
     NodeAssert.equal(f.writes.length, 1);

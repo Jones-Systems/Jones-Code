@@ -219,6 +219,7 @@ export class EndpointTrace {
   #incomplete = false;
   #pendingAtTimeout = null;
   #pendingDiagnosticsAtTimeout = null;
+  #closedBeforeHeaders = 0;
   #sealed = false;
   #disposed = false;
   #diagnosticNow;
@@ -356,6 +357,20 @@ export class EndpointTrace {
         if (!this.#sealed && metadata) metadata[field] = true;
       });
     }
+    // Chromium reports a request's sent headers only once it has a response, so a held long-poll
+    // keeps them pending. A request that answered, finished or failed has them; the drain waits
+    // for those alone.
+    listen(page, "response", (response) => {
+      let request;
+      try {
+        request = response.request();
+      } catch {
+        if (!this.#sealed) this.#failure ??= "renderer-network-unobservable";
+        return;
+      }
+      const metadata = requests.get(request);
+      if (!this.#sealed && metadata) metadata.responded = true;
+    });
     listen(page, "request", (request) => {
       const slot = this.#reserve();
       if (!slot) return;
@@ -366,38 +381,59 @@ export class EndpointTrace {
         requestClass: requestClass(request),
         pathTemplate: "unavailable",
         headerState: "pending",
+        responded: false,
         requestFinished: false,
         requestFailed: false,
         lifecycle,
       };
       requests.set(request, metadata);
-      const pending = (async () => {
+      let authFp;
+      try {
         const url = endpoint(request.url());
         metadata.originClass = originClass(url);
         metadata.pathTemplate = endpointPathTemplate(url);
-        const headers = await request.allHeaders();
-        if (this.#sealed) return;
-        metadata.headerState = "resolved";
-        const auth = headers.authorization;
+        // The headers the page set, available when the request starts. Desktop's main-process
+        // header policy removes headers and adds none, so these carry the credential the renderer
+        // chose. Every request is fingerprinted here, including one whose answer never arrives.
+        const auth = request.headers().authorization;
+        authFp = auth ? this.fingerprint(auth) : null;
         // ElectronProtocol.ts serves packaged assets at t3code://app, outside HTTP endpoints.
         const packagedAsset = url.protocol === "t3code:" && url.hostname === "app";
         if ((packagedAsset || ["file:", "data:", "blob:"].includes(url.protocol)) && !auth) {
           this.#localAssetRequests++;
+        } else {
+          this.#entries.push({
+            ...slot,
+            kind: "request",
+            method: request.method(),
+            origin: url.origin,
+            pathname: url.pathname,
+            authFp,
+          });
+        }
+      } catch {
+        metadata.headerState = "rejected";
+        requests.delete(request);
+        this.#failure ??= "renderer-network-unobservable";
+        return;
+      }
+      const pending = (async () => {
+        const headers = await request.allHeaders();
+        if (this.#sealed) return;
+        metadata.headerState = "resolved";
+        const auth = headers.authorization;
+        // The sent headers must carry the credential already fingerprinted from the page's.
+        if ((auth ? this.fingerprint(auth) : null) !== authFp)
+          this.#failure ??= "renderer-header-mismatch";
+      })().catch((error) => {
+        if (this.#sealed) return;
+        if (metadata.headerState === "pending") metadata.headerState = "rejected";
+        // A closed page has no sent headers left to read; its page-set credential was checked above.
+        if (lifecycle.pageClosed || error?.name === "TargetClosedError") {
+          this.#closedBeforeHeaders++;
           return;
         }
-        this.#entries.push({
-          ...slot,
-          kind: "request",
-          method: request.method(),
-          origin: url.origin,
-          pathname: url.pathname,
-          authFp: auth ? this.fingerprint(auth) : null,
-        });
-      })().catch(() => {
-        if (!this.#sealed) {
-          if (metadata.headerState === "pending") metadata.headerState = "rejected";
-          this.#failure ??= "renderer-network-unobservable";
-        }
+        this.#failure ??= "renderer-network-unobservable";
       });
       this.#pending.set(pending, metadata);
       // EventEmitter ignores this receipt; injected observers can await terminal bookkeeping.
@@ -466,19 +502,29 @@ export class EndpointTrace {
     });
   }
 
+  // Sent headers exist once a request answered, finished or failed; an unanswered one has none yet.
+  #drainable() {
+    const pending = [];
+    for (const [promise, metadata] of this.#pending)
+      if (metadata.responded || metadata.requestFinished || metadata.requestFailed)
+        pending.push([promise, metadata]);
+    return pending;
+  }
+
   async flush() {
     if (this.#sealed) throw new Error(this.#failure ?? "renderer-trace-disposed");
     let timer;
     try {
       const deadline = new Promise((_, reject) => {
         timer = setTimeout(() => {
+          const drainable = this.#drainable();
           this.#incomplete = true;
-          this.#pendingAtTimeout = this.#pending.size;
+          this.#pendingAtTimeout = drainable.length;
           if (this.#pendingDiagnosticsAtTimeout === null) {
             const now = performance.now();
             const samples = [];
             // Capture before timeout cleanup detaches the current page; retain no live references.
-            for (const metadata of this.#pending.values()) {
+            for (const [, metadata] of drainable) {
               if (samples.length === 16) break;
               samples.push(
                 Object.freeze({
@@ -490,6 +536,7 @@ export class EndpointTrace {
                   reloadTiming: this.#reloadTiming(metadata),
                   ageMs: Math.max(0, now - metadata.t),
                   headerState: metadata.headerState,
+                  responded: metadata.responded,
                   requestFinished: metadata.requestFinished,
                   requestFailed: metadata.requestFailed,
                   pageClosed: metadata.lifecycle.pageClosed,
@@ -500,7 +547,8 @@ export class EndpointTrace {
             this.#pendingDiagnosticsAtTimeout = Object.freeze({
               currentGeneration: this.#generation,
               samples: Object.freeze(samples),
-              omittedCount: this.#pending.size - samples.length,
+              omittedCount: drainable.length - samples.length,
+              awaitingResponseCount: this.#pending.size - drainable.length,
             });
           }
           this.#sealed = true;
@@ -509,8 +557,9 @@ export class EndpointTrace {
           reject(new Error(this.#failure));
         }, this.#drainTimeoutMs);
       });
-      // Include observations arriving during the drain without extending its deadline.
-      while (this.#pending.size) await Promise.race([Promise.all(this.#pending.keys()), deadline]);
+      // Include observations answering during the drain without extending its deadline.
+      for (let drainable = this.#drainable(); drainable.length; drainable = this.#drainable())
+        await Promise.race([Promise.all(drainable.map(([promise]) => promise)), deadline]);
     } finally {
       clearTimeout(timer);
     }
@@ -549,7 +598,9 @@ export class EndpointTrace {
   summary() {
     const counts = {};
     for (const entry of this.#entries) {
-      const key = `${entry.generation} ${entry.origin} ${entry.kind} ${entry.tag ?? ""}`;
+      // Requests are recorded as they start, so another host's origin never reaches evidence.
+      const origin = [A, B].includes(entry.origin) ? entry.origin : "other";
+      const key = `${entry.generation} ${origin} ${entry.kind} ${entry.tag ?? ""}`;
       counts[key] = (counts[key] ?? 0) + 1;
     }
     return {
@@ -560,6 +611,8 @@ export class EndpointTrace {
       failure: this.#failure,
       incomplete: this.#incomplete,
       pending: this.#pending.size,
+      awaitingResponse: this.#pending.size - this.#drainable().length,
+      closedBeforeHeaders: this.#closedBeforeHeaders,
       pendingAtTimeout: this.#pendingAtTimeout,
       drainTimeoutMs: this.#drainTimeoutMs,
       pendingDiagnosticsAtTimeout: structuredClone(this.#pendingDiagnosticsAtTimeout),
