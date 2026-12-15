@@ -49,7 +49,7 @@ export function readSessionSidebarEnvironmentFilters(
   }
 }
 
-export function writeSessionSidebarEnvironmentFilters(
+function writeSessionSidebarEnvironmentFilters(
   filters: SidebarEnvironmentFilters,
   storage: Pick<Storage, "setItem" | "removeItem"> | null = defaultSessionStorage(),
 ): void {

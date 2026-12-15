@@ -51,7 +51,7 @@ export function readSessionThreadStatusFilter(
   }
 }
 
-export function writeSessionThreadStatusFilter(
+function writeSessionThreadStatusFilter(
   filter: ThreadStatusFilter,
   storage: Pick<Storage, "setItem" | "removeItem"> | null = defaultSessionStorage(),
 ): void {
