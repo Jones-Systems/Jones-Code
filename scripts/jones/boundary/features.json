@@ -2623,7 +2623,7 @@
         "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
         "apps/server/src/mcp/McpToolAccess.test.ts",
         "apps/server/src/mcp/McpHttpServer.test.ts",
-        "apps/server/src/jones/peerTransport/PeerAuthentication.http.test.ts",
+        "apps/server/src/jones/peerTransport/LinkedRequestContext.http.test.ts",
         "apps/server/src/mcp/linkOrigin.test.ts",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts",
