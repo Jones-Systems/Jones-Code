@@ -22,6 +22,7 @@ const actions = {
   delete: "delete the Workstream",
   assign: "move this thread",
   unassign: "remove this thread",
+  alwaysShow: "update always showing",
   cancelOperation: "cancel the close request",
   manageFleet: "change Workstream sync settings",
   resolveOperation: "resolve the Workstream conflict",

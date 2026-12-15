@@ -18,6 +18,8 @@ import {
   providerUpdatePresentationAttempt,
   type ProviderUpdateMachine,
 } from "./providerUpdateController";
+import { buildProviderUpdateSidebarPillSnapshot } from "./providerUpdatePillView";
+import type { ProviderUpdateGroups, ProviderUpdateIssue } from "./providerUpdateObservation";
 
 const environmentId = EnvironmentId.make("provider-controller");
 function provider(
@@ -430,5 +432,201 @@ describe("provider update controller", () => {
       ["claude", "updated"],
     ]);
     expect(controller.getSnapshot().get(environmentId)?.phase).toBe("succeeded");
+  });
+});
+
+describe("buildProviderUpdateSidebarPillSnapshot", () => {
+  const mini = EnvironmentId.make("env-mini");
+  const laptop = EnvironmentId.make("env-laptop");
+
+  function makePillProvider(
+    driver: "claudeAgent" | "codex",
+    instanceId: string,
+    overrides: Partial<ServerProvider> = {},
+  ): ServerProvider {
+    return {
+      ...provider(instanceId),
+      driver: ProviderDriverKind.make(driver),
+      version: "2.1.346",
+      versionAdvisory: {
+        status: "behind_latest",
+        currentVersion: "2.1.346",
+        latestVersion: "2.1.347",
+        updateCommand: "claude update",
+        canUpdate: true,
+        checkedAt: "2026-12-14T20:00:00.000Z",
+        message: "Update available.",
+      },
+      ...overrides,
+    };
+  }
+
+  function makeGroup(
+    envId: EnvironmentId,
+    label: string,
+    providers: ServerProvider[],
+  ): ProviderUpdateGroups[number] {
+    const candidates = collectProviderUpdateCandidates(providers);
+    return {
+      environmentId: envId,
+      label,
+      isPrimary: envId === laptop,
+      isSettling: false,
+      candidates,
+      allCandidates: candidates,
+      availableCandidates: candidates,
+      providers,
+      attempt: undefined,
+      canManage: true,
+      connected: true,
+    };
+  }
+
+  it("formats loading, green success, attention, and available sidebar pill snapshots", () => {
+    const running = makePillProvider("claudeAgent", "claudeAgent", {
+      updateState: {
+        updateId: "u1",
+        status: "running",
+        startedAt: "2026-12-14T20:00:00.000Z",
+        finishedAt: null,
+        message: "Running claude update",
+        output: null,
+      },
+    });
+    const loadingPill = buildProviderUpdateSidebarPillSnapshot({
+      phase: "installing",
+      key: "installing:1",
+      activeCount: 2,
+      completed: 0,
+      completedProviders: [],
+      groups: [
+        makeGroup(mini, "MJones's Mac mini (2)", [running]),
+        makeGroup(laptop, "Malcolm's MacBook Pro", [running]),
+      ],
+      visibleIssues: [],
+      successDismissMs: 3_000,
+    });
+    expect(loadingPill).toMatchObject({
+      phase: "installing",
+      tone: "loading",
+      title: "Updating Claude",
+      dismissible: false,
+    });
+    expect(loadingPill.description).toContain("MJones's Mac mini (2)");
+    expect(loadingPill.description).toContain("Malcolm's MacBook Pro");
+
+    const successPill = buildProviderUpdateSidebarPillSnapshot({
+      phase: "success",
+      key: "success:1",
+      activeCount: 0,
+      completed: 1,
+      completedProviders: [{ driver: ProviderDriverKind.make("claudeAgent"), version: "2.1.347" }],
+      groups: [],
+      visibleIssues: [],
+      successDismissMs: 3_000,
+    });
+    expect(successPill).toEqual({
+      key: "success:1",
+      phase: "success",
+      tone: "success",
+      title: "Claude updated: v2.1.347",
+      description: "New sessions will use the updated provider. Click for details.",
+      dismissible: false,
+      dismissAfterVisibleMs: 3_000,
+    });
+
+    const claudeIssue: ProviderUpdateIssue = {
+      key: "k1",
+      dismissalPrefix: "k1=",
+      latestVersion: "2.1.347",
+      environmentId: mini,
+      label: "MJones's Mac mini (2)",
+      provider: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+      },
+      kind: "unchanged",
+      message: "Update command completed, but the provider cannot start.",
+    };
+    expect(
+      buildProviderUpdateSidebarPillSnapshot({
+        phase: "attention",
+        key: "attention:1",
+        activeCount: 0,
+        completed: 0,
+        completedProviders: [],
+        groups: [],
+        visibleIssues: [claudeIssue],
+        successDismissMs: 3_000,
+      }),
+    ).toMatchObject({
+      tone: "warning",
+      title: "Claude update could not be verified",
+      dismissible: true,
+    });
+
+    expect(
+      buildProviderUpdateSidebarPillSnapshot({
+        phase: "attention",
+        key: "attention:2",
+        activeCount: 0,
+        completed: 0,
+        completedProviders: [],
+        groups: [],
+        visibleIssues: [
+          claudeIssue,
+          {
+            ...claudeIssue,
+            key: "k2",
+            provider: {
+              driver: ProviderDriverKind.make("codex"),
+              instanceId: ProviderInstanceId.make("codex"),
+            },
+            kind: "failed",
+          },
+        ],
+        successDismissMs: 3_000,
+      }),
+    ).toMatchObject({
+      tone: "error",
+      title: "Provider updates need attention",
+      dismissible: true,
+    });
+
+    const codexGroup = makeGroup(laptop, "Laptop", [makePillProvider("codex", "codex")]);
+    expect(
+      buildProviderUpdateSidebarPillSnapshot({
+        phase: "available",
+        key: "avail:1",
+        activeCount: 0,
+        completed: 0,
+        completedProviders: [],
+        groups: [codexGroup],
+        visibleIssues: [],
+        successDismissMs: 3_000,
+      }),
+    ).toMatchObject({
+      tone: "available",
+      title: "Codex update available",
+      dismissible: true,
+    });
+
+    const claudeGroup = makeGroup(mini, "Mini", [makePillProvider("claudeAgent", "claudeAgent")]);
+    expect(
+      buildProviderUpdateSidebarPillSnapshot({
+        phase: "available",
+        key: "avail:2",
+        activeCount: 0,
+        completed: 0,
+        completedProviders: [],
+        groups: [codexGroup, claudeGroup],
+        visibleIssues: [],
+        successDismissMs: 3_000,
+      }),
+    ).toMatchObject({
+      tone: "available",
+      title: "Provider updates available",
+      dismissible: true,
+    });
   });
 });

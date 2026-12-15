@@ -6,7 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 import { jonesCandidateHandle } from "@t3tools/shared/jones/jonesActions";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi, type TestContext } from "vite-plus/test";
 import {
   QualifiedRuntimeBlockedError,
   verifyStagedQualifiedRuntime,
@@ -40,37 +40,31 @@ import {
   type PreparationHome,
 } from "./Preparation.testkit.ts";
 
-const homes: PreparationHome[] = [];
-const supervisors = new Map<PreparationHome, PreparationSupervisor[]>();
-afterEach(async () => {
-  const failures: Error[] = [];
-  for (const home of homes.splice(0)) {
+type TrackedHome = PreparationHome & { supervisors: PreparationSupervisor[] };
+
+async function home({ onTestFinished }: Pick<TestContext, "onTestFinished">): Promise<TrackedHome> {
+  const created: TrackedHome = { ...(await makePreparationHome()), supervisors: [] };
+  onTestFinished(async () => {
     try {
       // A caller's stage outcome does not join its automatic cleanup worker. Join the real
       // pending sweep before disposal, including when a preceding test assertion failed.
-      for (const supervisor of supervisors.get(home) ?? [])
-        await joinPreparationCleanup(supervisor);
-      await home.remove();
+      for (const supervisor of created.supervisors) await joinPreparationCleanup(supervisor);
+      await created.remove();
     } catch (cause) {
       // Do not delete a synthetic home whose process/native release or cleanup is uncertain.
       // Report its retained location while the runner also keeps the original test failure.
-      failures.push(new Error(`Preparation fixture evidence retained at ${home.root}`, { cause }));
-    } finally {
-      supervisors.delete(home);
+      throw new Error(`Preparation fixture evidence retained at ${created.root}`, { cause });
     }
-  }
-  if (failures.length > 0)
-    throw new AggregateError(failures, failures.map((failure) => failure.message).join("; "));
-});
+  });
+  return created;
+}
 
 function trackSupervisor(
-  home: PreparationHome,
+  home: TrackedHome,
   options: Parameters<typeof makePreparationSupervisor>[0],
 ): PreparationSupervisor {
   const supervisor = makePreparationSupervisor(options);
-  const tracked = supervisors.get(home) ?? [];
-  tracked.push(supervisor);
-  supervisors.set(home, tracked);
+  home.supervisors.push(supervisor);
   return supervisor;
 }
 
@@ -82,10 +76,10 @@ async function joinPreparationCleanup(supervisor: PreparationSupervisor): Promis
     throw new Error("Preparation worker or native release remains unproved.");
 }
 
-it.each([false, true])(
+it.for([false, true])(
   "preserves bounded Darwin cancellation cleanup evidence (proved: %s)",
-  async (cleanupProved) => {
-    const fixture = await home();
+  async (cleanupProved, context) => {
+    const fixture = await home(context);
     const actions = await actionsFixture(fixture);
     const controller = new AbortController();
     const cleanup = new AbortController();
@@ -218,11 +212,6 @@ it.each([false, true])(
     }
   },
 );
-async function home(): Promise<PreparationHome> {
-  const created = await makePreparationHome();
-  homes.push(created);
-  return created;
-}
 const stageJob = (
   home: PreparationHome,
   actions: ActionsFixture,
@@ -243,7 +232,9 @@ const blocked =
     (message === undefined || message.test(cause.message));
 const listing = (path: string) => NodeFSP.readdir(path).catch(() => []);
 
-describe("off-process stage job", () => {
+// The Darwin cases above mutate Vitest's module registry. The off-process
+// scenarios below each own their worker, cache and durable receipts.
+describe.concurrent("off-process stage job", () => {
   it.each(["failure", "cancel"] as const)(
     "does not download after a stage import %s and joins the actual worker",
     async (mode) => {
@@ -360,8 +351,8 @@ registerHooks({ load(url, context, nextLoad) {
     },
   );
 
-  it("downloads, extracts, preflights and stages a candidate, and the parent adopts only its durable receipt", async () => {
-    const fixture = await home();
+  it("downloads, extracts, preflights and stages a candidate, and the parent adopts only its durable receipt", async (context) => {
+    const fixture = await home(context);
     const actions = await actionsFixture(fixture);
     const phases: PreparationPhase[] = [];
     const supervisor = trackSupervisor(fixture, {
@@ -467,8 +458,8 @@ registerHooks({ load(url, context, nextLoad) {
     ).rejects.toSatisfy(blocked("invalid-artifact", /verified a different handle/));
   });
 
-  it("the detached worker reserves a private slot before producing an installable handle", async () => {
-    const fixture = await home();
+  it("the detached worker reserves a private slot before producing an installable handle", async (context) => {
+    const fixture = await home(context);
     const actions = await actionsFixture(fixture);
     const supervisor = trackSupervisor(fixture, {
       baseDir: fixture.base,
@@ -503,8 +494,8 @@ registerHooks({ load(url, context, nextLoad) {
     ).resolves.toMatchObject({ stagedHandle: jobId, privateStage: true });
   });
 
-  it("round-trips historical enrollment through the worker and rebinds to the current source", async () => {
-    const fixture = await home();
+  it("round-trips historical enrollment through the worker and rebinds to the current source", async (context) => {
+    const fixture = await home(context);
     const actions = await actionsFixture(fixture);
     const supervisor = trackSupervisor(fixture, {
       baseDir: fixture.base,
@@ -550,8 +541,8 @@ registerHooks({ load(url, context, nextLoad) {
     expect(await listing(preparationJobsDirectory(fixture.base))).toEqual([]);
   });
 
-  it("refuses a candidate whose packaged preparation worker cannot start and stages nothing", async () => {
-    const fixture = await home();
+  it("refuses a candidate whose packaged preparation worker cannot start and stages nothing", async (context) => {
+    const fixture = await home(context);
     const actions = await actionsFixture(fixture, { worker: false });
     const exits: PreparationWorkerExit[] = [];
     const supervisor = trackSupervisor(fixture, {
@@ -564,9 +555,8 @@ registerHooks({ load(url, context, nextLoad) {
     await expect(supervisor.run(stageJob(fixture, actions))).rejects.toSatisfy(
       blocked("invalid-artifact", /cannot run its off-process update preparation worker/),
     );
-    await vi.waitFor(() => expect(exits.map((exit) => exit.kind)).toEqual(["stage", "sweep"]), {
-      timeout: 20_000,
-    });
+    await joinPreparationCleanup(supervisor);
+    expect(exits.map((exit) => exit.kind)).toEqual(["stage", "sweep"]);
     await supervisor.sweep();
     expect(await listing(NodePath.join(fixture.base, "runtime", "versions"))).toEqual([BASELINE]);
     expect(await listing(NodePath.join(fixture.base, "runtime", "staged-updates"))).toEqual([]);

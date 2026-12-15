@@ -8,6 +8,10 @@
     {
       "from": "apps/server/src/persistence/Sqlite.ts",
       "to": "apps/server/src/jones/persistence/migrationTemplate.ts"
+    },
+    {
+      "from": "apps/server/vite.config.ts",
+      "to": "apps/server/src/jones/serverTestStartup/compileCacheEnv.ts"
     }
   ]
 }

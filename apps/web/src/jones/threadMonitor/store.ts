@@ -1,4 +1,5 @@
 import { randomUUID } from "../../lib/utils";
+import * as Equal from "effect/Equal";
 import type { EnvironmentId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import {
   MonitorActionLedger,
@@ -114,10 +115,13 @@ export class MonitorStore {
   private retainedEditorRow: ThreadMonitorRow | null = null;
   private detailRevision = 0;
   snapshotRevision = 0;
+  actionRevision = 0;
   revision = 0;
   private listeners = new Set<() => void>();
   private invalidator: DesktopThreadMonitorMainBridge["invalidateEnvironment"] | null = null;
+  private onInvalidated: (() => void) | undefined;
   private detailRelease: (() => void) | null = null;
+  private catalogIds: ReadonlySet<EnvironmentId> | undefined;
   private retiredAwaitingCatalog = new Set<EnvironmentId>();
   private clearedRevisions = new Map<string, number>();
   private pendingDecisionRequests = new Map<string, ReadonlySet<RuntimeRequestId>>();
@@ -161,17 +165,30 @@ export class MonitorStore {
     });
     this.viewState = { ...state, list: anchors(state.list), detail: anchors(state.detail) };
     const editor = state.editor?.ref;
+    const retained = this.retainedEditorRow;
     this.retainedEditorRow = editor
       ? (this.rows.find((row) => sameThread(row, editor)) ??
-        (sameThread(this.retainedEditorRow, editor) ? this.retainedEditorRow : null))
+        (sameThread(retained, editor) ? retained : null))
       : null;
+    // Closing the editor can remove an expired Done row without a shell update.
+    if (
+      retained &&
+      !sameThread(this.retainedEditorRow, retained) &&
+      !this.rows.some((row) => sameThread(row, retained))
+    )
+      this.snapshotRevision++;
     this.changed();
     return true;
   }
-  bindInvalidator(invalidator: DesktopThreadMonitorMainBridge["invalidateEnvironment"] | null) {
+  bindInvalidator(
+    invalidator: DesktopThreadMonitorMainBridge["invalidateEnvironment"] | null,
+    onInvalidated?: () => void,
+  ) {
     this.invalidator = invalidator;
+    this.onInvalidated = onInvalidated;
   }
   observeCatalog(ids: ReadonlySet<EnvironmentId>) {
+    this.catalogIds = ids;
     for (const id of this.retiredAwaitingCatalog)
       if (!ids.has(id)) this.retiredAwaitingCatalog.delete(id);
   }
@@ -185,14 +202,25 @@ export class MonitorStore {
     rows: ReadonlyArray<ThreadMonitorRow>,
     counts: ThreadMonitorCounts,
   ) {
-    this.environments = environments.filter((env) => this.fence.accepts(env));
+    const acceptedEnvironments = environments.filter((env) => this.fence.accepts(env));
+    const enabled = new Set(acceptedEnvironments.map((env) => env.environmentId));
+    const acceptedRows = rows.filter(
+      (row) => enabled.has(row.environmentId) && this.fence.accepts(row),
+    );
+    const acceptedCounts = acceptedRows.length === rows.length ? counts : countRows(acceptedRows);
+    if (
+      Equal.equals(this.counts, acceptedCounts) &&
+      Equal.equals(this.environments, acceptedEnvironments) &&
+      Equal.equals(this.rows, acceptedRows)
+    )
+      return;
+    this.environments = acceptedEnvironments;
     const editor = this.viewState.editor?.ref;
-    if (editor)
-      this.retainedEditorRow =
-        this.rows.find((row) => sameThread(row, editor)) ?? this.retainedEditorRow;
-    this.rows = rows.filter((row) => this.fence.accepts(row));
+    this.rows = acceptedRows;
+    const current = editor && this.rows.find((row) => sameThread(row, editor));
+    if (current) this.retainedEditorRow = current;
     const retained = this.retainedEditorRow;
-    if (retained && !this.rows.some((row) => sameThread(row, retained))) {
+    if (retained && !current && enabled.has(retained.environmentId)) {
       const completed = retained.completedAt === null ? NaN : Date.parse(retained.completedAt);
       if (
         retained.group !== "done" ||
@@ -201,7 +229,7 @@ export class MonitorStore {
       )
         this.retainedEditorRow = null;
     }
-    this.counts = counts;
+    this.counts = acceptedCounts;
     this.snapshotRevision++;
     this.changed();
   }
@@ -220,6 +248,7 @@ export class MonitorStore {
       this.viewState.editor &&
       sameThread(retained, this.viewState.editor.ref) &&
       this.fence.accepts(retained) &&
+      this.environments.some((env) => sameMonitorLifetime(env, retained)) &&
       !result.some((row) => sameThread(row, retained))
     )
       result.push(retained);
@@ -336,6 +365,7 @@ export class MonitorStore {
     if (identity && (identity.commandId !== result.commandId || !sameThread(identity, result)))
       return null;
     this.results.set(result.actionId, result);
+    this.actionRevision++;
     let cleared: ThreadMonitorDraft | null = null;
     if (result.status === "accepted" && result.submittedDraftRevision !== undefined && identity) {
       const key = monitorDraftKey(
@@ -392,9 +422,16 @@ export class MonitorStore {
         throw new Error("Monitor invalidation was not acknowledged for the retired lifetime");
     })();
     this.invalidations.set(environmentId, operation);
+    // Registry removal can reach the catalog before owned-data cleanup starts.
+    // The native acknowledgment is a separate barrier in either ordering.
+    if (this.catalogIds?.has(environmentId) === false)
+      this.retiredAwaitingCatalog.delete(environmentId);
     void operation.then(
       () => {
         this.invalidations.delete(environmentId);
+        // A re-add while awaiting the ack already computed inputs without this ID.
+        if (!this.retiredAwaitingCatalog.has(environmentId) && this.catalogIds?.has(environmentId))
+          this.onInvalidated?.();
         this.changed();
       },
       () => {

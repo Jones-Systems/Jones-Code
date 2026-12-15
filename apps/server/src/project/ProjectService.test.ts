@@ -278,6 +278,84 @@ it.effect("a retry finishes saving project actions after a settings write failur
   ),
 );
 
+it.effect.each(["primary", "tracked"] as const)(
+  "keeps the old scripts when retirement rejects a combined %s folder update",
+  (kind) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const work = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "project-admission-" }),
+      );
+      const old = work + "/old";
+      const target = work + "/candidate";
+      yield* fs.makeDirectory(old);
+      yield* fs.makeDirectory(target);
+      const writes: string[] = [];
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ServerSettings.ServerSettingsService, {
+          ...settings,
+          updateSettings: (patch) =>
+            Effect.suspend(() => {
+              writes.push("write");
+              return settings.updateSettings(patch);
+            }),
+        }),
+      );
+      const projectId = ProjectId.make("project:retirement");
+      const scripts = (command: string) => [
+        {
+          id: "setup",
+          name: "Setup",
+          command,
+          icon: "configure" as const,
+          runOnWorktreeCreate: true,
+        },
+      ];
+      yield* service.create({
+        projectId,
+        commandId: CommandId.make("create"),
+        title: "Synthetic",
+        workspaceRoot: old,
+        scripts: scripts("previous"),
+      });
+      const before = (yield* settings.getSettings).projectSettingsOverrides;
+      const input = {
+        projectId,
+        commandId: CommandId.make("move"),
+        scripts: scripts("new"),
+        ...(kind === "primary"
+          ? { workspaceRoot: target }
+          : { trackedFolders: [{ path: target, name: "Other" }] }),
+      };
+      yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${target},'fixture','retiring','retirement:held')`;
+      assert.equal((yield* service.update(input).pipe(Effect.flip))._tag, "ProjectOperationError");
+      assert.deepEqual((yield* settings.getSettings).projectSettingsOverrides, before);
+      assert.deepEqual(writes, ["write"]);
+      const unchanged = Option.getOrThrow(yield* service.getById(projectId));
+      assert.equal(unchanged.workspaceRoot, old);
+      assert.deepEqual(unchanged.trackedFolders, []);
+      assert.deepEqual(
+        resolveProjectScripts(yield* settings.getSettings, unchanged),
+        scripts("previous"),
+      );
+      assert.deepEqual(
+        yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${input.commandId}`,
+        [],
+      );
+      yield* sql`DELETE FROM jones_workspace_retirement_state WHERE receipt_id='retirement:held'`;
+      const moved = yield* service.update(input);
+      assert.equal(
+        kind === "primary" ? moved.workspaceRoot : moved.trackedFolders?.[0]?.path,
+        target,
+      );
+      assert.deepEqual(resolveProjectScripts(yield* settings.getSettings, moved), scripts("new"));
+      yield* service.update(input);
+      assert.deepEqual(writes, ["write", "write"]);
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* (
   service: ProjectService.ProjectService["Service"],
   projectId: ProjectId,

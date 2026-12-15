@@ -8,7 +8,11 @@ import {
   sidebarEnvironmentExclusionKey,
   toggleSidebarEnvironmentFilter,
 } from "./model";
-import { sidebarEnvironmentFiltersAtom } from "./state";
+import {
+  SIDEBAR_ENVIRONMENT_FILTERS_SESSION_KEY,
+  readSessionSidebarEnvironmentFilters,
+  sidebarEnvironmentFiltersAtom,
+} from "./state";
 
 const identities = [
   { environmentId: "vps-one", label: "VPS" },
@@ -231,6 +235,52 @@ describe("sidebar environment filters", () => {
       registry.dispose();
       freshRegistry.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it("persists toggles in sessionStorage across reloads and tolerates drift", () => {
+    const store = new Map<string, string>();
+    const sessionStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    };
+    vi.stubGlobal("window", { sessionStorage });
+    const registry = AtomRegistry.make();
+    const reloadedRegistry = AtomRegistry.make();
+    try {
+      const toggled = toggleSidebarEnvironmentFilter(DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS, "Mini");
+      registry.set(sidebarEnvironmentFiltersAtom, toggled);
+      expect(store.has(SIDEBAR_ENVIRONMENT_FILTERS_SESSION_KEY)).toBe(true);
+      expect(reloadedRegistry.get(sidebarEnvironmentFiltersAtom)).toEqual(toggled);
+
+      // Restoring defaults removes the session key.
+      reloadedRegistry.set(sidebarEnvironmentFiltersAtom, DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS);
+      expect(store.has(SIDEBAR_ENVIRONMENT_FILTERS_SESSION_KEY)).toBe(false);
+
+      // Unknown extra keys and missing keys from another variation merge safely with defaults.
+      store.set(
+        SIDEBAR_ENVIRONMENT_FILTERS_SESSION_KEY,
+        JSON.stringify({ Mini: false, FutureHost: false, VPS: "invalid" }),
+      );
+      expect(readSessionSidebarEnvironmentFilters()).toEqual({
+        VPS: true,
+        Test: true,
+        Mini: false,
+        Laptop: true,
+      });
+
+      // Corrupt JSON falls back cleanly to defaults.
+      store.set(SIDEBAR_ENVIRONMENT_FILTERS_SESSION_KEY, "{not-json");
+      expect(readSessionSidebarEnvironmentFilters()).toEqual(DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS);
+    } finally {
+      registry.dispose();
+      reloadedRegistry.dispose();
+      vi.unstubAllGlobals();
     }
   });
 });

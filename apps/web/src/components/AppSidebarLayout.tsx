@@ -1,7 +1,6 @@
 import { useSidebarWorkspaceInset } from "../jones/focusMode/mainWorkspaceInsets";
 import { useFocusSidebarLayout } from "../jones/focusMode/useFocusSidebarLayout";
 import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
-import { WindowedPopoutDock } from "../jones/popoutThreads/WindowedPopoutDock";
 import { PanelFindProvider, PanelFindScope } from "../jones/panelFind/PanelFind";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -552,7 +551,6 @@ export function AppSidebarLayout({
           >
             {children}
           </PanelFindScope>
-          <WindowedPopoutDock sidebarWidth={showSidebar ? sidebarRenderedWidth : 0} />
           <BackgroundThreadAnnouncer />
           <SidebarControl showSidebar={showSidebar} sidebarWidth={sidebarRenderedWidth} />
           {isElectron ? <HistorySwipeNavigation /> : null}

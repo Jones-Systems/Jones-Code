@@ -161,6 +161,18 @@ it.effect(
             "second instructions\n",
           );
           assert.isTrue(yield* service.acceptsCwd(input.threadId, binding.path));
+          // Simulate a macOS APFS reboot assigning a new st_dev while inode
+          // and path remain intact.
+          const staleDeviceBinding = {
+            ...(yield* service.lookup(input.threadId))!,
+            device: `${BigInt(binding.device) + 4n}`,
+          };
+          yield* sql`UPDATE jones_conversation_bindings SET binding=${JSON.stringify(staleDeviceBinding)} WHERE thread_id=${input.threadId}`;
+          const afterReboot = yield* service.startTurn(input.threadId, "turn:after-reboot");
+          assert.isNotNull(afterReboot);
+          assert.equal(afterReboot!.binding.path, binding.path);
+          assert.isTrue(yield* service.acceptsCwd(input.threadId, binding.path));
+          yield* revalidateRuntimeUseConversation(yield* service.lookup(input.threadId));
           const runtimeScope = { ...input, worktreePath: null, cwd: binding.path };
           const runtimeTarget = yield* readRuntimeUseTarget(runtimeScope);
           assert.equal(runtimeTarget.path, binding.path);

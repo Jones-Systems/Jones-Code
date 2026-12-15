@@ -2,6 +2,8 @@ import { decodeJwt, type JWTVerifyGetKey } from "jose";
 import { authorize } from "../vendor/vite-plus-remote-cache-cloudflare/src/auth.ts";
 import type { Scope } from "../vendor/vite-plus-remote-cache-cloudflare/src/database.ts";
 import { HttpError } from "../vendor/vite-plus-remote-cache-cloudflare/src/errors.ts";
+import { authorizeJonesCacheWrite } from "../jones/writerAuth.ts";
+import type { WriterPolicy } from "../jones/writerPolicy.ts";
 
 function audienceScope(request: Request, scope: Scope, telemetry = false) {
   const authorization = request.headers.get("authorization");
@@ -33,12 +35,27 @@ function audienceScope(request: Request, scope: Scope, telemetry = false) {
   return { ...scope, branch, endpoint, pull_requests: telemetry ? 1 : scope.pull_requests };
 }
 
-export async function authorizeCacheWrite(request: Request, scope: Scope, keys: JWTVerifyGetKey) {
+export async function authorizeCacheWrite(
+  request: Request,
+  scope: Scope,
+  keys: JWTVerifyGetKey,
+  policy?: WriterPolicy,
+) {
+  if (policy) return authorizeJonesCacheWrite(request, scope, keys, policy);
   return authorize(request, audienceScope(request, scope), keys);
 }
 
-export async function authorizeTelemetry(request: Request, scope: Scope, keys: JWTVerifyGetKey) {
-  await authorize(request, audienceScope(request, { ...scope, writes_enabled: 1 }, true), keys);
+export async function authorizeTelemetry(
+  request: Request,
+  scope: Scope,
+  keys: JWTVerifyGetKey,
+  policy?: WriterPolicy,
+) {
+  if (policy) {
+    await authorizeJonesCacheWrite(request, scope, keys, policy);
+  } else {
+    await authorize(request, audienceScope(request, { ...scope, writes_enabled: 1 }, true), keys);
+  }
   const payload = decodeJwt(request.headers.get("authorization")!.slice(7));
   return `github/${typeof payload.actor === "string" ? payload.actor : "unknown"}`;
 }

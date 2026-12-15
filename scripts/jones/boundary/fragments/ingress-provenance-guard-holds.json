@@ -4,9 +4,19 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/ingressProvenance/",
     "apps/server/src/jones/destructiveGuardHold/",
-    "apps/server/src/jones/attentionInbox/"
+    "apps/server/src/jones/attentionInbox/",
+    "packages/client-runtime/src/jones/messageOrigins.ts",
+    "packages/client-runtime/src/jones/messageOrigins.test.ts",
+    "apps/web/src/jones/messageOrigins/",
+    "apps/mobile/src/jones/messageOrigins/",
+    "apps/mobile-nitro/src/jones/messageOrigins/"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/server/src/orchestration-v2/restartSteerPrompt.ts",
+    "apps/mobile-nitro/src/features/thread/Timeline.tsx",
+    "apps/mobile-nitro/src/state/threads.ts",
+    "apps/mobile-nitro/src/state/threadOutbox.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
@@ -20,6 +30,30 @@
     {
       "from": "apps/server/src/ws.ts",
       "to": "apps/server/src/jones/attentionInbox/ws.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/ingressProvenance/ws.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/restartSteerPrompt.ts",
+      "to": "apps/server/src/jones/ingressProvenance/turnOriginNote.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      "to": "apps/server/src/jones/ingressProvenance/turnOriginNote.ts"
     },
     {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
@@ -39,6 +73,10 @@
     },
     {
       "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/messageOriginsRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/destructiveGuardHold.ts"
     },
     {
@@ -52,6 +90,46 @@
     {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/attentionInboxRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/messageOriginsRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestrationV2.ts",
+      "to": "packages/contracts/src/jones/ingressProvenance.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
+      "to": "apps/web/src/jones/messageOrigins/atoms.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
+      "to": "apps/web/src/jones/messageOrigins/MessageOriginMarker.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadFeed.tsx",
+      "to": "apps/mobile/src/jones/messageOrigins/MobileMessageOriginMeta.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/messageOrigins/useThreadMessageOrigins.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-thread-composer-state.ts",
+      "to": "packages/client-runtime/src/jones/messageOrigins.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Timeline.tsx",
+      "to": "apps/mobile-nitro/src/jones/messageOrigins/NitroMessageOriginMeta.tsx"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/threads.ts",
+      "to": "packages/client-runtime/src/jones/messageOrigins.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/threadOutbox.ts",
+      "to": "packages/client-runtime/src/jones/messageOrigins.ts"
     }
   ]
 }
