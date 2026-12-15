@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
+import { resolveAntigravityUserHome } from "../provider/Drivers/AntigravitySkills.ts";
 import * as McpServerIcons from "./McpServerIcons.ts";
 
 /** One server as one config file states it. */
@@ -212,6 +213,7 @@ const configFiles = Effect.gen(function* () {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
   const env = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
   const dir = (variable: string, fallback: string) => {
     const value = env[variable]?.trim();
     return value === undefined || value.length === 0 ? path.join(home, fallback) : value;
@@ -244,7 +246,13 @@ const configFiles = Effect.gen(function* () {
     {
       agent: "Antigravity",
       driver: ProviderDriverKind.make("antigravity"),
-      path: path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      // The file each Antigravity profile T3 starts links (copies, on Windows), not the IDE's.
+      path: path.join(
+        resolveAntigravityUserHome(platform, env, home),
+        ".gemini",
+        "config",
+        "mcp_config.json",
+      ),
       parse: parseMcpServersJson,
     },
     {

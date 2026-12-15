@@ -785,7 +785,13 @@ export const layerAssetRoute = HttpRouter.add(
     ).pipe(
       Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
     );
-  }),
+  }).pipe(
+    // An authentic URL whose minting session was revoked or has lapsed.
+    Effect.catchTags({
+      AssetGrantRevokedError: () =>
+        Effect.succeed(HttpServerResponse.text("Forbidden", { status: 403 })),
+    }),
+  ),
   SIGNED_URL_ROUTE_OPTIONS,
 );
 

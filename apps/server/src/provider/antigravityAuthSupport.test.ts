@@ -24,6 +24,8 @@ import {
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
+import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
+import { readAntigravityProfileMcpNames } from "./acp/AntigravityAcpSupport.ts";
 
 const authorizationUrl =
   "https://accounts.google.com/o/oauth2/v2/auth?response_type=code" +
@@ -564,6 +566,64 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.readFileString(profileAgentsRule)).toBe("profile's own AGENTS rules");
       }),
   );
+
+  // Linux links the user's file into the profile; Windows copies it there.
+  for (const platform of ["linux", "win32"] as const) {
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      `Settings → Tools finds the MCP servers a ${platform} profile loads, and no others`,
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+          const userHome = path.join(temporaryDirectory, "home");
+          const profileDirectory = path.join(temporaryDirectory, "profile");
+          const userGemini = path.join(userHome, ".gemini");
+          yield* fs.makeDirectory(path.join(userGemini, "config"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(userGemini, "config", "mcp_config.json"),
+            JSON.stringify({
+              mcpServers: {
+                notes: { command: "notes-mcp", args: [] },
+                paused: { serverUrl: "https://paused.example/mcp", disabled: true },
+              },
+            }),
+          );
+          // The Antigravity IDE's file, which neither agy nor a T3 profile loads.
+          yield* fs.makeDirectory(path.join(userGemini, "antigravity"));
+          yield* fs.writeFileString(
+            path.join(userGemini, "antigravity", "mcp_config.json"),
+            JSON.stringify({ mcpServers: { editor: { command: "editor-mcp" } } }),
+          );
+          yield* prepareAntigravityProfile({ profileDirectory, userHome, platform });
+
+          // Windows resolves the user's home from USERPROFILE, as the driver does.
+          const environment =
+            platform === "win32"
+              ? { USERPROFILE: userHome, HOME: path.join(temporaryDirectory, "elsewhere") }
+              : { HOME: userHome };
+          const { servers } = yield* AgentMcpServers.AgentMcpServers.pipe(
+            Effect.flatMap((agentServers) => agentServers.list),
+            Effect.provide(AgentMcpServers.layer),
+            Effect.provideService(HostProcess.HomeDirectory, userHome),
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.Platform, platform),
+          );
+          const found = servers.map(({ name, sources }) => ({
+            name,
+            sources: sources.map(({ agent, file, disabled }) => ({ agent, file, disabled })),
+          }));
+          const file = "~/.gemini/config/mcp_config.json";
+          expect(found).toEqual([
+            { name: "notes", sources: [{ agent: "Antigravity", file, disabled: undefined }] },
+            { name: "paused", sources: [{ agent: "Antigravity", file, disabled: true }] },
+          ]);
+          // Sessions leave out a T3 server of the same name as each enabled one, so adding it to
+          // T3's list never runs it twice.
+          expect(yield* readAntigravityProfileMcpNames(profileDirectory)).toEqual(["notes"]);
+        }),
+    );
+  }
 
   it.effect("copies the user's global rule files on Windows and keeps the profile's own", () =>
     Effect.gen(function* () {

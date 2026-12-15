@@ -8,6 +8,8 @@ import {
   AssetCreateUrlInput,
   AssetCreateUrlResult,
   AssetPreviewTypeValidationError,
+  AuthSessionId,
+  EnvironmentId,
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   TurnItemId,
@@ -17,11 +19,13 @@ import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
@@ -30,7 +34,13 @@ import { vi } from "vite-plus/test";
 import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { resolveReusableDevAuth } from "../auth/ReusableDevAuth.ts";
+import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AssetSessionGrants from "../jones/assets/AssetSessionGrants.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
@@ -142,32 +152,54 @@ const gitHubMediaDriver = (respond: (url: string) => Response, upstreamMillis = 
     ]),
   );
 
-const layerTest = Layer.mergeAll(
-  NodeHttpPlatform.layer,
-  gitHubMediaDriver(() => new Response(null, { status: 404 })),
-  Layer.mock(Orchestrator.OrchestratorV2)({
-    ...unusedCorePorts(),
-    getTurnItem: ({ itemId }) =>
-      Effect.succeed(
-        itemId === screenshotItem.id
-          ? screenshotItem
-          : itemId === oversizedScreenshotItem.id
-            ? oversizedScreenshotItem
-            : null,
-      ),
-  }),
-  layerConfig,
-  WorkspacePaths.layer,
-  ProjectFaviconResolver.layer.pipe(
-    Layer.provide(WorkspacePaths.layer),
-    Layer.provide(T3ProjectFileLoader.layer),
+/** URLs minted without a session never read the store: this one fails any call made to it. */
+const layerUnusedSessions = Layer.mock(SessionStore.SessionStore)({
+  cookieName: "t3-asset-test",
+  legacyCookieName: undefined,
+});
+
+/** A real store, so revocation and expiry follow the rules a socket's session does. */
+const layerLiveSessions = SessionStore.layer.pipe(
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(
+    Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("asset-test-environment")),
+    }),
   ),
-  NativeAppIconResolver.layer.pipe(Layer.provide(layerConfig)),
-  AssetSigner.layer.pipe(
-    Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
-  ),
-  WorkspacePreviewRevisions.layer,
-).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  Layer.provide(layerConfig),
+);
+
+const layerTestWith = <E, R>(sessions: Layer.Layer<SessionStore.SessionStore, E, R>) =>
+  Layer.mergeAll(
+    NodeHttpPlatform.layer,
+    gitHubMediaDriver(() => new Response(null, { status: 404 })),
+    Layer.mock(Orchestrator.OrchestratorV2)({
+      ...unusedCorePorts(),
+      getTurnItem: ({ itemId }) =>
+        Effect.succeed(
+          itemId === screenshotItem.id
+            ? screenshotItem
+            : itemId === oversizedScreenshotItem.id
+              ? oversizedScreenshotItem
+              : null,
+        ),
+    }),
+    layerConfig,
+    WorkspacePaths.layer,
+    ProjectFaviconResolver.layer.pipe(
+      Layer.provide(WorkspacePaths.layer),
+      Layer.provide(T3ProjectFileLoader.layer),
+    ),
+    NativeAppIconResolver.layer.pipe(Layer.provide(layerConfig)),
+    AssetSigner.layer.pipe(
+      Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
+    ),
+    WorkspacePreviewRevisions.layer,
+    AssetSessionGrants.layer.pipe(Layer.provideMerge(sessions), Layer.provide(layerConfig)),
+  ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+const layerTest = layerTestWith(layerUnusedSessions);
 
 describe("AssetAccess", () => {
   describe("readMcpAppHtml", () => {
@@ -2046,4 +2078,141 @@ describe("AssetAccess", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  describe("URLs bound to the client session that minted them", () => {
+    const urlParts = (relativeUrl: string) => {
+      const suffix = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separator = suffix.indexOf("/");
+      return { token: suffix.slice(0, separator), name: suffix.slice(separator + 1) };
+    };
+    const writeScreenshot = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-session-asset-" });
+      const filePath = path.join(directory, "screenshot.png");
+      yield* fs.writeFile(filePath, screenshotPng);
+      return { _tag: "media-file" as const, threadId: ThreadId.make("thread-1"), path: filePath };
+    });
+
+    it.effect("serves a client's URLs only while its session is live", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          const shared = yield* Layer.build(
+            Layer.mergeAll(
+              layerTestWith(layerLiveSessions),
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+              Layer.succeed(Clock.Clock, clock),
+            ),
+          );
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+          const status = (relativeUrl: string) =>
+            Effect.promise(() => handler(new Request(`http://localhost${relativeUrl}`))).pipe(
+              Effect.map((response) => response.status),
+            );
+
+          yield* Effect.gen(function* () {
+            const sessions = yield* SessionStore.SessionStore;
+            const resource = yield* writeScreenshot;
+            const mint = (sessionId?: AuthSessionId) =>
+              issueAssetUrl({ resource, ...(sessionId === undefined ? {} : { sessionId }) }).pipe(
+                Effect.map(({ relativeUrl }) => relativeUrl),
+              );
+            const revoked = yield* sessions.issue();
+            const other = yield* sessions.issue();
+            const revokedUrl = yield* mint(revoked.sessionId);
+            const otherUrl = yield* mint(other.sessionId);
+            const unboundUrl = yield* mint();
+
+            expect(yield* status(revokedUrl)).toBe(200);
+            expect(yield* status(yield* mint(AuthSessionId.make("never-issued")))).toBe(403);
+            yield* sessions.revoke(revoked.sessionId);
+            expect(yield* status(revokedUrl)).toBe(403);
+            // Another client's URLs, and URLs minted without a session, are untouched.
+            expect(yield* status(otherUrl)).toBe(200);
+            expect(yield* status(unboundUrl)).toBe(200);
+          }).pipe(Effect.provide(shared));
+        }),
+      ),
+    );
+
+    it.effect("refuses a URL once its session lapses, and one with the session cut out", () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const session = yield* sessions.issue({ ttl: Duration.minutes(1) });
+        const { relativeUrl } = yield* issueAssetUrl({
+          resource: yield* writeScreenshot,
+          sessionId: session.sessionId,
+        });
+        const { token, name } = urlParts(relativeUrl);
+        expect(yield* resolveAsset(token, name)).toMatchObject({ kind: "file" });
+
+        // The session is signed with the other claims, so removing it breaks the signature.
+        const [payload, signature] = token.split(".");
+        const { sessionId: boundSession, ...unbound } = JSON.parse(base64UrlDecodeUtf8(payload!));
+        expect(boundSession).toBe(session.sessionId);
+        const stripped = `${base64UrlEncode(JSON.stringify(unbound))}.${signature}`;
+        expect(yield* resolveAsset(stripped, name)).toBeNull();
+
+        // The URL runs for an hour; its session ends after one minute.
+        yield* TestClock.adjust(Duration.minutes(2));
+        expect(yield* resolveAsset(token, name).pipe(Effect.flip)).toBeInstanceOf(
+          AssetSessionGrants.AssetGrantRevokedError,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTestWith(layerLiveSessions))),
+    );
+
+    it.effect(
+      "refuses a replaced dev credential and fails closed when a session can't be read",
+      () =>
+        Effect.gen(function* () {
+          const devSessionId = resolveReusableDevAuth(yield* ServerConfig.ServerConfig)?.sessionId;
+          expect(devSessionId).toBeDefined();
+          const grants = yield* AssetSessionGrants.AssetSessionGrants;
+          yield* grants.requireLive(AuthSessionId.make("client-session"));
+          yield* grants.requireLive(devSessionId!);
+          for (const sessionId of [`${devSessionId}-replaced`, "dev-auth-replaced", "unreadable"]) {
+            expect(
+              yield* grants.requireLive(AuthSessionId.make(sessionId)).pipe(Effect.flip),
+            ).toBeInstanceOf(AssetSessionGrants.AssetGrantRevokedError);
+          }
+        }).pipe(
+          Effect.provide(
+            AssetSessionGrants.layer.pipe(
+              Layer.provide(
+                Layer.mock(SessionStore.SessionStore)({
+                  cookieName: "t3-asset-test",
+                  legacyCookieName: undefined,
+                  watchInvalidation: (sessionId) =>
+                    sessionId === "unreadable"
+                      ? Effect.fail(
+                          new SessionStore.SessionCredentialVerificationError({
+                            sessionId,
+                            cause: "the session table is unavailable",
+                          }),
+                        )
+                      : Effect.succeed({ admit: Effect.succeed(true), wait: Effect.never }),
+                }),
+              ),
+              Layer.provideMerge(
+                Layer.effect(
+                  ServerConfig.ServerConfig,
+                  Effect.map(ServerConfig.ServerConfig, (config) => ({
+                    ...config,
+                    mode: "web" as const,
+                    devUrl: new URL("http://localhost:5733"),
+                    devAuthToken: Redacted.make("synthetic-dev-token"),
+                  })),
+                ).pipe(Layer.provide(layerConfig)),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        ),
+    );
+  });
 });
