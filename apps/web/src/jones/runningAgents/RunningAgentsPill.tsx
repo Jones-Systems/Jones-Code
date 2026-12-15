@@ -159,12 +159,15 @@ export function RunningAgentsPill({
   async function runControl(request: JarvisControlRequest) {
     if (controlPending) return;
     setControlPending(true);
+    let ok = false;
     try {
       const result = await runDesktopJarvisControl(request);
-      if (!result?.ok) toastManager.add({ type: "error", title: gt`Jarvis control failed` });
-    } finally {
-      setControlPending(false);
+      ok = result?.ok === true;
+    } catch {
+      ok = false;
     }
+    setControlPending(false);
+    if (!ok) toastManager.add({ type: "error", title: gt`Jarvis control failed` });
   }
 
   const known = summary.knownMachineCount > 0;
