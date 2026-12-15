@@ -10,9 +10,11 @@ import {
   pairNodeClient,
 } from "./support/node-client.mjs";
 import twoClientsOneServer, {
+  MOVED_ROW_QUIET_MS,
   assertProjection,
   metadataBytes,
   targetRowSelector,
+  waitForRowToSettle,
 } from "./scenarios/two-clients-one-server.mjs";
 import { loadScenario } from "./scenario-api.mjs";
 import { stageRun } from "./sandbox.mjs";
@@ -107,6 +109,10 @@ NodeTest.test(
           ? 0
           : 1,
       locator: (selector) => ({ selector }),
+      waitFor: async () => {
+        NodeAssert.equal(selector, `li[data-thread-item$=":${threads[1].id}"]`);
+        observations.push("control row rendered");
+      },
       getByText: (title, options) => ({
         and: (visibleTitle) => ({
           waitFor: async () => {
@@ -129,6 +135,10 @@ NodeTest.test(
         return {
           count: async () => (options.name === "Unpin thread" ? 0 : Number(matches)),
           waitFor: async () => assertMatch(),
+          boundingBox: async () => {
+            if (observations.at(-1) !== "target row stable") observations.push("target row stable");
+            return { x: 8, y: 266, width: 239, height: 72 };
+          },
           click: async () => {
             assertMatch();
             observations.push("selected target row");
@@ -168,7 +178,12 @@ NodeTest.test(
     await NodeAssert.rejects(twoClientsOneServer(ctx), {
       message: "Reached pairing after selecting the rendered target",
     });
-    NodeAssert.deepEqual(observations, ["exact rendered title", "selected target row"]);
+    NodeAssert.deepEqual(observations, [
+      "exact rendered title",
+      "control row rendered",
+      "target row stable",
+      "selected target row",
+    ]);
     NodeAssert.equal(
       targetRowSelector("target", true),
       'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) li[data-thread-item$=":target"]',
@@ -179,6 +194,46 @@ NodeTest.test(
     );
   },
 );
+
+function fakeClock() {
+  let time = 0;
+  return { now: () => time, sleep: async (ms) => void (time += ms) };
+}
+
+NodeTest.test("a moved row is pressed only after it holds still past the shift guard", async () => {
+  const clock = fakeClock();
+  // Painted, then pushed down one row by the control thread arriving above it.
+  const tops = [266, 266, 340];
+  const box = await waitForRowToSettle(
+    {
+      boundingBox: async () => {
+        const y = tops.length > 0 ? tops.shift() : 340;
+        return { x: 8, y, width: 239, height: 72 };
+      },
+    },
+    { ...clock, intervalMs: 50 },
+  );
+  NodeAssert.equal(box.y, 340);
+  NodeAssert.ok(MOVED_ROW_QUIET_MS > 500, "Quiet window outlasts MOVED_ROW_PRESS_DELAY_MS");
+  // The move was read at t=100; the press waits a full quiet window after it.
+  NodeAssert.ok(clock.now() - 100 >= MOVED_ROW_QUIET_MS);
+  NodeAssert.ok(clock.now() - 100 < MOVED_ROW_QUIET_MS + 50);
+});
+
+NodeTest.test("a row that never settles or never renders fails closed", async () => {
+  let y = 0;
+  await NodeAssert.rejects(
+    waitForRowToSettle(
+      { boundingBox: async () => ({ x: 0, y: (y += 10), width: 1, height: 1 }) },
+      { ...fakeClock(), timeoutMs: 2000 },
+    ),
+    /did not hold its position/,
+  );
+  await NodeAssert.rejects(
+    waitForRowToSettle({ boundingBox: async () => null }, { ...fakeClock(), timeoutMs: 2000 }),
+    /did not hold its position/,
+  );
+});
 
 NodeTest.test(
   "projection oracle rejects no-op, wrong-thread, stale-title and duplicate observations",
