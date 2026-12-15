@@ -71,6 +71,7 @@ export function superwhisperTargetToast({
   type,
   title,
   description,
+  timeout,
   router,
   target,
   fallbackLabel,
@@ -78,11 +79,12 @@ export function superwhisperTargetToast({
   type: "success" | "warning" | "error";
   title: string;
   description?: string | undefined;
+  timeout?: number | undefined;
   router: AnyRouter | undefined;
   target: ComposerThreadTarget | null;
   fallbackLabel: string | undefined;
 }) {
-  if (!router || target === null) return stackedThreadToast({ type, title, description });
+  if (!router || target === null) return stackedThreadToast({ type, title, description, timeout });
   return stackedThreadToast({
     type,
     title: (
@@ -92,5 +94,6 @@ export function superwhisperTargetToast({
       </span>
     ),
     description,
+    timeout,
   });
 }

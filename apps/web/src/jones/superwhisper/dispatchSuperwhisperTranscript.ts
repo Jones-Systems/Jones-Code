@@ -47,6 +47,8 @@ const handledDeliveries = new Set<string>();
 const acknowledgedDeliveries = new Set<string>();
 const inFlightDeliveries = new Set<string>();
 const sendingTargets = new Set<string>();
+// Base UI Toast.Provider defaults to 5,000 ms; halve unattended auto-dismiss for sent toasts only.
+const SUPERWHISPER_SENT_TOAST_TIMEOUT_MS = 2_500;
 
 type SendTurn = ReturnType<typeof usePendingTurn>;
 type DispatchOptions = {
@@ -272,6 +274,7 @@ async function sendTranscript(
           superwhisperTargetToast({
             type: "success",
             title: m(msg("Sent Superwhisper recording")),
+            timeout: SUPERWHISPER_SENT_TOAST_TIMEOUT_MS,
             router,
             target: ref,
             fallbackLabel: input.titleSeed ?? delivery.target.label,
