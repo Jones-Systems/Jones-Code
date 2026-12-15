@@ -1,4 +1,8 @@
-import { localVitestWorkers } from "../../scripts/jones/ci/local-vitest-workers.ts";
+import {
+  hostedLinuxBrowserWorkers,
+  localVitestWorkers,
+  webBrowserChromiumLaunchOptions,
+} from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import * as NodeZlib from "node:zlib";
@@ -167,6 +171,7 @@ const browserTestProject = {
   test: {
     name: "browser",
     include: ["src/**/*.browser.test.{ts,tsx}"],
+    ...hostedLinuxBrowserWorkers(),
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: ["./test/browserSetup.ts"],
@@ -174,14 +179,17 @@ const browserTestProject = {
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      provider: playwright({ ...webBrowserChromiumLaunchOptions() }),
       instances: [
         { browser: "chromium", exclude: touchTestFiles },
         {
           browser: "chromium",
           name: "browser (chromium touch)",
           include: touchTestFiles,
-          provider: playwright({ contextOptions: { hasTouch: true } }),
+          provider: playwright({
+            ...webBrowserChromiumLaunchOptions(),
+            contextOptions: { hasTouch: true },
+          }),
         },
       ],
       screenshotFailures: false,
