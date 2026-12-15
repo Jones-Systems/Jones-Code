@@ -25,7 +25,13 @@ const sourceFor = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], 
 // A source that anchors paths to its own location or the checkout can read files its
 // imports never name; its path-like string literals are resolved as inputs too.
 const pathAnchor =
-  /\bimport\.meta\.(?:dirname|filename|url)\b|\b__dirname\b|\b__filename\b|\bprocess\.cwd\s*\(|\bfileURLToPath\b|\bGITHUB_WORKSPACE\b/;
+  /\bimport\s*\.\s*meta\b|\b__dirname\b|\b__filename\b|\bprocess\.cwd\s*\(|\bfileURLToPath\b|\bGITHUB_WORKSPACE\b/;
+const builtinFilesystem = /^(?:node:)?fs(?:\/promises)?$/;
+const builtinPath = /^(?:node:)?(?:path(?:\/posix)?|url)$/;
+const globPackage = /^(?:glob|globby|fast-glob|tinyglobby)$/;
+const isTestCode = (path) =>
+  /(?:^|\/)(?:testkit|testFixtures|fixtures|testUtils|testing|[^/]+-testing)\//i.test(path) ||
+  /\.(?:test|spec|story|stories|testkit|fixture)\.[^.]+$/.test(path);
 
 const selfPath = NodeURL.fileURLToPath(import.meta.url);
 
@@ -155,7 +161,8 @@ function selectRuntimeTarget(value, mode) {
 }
 
 function runtimeTarget(value, mode) {
-  return supportedRuntimeTarget(value) ? selectRuntimeTarget(value, mode) : undefined;
+  const target = supportedRuntimeTarget(value) ? selectRuntimeTarget(value, mode) : undefined;
+  return typeof target === "string" && target.includes("%") ? undefined : target;
 }
 
 function packageTarget(manifest, subpath, mode) {
@@ -347,6 +354,18 @@ export function createServerInputs(options) {
     return result;
   }
 
+  const cwdPaths = new Map();
+  function existsRelativeToCwd(path) {
+    if (!cwdPaths.has(path)) {
+      const exists = [server, root].some((base) => {
+        const candidate = NodePath.resolve(base, path);
+        return inside(candidate) && NodeFS.existsSync(candidate) && canonical(candidate) !== null;
+      });
+      cwdPaths.set(path, exists);
+    }
+    return cwdPaths.get(path);
+  }
+
   function candidates(base) {
     const list = [base, ...extensions.map((extension) => base + extension)];
     const extension = NodePath.extname(base);
@@ -419,7 +438,7 @@ export function createServerInputs(options) {
         const target = packageTarget(manifest, subpath, mode);
         if (
           typeof target !== "string" ||
-          (manifest.exports !== undefined && !target.startsWith("./"))
+          (manifest.exports !== undefined && (!target.startsWith("./") || target.includes("%")))
         )
           return null;
         const file = canonical(NodePath.resolve(real, target));
@@ -505,18 +524,19 @@ export function createServerInputs(options) {
     return result;
   }
 
-  function pathInputs(file, source, program, found, info) {
+  function pathInputs(file, source, program, found, info, importedFiles) {
     const dir = NodePath.dirname(file);
     const fileName = relative(file);
-    const testCode =
-      /(?:^|\/)(?:testkit|testFixtures|fixtures|testUtils|testing|[^/]+-testing)\//i.test(
-        fileName,
-      ) || /\.(?:test|story|stories|testkit|fixture)\.[^.]+$/.test(fileName);
-    const property = (node) =>
-      node?.computed
-        ? literal(node.property ?? node.key)
-        : (node?.property?.name ?? node?.key?.name ?? literal(node?.key));
-    const method = (node) => (node?.type === "Identifier" ? node.name : property(node));
+    const testCode = isTestCode(fileName);
+    // These Effect paths select one of two hashed worker entrypoints. The
+    // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
+    const workerPipeHash = {
+      "src/vcs/worktreeRemoval.ts":
+        "0a5178657c48c1c3d802063f73992079b17525ea893a4197a23e1dd4f71797ce",
+      "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
+        "91c30e7205fa6c11cec9576d857809d2f2967c254049e338679ada9e66eb0d3b",
+    }[posix(NodePath.relative(server, file))];
+    const vettedWorkerPipe = info.hash === workerPipeHash;
     const scanApi = /^(?:readdir|opendir|glob|readDirectory)(?:Sync)?$/;
     const fail = (reason) => {
       info.problem ??= reason + ":" + fileName;
@@ -575,11 +595,30 @@ export function createServerInputs(options) {
       node.params?.forEach((param) => bindPattern(param, scope));
     }
 
+    const variables = nodes.filter((node) =>
+      ["VariableDeclarator", "AssignmentExpression", "AssignmentPattern"].includes(node.type),
+    );
+    const constantStrings = new Map();
+    for (const node of variables) {
+      if (node.id?.type === "Identifier" && parents.get(node)?.kind === "const") {
+        const value = literal(node.init);
+        if (value !== undefined) constantStrings.set(binding(node.id), value);
+      }
+    }
+    const knownString = (node) =>
+      node?.type === "Identifier" ? constantStrings.get(binding(node)) : literal(node);
+    const property = (node) =>
+      node?.computed
+        ? knownString(node.property ?? node.key)
+        : (node?.property?.name ?? node?.key?.name ?? literal(node?.key));
+    const method = (node) => (node?.type === "Identifier" ? node.name : property(node));
+
     const pathAliases = new Map();
     const filesystemAliases = new Map();
     const scanAliases = new Map();
     const pathNamespaces = new Set();
     const filesystemNamespaces = new Set();
+    const imports = new Map();
     const boundScanProperties = new Set();
     const testConfigNamespaces = new Set();
     const effectPath = new Set();
@@ -600,40 +639,40 @@ export function createServerInputs(options) {
           resolveFile(NodePath.resolve(dir, from)) === NodePath.join(server, "src/config.ts")
         )
           testConfigNamespaces.add(key);
-        const globPackage = /^(?:glob|globby|fast-glob|tinyglobby)$/.test(from);
-        if (/^(?:node:)?(?:path(?:\/posix)?|url)$/.test(from)) {
-          if (imported) pathAliases.set(key, imported);
+        const glob = globPackage.test(from);
+        if (importedFiles.has(from)) imports.set(key, importedFiles.get(from));
+        if (builtinPath.test(from)) {
+          if (imported && imported !== "posix" && imported !== "default")
+            pathAliases.set(key, imported);
           else pathNamespaces.add(key);
         }
-        if (/^(?:node:)?fs(?:\/promises)?$/.test(from) || globPackage) {
-          if (imported) filesystemAliases.set(key, imported);
+        if (builtinFilesystem.test(from) || glob) {
+          if (imported && imported !== "promises" && imported !== "default")
+            filesystemAliases.set(key, imported);
           else filesystemNamespaces.add(key);
         }
         if (from === "effect/Path" || (from === "effect" && imported === "Path"))
           effectPath.add(key);
         if (from === "effect/FileSystem" || (from === "effect" && imported === "FileSystem"))
           effectFileSystem.add(key);
-        if (scanApi.test(imported) || (globPackage && specifier.type === "ImportDefaultSpecifier"))
+        if (scanApi.test(imported) || (glob && specifier.type === "ImportDefaultSpecifier"))
           scanAliases.set(key, imported ?? "glob");
       }
     }
-    for (const node of nodes) {
-      if (node.type !== "VariableDeclarator" || node.init?.type !== "YieldExpression") continue;
-      const service = node.init.argument;
-      const receiver = service?.type === "MemberExpression" && binding(service.object);
-      const path = method(service) === "Path" && effectPath.has(receiver);
-      const filesystem = method(service) === "FileSystem" && effectFileSystem.has(receiver);
-      if (!path && !filesystem) continue;
-      if (node.id.type === "Identifier")
-        (path ? pathNamespaces : filesystemNamespaces).add(binding(node.id));
-      if (node.id.type === "ObjectPattern")
-        for (const entry of node.id.properties)
-          if (entry.value?.type === "Identifier")
-            (path ? pathAliases : filesystemAliases).set(binding(entry.value), property(entry));
-    }
     const namespace = (node, known) => {
       if (node?.type === "Identifier") return known.has(binding(node));
-      if (node?.type === "ParenthesizedExpression") return namespace(node.expression, known);
+      if (node?.type === "ParenthesizedExpression" || node?.type === "AwaitExpression")
+        return namespace(node.expression ?? node.argument, known);
+      const specifier =
+        node?.type === "ImportExpression"
+          ? literal(node.source)
+          : node?.type === "CallExpression" && node.callee.name === "require"
+            ? literal(node.arguments[0])
+            : undefined;
+      if (specifier !== undefined)
+        return known === pathNamespaces
+          ? builtinPath.test(specifier)
+          : builtinFilesystem.test(specifier) || globPackage.test(specifier);
       if (node?.type === "YieldExpression" && node.argument?.type === "MemberExpression") {
         const service = node.argument;
         const receiver = binding(service.object);
@@ -648,31 +687,38 @@ export function createServerInputs(options) {
         return namespace(node.object, known);
       return false;
     };
-    const builtinFilesystem = /^(?:node:)?fs(?:\/promises)?$/;
-    for (const node of nodes) {
-      if (node.type !== "VariableDeclarator") continue;
-      const input = node.init?.type === "AwaitExpression" ? node.init.argument : node.init;
-      const builtinImport =
-        (input?.type === "ImportExpression" && builtinFilesystem.test(literal(input.source))) ||
-        (input?.type === "CallExpression" &&
-          input.callee.name === "require" &&
-          builtinFilesystem.test(literal(input.arguments[0])));
-      if (builtinImport && node.id.type === "Identifier")
-        filesystemNamespaces.add(binding(node.id));
-      if (node.id.type !== "ObjectPattern") continue;
-      for (const entry of node.id.properties) {
-        if (entry.value?.type !== "Identifier" || !scanApi.test(property(entry))) continue;
-        const key = binding(entry.value);
-        if (
-          builtinImport ||
-          namespace(input, filesystemNamespaces) ||
-          filesystemAliases.get(key) === property(entry)
-        ) {
-          scanAliases.set(key, property(entry));
-          boundScanProperties.add(entry);
+    let changed;
+    function bindNamespace(pattern, known, aliases) {
+      if (pattern.type === "Identifier" && !known.has(binding(pattern))) {
+        known.add(binding(pattern));
+        changed = true;
+      }
+      if (pattern.type !== "ObjectPattern") return;
+      for (const entry of pattern.properties) {
+        const name = property(entry);
+        if (entry.computed && name === undefined) fail("directory-scan");
+        if (name === (known === pathNamespaces ? "posix" : "promises")) {
+          bindNamespace(entry.value, known, aliases);
+        } else if (name !== undefined && entry.value?.type === "Identifier") {
+          const key = binding(entry.value);
+          aliases.set(key, name);
+          if (scanApi.test(name)) {
+            scanAliases.set(key, name);
+            boundScanProperties.add(entry);
+          }
         }
       }
     }
+    do {
+      changed = false;
+      for (const node of variables) {
+        const pattern = node.id ?? node.left;
+        const input = node.init ?? node.right;
+        if (namespace(input, filesystemNamespaces))
+          bindNamespace(pattern, filesystemNamespaces, filesystemAliases);
+        if (namespace(input, pathNamespaces)) bindNamespace(pattern, pathNamespaces, pathAliases);
+      }
+    } while (changed);
     const verifiedMethod = (node, aliases, namespaces) =>
       node?.type === "Identifier"
         ? aliases.get(binding(node))
@@ -682,17 +728,61 @@ export function createServerInputs(options) {
     const pathOperation = (node) => verifiedMethod(node, pathAliases, pathNamespaces);
     const fileOperation = (node) => verifiedMethod(node, filesystemAliases, filesystemNamespaces);
     const realPath = /^(?:realPath|realpath(?:Sync)?)$/;
+    const scanName = (callee) =>
+      (callee.type === "Identifier" && scanAliases.get(binding(callee))) || method(callee);
+    const hasDirectoryScan = nodes.some(
+      (node) => node.type === "CallExpression" && scanApi.test(scanName(node.callee)),
+    );
 
     const importMeta = (node) =>
       node?.type === "MetaProperty" && node.meta.name === "import" && node.property.name === "meta";
+    const importMetaResolve = (node) =>
+      importMeta(node?.object) &&
+      /^\s*\.\s*resolve\b/.test(source.slice(node.object.end, node.end));
+    const ownModuleSuffixTest = (node) =>
+      method(node.callee) === "endsWith" &&
+      ownModuleUrl(node.callee.object) &&
+      node.arguments.length === 1 &&
+      literal(node.arguments[0]) === ".ts";
+    const workerPathPipe = (node) =>
+      vettedWorkerPipe &&
+      method(node.callee) === "pipe" &&
+      pathOperation(node.callee.object?.callee) === "fromFileUrl";
+    const workingDirectory = (node) =>
+      node?.type === "CallExpression" &&
+      method(node.callee) === "cwd" &&
+      node.callee.object?.name === "process";
     const pathMethod =
       /^(?:join|resolve|dirname|relative|basename|extname|normalize|isAbsolute|parse|fileURLToPath|pathToFileURL|fromFileUrl|toFileUrl)$/;
     const wrappers =
-      /^(?:AwaitExpression|YieldExpression|ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion)$/;
+      /^(?:AwaitExpression|YieldExpression|ChainExpression|ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion)$/;
+
+    function pathChildren(node) {
+      if (wrappers.test(node.type)) return [node.argument ?? node.expression];
+      switch (node.type) {
+        case "TemplateLiteral":
+          return node.expressions;
+        case "BinaryExpression":
+        case "LogicalExpression":
+          return [node.left, node.right];
+        case "ConditionalExpression":
+          return [node.consequent, node.alternate];
+        case "ArrayExpression":
+          return node.elements;
+        case "ObjectExpression":
+          return node.properties;
+        case "Property":
+        case "SpreadElement":
+          return [node.value ?? node.argument];
+        default:
+          return [];
+      }
+    }
 
     // undefined is a runtime value, null is an unresolved checkout-derived value.
     function anchor(node, includeRuntimeCwd = true) {
       if (!node) return undefined;
+      if (importMeta(node)) return null;
       if (node.type === "Identifier") {
         if (node.name === "__dirname") return dir;
         if (node.name === "__filename") return file;
@@ -706,6 +796,7 @@ export function createServerInputs(options) {
           if (key === "dirname") return dir;
           if (key === "filename") return file;
           if (key === "url") return NodeURL.pathToFileURL(file);
+          if (key === "main") return undefined;
         }
         if (
           key === "GITHUB_WORKSPACE" &&
@@ -729,22 +820,15 @@ export function createServerInputs(options) {
       }
       if (node.type === "CallExpression") {
         const name = pathOperation(node.callee);
-        if (method(node.callee) === "cwd" && node.callee.object?.name === "process")
-          return includeRuntimeCwd ? server : undefined;
+        if (workingDirectory(node)) return includeRuntimeCwd ? server : undefined;
+        if (importMetaResolve(node.callee) || ownModuleSuffixTest(node) || workerPathPipe(node))
+          return undefined;
         if (realPath.test(fileOperation(node.callee))) {
           const base = anchor(node.arguments[0], includeRuntimeCwd);
           return typeof base === "string" ? (canonical(base) ?? null) : base;
         }
-        if (!pathMethod.test(name)) {
-          if (
-            /^(?:concat|replace|replaceAll|slice|substring|toString|valueOf)$/.test(
-              method(node.callee),
-            ) &&
-            anchor(node.callee.object, includeRuntimeCwd) !== undefined
-          )
-            return null;
-          return undefined;
-        }
+        if (!pathMethod.test(name))
+          return anchor(node.callee.object, includeRuntimeCwd) === undefined ? undefined : null;
         const [first, ...rest] = node.arguments;
         const base = anchor(first, includeRuntimeCwd);
         if (base === undefined)
@@ -770,51 +854,38 @@ export function createServerInputs(options) {
         }
         return null;
       }
-      let children;
-      switch (node.type) {
-        case "TemplateLiteral":
-          children = node.expressions;
-          break;
-        case "BinaryExpression":
-        case "LogicalExpression":
-          children = [node.left, node.right];
-          break;
-        case "ConditionalExpression":
-          children = [node.consequent, node.alternate];
-          break;
-        case "ArrayExpression":
-          children = node.elements;
-          break;
-        case "ObjectExpression":
-          children = node.properties;
-          break;
-        case "Property":
-        case "SpreadElement":
-          children = [node.value ?? node.argument];
-          break;
-        default:
-          return undefined;
-      }
-      return children.some((child) => anchor(child, includeRuntimeCwd) !== undefined)
+      return pathChildren(node).some((child) => anchor(child, includeRuntimeCwd) !== undefined)
         ? null
         : undefined;
     }
 
+    const relativeBindings = new Set();
+    const relativePath = (path) => typeof path === "string" && !NodePath.isAbsolute(path);
+    function implicitCheckout(node) {
+      if (!node) return false;
+      if (node.type === "Identifier" && relativeBindings.has(binding(node))) return true;
+      if (workingDirectory(node)) return true;
+      if (node.type === "CallExpression") {
+        const name = pathOperation(node.callee);
+        const first = node.arguments[0];
+        if (name === "resolve" || name === "join")
+          return !first || relativePath(knownString(first)) || implicitCheckout(first);
+        return implicitCheckout(node.callee.object);
+      }
+      if (node.type === "MemberExpression") return implicitCheckout(node.object);
+      const path = knownString(node);
+      if (testCode && path && relativePath(path) && existsRelativeToCwd(path)) return true;
+      return pathChildren(node).some(implicitCheckout);
+    }
+
+    function importTargets(node) {
+      if (node?.type === "Identifier") return imports.get(binding(node));
+      if (node?.type === "MemberExpression") return importTargets(node.object);
+      return undefined;
+    }
+
     // Follow local aliases even if a closure is written before its declarations.
     // A mutable or destructured checkout path stays tainted with an unknown value.
-    const variables = nodes.filter((node) =>
-      ["VariableDeclarator", "AssignmentExpression", "AssignmentPattern"].includes(node.type),
-    );
-    const constantStrings = new Map();
-    for (const node of variables) {
-      if (node.id?.type === "Identifier" && parents.get(node)?.kind === "const") {
-        const value = literal(node.init);
-        if (value !== undefined) constantStrings.set(binding(node.id), value);
-      }
-    }
-    const scanLiteral = (node) =>
-      node?.type === "Identifier" ? constantStrings.get(binding(node)) : literal(node);
-    let changed;
     do {
       changed = false;
       for (const node of variables) {
@@ -822,11 +893,23 @@ export function createServerInputs(options) {
         if (id.type !== "Identifier") continue;
         const key = binding(id);
         const initializer = node.init ?? node.right;
-        const directCwd =
-          initializer?.type === "CallExpression" &&
-          method(initializer.callee) === "cwd" &&
-          initializer.callee.object?.name === "process";
-        const value = anchor(initializer, testCode || directCwd);
+        const targets = importTargets(initializer);
+        if (targets && !imports.has(key) && parents.get(node)?.kind === "const") {
+          imports.set(key, targets);
+          changed = true;
+        }
+        if (
+          (imports.size || hasDirectoryScan) &&
+          !relativeBindings.has(key) &&
+          implicitCheckout(initializer)
+        ) {
+          relativeBindings.add(key);
+          changed = true;
+        }
+        const value = anchor(
+          initializer,
+          testCode || hasDirectoryScan || workingDirectory(initializer),
+        );
         if (value === undefined) continue;
         if (!anchors.has(key)) {
           anchors.set(key, parents.get(node)?.kind === "const" ? value : null);
@@ -859,6 +942,9 @@ export function createServerInputs(options) {
       } else if (!NodeFS.existsSync(path) && !scan) info.trees.push([relative(path), "absent"]);
       else fail(scan ? "directory-scan" : "invalid-path");
     }
+
+    if (vettedWorkerPipe)
+      for (const path of ["../bin.ts", "./bin.mjs"]) track(NodePath.resolve(dir, path));
 
     // Global setup uses this exact caller/walker pair to scan the two migration input trees.
     const migrationSetup = "src/jones/serverTestStartup/migrationTemplateStore.globalSetup.ts";
@@ -1011,8 +1097,8 @@ export function createServerInputs(options) {
           (node.type === "Identifier" && scanAliases.has(binding(node)));
         const computedScan =
           node.computed &&
-          literal(node.property) === undefined &&
-          namespace(node.object, filesystemNamespaces);
+          property(node) === undefined &&
+          (namespace(node.object, filesystemNamespaces) || namespace(node.object, pathNamespaces));
         const directCall = parent?.type === "CallExpression" && parent.callee === node;
         const bindingDeclaration =
           parent?.type === "ImportSpecifier" || boundScanProperties.has(parent);
@@ -1022,19 +1108,21 @@ export function createServerInputs(options) {
       const escapingValue =
         node.type === "ReturnStatement" || node.type === "ArrowFunctionExpression"
           ? (node.argument ?? node.body)
-          : node.type === "ExportSpecifier"
-            ? node.local
-            : node.type === "ExportDefaultDeclaration"
-              ? node.declaration
-              : node.type === "VariableDeclarator" &&
-                  (node.id.type !== "Identifier" ||
-                    parents.get(parent)?.type === "ExportNamedDeclaration")
-                ? node.init
-                : node.type === "AssignmentExpression" && node.left.type !== "Identifier"
-                  ? node.right
-                  : node.type === "ForOfStatement"
+          : node.type === "PropertyDefinition"
+            ? node.value
+            : node.type === "ExportSpecifier"
+              ? node.local
+              : node.type === "ExportDefaultDeclaration"
+                ? node.declaration
+                : node.type === "VariableDeclarator" &&
+                    (node.id.type !== "Identifier" ||
+                      parents.get(parent)?.type === "ExportNamedDeclaration")
+                  ? node.init
+                  : node.type === "AssignmentExpression" && node.left.type !== "Identifier"
                     ? node.right
-                    : undefined;
+                    : node.type === "ForOfStatement"
+                      ? node.right
+                      : undefined;
       const vettedEscape =
         (vettedMonitor && ["ForOfStatement", "ReturnStatement"].includes(node.type)) ||
         (vettedStaticClient &&
@@ -1048,15 +1136,15 @@ export function createServerInputs(options) {
         info.problem ??=
           "anchored-path-escape:" + fileName + ":" + source.slice(0, node.start).split("\n").length;
       if (node.type !== "CallExpression" && node.type !== "NewExpression") continue;
-      const name =
-        (node.callee.type === "Identifier" && scanAliases.get(binding(node.callee))) ||
-        method(node.callee);
+      const name = scanName(node.callee);
       const pathMethodName = pathOperation(node.callee);
       const fileMethodName = fileOperation(node.callee);
       const first = node.arguments[0];
       const value = anchor(first);
       if (name === "chdir" && node.callee.object?.name === "process")
         fail("dynamic-working-directory");
+      if (importMetaResolve(node.callee) || ownModuleSuffixTest(node) || workerPathPipe(node))
+        continue;
       if (nativeModule(node.callee) === "createRequire" && ownModuleUrl(first)) continue;
       if (
         nativeModule(node.callee) === "findPackageJSON" &&
@@ -1083,10 +1171,12 @@ export function createServerInputs(options) {
           fail("directory-scan");
         } else if (value !== undefined) track(value, { scan: true });
         else {
-          const path = scanLiteral(first);
+          const path = knownString(first);
           // Relative literals are implicit cwd lookups, even in production modules.
           if (path !== undefined && (!NodePath.isAbsolute(path) || inside(path)))
             track(NodePath.resolve(server, path), { scan: true });
+          else if (implicitCheckout(first)) fail("dynamic-path");
+          else if (path === undefined) info.unpinnedScan = true;
         }
         continue;
       }
@@ -1129,6 +1219,22 @@ export function createServerInputs(options) {
         info.hash === "afc34ff5ed72b565b707afdf46f393abef2c45105ab3c2c4f7cc2ac73040900d" &&
         rawFile(NodePath.join(dir, "runtime.ts")).hash ===
           "b2e60cd5e21f6ca47a6d7cde289ce09cf581592cdeec9c7c482aeb40a0d8f4d6";
+      // The ACP terminal's default cwd goes to the child process. The executable
+      // resolver scans PATH independently of that option.
+      const vettedTerminalCwd =
+        name === "makeAcpClientTerminals" &&
+        fileName === "packages/provider-acp/src/server/adapter.ts" &&
+        info.hash === "839dd55463975669f3106ae6c828139ab5cbe2b8b11add3de84ddbcfd30d2911" &&
+        rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
+          "7c73b6730f7652b27870affcdac9d2882387c1a48319bb8656c684664489dfd9";
+      // The standalone pairing client builds a descriptor with automatic
+      // project discovery disabled. `make` only constructs the config value.
+      const vettedPairCwd =
+        name === "make" &&
+        fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
+        info.hash === "26addfc43870bc8ef970ee2ae6b7a9f2407c91eef400c6a3d3dd40432c541bfc" &&
+        rawFile(NodePath.join(server, "src/config.ts")).hash ===
+          "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
       // The verified test config uses this ambient cwd as a setting and provisions its
       // own scratch directory. Explicit checkout-derived path arguments still escape.
       const vettedTestConfig =
@@ -1144,9 +1250,15 @@ export function createServerInputs(options) {
       if (
         vettedCliCwd ||
         vettedCleanupLoader ||
+        vettedTerminalCwd ||
+        vettedPairCwd ||
         vettedTestConfig ||
         (vettedMonitor &&
-          ["ResourceMonitorBinaryNotExecutable", "ResourceMonitorBinaryNotFound"].includes(name))
+          [
+            "flatMap",
+            "ResourceMonitorBinaryNotExecutable",
+            "ResourceMonitorBinaryNotFound",
+          ].includes(name))
       )
         continue;
 
@@ -1163,12 +1275,39 @@ export function createServerInputs(options) {
         // path. An explicit cwd lookup in I/O, path construction, tests or a local
         // path binding is still checked above or tracked as an anchor.
       } else if (
-        node.arguments.some((arg) => anchor(arg, testCode) !== undefined) &&
+        (anchor(node.callee.object, testCode || hasDirectoryScan) !== undefined ||
+          node.arguments.some((arg) => anchor(arg, testCode || hasDirectoryScan) !== undefined)) &&
         !(vettedWorker && worker[1].includes(name))
       ) {
         // The callee could enumerate siblings, traverse upward or pass the path on.
         info.problem ??=
           "anchored-path-escape:" + fileName + ":" + source.slice(0, node.start).split("\n").length;
+      }
+
+      const imported = importTargets(node.callee);
+      if (!imported) continue;
+      const codexProvider = NodePath.join(server, "src/provider/CodexProvider.ts");
+      // The verified app-server launcher uses `cwd` only as a child-process option.
+      // Check all other inputs and any explicit path supplied to that option.
+      const vettedCodexCwd =
+        !testCode &&
+        name === "withCodexAppServerClient" &&
+        imported.includes(codexProvider) &&
+        rawFile(codexProvider).hash ===
+          "8dcf283aa0789e1e5024c85e5750ce2666ffc958a0581b41e7ef45f800339127";
+      const checkoutArgument = (arg) =>
+        vettedCodexCwd && arg.type === "ObjectExpression"
+          ? arg.properties.some(
+              (entry) =>
+                !(property(entry) === "cwd" && workingDirectory(entry.value)) &&
+                implicitCheckout(entry),
+            )
+          : implicitCheckout(arg);
+      if (node.arguments.some(checkoutArgument)) {
+        info.checkoutCalls ??= new Map();
+        for (const dependency of imported)
+          if (!info.checkoutCalls.has(dependency))
+            info.checkoutCalls.set(dependency, source.slice(0, node.start).split("\n").length);
       }
     }
   }
@@ -1288,6 +1427,7 @@ export function createServerInputs(options) {
       }
     }
     const deps = new Set();
+    const importedFiles = new Map();
     for (const [specifier, typeOnly, mode = "import"] of specifiers) {
       const resolved = resolveSpecifier(specifier, file, mode);
       if (!resolved) {
@@ -1301,15 +1441,21 @@ export function createServerInputs(options) {
             info.trees.push([relative(target), raw.hash]);
           } else deps.add(target);
         }
+        if (!typeOnly && mode === "import") importedFiles.set(specifier, resolved.files);
       }
     }
+    info.runtimeDeps = [...deps];
     const found = literalInputs(file, source, typeOffsets);
     if (
+      (importedFiles.size &&
+        (isTestCode(relative(file)) || /\b(?:join|resolve|cwd)\b/.test(source))) ||
       /\b(?:readdir|glob|opendir|readDirectory)(?:Sync)?\b/.test(source) ||
       pathAnchor.test(source) ||
-      /["'](?:node:)?fs(?:\/promises)?["']|\bchdir\b/.test(source)
+      /["'](?:(?:node:)?(?:fs(?:\/promises)?|path(?:\/posix)?|url)|glob|globby|fast-glob|tinyglobby)["']|\bchdir\b/.test(
+        source,
+      )
     )
-      pathInputs(file, source, parsed.program, found, info);
+      pathInputs(file, source, parsed.program, found, info, importedFiles);
     for (const target of found) {
       let stat;
       try {
@@ -1357,6 +1503,21 @@ export function createServerInputs(options) {
           stack.push(dep);
         }
     }
+    if (!problem) {
+      // A relative argument matters only when its imported module can reach an
+      // unpinned directory scan. Resolve this after the full graph is known so
+      // cycles and re-exports cannot hide a scan.
+      for (const file of seen) {
+        for (const [dependency, line] of files.get(file).checkoutCalls ?? []) {
+          if (reachesUnpinnedScan(dependency)) {
+            problem = `anchored-path-escape:${relative(file)}:${line}`;
+            problemFile = file;
+            break;
+          }
+        }
+        if (problem) break;
+      }
+    }
     entries.sort((a, b) => (a[0] < b[0] ? -1 : 1));
     return {
       entries,
@@ -1369,6 +1530,28 @@ export function createServerInputs(options) {
         return path;
       },
     };
+  }
+
+  const scanReachability = new Map();
+  function reachesUnpinnedScan(start) {
+    if (scanReachability.has(start)) return scanReachability.get(start);
+    const seen = new Set();
+    const pending = [start];
+    let reaches = false;
+    while (pending.length > 0) {
+      const file = pending.pop();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const info = files.get(file);
+      if (info.unpinnedScan || scanReachability.get(file) === true) {
+        reaches = true;
+        break;
+      }
+      if (scanReachability.get(file) !== false)
+        for (const dep of info.runtimeDeps ?? []) pending.push(dep);
+    }
+    scanReachability.set(start, reaches);
+    return reaches;
   }
 
   let shared;
