@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useState } from "react";
@@ -14,13 +15,76 @@ import {
   type ThreadStatusFilter,
 } from "./model";
 
+export const THREAD_STATUS_FILTER_SESSION_KEY = "jones:sidebar:status-filter";
+
+const ThreadStatusFilterSchema = Schema.Literals([
+  "all",
+  "working",
+  "input",
+  "done",
+  "hide-working",
+  "pinned",
+]);
+const decodeThreadStatusFilter = Schema.decodeUnknownSync(
+  Schema.fromJsonString(ThreadStatusFilterSchema),
+);
+
+function defaultSessionStorage(): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readSessionThreadStatusFilter(
+  storage: Pick<Storage, "getItem"> | null = defaultSessionStorage(),
+): ThreadStatusFilter {
+  if (!storage) return "all";
+  try {
+    const raw = storage.getItem(THREAD_STATUS_FILTER_SESSION_KEY);
+    if (raw === null) return "all";
+    return decodeThreadStatusFilter(raw);
+  } catch {
+    return "all";
+  }
+}
+
+export function writeSessionThreadStatusFilter(
+  filter: ThreadStatusFilter,
+  storage: Pick<Storage, "setItem" | "removeItem"> | null = defaultSessionStorage(),
+): void {
+  if (!storage) return;
+  try {
+    if (filter === "all") {
+      storage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
+    } else {
+      storage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify(filter));
+    }
+  } catch {
+    // Ignore storage access errors so filtering remains usable in restricted contexts.
+  }
+}
+
 export function useThreadStatusFilter(
   scopedThreads: ReadonlyArray<SidebarThreadSummary>,
   layout: "current" | "legacy",
   now?: string,
   activeThreadKey: string | null = null,
 ) {
-  const [statusFilter, setStatusFilter] = useState<ThreadStatusFilter>("all");
+  const [statusFilter, setStatusFilterState] = useState<ThreadStatusFilter>(() =>
+    readSessionThreadStatusFilter(),
+  );
+  const setStatusFilter = (
+    update: ThreadStatusFilter | ((current: ThreadStatusFilter) => ThreadStatusFilter),
+  ) => {
+    setStatusFilterState((current) => {
+      const next = typeof update === "function" ? update(current) : update;
+      writeSessionThreadStatusFilter(next);
+      return next;
+    });
+  };
   const cycleStatusFilter = () => setStatusFilter(nextThreadStatusFilter);
   const hideWorkingThreads = () => setStatusFilter("hide-working");
   const filterPinnedThreads = () => setStatusFilter("pinned");
