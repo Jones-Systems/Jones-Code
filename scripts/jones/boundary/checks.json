@@ -4885,6 +4885,13 @@
       ]
     },
     {
+      "id": "jones-typecheck-task-cache",
+      "tests": ["scripts/jones/ci/typecheck-task-cache.node-test.mjs"],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/typecheck-task-cache.node-test.mjs"
+      ]
+    },
+    {
       "id": "jones-native-electron-workflows",
       "tests": [
         "apps/desktop/scripts/ui-evidence/endpoint-trace.test.mjs",
