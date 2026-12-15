@@ -1959,17 +1959,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
-  const { draftIds, activeSuperwhisperDraftIds, routeDraftComposer } = useSidebarDrafts(
+  const { draftIds, routeDraftComposer } = useSidebarDrafts(
     scopedProjectKeys,
     routeDraftIdForRows,
     draftTerminalLabels,
     excludedEnvironmentIds,
   );
-  const listedDraftIds = isSearchingThreads
-    ? EMPTY_DRAFT_IDS
-    : statusFilter === "all"
-      ? draftIds
-      : activeSuperwhisperDraftIds;
+  const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const draftRowKeys = [...draftIdByRowKey.keys()];
   const orderedRowKeys = [...draftRowKeys, ...orderedThreadKeys];
@@ -2901,18 +2897,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (store) =>
       canShowEmptyState &&
       listedDraftIds.length === 0 &&
-      // Status filters hide ordinary drafts, so only the All view counts them.
-      (statusFilter !== "all" ||
-        !Object.entries(store.draftThreadsByThreadKey).some(
-          ([draftKey, session]) =>
-            session.promotedTo == null &&
-            !excludedEnvironmentIds.has(session.environmentId) &&
-            (scopedProjectKeys === null ||
-              scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
-            (session.retained === true ||
-              draftTerminalLabel(session, draftTerminalLabels) !== null ||
-              composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
-        )),
+      !Object.entries(store.draftThreadsByThreadKey).some(
+        ([draftKey, session]) =>
+          session.promotedTo == null &&
+          !excludedEnvironmentIds.has(session.environmentId) &&
+          (scopedProjectKeys === null ||
+            scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
+          (session.retained === true ||
+            draftTerminalLabel(session, draftTerminalLabels) !== null ||
+            composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
+      ),
   );
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
