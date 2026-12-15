@@ -180,12 +180,10 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   };
   let episode: GateEpisode | undefined;
   let shortEpisodes = 0;
-  // Pressure means the log reached its limit while copying catches up. Writes are held, so a
-  // read that starts now normally takes a read mark at the final frame and does not hold back
-  // that copy. (With every WAL read mark taken, SQLite can share an older mark, so this is not
-  // guaranteed.) The reserved slot keeps taking interactive reads only while that holds in
-  // practice: before any reset attempt, and while copying keeps progressing. Background reads
-  // and shared slots stay held. Once the lane closes it stays closed until admission reopens.
+  // Under pressure writes are held, so a new read usually marks the final frame and does not
+  // hold back copying (not guaranteed once every WAL read mark is taken). The reserved slot
+  // admits interactive reads only before any reset attempt and while copying progresses; once
+  // closed, the lane stays closed until admission reopens.
   const pressureLane = () => {
     if (episode === undefined || checkpoint.state() !== "pressure") return false;
     if (episode.laneClosedBy !== null) return false;
