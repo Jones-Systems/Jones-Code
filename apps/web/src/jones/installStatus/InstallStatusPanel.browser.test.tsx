@@ -2511,23 +2511,30 @@ describe("Install status scrollbars", () => {
 });
 
 describe("Install status inline confirmation and auto-install", () => {
-  it("validates whole seconds, saves only explicit choices and edits a staged manual install", async () => {
+  it("edits the migration limit only on Laptop's details and drops a hidden unsaved limit", async () => {
     await using world = await setup({ laptopOptions: true, migrationLimit: true });
     const { screen, fixture, calls } = world;
     const limit = screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
-    await expect.element(limit).toHaveValue(900);
     const download = button(screen, "Download on Laptop");
+    await expect.element(download).toBeVisible();
+    await expect.element(limit).not.toBeInTheDocument();
+    await click(screen, "Edit");
+    await expect.element(limit).not.toBeInTheDocument();
+    await click(screen, "Cancel");
+    await click(screen, "Laptop");
+    await expect.element(limit).toHaveValue(900);
     for (const invalid of ["", "0", "5.5", "1801"]) {
       await limit.fill(invalid);
       await expect.element(limit).toHaveAttribute("aria-invalid", "true");
       await expect.element(download).toBeDisabled();
     }
+    // Leaving Laptop's details discards the invalid draft instead of hiding it.
+    await click(screen, "All devices");
+    await expect.element(limit).not.toBeInTheDocument();
+    await expect.element(download).toBeEnabled();
+    await click(screen, "Laptop");
+    await expect.element(limit).toHaveValue(900);
     await limit.fill("437");
-    await click(screen, "Edit");
-    await limit.fill("0");
-    await expect.element(button(screen, "Done")).toBeDisabled();
-    await click(screen, "Cancel");
-    await expect.element(limit).toHaveValue(437);
     await download.click();
     await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(437);
     expect(
@@ -2538,16 +2545,26 @@ describe("Install status inline confirmation and auto-install", () => {
       laptop: { action: "download", migrationSeconds: 437 },
     });
     await world.stageLaptop();
-    await expect.element(button(screen, "Install on Laptop")).toBeVisible();
-    await click(screen, "Edit");
+    // Starting the plan replaces the preview, which reopens on All devices.
+    await click(screen, "Laptop");
+    const install = button(screen, "Install on Laptop");
+    await expect.element(install).toBeVisible();
     await limit.fill("1");
-    await click(screen, "Done");
-    await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(1);
+    await expect.element(install).toBeDisabled();
+    await click(screen, "Cancel");
+    await expect.element(limit).toHaveValue(437);
+    await expect.element(install).toBeEnabled();
+    await limit.fill("1");
+    await click(screen, "All devices");
+    await expect.element(install).toBeEnabled();
+    await expect.element(button(screen, "Edit")).toBeEnabled();
+    await click(screen, "Laptop");
+    await expect.element(limit).toHaveValue(437);
     await limit.fill("1800");
-    await expect.element(button(screen, "Install on Laptop")).toBeDisabled();
+    await expect.element(install).toBeDisabled();
     await click(screen, "Save limit");
     await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(1800);
-    await expect.element(button(screen, "Install on Laptop")).toBeEnabled();
+    await expect.element(install).toBeEnabled();
     expect(fixture.snapshot().current?.laptop.autoInstall).not.toBe(true);
   });
 
@@ -2557,6 +2574,7 @@ describe("Install status inline confirmation and auto-install", () => {
       await using world = await setup({ laptopOptions: true, migrationLimit: true });
       const { screen, fixture, calls } = world;
       const limit = screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+      await click(screen, "Laptop");
       const setCli = async (migrationSeconds: number, laptopArtifactId: number) => {
         await act(async () => {
           await fixture.request({
@@ -2568,6 +2586,8 @@ describe("Install status inline confirmation and auto-install", () => {
             migrationSeconds,
           });
         });
+        // A CLI change replaces the reviewed preview, which reopens on All devices.
+        await click(screen, "Laptop");
       };
       if (cli) {
         await setCli(444, 9002);
@@ -2595,8 +2615,13 @@ describe("Install status inline confirmation and auto-install", () => {
     const all = checkbox("Auto-install all when downloaded");
     const laptop = checkbox("Auto-install Laptop");
     const migration = checkbox("Allow 30 minutes for Laptop migration");
+    const badges = () =>
+      [...screen.container.querySelectorAll("[data-auto-install-badge]")].map((badge) =>
+        badge.closest("[data-device-card]")?.getAttribute("data-device-card"),
+      );
     await expect.element(laptop).not.toBeChecked();
-    await expect.element(migration).not.toBeChecked();
+    await expect.element(migration).not.toBeInTheDocument();
+    expect(badges()).toEqual([]);
     expect(screen.container.textContent).toContain(
       "restarts Jones Code and can interrupt active work",
     );
@@ -2611,16 +2636,23 @@ describe("Install status inline confirmation and auto-install", () => {
     await checkbox("Include VPS").click();
     await checkbox("Include Mini").click();
     await click(screen, "Done");
+    await click(screen, "Laptop");
     await migration.click();
+    await click(screen, "All devices");
     await all.click();
     await expect.element(laptop).toBeChecked();
     await expect.element(checkbox("Auto-install Mini")).toBeChecked();
+    await expect.poll(badges).toEqual(["Laptop", "VPS", "Mini"]);
     await all.click();
     await expect.element(laptop).not.toBeChecked();
-    await expect.element(migration).toBeChecked();
+    await expect.poll(badges).toEqual([]);
     await checkbox("Auto-install VPS").click();
     await laptop.click();
     await expect.element(all).toHaveAttribute("data-indeterminate");
+    await expect.poll(badges).toEqual(["Laptop", "VPS"]);
+    await click(screen, "Laptop");
+    await expect.element(migration).toBeChecked();
+    await click(screen, "All devices");
     await click(screen, "Download on Laptop");
     await expect
       .poll(
@@ -2642,6 +2674,35 @@ describe("Install status inline confirmation and auto-install", () => {
     expect(
       fixture.snapshot().current?.devices.find((device) => device.label === "Mini")?.autoInstall,
     ).not.toBe(true);
+  });
+
+  it("toggles auto-install from a device's details while editing on the full page", async () => {
+    await using world = await setup({
+      laptopOptions: true,
+      route: INSTALL_STATUS_PATH,
+      ui: (store) => <InstallStatusPage store={store} />,
+    });
+    const { screen, fixture } = world;
+    const vpsAuto = screen.getByRole("checkbox", { name: "Auto-install VPS", exact: true });
+    await click(screen, "Edit devices");
+    await screen.getByRole("checkbox", { name: "Include VPS", exact: true }).click();
+    await click(screen, "Done");
+    await expect
+      .poll(() => fixture.store.get().previewSelection.map((entry) => entry.label))
+      .toEqual(["VPS"]);
+    await click(screen, "VPS");
+    await click(screen, "Edit devices");
+    await expect.element(vpsAuto).not.toBeChecked();
+    await vpsAuto.click();
+    await expect.element(vpsAuto).toBeChecked();
+    await expect
+      .poll(() => screen.container.querySelector("[data-device-detail] [data-auto-install-badge]"))
+      .not.toBeNull();
+    // Editing holds the choice until Done saves it with the membership.
+    expect(fixture.store.get().previewSelection[0]?.autoInstall).toBeUndefined();
+    await click(screen, "Back to all devices");
+    await click(screen, "Done");
+    await expect.poll(() => fixture.store.get().previewSelection[0]?.autoInstall).toBe(true);
   });
 
   it.each(["Auto-install all when downloaded", "Auto-install Laptop"])(
@@ -2723,6 +2784,7 @@ describe("Install status inline confirmation and auto-install", () => {
     async (numeric) => {
       await using world = await setup({ laptopOptions: true, migrationLimit: numeric });
       const { screen, fixture, calls } = world;
+      await click(screen, "Laptop");
       const laptop = screen.getByRole("checkbox", { name: "Auto-install Laptop" });
       const migration = screen.getByRole("checkbox", {
         name: "Allow 30 minutes for Laptop migration",
@@ -2742,10 +2804,12 @@ describe("Install status inline confirmation and auto-install", () => {
           provenance: { ...desktop.jones!.provenance!, artifactId: 9002 },
         },
       });
+      await click(screen, "Laptop");
       await expect.element(laptop).not.toBeChecked();
       if (numeric) await expect.element(seconds).toHaveValue(900);
       else await expect.element(migration).not.toBeChecked();
       await world.stageLaptop();
+      await click(screen, "Laptop");
       await expect.element(laptop).not.toBeInTheDocument();
       expect(screen.container.textContent).toContain("Install it manually on Laptop");
       await changeLimit();
