@@ -2,7 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "launch-admission-shadow",
   "jonesOwnedPaths": ["apps/server/src/jones/launchAdmission/"],
-  "hookPaths": ["apps/server/src/resourceTelemetry/HostResources.ts"],
+  "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
     {
