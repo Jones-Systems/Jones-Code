@@ -1,13 +1,16 @@
 import { usePendingSends } from "../../jones/pendingSends/hooks";
 import { superwhisperArmLabel } from "../../jones/superwhisper/superwhisperPresentation";
-import { useSuperwhisperArmForDraft } from "../../jones/superwhisper/superwhisperStore";
+import {
+  useActiveSuperwhisperDraftIds,
+  useSuperwhisperCaptureForDraft,
+} from "../../jones/superwhisper/superwhisperStore";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import { T, useGT, useMessages, plural, part } from "gt-react";
+import { T, msg, useGT, useMessages, plural, part } from "gt-react";
 import { SquarePenIcon, XIcon } from "lucide-react";
 import {
   memo,
@@ -81,6 +84,7 @@ const EMPTY_COMPOSER_PARTS = {
 const EMPTY_ENVIRONMENT_IDS: ReadonlyArray<EnvironmentId> = [];
 const EMPTY_WANTED_THREAD_KEYS: ReadonlySet<string> = new Set();
 const EMPTY_PROJECTS: ReadonlyArray<EnvironmentProject> = [];
+const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
 
 /** Terminal labels for draft threads; an unsent draft stays listed while it has a terminal. */
 export function useDraftTerminalLabels(): ReadonlyMap<string, string> {
@@ -148,8 +152,11 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   const composer = props.composer ?? EMPTY_COMPOSER_PARTS;
   const gt = useGT();
   const resolve = useMessages();
-  const arm = useSuperwhisperArmForDraft(draftId);
-  const superwhisperLabel = superwhisperArmLabel(arm, resolve);
+  const { arm, pending } = useSuperwhisperCaptureForDraft(draftId);
+  const superwhisperStarting = !arm && pending === "starting";
+  const superwhisperLabel = superwhisperStarting
+    ? resolve(msg("Starting…"))
+    : superwhisperArmLabel(arm, resolve);
   const terminalLabels = terminalContextDisplayLabels(composer.terminalContexts, resolve);
   const promptPreview =
     assistantCitationsToPlainText(
@@ -179,8 +186,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       ? promptPreview
       : attachmentCount === 0 && props.terminalLabel !== null
         ? props.terminalLabel
-        : attachmentCount === 0 && props.retained
-          ? arm?.state === "armed"
+        : attachmentCount === 0 && (props.retained || superwhisperLabel !== null)
+          ? arm?.state === "armed" || superwhisperStarting
             ? gt`Waiting for Superwhisper`
             : gt`New draft`
           : gt`${plural(
@@ -265,7 +272,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
               <span
                 className={cn(
                   "flex min-w-0 shrink-0 items-center gap-1 text-3xs font-medium",
-                  arm?.state === "armed" ? "text-warning" : "text-info",
+                  arm?.state === "armed" || superwhisperStarting ? "text-warning" : "text-info",
                 )}
               >
                 <span aria-hidden className="size-1.5 rounded-full bg-current" />
@@ -331,8 +338,15 @@ export function useSidebarDrafts(
   routeDraftId: string | null,
   terminalLabels: ReadonlyMap<string, string>,
   excludedEnvironmentIds?: ReadonlySet<string>,
-): { draftIds: readonly DraftId[]; routeDraftComposer: ComposerThreadDraftState | null } {
+): {
+  draftIds: readonly DraftId[];
+  activeSuperwhisperDraftIds: readonly DraftId[];
+  routeDraftComposer: ComposerThreadDraftState | null;
+} {
   const pending = usePendingSends();
+  const superwhisperDraftIds = useActiveSuperwhisperDraftIds();
+  const activeSuperwhisperDraftSet =
+    superwhisperDraftIds.length === 0 ? null : new Set(superwhisperDraftIds);
   const [frozenRoute, setFrozenRoute] = useState<{
     routeDraftId: string | null;
     composer: ComposerThreadDraftState | null;
@@ -365,10 +379,11 @@ export function useSidebarDrafts(
         ) {
           continue;
         }
-        // Composer edits stay frozen while open. Terminals and retention update live.
+        // Composer edits stay frozen while open. Terminals, retention and active Superwhisper update live.
         const isListed =
           session.pendingAutoLaunch !== undefined ||
           session.retained === true ||
+          activeSuperwhisperDraftSet?.has(draftKey) === true ||
           draftTerminalLabel(session, terminalLabels) !== null ||
           (draftKey === routeDraftId
             ? routeDraftComposer !== null
@@ -379,7 +394,13 @@ export function useSidebarDrafts(
       return listed.map(([draftKey]) => DraftId.make(draftKey));
     }),
   );
-  return { draftIds, routeDraftComposer };
+  const filteredSuperwhisperDraftIds =
+    activeSuperwhisperDraftSet === null
+      ? EMPTY_DRAFT_IDS
+      : draftIds.filter((draftId) => activeSuperwhisperDraftSet.has(draftId));
+  const activeSuperwhisperDraftIds =
+    filteredSuperwhisperDraftIds.length === 0 ? EMPTY_DRAFT_IDS : filteredSuperwhisperDraftIds;
+  return { draftIds, activeSuperwhisperDraftIds, routeDraftComposer };
 }
 
 export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {

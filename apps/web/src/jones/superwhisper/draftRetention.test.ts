@@ -234,3 +234,25 @@ it("retains before the arm IPC settles and keeps the draft after cancellation", 
   expect(useSuperwhisperStore.getState().armsById).toEqual({});
   expect(store.getDraftSession(draftId)?.retained).toBe(true);
 });
+
+it("retains an unretained draft when an active Superwhisper arm arrives via event or status sync", async () => {
+  const { bridge } = bridgeFixture();
+  const status = await bridge.getStatus();
+  const store = useComposerDraftStore.getState();
+  expect(store.getDraftSession(draftId)?.retained).toBeUndefined();
+
+  const arm = { ...armFixture({ kind: "draft", draftId }, "synced-arm"), state: "bound" as const };
+  useSuperwhisperStore.getState().setStatus({ ...status, activeArms: [arm] });
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.retained).toBe(true);
+
+  const secondDraftId = DraftId.make("event-retained-superwhisper-draft");
+  store.setProjectDraftThreadId(projectRef, secondDraftId, {
+    threadId: ThreadId.make("event-retained-superwhisper-thread"),
+  });
+  expect(useComposerDraftStore.getState().getDraftSession(secondDraftId)?.retained).toBeUndefined();
+
+  useSuperwhisperStore
+    .getState()
+    .upsertArm(armFixture({ kind: "draft", draftId: secondDraftId }, "event-arm"));
+  expect(useComposerDraftStore.getState().getDraftSession(secondDraftId)?.retained).toBe(true);
+});

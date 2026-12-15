@@ -1959,13 +1959,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
-  const { draftIds, routeDraftComposer } = useSidebarDrafts(
+  const { draftIds, activeSuperwhisperDraftIds, routeDraftComposer } = useSidebarDrafts(
     scopedProjectKeys,
     routeDraftIdForRows,
     draftTerminalLabels,
     excludedEnvironmentIds,
   );
-  const listedDraftIds = statusFilter === "all" && !isSearchingThreads ? draftIds : EMPTY_DRAFT_IDS;
+  const listedDraftIds = isSearchingThreads
+    ? EMPTY_DRAFT_IDS
+    : statusFilter === "all"
+      ? draftIds
+      : activeSuperwhisperDraftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const draftRowKeys = [...draftIdByRowKey.keys()];
   const orderedRowKeys = [...draftRowKeys, ...orderedThreadKeys];
@@ -2896,7 +2900,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showEmptyState = useComposerDraftStore(
     (store) =>
       canShowEmptyState &&
-      // Status filters hide drafts, so only the All view counts them.
+      listedDraftIds.length === 0 &&
+      // Status filters hide ordinary drafts, so only the All view counts them.
       (statusFilter !== "all" ||
         !Object.entries(store.draftThreadsByThreadKey).some(
           ([draftKey, session]) =>
@@ -3028,9 +3033,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           `${folder.group.projectKey}:${folder.canShowLess}:${folder.threads.map(threadShellKey).join(",")}`,
       )
       .join("\n") ?? "",
-    draftIds.join("\n"),
+    listedDraftIds.join("\n"),
   ].join("\0");
-  const listMotionAnimate = dragState === null && sidebarListItems.length + draftIds.length > 0;
+  const listMotionAnimate = dragState === null && sidebarListItems.length + listedDraftIds.length > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [

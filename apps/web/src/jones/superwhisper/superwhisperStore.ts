@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 
 type PendingAction =
   | { readonly id: symbol; readonly phase: "starting" | "cancel-requested" }
@@ -66,6 +66,9 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
     }
     if (source === "event") recordEvent(arm.armId);
     if (ended.has(arm.armId) || blocked.has(arm.armId)) return;
+    if (arm.target.kind === "draft") {
+      useComposerDraftStore.getState().retainDraftThread(DraftId.make(arm.target.draftId));
+    }
     set((state) => {
       const key = getSuperwhisperTargetKey(arm.target);
       const currentId = state.armIdByTargetKey[key];
@@ -246,10 +249,34 @@ export function useSuperwhisperCaptureForTarget(target: SuperwhisperTarget | nul
   );
 }
 
-export function useSuperwhisperArmForDraft(draftId: DraftId) {
+const EMPTY_ACTIVE_DRAFT_IDS: ReadonlyArray<string> = [];
+
+export function useActiveSuperwhisperDraftIds(): ReadonlyArray<string> {
+  return useSuperwhisperStore(
+    useShallow((state) => {
+      const ids = new Set<string>();
+      for (const key of Object.keys(state.armIdByTargetKey)) {
+        if (key.startsWith("draft:")) ids.add(key.slice("draft:".length));
+      }
+      for (const [key, pending] of Object.entries(state.pendingByTarget)) {
+        if (key.startsWith("draft:") && pending.phase === "starting") {
+          ids.add(key.slice("draft:".length));
+        }
+      }
+      return ids.size === 0 ? EMPTY_ACTIVE_DRAFT_IDS : [...ids];
+    }),
+  );
+}
+
+export function useSuperwhisperCaptureForDraft(draftId: DraftId) {
   const key = `draft:${draftId}`;
-  return useSuperwhisperStore((state) => {
-    const id = state.armIdByTargetKey[key];
-    return id === undefined ? null : (state.armsById[id] ?? null);
-  });
+  return useSuperwhisperStore(
+    useShallow((state) => {
+      const id = state.armIdByTargetKey[key];
+      return {
+        arm: id === undefined ? null : (state.armsById[id] ?? null),
+        pending: state.pendingByTarget[key]?.phase,
+      };
+    }),
+  );
 }
