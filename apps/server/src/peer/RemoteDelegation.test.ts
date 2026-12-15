@@ -903,6 +903,17 @@ const boxClaude: ServerProvider = {
   checkedAt: "2026-09-13T00:00:00.000Z",
   models: [
     { slug: "claude-sonnet-4-6", name: "Claude Sonnet", isCustom: false, capabilities: null },
+    {
+      slug: "claude-opus-5-5",
+      name: "Claude Opus",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          { id: "fastMode", label: "Fast", type: "boolean" },
+          { id: "ultracode", label: "Ultracode", type: "boolean" },
+        ],
+      },
+    },
   ],
   slashCommands: [],
   skills: [],
@@ -1920,6 +1931,55 @@ it.effect("a task naming another driver launches and reports its remote instance
       expect(status.structuredContent).toMatchObject({ taskId: delegated.taskId, options });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a task's boolean options sent as text launch there as booleans; other text fails it there",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const target = {
+          environmentId: box.environmentId,
+          driverKind: "claudeAgent",
+          model: "claude-opus-5-5",
+        };
+
+        const sent = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: { ...target, options: { fastMode: "false", ultracode: "true" } },
+        });
+        expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId: boxClaude.instanceId,
+          model: "claude-opus-5-5",
+          options: [
+            { id: "fastMode", value: false },
+            { id: "ultracode", value: true },
+          ],
+        });
+
+        const launches = yield* Ref.get(thread.launchCalls);
+        const other = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: { ...target, options: { fastMode: "maybe" } },
+          clientRequestId: "boolean-text",
+        });
+        expect(other.isError, JSON.stringify(other.content)).toBe(false);
+        const refused = yield* decodeOrchestratorMcpDelegateTaskResult(other.structuredContent);
+        expect(refused).toMatchObject({ status: "failed", childThreadId: null });
+        expect(refused.summary).toContain("Option fastMode expects a boolean value.");
+        expect(yield* Ref.get(thread.launchCalls)).toEqual(launches);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("refuses mutually exclusive remote worktree options before reserving or launching", () =>

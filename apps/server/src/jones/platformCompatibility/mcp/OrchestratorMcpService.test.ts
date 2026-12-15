@@ -7,6 +7,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  OrchestratorMcpTarget,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -31,6 +32,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
@@ -47,6 +49,8 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
+
+const decodeTarget = Schema.decodeEffect(OrchestratorMcpTarget);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -313,6 +317,147 @@ describe("Jones MCP provider compatibility", () => {
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
+
+  describe("boolean model options an agent's tool call sends as text", () => {
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+    const claude: ServerProvider = {
+      ...providerSnapshot({
+        instanceId: claudeInstanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+      }),
+      models: [
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              { id: "fastMode", label: "Fast", type: "boolean" },
+              { id: "ultracode", label: "Ultracode", type: "boolean" },
+            ],
+          },
+        },
+      ],
+    };
+    const claudeTask = {
+      id: taskId,
+      threadId: parentThreadId,
+      runId: parentRunId,
+      parentNodeId,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: claudeInstanceId,
+      providerThreadId: null,
+      childThreadId,
+      nativeTaskRef: null,
+      prompt: "Summarize the diff.",
+      title: null,
+      model: "claude-opus-5-5",
+      status: "running",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+    };
+    /** delegate_task as the MCP tool decodes it, with `options` as the caller sent the map. */
+    const delegate = (options: Record<string, string | boolean>) =>
+      Effect.gen(function* () {
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const dependencies = Layer.mergeAll(
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandReceipt: () => Effect.succeedNone,
+            assertProviderInstanceEnabled: () => Effect.void,
+            getThreadRecords: (threadId) =>
+              Ref.get(dispatched).pipe(
+                Effect.map((commands) =>
+                  threadId === parentThreadId
+                    ? parentProjection(commands.length > 0 ? [claudeTask] : [])
+                    : childProjection,
+                ),
+              ),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.as({
+                  sequence: 1,
+                  storedEvents: [
+                    {
+                      sequence: 1,
+                      commandId: null,
+                      event: { type: "subagent.updated", payload: claudeTask },
+                    },
+                  ],
+                } as never),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+            claude,
+          ]),
+          adapterRegistryLayer([codexInstanceId, claudeInstanceId]),
+          layerProjectService,
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        return yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = yield* decodeTarget({
+            providerInstanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            options,
+          });
+          const result = yield* service
+            .delegateTask(scope, {
+              task: "Summarize the diff.",
+              target,
+              mode: "async",
+              clientRequestId: "delegate-boolean-options",
+            })
+            .pipe(Effect.result);
+          return { result, commands: yield* Ref.get(dispatched) };
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      });
+
+    it.effect.each([
+      { label: "JSON booleans", sent: { fastMode: false, ultracode: true } },
+      { label: "true and false text", sent: { fastMode: "false", ultracode: "true" } },
+    ])("delegates with real booleans for $label", ({ sent }) =>
+      Effect.gen(function* () {
+        const { result, commands } = yield* delegate(sent);
+        assert.equal(result._tag, "Success");
+        assert.equal(commands.length, 1);
+        const command = commands[0];
+        assert.equal(command?.type, "delegated_task.request");
+        if (command?.type === "delegated_task.request")
+          assert.deepEqual(command.modelSelection, {
+            instanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            options: [
+              { id: "fastMode", value: false },
+              { id: "ultracode", value: true },
+            ],
+          });
+      }),
+    );
+
+    it.effect("refuses other text before dispatching a task", () =>
+      Effect.gen(function* () {
+        const { result, commands } = yield* delegate({ fastMode: "maybe" });
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure.code, "invalid_request");
+          assert.include(result.failure.message, "Option fastMode expects a boolean value.");
+        }
+        assert.deepEqual(commands, []);
+      }),
+    );
+  });
 
   it.effect("resolves a driverKind target to a capable Antigravity instance", () =>
     Effect.gen(function* () {

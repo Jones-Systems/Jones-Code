@@ -25,6 +25,7 @@ import * as DelegatedTaskWorkspace from "../jones/mcp/delegatedTaskWorkspace/Del
 import { refuseUnsolicitedSupervision } from "../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
 import { callerKeyNamespace, callerKeyScope } from "../jones/mcp/callerKeyNamespace.ts";
 import { resolveDelegateCommandId } from "../jones/mcp/delegateTaskKey.ts";
+import { withBooleanOptionValues } from "../jones/mcp/booleanOptionValues.ts";
 import {
   acceptedReplay,
   batchThreadId,
@@ -754,7 +755,10 @@ export const validateModelOptions = (
   descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
 ): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> => {
   const descriptors = descriptorModel?.capabilities?.optionDescriptors;
-  const normalized = withLegacyUltracodeEffort(descriptors, options);
+  const normalized = withLegacyUltracodeEffort(
+    descriptors,
+    withBooleanOptionValues(descriptors, options),
+  );
   if (normalized === undefined) return Effect.undefined;
   const invalid = invalidOptionSelections(normalized, descriptors);
   return invalid.length > 0
@@ -3272,7 +3276,7 @@ const make = Effect.gen(function* () {
               "Use the target thread's model settings for tasks that reuse a thread.",
             );
           }
-          const { instanceId, model, options } = input.modelSelection;
+          const { instanceId, model } = input.modelSelection;
           const provider = (yield* loadProviders).find(
             (candidate) => candidate.instanceId === instanceId,
           );
@@ -3291,6 +3295,7 @@ const make = Effect.gen(function* () {
           }
           yield* requireAdvertisedModel(provider, model);
           const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
+          const options = withBooleanOptionValues(descriptors, input.modelSelection.options);
           const invalid = invalidOptionSelections(options ?? [], descriptors ?? []);
           if (invalid.length > 0) {
             return yield* failure(

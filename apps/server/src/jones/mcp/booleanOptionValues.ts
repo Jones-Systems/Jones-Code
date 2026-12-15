@@ -1,0 +1,46 @@
+import type {
+  ModelSelection,
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+  ServerProvider,
+} from "@t3tools/contracts";
+
+const isBooleanText = (value: ProviderOptionSelection["value"]): value is "true" | "false" =>
+  value === "true" || value === "false";
+
+/**
+ * Some agents' tool calls send a boolean model option such as fastMode as the string "true" or
+ * "false". The option map also takes strings, for select options, so the value arrives as text.
+ * Exactly those two strings become booleans where a descriptor declares the option boolean. Any
+ * other value is returned as it came, so the descriptor check still refuses "yes", "1" or "True".
+ */
+export function withBooleanOptionValues<
+  Selections extends ReadonlyArray<ProviderOptionSelection> | null | undefined,
+>(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
+  selections: Selections,
+): Selections | Array<ProviderOptionSelection> {
+  const spellsBoolean = (selection: ProviderOptionSelection) =>
+    isBooleanText(selection.value) &&
+    descriptors?.some(
+      (descriptor) => descriptor.id === selection.id && descriptor.type === "boolean",
+    ) === true;
+  if (!selections?.some(spellsBoolean)) return selections;
+  return selections.map((selection) =>
+    spellsBoolean(selection) ? { id: selection.id, value: selection.value === "true" } : selection,
+  );
+}
+
+/** The same for a whole selection, by the options its provider declares on any of its models. */
+export function selectionWithBooleanOptionValues(
+  provider: Pick<ServerProvider, "models"> | undefined,
+  selection: ModelSelection,
+): ModelSelection {
+  const options = withBooleanOptionValues(
+    provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []),
+    selection.options,
+  );
+  return options === undefined || options === selection.options
+    ? selection
+    : { ...selection, options };
+}
