@@ -123,6 +123,7 @@ interface RecordingMetadata {
   readonly rawResult: string | null;
   readonly result: string | null;
   readonly llmResult: string | null;
+  readonly hasExplicitEmptyTranscript: boolean;
   readonly languageModelName: string | null;
   readonly modeName: string | null;
   readonly modelName: string | null;
@@ -188,19 +189,37 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
   }
   if (data === null) return { ...files, kind: "invalid" };
 
+  const rawResult = trimmedString(data.rawResult);
+  const result = trimmedString(data.result);
+  const llmResult = trimmedString(data.llmResult);
+  const duration = finiteNumber(data.duration);
+  const processingTime = finiteNumber(data.processingTime);
+  const hasExplicitEmptyTranscript =
+    rawResult === null &&
+    result === null &&
+    llmResult === null &&
+    typeof data.rawResult === "string" &&
+    (data.result === undefined || typeof data.result === "string") &&
+    (data.llmResult === undefined || typeof data.llmResult === "string") &&
+    duration !== null &&
+    duration > 0 &&
+    processingTime !== null &&
+    processingTime > 0;
+
   return {
     ...files,
     kind: "ready",
     metadata: {
-      rawResult: trimmedString(data.rawResult),
-      result: trimmedString(data.result),
-      llmResult: trimmedString(data.llmResult),
+      rawResult,
+      result,
+      llmResult,
+      hasExplicitEmptyTranscript,
       languageModelName: trimmedString(data.languageModelName),
       modeName: trimmedString(data.modeName),
       modelName: trimmedString(data.modelName),
-      duration: finiteNumber(data.duration),
+      duration,
       datetime: trimmedString(data.datetime),
-      processingTime: finiteNumber(data.processingTime),
+      processingTime,
     },
   };
 }
@@ -229,13 +248,16 @@ export function assessRecording(files: RecordingRead, options: ModeOptions) {
   const text = expectsLlmPostProcessing
     ? metadata.llmResult
     : (metadata.result ?? metadata.rawResult);
+  const completion =
+    metadata.rawResult !== null && text !== null
+      ? { text, rawText: metadata.rawResult, usedLlmResult: expectsLlmPostProcessing }
+      : metadata.hasExplicitEmptyTranscript
+        ? { text: "", rawText: "", usedLlmResult: false }
+        : null;
   return {
     ...files,
     expectsLlmPostProcessing,
-    completion:
-      metadata.rawResult !== null && text !== null
-        ? { text, rawText: metadata.rawResult, usedLlmResult: expectsLlmPostProcessing }
-        : null,
+    completion,
   };
 }
 

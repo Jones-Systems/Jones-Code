@@ -212,4 +212,45 @@ describe("Superwhisper recording metadata", () => {
       }
     }),
   );
+
+  it.effect(
+    "completes finished empty recordings while keeping in-progress empty flushes open",
+    () =>
+      withFolder(async (folder) => {
+        const meta = NodePath.join(folder, "meta.json");
+        await NodeFSP.writeFile(
+          meta,
+          JSON.stringify({
+            modeName: "Custom",
+            languageModelName: "Sonnet 5.5",
+            duration: 0,
+            processingTime: 0,
+            rawResult: "",
+            result: "",
+          }),
+        );
+        const inProgress = await inspect(folder, "auto");
+        if (inProgress.kind !== "ready") throw new Error("Expected readable flush metadata");
+        assert.isNull(inProgress.completion);
+
+        await NodeFSP.writeFile(
+          meta,
+          JSON.stringify({
+            modeName: "Custom",
+            languageModelName: "Sonnet 5.5",
+            duration: 17_538,
+            processingTime: 20_466,
+            rawResult: "",
+            result: "",
+          }),
+        );
+        const finished = await inspect(folder, "auto");
+        if (finished.kind !== "ready") throw new Error("Expected readable finished metadata");
+        assert.deepEqual(finished.completion, {
+          text: "",
+          rawText: "",
+          usedLlmResult: false,
+        });
+      }),
+  );
 });
