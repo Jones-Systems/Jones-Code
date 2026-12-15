@@ -2748,7 +2748,6 @@
         "apps/server/src/jones/peerTransport/PeerMcpSessions.test.ts",
         "apps/server/src/jones/peerTransport/LinkedMessageOrigin.test.ts",
         "apps/server/src/jones/peerTransport/PeerLinkLifecycle.test.ts",
-        "apps/server/src/jones/peerTransport/PeerStatus.test.ts",
         "apps/server/src/jones/peerTransport/PeerSessionContext.test.ts",
         "apps/server/src/peer/PeerLinks.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
