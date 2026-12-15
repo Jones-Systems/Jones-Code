@@ -4360,6 +4360,7 @@
     "apps/desktop/src/jones/uiVariations/preloadBridge.ts": "jones-owned",
     "apps/desktop/src/jones/uiVariations/menuItems.ts": "jones-owned",
     "apps/web/src/jones/uiVariations/client.ts": "jones-owned",
+    "apps/web/src/jones/uiVariations/seenState.ts": "jones-owned",
     "apps/web/src/jones/uiVariations/useUiVariations.ts": "jones-owned",
     "apps/web/src/jones/uiVariations/UiVariationsSettingsSection.tsx": "jones-owned",
     "apps/web/src/jones/uiVariations/SidebarUiVariationsButton.tsx": "jones-owned",

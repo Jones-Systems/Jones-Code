@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   humanizeUiVariationId,
   isValidUiVariationId,
+  UiVariationRemoveInputSchema,
   UiVariationSelectInputSchema,
   UiVariationsSnapshotSchema,
 } from "./uiVariations.ts";
@@ -52,5 +53,12 @@ describe("uiVariations contracts", () => {
     });
     expect(decodeSelect({ variationId: null })).toEqual({ variationId: null });
     expect(() => decodeSelect({ variationId: "../bad" })).toThrow();
+
+    const decodeRemove = Schema.decodeUnknownSync(UiVariationRemoveInputSchema);
+    expect(decodeRemove({ variationId: "composer-1709" })).toEqual({
+      variationId: "composer-1709",
+    });
+    expect(() => decodeRemove({ variationId: null })).toThrow();
+    expect(() => decodeRemove({ variationId: "../bad" })).toThrow();
   });
 });

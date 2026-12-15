@@ -13,6 +13,7 @@ Each variation folder must contain `index.html` at its root (or inside a `dist/`
   "name": "Compact Model Picker & Separate Mic/Send",
   "description": "Fits High effort width and places the mic left of Superwhisper.",
   "createdAt": "2026-12-14T00:00:00.000Z",
+  "updatedAt": "2026-12-14T02:00:00.000Z",
   "branch": "t3/fix-model-spacing-and-composer-controls",
   "commit": "48feb77170",
   "source": "PR #1709"
@@ -21,12 +22,18 @@ Each variation folder must contain `index.html` at its root (or inside a `dist/`
 
 If `variation.json` is omitted, Jones Code derives a display name from the folder name.
 
-## Switch variations
+## Ordering and unseen updates
 
-- **Settings → Jones Code → Appearance → UI variations** — Shows every discovered variation as a clickable button alongside **Default (Bundled)**, with **Refresh** and **Open folder** actions. Search Settings for `variation` or `custom` to jump directly there.
-- **Sidebar quick switcher** — Whenever at least one variation is present (or a custom frontend is active), a layers button appears in the sidebar utility bar for instant swapping from any view.
+- **Stable order by creation time.** Variations are ordered by `createdAt` (newest created first). Updating an existing variation preserves its `createdAt` so items do not jump around when republished.
+- **Green update dot.** When an existing variation is updated (`updatedAt` advances past when you last viewed it), a small green dot appears vertically centered at the far right of that row in the sidebar popover and Settings. Selecting (or reloading) the variation clears the dot.
+
+## Switch or remove variations
+
+- **Settings → Jones Code → Appearance → UI variations** — Shows every discovered variation as a clickable button alongside **Default (Bundled)**, with **Refresh**, **Open folder**, and a per-variation **Remove** button. Search Settings for `variation` or `custom` to jump directly there.
+- **Sidebar quick switcher** — Whenever at least one variation is present (or a custom frontend is active), a layers button appears in the sidebar utility bar for instant swapping and hover-to-remove cleanup from any view.
 - **Desktop View menu** — **View → UI Variations** lists **Default (Bundled)** and every discovered variation as radio items, plus **Open Variations Folder…** and **Refresh Variations**.
 - **Command Palette** — Run **UI Variations…** to jump straight to the switcher.
+- **CLI cleanup** — Remove a variation folder from the terminal (for example after its PR merges) with `node scripts/jones/publish-ui-variation.ts --remove <slug>`. Removing the currently active variation automatically restores **Default (Bundled)** first.
 
 ## Recover to the default UI
 

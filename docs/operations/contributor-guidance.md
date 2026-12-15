@@ -683,6 +683,12 @@ new per-PR merge request. It does not extend to other repositories or bases.
   of its current tip. A failed or lost response with an unknown effect requires
   read-only reconciliation before any retry. Report publication, CI, merge,
   and operational results separately.
+- **Clean up published UI variations.** If the task published a preview build
+  into `~/.t3/ui-variations/<slug>/`, remove it with
+  `node scripts/jones/publish-ui-variation.ts --remove <slug>` once the PR is
+  merged or abandoned (unless the owner is actively keeping that variation open
+  to compare), following
+  [publishing UI variations](./development.md#publishing-ui-variations).
 
 This contract excludes release, deployment, installation, sudo or equivalent
 elevation, credential/private-state access, branch or worktree deletion,

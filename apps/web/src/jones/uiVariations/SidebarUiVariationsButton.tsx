@@ -1,6 +1,13 @@
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { CheckIcon, LayersIcon, Loader2Icon, RefreshCwIcon, Settings2Icon } from "lucide-react";
+import {
+  CheckIcon,
+  LayersIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  Settings2Icon,
+  Trash2Icon,
+} from "lucide-react";
 import { memo, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
@@ -14,7 +21,18 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
-  const { transport, snapshot, selectingId, error, refresh, select } = useUiVariations();
+  const {
+    transport,
+    snapshot,
+    selectingId,
+    removingId,
+    canRemove,
+    error,
+    isUnseenUpdate,
+    refresh,
+    select,
+    remove,
+  } = useUiVariations();
 
   if (
     transport === "unsupported" ||
@@ -26,6 +44,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
     return null;
   }
 
+  const isBusy = selectingId !== null || removingId !== null;
   const isDefaultActive =
     snapshot.activeVariationId === null && snapshot.activeCustomFrontend === null;
   const activeVariation = snapshot.variations.find(
@@ -72,8 +91,8 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
           <TooltipPopup side="top">{tooltipText}</TooltipPopup>
         </Tooltip>
 
-        <PopoverPopup side="top" align="start" width="sm" padding="compact">
-          <div className="flex flex-col gap-2">
+        <PopoverPopup side="top" align="center" width="auto" padding="compact">
+          <div className="flex w-[30.5rem] max-w-[calc(100vw-3.5rem)] flex-col gap-2">
             <div className="flex items-center justify-between gap-2 px-1">
               <span className="text-xs font-semibold text-foreground">
                 <T>UI Variations</T>
@@ -113,16 +132,16 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
               </p>
             ) : null}
 
-            <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
+            <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
               <button
                 type="button"
-                disabled={selectingId !== null || isDefaultActive}
+                disabled={isBusy || isDefaultActive}
                 onClick={() => {
                   setOpen(false);
                   void select(null);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
                   isDefaultActive
                     ? "bg-accent text-foreground font-medium"
                     : "text-foreground hover:bg-accent/60 cursor-pointer",
@@ -141,36 +160,68 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
               {snapshot.variations.map((variation) => {
                 const isActive = snapshot.activeVariationId === variation.id;
                 const isSelecting = selectingId === variation.id;
+                const isRemoving = removingId === variation.id;
+                const unseenUpdate = isUnseenUpdate(variation);
                 return (
-                  <button
-                    key={variation.id}
-                    type="button"
-                    disabled={selectingId !== null || isActive}
-                    onClick={() => {
-                      setOpen(false);
-                      void select(variation.id);
-                    }}
-                    className={cn(
-                      "flex w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                      isActive
-                        ? "bg-accent text-foreground font-medium"
-                        : "text-foreground hover:bg-accent/60 cursor-pointer",
-                    )}
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{variation.name}</span>
-                      {variation.description ? (
-                        <span className="block truncate text-2xs font-normal text-muted-foreground">
-                          {variation.description}
+                  <div key={variation.id} className="group flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isBusy || (isActive && !unseenUpdate)}
+                      onClick={() => {
+                        setOpen(false);
+                        void select(variation.id);
+                      }}
+                      className={cn(
+                        "flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                        isActive
+                          ? "bg-accent text-foreground font-medium"
+                          : "text-foreground hover:bg-accent/60 cursor-pointer",
+                        isActive && unseenUpdate && "cursor-pointer",
+                      )}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{variation.name}</span>
+                        {variation.description ? (
+                          <span className="block truncate text-2xs font-normal text-muted-foreground">
+                            {variation.description}
+                          </span>
+                        ) : null}
+                      </span>
+                      {isSelecting || isActive || unseenUpdate ? (
+                        <span className="flex shrink-0 items-center gap-2">
+                          {isSelecting ? (
+                            <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                          ) : isActive ? (
+                            <CheckIcon className="size-3.5 shrink-0 text-primary" />
+                          ) : null}
+                          {unseenUpdate ? (
+                            <span
+                              role="status"
+                              aria-label={gt`Updated since last viewed`}
+                              title={gt`Updated since last viewed`}
+                              className="size-2 shrink-0 rounded-full bg-success"
+                            />
+                          ) : null}
                         </span>
                       ) : null}
-                    </span>
-                    {isSelecting ? (
-                      <Loader2Icon className="mt-0.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                    ) : isActive ? (
-                      <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+                    </button>
+                    {canRemove ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        aria-label={gt`Remove ${{ name: variation.name }}`}
+                        title={gt`Remove variation`}
+                        onClick={() => void remove(variation.id)}
+                        className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus:inline-flex group-hover:inline-flex group-focus-within:inline-flex pointer-coarse:inline-flex disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {isRemoving ? (
+                          <Loader2Icon className="size-3.5 animate-spin" />
+                        ) : (
+                          <Trash2Icon className="size-3.5" />
+                        )}
+                      </button>
                     ) : null}
-                  </button>
+                  </div>
                 );
               })}
             </div>

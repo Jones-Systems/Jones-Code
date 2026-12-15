@@ -638,17 +638,27 @@ For local signed builds and passkeys, see the [Connect setup](./02_connect-setup
 
 ## Publishing UI variations
 
-When preparing Jones Code UI changes or design variations for owner review without rebuilding the desktop app, build `apps/web` on an eligible build host and publish the output into `~/.t3/ui-variations/<slug>/` (outside `~/.t3/userdata`):
+When M Jones asks to try Jones Code UI changes or compare UI variations in his running app without rebuilding desktop, build `apps/web` on an eligible build host (with `VITE_HTTP_URL` and `VITE_WS_URL` unset) and publish the built `dist` output into `~/.t3/ui-variations/<slug>/` (outside `~/.t3/userdata`) instead of asking him to type paths or URLs into **View → Use Custom Frontend…**:
 
 ```sh
 node scripts/jones/publish-ui-variation.ts \
   --source apps/web/dist \
-  --id <short-slug> \
-  --name "<Descriptive Variation Name>" \
-  --description "<What changed in this variation>" \
+  --id <short-kebab-slug> \
+  --name "<Clear Display Name>" \
+  --description "<One-line summary of what changed>" \
   --branch <branch-name> \
   --commit <short-sha> \
   --source-label "PR #<number>"
 ```
 
-The script omits `.map` files by default, writes `variation.json`, and swaps the destination directory atomically so the desktop app and server discover the variation immediately under **Settings → Jones Code → Appearance → UI variations**, the sidebar quick switcher, and **View → UI Variations**. See [UI variations](../user/ui-variations.md).
+Metadata and lifecycle rules:
+
+- **Fill out metadata clearly.** Always supply `--id` (short, stable kebab-case slug), `--name` (readable title shown in the switcher), `--description` (concise plain-language summary of the visible change), `--branch`, `--commit`, and `--source-label` (for example `PR #1713` or `Variation A`).
+- **Reuse the same `--id` on updates.** Republishing into an existing slug automatically preserves the original `createdAt` in `variation.json` and advances `updatedAt`. Because Jones Code sorts variations by `createdAt` (newest created first), list order stays stable while the green unseen-update dot alerts the owner that the variation has new changes to view.
+- **Clean up after merge or abandonment.** Removing a published variation once its PR has merged into `main` (or once the owner rejects/abandons that variation) is part of task closeout so `~/.t3/ui-variations/` does not accumulate stale builds:
+
+```sh
+node scripts/jones/publish-ui-variation.ts --remove <short-kebab-slug>
+```
+
+Avoid deleting a variation folder while the owner is actively testing it unless they asked to remove it or have already switched back / merged. The script omits `.map` files by default, writes `variation.json`, and swaps the destination directory atomically so the desktop app and server discover updates immediately under **Settings → Jones Code → Appearance → UI variations**, the sidebar quick switcher, and **View → UI Variations**. See [UI variations](../user/ui-variations.md).

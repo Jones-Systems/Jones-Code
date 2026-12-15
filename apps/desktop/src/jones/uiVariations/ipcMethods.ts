@@ -24,6 +24,13 @@ export const methods = [
       Effect.flatMap(DesktopUiVariationsService, (service) => service.select(variationId)),
   }),
   DesktopIpc.makeIpcMethod({
+    channel: channels.remove,
+    payload: UiVariationIdSchema,
+    result: Schema.Void,
+    handler: (variationId) =>
+      Effect.flatMap(DesktopUiVariationsService, (service) => service.remove(variationId)),
+  }),
+  DesktopIpc.makeIpcMethod({
     channel: channels.openFolder,
     payload: Schema.Void,
     result: Schema.Void,
