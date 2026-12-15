@@ -548,6 +548,7 @@ const PersistedDraftThreadState = Schema.Struct({
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   newThreadWorkstreamId: Schema.optionalKey(Schema.String),
+  newThreadAlwaysShow: Schema.optionalKey(Schema.Boolean),
   retained: Schema.optionalKey(Schema.Boolean),
   pendingAutoLaunch: Schema.optionalKey(PendingAutoLaunch),
   group: Schema.optionalKey(ThreadGroup),
@@ -659,6 +660,7 @@ export interface DraftSessionState {
   /** Tracked repository paths selected for this draft. Absence uses the project's default. */
   worktreeRepositories?: ReadonlyArray<string>;
   newThreadWorkstreamId?: string;
+  newThreadAlwaysShow?: boolean;
   readonly retained?: boolean;
   pendingAutoLaunch?: PendingAutoLaunch;
   /**
@@ -786,6 +788,7 @@ interface ComposerDraftStoreState {
     },
   ) => void;
   setNewThreadWorkstream: (draftId: DraftId, workstreamId: string | null) => void;
+  setNewThreadAlwaysShow: (draftId: DraftId, alwaysShow: boolean) => void;
   retainDraftThread: (draftId: DraftId) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
   clearProjectDraftThreadById: (
@@ -1988,6 +1991,9 @@ function createDraftThreadState(
     ...(existingThread?.newThreadWorkstreamId
       ? { newThreadWorkstreamId: existingThread.newThreadWorkstreamId }
       : {}),
+    ...(existingThread?.newThreadAlwaysShow !== undefined
+      ? { newThreadAlwaysShow: existingThread.newThreadAlwaysShow }
+      : {}),
     ...(existingThread?.retained === true ? { retained: true } : {}),
     ...(group ? { group } : {}),
     promotedTo: null,
@@ -2054,6 +2060,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     left.newThreadWorkstreamId === right.newThreadWorkstreamId &&
+    left.newThreadAlwaysShow === right.newThreadAlwaysShow &&
     left.retained === right.retained &&
     left.group?.id === right.group?.id &&
     left.group?.name === right.group?.name &&
@@ -2243,6 +2250,9 @@ function normalizePersistedDraftThreads(
         ...(typeof candidateDraftThread.newThreadWorkstreamId === "string" &&
         candidateDraftThread.newThreadWorkstreamId.length > 0
           ? { newThreadWorkstreamId: candidateDraftThread.newThreadWorkstreamId }
+          : {}),
+        ...(typeof candidateDraftThread.newThreadAlwaysShow === "boolean"
+          ? { newThreadAlwaysShow: candidateDraftThread.newThreadAlwaysShow }
           : {}),
         ...(candidateDraftThread.environmentSelection === "manual" ||
         candidateDraftThread.environmentSelection === "auto"
@@ -3124,6 +3134,9 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.newThreadWorkstreamId
       ? { newThreadWorkstreamId: persistedDraftThread.newThreadWorkstreamId }
       : {}),
+    ...(persistedDraftThread.newThreadAlwaysShow !== undefined
+      ? { newThreadAlwaysShow: persistedDraftThread.newThreadAlwaysShow }
+      : {}),
     ...(persistedDraftThread.environmentSelection
       ? { environmentSelection: persistedDraftThread.environmentSelection }
       : {}),
@@ -3449,6 +3462,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(existing.newThreadWorkstreamId
                 ? { newThreadWorkstreamId: existing.newThreadWorkstreamId }
                 : {}),
+              ...(existing.newThreadAlwaysShow !== undefined
+                ? { newThreadAlwaysShow: existing.newThreadAlwaysShow }
+                : {}),
               ...(existing.retained === true ? { retained: true } : {}),
               ...(existing.group ? { group: existing.group } : {}),
               promotedTo: existing.promotedTo ?? null,
@@ -3489,6 +3505,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 [draftId]: workstreamId
                   ? { ...context, newThreadWorkstreamId: workstreamId }
                   : context,
+              },
+            };
+          });
+        },
+        setNewThreadAlwaysShow: (draftId, alwaysShow) => {
+          set((state) => {
+            const draft = state.draftThreadsByThreadKey[draftId];
+            if (!draft || isDraftThreadPromoting(draft)) return state;
+            if ((draft.newThreadAlwaysShow ?? false) === alwaysShow) return state;
+            return {
+              draftThreadsByThreadKey: {
+                ...state.draftThreadsByThreadKey,
+                [draftId]: { ...draft, newThreadAlwaysShow: alwaysShow },
               },
             };
           });
