@@ -61,7 +61,6 @@
       "tests": [
         "packages/contracts/src/jones/uiVariations.test.ts",
         "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
-        "apps/server/src/jones/uiVariations/http.test.ts",
         "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
         "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
       ],
@@ -5160,6 +5159,20 @@
         "apps/web/src/lib/bootError.browser.test.ts"
       ],
       "scope": "Jones builds replace upstream download and sign-in identity: web Settings and the sidebar manual-update notice copy Jones update help, the boot error page shows Jones recovery help, and the Jones TestFlight mobile build keeps the plain launch splash and skips the T3 Welcome."
+    },
+    {
+      "id": "jones-task-cache-isolated-deployment",
+      "tests": [
+        "infra/task-cache/jones/cacheAuth.test.ts",
+        "infra/task-cache/jones/cleanupBudget.test.ts",
+        "infra/task-cache/jones/clientEndpoint.test.ts",
+        "infra/task-cache/jones/credentials.test.ts",
+        "infra/task-cache/jones/deploymentProfile.test.ts",
+        "infra/task-cache/jones/seedCli.test.ts",
+        "infra/task-cache/jones/seedScope.test.ts",
+        "infra/task-cache/jones/writerAuth.test.ts"
+      ],
+      "scope": "The Jones shared task cache deploys as its own Cloudflare stack (JonesTaskCache, jones-task-cache names, jones-task-cache-state store, no blanket adoption) with Axiom optional through one decision shared by the providers, resources, dashboard output and Worker exporter. Credentials are explicit: READER_KEYS, an empty DEVELOPER_KEYS object and the ALLOWED_WRITER_WORKFLOW_REFS allowlist, with no ~/.config fallback. The X-Jones-Task-Cache-Read-Token header authorizes reads. Uploads and telemetry require a strict OIDC push from the pinned repository, owner, main ref and an allowlisted workflow with pull_requests=0. Cleanup stays below the Workers Free D1 query limit. scripts/seed-jones-scope.mjs idempotently registers the t3code scope in D1 and rejects identity drift. Axiom, deployment and Cloudflare credentials, release and the D1 same-name adoption caveat stay separate."
     }
   ]
 }
