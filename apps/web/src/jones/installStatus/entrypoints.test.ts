@@ -148,9 +148,15 @@ describe("Connections Match laptop", () => {
     version: "0.1.9-preview.20261119.44567304533.1",
   };
 
-  it.each(["legacy", "seconds", "CLI change"])(
+  it.each(["legacy", "seconds", "CLI change", "CLI limit"])(
     "limits the bulk handoff to the confirmed machines and their individual choices (%s)",
     async (scenario) => {
+      const cliLimit = {
+        target: { ...target, laptopArtifactId: 99 },
+        generation,
+        environmentId,
+        migrationSeconds: 500,
+      };
       const state = {
         ...native(null),
         laptop: { ...native(null).laptop, activeGeneration: generation },
@@ -160,6 +166,8 @@ describe("Connections Match laptop", () => {
           autoInstall: 1,
           laptopAutoInstall: 1,
           ...(scenario === "legacy" ? {} : { migrationLimit: 1 as const }),
+          // Review updates sends no limit of its own; native keeps one set from the CLI.
+          ...(scenario === "CLI limit" ? { pendingMigration: cliLimit } : {}),
         },
       } as const;
       const unselected = EnvironmentId.make("unselected");
@@ -177,15 +185,7 @@ describe("Connections Match laptop", () => {
                 scenario === "CLI change" && observed.length > 0
                   ? {
                       ...state,
-                      view: {
-                        ...state.view,
-                        pendingMigration: {
-                          target: { ...target, laptopArtifactId: 99 },
-                          generation,
-                          environmentId,
-                          migrationSeconds: 500,
-                        },
-                      },
+                      view: { ...state.view, pendingMigration: cliLimit },
                     }
                   : state,
             }),
@@ -234,10 +234,12 @@ describe("Connections Match laptop", () => {
           ...(scenario === "legacy"
             ? { extendedMigration: true }
             : {
-                migrationSeconds: 781,
+                ...(scenario === "CLI limit" ? {} : { migrationSeconds: 781 }),
                 migrationReviewKey: migrationReview(state, desktop.jones!.provenance)!.key,
               }),
         };
+        if (scenario === "CLI limit")
+          expect(migrationReview(state, desktop.jones!.provenance)?.seconds).toBe(500);
         const handOff = (options: typeof choices) =>
           handOffJonesTargets(targets, dispatch, desktop.jones!.provenance!, undefined, options);
         await expect(handOff({ ...choices, laptopId: late })).rejects.toThrow(/Review/);
@@ -267,7 +269,11 @@ describe("Connections Match laptop", () => {
             laptop: {
               action: "download",
               autoInstall: true,
-              ...(scenario === "legacy" ? { extendedMigration: true } : { migrationSeconds: 781 }),
+              ...(scenario === "legacy"
+                ? { extendedMigration: true }
+                : scenario === "CLI limit"
+                  ? {}
+                  : { migrationSeconds: 781 }),
             },
           },
           state,

@@ -20,10 +20,15 @@ turn on auto-install for individual machines, including Laptop. You can also
 open **Install options** beside the update button in Settings. Each checkbox
 applies to this build and plan only. Leave a machine unchecked to review its
 installation manually. Installing on Laptop restarts Jones Code and can
-interrupt active work.
+interrupt active work. An **Auto-install** badge beside a machine's name shows
+which machines will install by themselves; machines without it wait for you.
+Change a machine's choice from its row, its own view or **Edit**, including
+machines that are already downloading.
 
-Set **Laptop migration limit (seconds)** before downloading or when reviewing
-a staged Laptop install. Enter 180 for three minutes. The default is 900
+Open **Laptop** to set **Laptop migration limit (seconds)** before downloading
+or when reviewing a staged Laptop install, then choose **Save limit** or
+**Cancel** for a plan that has started. The limit appears only in Laptop's
+view; leaving that view discards an unsaved value. Enter 180 for three minutes. The default is 900
 seconds (15 minutes). You can choose any whole number from 1 to 1800.
 This covers the new app's entire startup, including migrations and readiness
 checks. Very short limits can trigger rollback even when migrations are fast.
@@ -232,7 +237,8 @@ t3 jones updates migration set --seconds 180 --json
 
 This saves the choice without starting a download, install or restart. It
 applies only to this Laptop and build, including an existing eligible plan.
-An explicit edit in the app replaces it. Set a new value for a retry.
+**Review updates** shows it and keeps it. An explicit edit in Laptop's view of
+Install status replaces it. Set a new value for a retry.
 The **currently running** app must support custom limits. A newer CLI alone
 cannot change a fixed timer in an older app. Older versions may still show
 the 30-minute checkbox or use a fixed startup window.
@@ -409,10 +415,14 @@ with no existing state has no existing-data backup to claim.
 
 The sidebar update action lists the connected machines and providers it can
 update, with a reason for anything skipped. In **Review updates**, choose a
-build and include the Jones machines you want. Laptop goes first. Choose
-auto-install for all eligible machines or individually, then confirm the
-download. Selecting a different build clears the automatic choices. Track
-the plan in **Install status**. Provider updates and other supported server
+build and include the Jones machines you want. Laptop goes first. Auto-install
+starts on for every eligible machine; clear the master checkbox or individual
+machines to review those installs manually. The button reads **Download and
+auto-install** while any machine will install automatically, otherwise
+**Download selected build**. Selecting a different build, or a change in the
+listed machines, starts the choices again with auto-install on. Set the Laptop
+migration limit in Laptop's view of Install status; Review updates keeps a
+limit set from the CLI. Track the plan in **Install status**. Provider updates and other supported server
 updates keep their existing flow.
 
 Server updates can interrupt running threads. The confirmation counts the

@@ -105,7 +105,7 @@ function setup(
 
 describe("SidebarUpdatePill update everything", () => {
   it.each([true, false])(
-    "binds install choices to one review and sends only the confirmed selection (seconds %s)",
+    "defaults auto-install on, binds choices to one review and sends only the confirmed selection (seconds %s)",
     async (numeric) => {
       const laptopId = EnvironmentId.make("laptop");
       const peer = EnvironmentId.make("mini");
@@ -162,12 +162,30 @@ describe("SidebarUpdatePill update everything", () => {
           environmentId: laptopId,
           observedAt: "2026-11-12T15:00:00Z",
           activationBlocked: false,
+          activeGeneration: "generation-1",
         },
         view: {
           complete: false,
           laptopAutoInstall: 1,
           autoInstall: 1,
-          ...(numeric ? { migrationLimit: 1 } : {}),
+          // A limit set from the CLI for the reissued build only.
+          ...(numeric
+            ? {
+                migrationLimit: 1,
+                pendingMigration: {
+                  environmentId: laptopId,
+                  generation: "generation-1",
+                  target: {
+                    repository: reissued.repository,
+                    sourceSha: reissued.sourceSha,
+                    sourceTree: reissued.sourceTree,
+                    version: reissued.version!,
+                    laptopArtifactId: reissued.artifactId,
+                  },
+                  migrationSeconds: 765,
+                },
+              }
+            : {}),
         },
       };
       const select = vi.fn(async () => true);
@@ -199,55 +217,68 @@ describe("SidebarUpdatePill update everything", () => {
       const all = page.getByRole("checkbox", { name: "Auto-install on all selected machines" });
       const laptop = page.getByRole("checkbox", { name: "Auto-install on Laptop" });
       const mini = page.getByRole("checkbox", { name: "Auto-install on Mini" });
+      const includeMini = page.getByRole("checkbox", { name: "Include Mini" });
       const migration = page.getByRole("checkbox", { name: /Allow 30 minutes/ });
       const seconds = page.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
-      const changeLimit = () => (numeric ? seconds.fill("624") : migration.click());
-      const expectDefault = () =>
-        numeric
-          ? expect.element(seconds).toHaveValue(900)
-          : expect.element(migration).not.toBeChecked();
+      const cliLimit = page.getByText(/Laptop migration limit: 765 seconds, set from the CLI/);
+      const warning = page.getByText(/interrupt running threads/);
+      const automatic = page.getByRole("button", { name: "Download and auto-install" });
+      const manual = page.getByRole("button", { name: "Download selected build" });
+      const expectAllOn = async () => {
+        await expect.element(all).toBeChecked();
+        await expect.element(laptop).toBeChecked();
+        await expect.element(mini).toBeChecked();
+        await expect.element(automatic).toBeVisible();
+      };
       await open.click();
-      if (numeric) {
-        await seconds.fill("1801");
-        await expect
-          .element(page.getByRole("button", { name: "Download selected build" }))
-          .toBeDisabled();
-        await seconds.fill("900");
-      }
-      await expect.element(laptop).not.toBeChecked();
-      await all.click();
-      await expect.element(mini).toBeChecked();
-      await changeLimit();
+      // Every eligible machine starts with auto-install on; Laptop timing lives on its own details.
+      await expectAllOn();
+      await expect.element(warning).toBeVisible();
+      await expect.element(page.getByText(/full backup copy/)).toBeVisible();
+      await expect.element(seconds).not.toBeInTheDocument();
+      await expect.element(migration).not.toBeInTheDocument();
+      await expect.element(cliLimit).not.toBeInTheDocument();
+      await mini.click();
+      await expect.element(all).toHaveAttribute("data-indeterminate");
+      await laptop.click();
+      await expect.element(all).not.toBeChecked();
+      await expect.element(warning).not.toBeInTheDocument();
+      await expect.element(manual).toBeVisible();
       await page.getByRole("button", { name: "Cancel" }).click();
       expect(select).not.toHaveBeenCalled();
       expect(mocks.run).not.toHaveBeenCalled();
       await open.click();
-      await expect.element(laptop).not.toBeChecked();
-      await expectDefault();
+      await expectAllOn();
       await all.click();
-      await changeLimit();
+      await expect.element(laptop).not.toBeChecked();
       await userEvent.selectOptions(
         page.getByRole("combobox", { name: "Jones Code build" }),
         "102",
       );
-      await expect.element(mini).not.toBeChecked();
-      await expectDefault();
+      // Another build is another review, so it starts again from the default.
+      await expectAllOn();
+      if (numeric) await expect.element(cliLimit).toBeVisible();
       await laptop.click();
       await act(() => {
         mocks.rows = [];
         mocks.notify();
       });
-      await expect.element(laptop).not.toBeChecked();
+      await expect.element(laptop).toBeChecked();
+      await expect.element(mini).not.toBeInTheDocument();
       await act(() => {
         mocks.rows = [row];
         mocks.notify();
       });
-      await all.click();
-      await page.getByRole("checkbox", { name: "Include Mini" }).click();
+      await expectAllOn();
+      await includeMini.click();
+      await expect.element(mini).not.toBeInTheDocument();
+      await expect.element(all).toBeChecked();
+      await includeMini.click();
+      await expect.element(mini).toBeChecked();
+      await includeMini.click();
       await expect.element(page.getByText("Codex")).toBeVisible();
-      await expect.element(page.getByText(/interrupt running threads/)).toBeVisible();
-      await changeLimit();
-      await page.getByRole("button", { name: "Download and auto-install" }).click();
+      await expect.element(warning).toBeVisible();
+      await automatic.click();
       await vi.waitFor(() =>
         expect(mocks.run).toHaveBeenCalledExactlyOnceWith({
           reviewedBuild: reissued,
@@ -255,9 +286,8 @@ describe("SidebarUpdatePill update everything", () => {
             laptopId,
             selected: new Set([laptopId]),
             autoInstall: new Set([laptopId]),
-            ...(numeric
-              ? { migrationSeconds: 624, migrationReviewKey: expect.any(String) }
-              : { extendedMigration: true }),
+            // The CLI limit stays bound to native state; this review sends no override.
+            ...(numeric ? { migrationReviewKey: expect.any(String) } : {}),
           },
         }),
       );
