@@ -52,15 +52,29 @@ function parseAutoSendRecord(value: unknown): SuperwhisperAutoSendRecord | null 
   };
 }
 
+function getAutoSendStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  if (typeof globalThis.localStorage === "undefined") return null;
+  const storage = globalThis.localStorage;
+  if (
+    typeof storage.getItem !== "function" ||
+    typeof storage.setItem !== "function" ||
+    typeof storage.removeItem !== "function"
+  ) {
+    return null;
+  }
+  return storage;
+}
+
 function readPersistedAutoSendLedger(): {
   folders: Map<string, SuperwhisperAutoSendRecord>;
   lastAutoSent: SuperwhisperAutoSendRecord | null;
 } {
   const folders = new Map<string, SuperwhisperAutoSendRecord>();
   let lastAutoSent: SuperwhisperAutoSendRecord | null = null;
-  if (typeof localStorage === "undefined") return { folders, lastAutoSent };
+  const storage = getAutoSendStorage();
+  if (storage === null) return { folders, lastAutoSent };
   try {
-    const raw = localStorage.getItem(LAST_AUTO_SEND_STORAGE_KEY);
+    const raw = storage.getItem(LAST_AUTO_SEND_STORAGE_KEY);
     if (!raw) return { folders, lastAutoSent };
     const parsed = JSON.parse(raw) as Partial<PersistedAutoSendLedger> | null;
     if (!parsed || parsed.version !== 1) return { folders, lastAutoSent };
@@ -94,14 +108,15 @@ function writePersistedAutoSendLedger(
   folders: Map<string, SuperwhisperAutoSendRecord>,
   lastAutoSent: SuperwhisperAutoSendRecord | null,
 ) {
-  if (typeof localStorage === "undefined") return;
+  const storage = getAutoSendStorage();
+  if (storage === null) return;
   try {
     const payload: PersistedAutoSendLedger = {
       version: 1,
       lastAutoSent,
       folders: [...folders.values()],
     };
-    localStorage.setItem(LAST_AUTO_SEND_STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(LAST_AUTO_SEND_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage quota or privacy-mode failures.
   }
@@ -310,9 +325,10 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
     resetForTests: () => {
       blocked.clear();
       autoSentByFolder.clear();
-      if (typeof localStorage !== "undefined") {
+      const storage = getAutoSendStorage();
+      if (storage !== null) {
         try {
-          localStorage.removeItem(LAST_AUTO_SEND_STORAGE_KEY);
+          storage.removeItem(LAST_AUTO_SEND_STORAGE_KEY);
         } catch {
           // Ignore storage removal errors in restricted environments.
         }

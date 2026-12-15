@@ -298,16 +298,17 @@ export async function prepareSuperwhisperTurn(args: {
   if (!project) throw new Error(m(msg("The destination project is unavailable.")));
   if (session === null && thread !== null) {
     const workspacePath = thread.worktreePath ?? project.workspaceRoot;
-    const missingPath = missingWorkspacePath(thread.runtime?.lastError);
+    const lastError = thread.runtime?.lastError ?? thread.source?.lastError ?? null;
+    const lastErrorCode = thread.runtime?.lastErrorCode ?? thread.source?.lastErrorCode ?? null;
+    const missingPath = missingWorkspacePath(lastError);
     const hasCheckoutRecoveryRequest =
       thread.source?.pendingRuntimeRequest?.id.startsWith("checkout-recovery:") === true;
     const hasCheckoutRecoveryError =
-      thread.runtime?.lastErrorCode === "checkout_recovery_needed" ||
-      thread.runtime?.lastErrorCode === "checkout_recovery_failed";
+      lastErrorCode === "checkout_recovery_needed" || lastErrorCode === "checkout_recovery_failed";
     const workspaceMissing =
       hasCheckoutRecoveryRequest ||
       hasCheckoutRecoveryError ||
-      (thread.runtime?.lastErrorCode === WORKSPACE_MISSING_ERROR_CODE
+      (lastErrorCode === WORKSPACE_MISSING_ERROR_CODE
         ? missingPath === undefined || missingPath === workspacePath
         : missingPath !== undefined && missingPath === workspacePath);
     if (workspaceMissing) {

@@ -176,6 +176,7 @@ beforeEach(() => {
 
 afterEach(() => {
   useComposerDraftStore.persist.clearStorage();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -574,7 +575,7 @@ it.each(["missing-workspace-code", "checkout-recovery-request"] as const)(
         projectId: project.id,
         worktreePath: "/workspace/deleted-worktree",
         lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
-        latestRunId: null,
+        latestRunId: RunId.make("failed-run"),
         activeRunId: null,
         itemCount: 2,
         visibleItemCount: 2,
@@ -616,6 +617,18 @@ it.each(["missing-workspace-code", "checkout-recovery-request"] as const)(
 );
 
 it("blocks duplicate auto-sends for one folderId across arms and reload", async () => {
+  const entries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      entries.set(key, value);
+    },
+    removeItem: (key: string) => {
+      entries.delete(key);
+    },
+  };
+  vi.stubGlobal("localStorage", storage);
+
   const first = newDraft(localId);
   const firstOptions = createOptions();
   const firstDelivery = {
@@ -629,12 +642,12 @@ it("blocks duplicate auto-sends for one folderId across arms and reload", async 
     folderId: "recording-1765770001",
     deliveryId: "first-send-delivery",
   });
-  const savedLedger = localStorage.getItem("jones.superwhisper.lastAutoSend.v1");
+  const savedLedger = storage.getItem("jones.superwhisper.lastAutoSend.v1");
   expect(savedLedger).toContain("recording-1765770001");
 
   // Simulate a fresh renderer reload with the persisted localStorage ledger intact.
   useSuperwhisperStore.getState().resetForTests();
-  if (savedLedger) localStorage.setItem("jones.superwhisper.lastAutoSend.v1", savedLedger);
+  if (savedLedger) storage.setItem("jones.superwhisper.lastAutoSend.v1", savedLedger);
 
   const secondThreadId = ThreadId.make("second-thread");
   const secondRef = scopeThreadRef(localId, secondThreadId);
