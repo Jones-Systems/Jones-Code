@@ -983,6 +983,10 @@
       "types": "./src/jones/threadChecklist.ts",
       "default": "./src/jones/threadChecklist.ts"
     },
+    "./jones/message-origins": {
+      "types": "./src/jones/messageOrigins.ts",
+      "default": "./src/jones/messageOrigins.ts"
+    },
     "./jones/remoteAdmission/adapter": {
       "types": "./src/jones/remoteAdmission/adapter.ts",
       "default": "./src/jones/remoteAdmission/adapter.ts"

@@ -38,6 +38,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   "jones.historyMirror.setRoute": AuthAccessWriteScope,
   "attentionInbox.list": AuthOrchestrationReadScope,
   "attentionInbox.subscribe": AuthOrchestrationReadScope,
+  "messageOrigins.list": AuthOrchestrationReadScope,
+  "messageOrigins.subscribe": AuthOrchestrationReadScope,
   "threadChecklist.get": AuthOrchestrationReadScope,
   "threadChecklist.subscribe": AuthOrchestrationReadScope,
   "threadChecklist.upsert": AuthOrchestrationOperateScope,

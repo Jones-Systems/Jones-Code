@@ -1,5 +1,7 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PendingSendStatus } from "../../jones/pendingSends/PendingSendStatus";
+import { useMessageOriginBadge } from "../../jones/messageOrigins/atoms";
+import { MessageOriginMarker } from "../../jones/messageOrigins/MessageOriginMarker";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -999,6 +1001,8 @@ function UserTimelineRow({
       </div>
     ) : null;
 
+  const originBadge = useMessageOriginBadge(ctx.threadRef, row.message);
+  const hasFooterMeta = Boolean(note || originBadge);
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
   const floatActions = row.groupedWithNext === true && !coarsePointer;
@@ -1062,7 +1066,7 @@ function UserTimelineRow({
       <div
         className={cn(
           "flex justify-end",
-          note ? "max-w-full shrink-0" : "w-full max-w-[80%] pe-1",
+          hasFooterMeta ? "max-w-full shrink-0" : "w-full max-w-[80%] pe-1",
           floatActions && "@min-[37rem]:hidden",
           ACTIONS_REVEAL_CLASS_NAME,
         )}
@@ -1305,10 +1309,18 @@ function UserTimelineRow({
         ) : null}
       </div>
       <UserMessageProjectedStatus row={row} />
-      {note ? (
+      {hasFooterMeta ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}
-          {note}
+          <div className="flex min-w-0 items-center justify-end gap-x-1.5">
+            {originBadge ? <MessageOriginMarker badge={originBadge} /> : null}
+            {originBadge && note ? (
+              <span aria-hidden="true" className="text-xs text-muted-foreground/60">
+                ·
+              </span>
+            ) : null}
+            {note}
+          </div>
         </div>
       ) : (
         footerActions

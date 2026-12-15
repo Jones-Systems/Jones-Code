@@ -53,6 +53,7 @@ import {
 } from "./thread-handoff-row";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
+import { MobileMessageOriginMeta } from "../../jones/messageOrigins/MobileMessageOriginMeta";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
@@ -2857,6 +2858,12 @@ function renderFeedEntry(
                   ·
                 </Text>
               ) : null}
+              <MobileMessageOriginMeta
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                message={message}
+                iconColor={iconSubtleColor}
+              />
               <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
                 {entry.pendingMessage &&
                 !entry.acknowledged &&

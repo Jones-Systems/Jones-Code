@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -346,6 +347,7 @@ async function deliver(chat: QueuedNewChat) {
         input: {
           commandId: chat.commandId,
           creationSource: "mobile",
+          ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
           threadId: chat.threadId,
           message: {
             messageId: chat.messageId,

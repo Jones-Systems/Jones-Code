@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import type { Tool } from "effect/ai";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -42,6 +43,9 @@ const harness = (options: {
   const calls: Calls = { propagated: [], seeded: [] };
   const service = IngressProvenanceService.of({
     recordQueueIngress: () => Effect.die("unused"),
+    recordMessageIngress: () => Effect.die("unused"),
+    listMessageOrigins: () => Effect.die("unused"),
+    subscribeMessageOrigins: () => Stream.die("unused"),
     lineageForRun: () => Effect.die("unused"),
     currentRun: (threadId) =>
       Effect.succeed(

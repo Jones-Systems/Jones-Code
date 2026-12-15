@@ -136,6 +136,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   supportsThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
+  /** V2 `message.dispatch` accepts optional `ingressProvenance` and `messageOrigins.*` RPCs expose recorded origins. */
+  supportsMessageIngressProvenance: Schema.optionalKey(Schema.Boolean),
   /** A future slot version decodes as absent, so clients enable v1 RPCs only on an exact match. */
   dispatcherSlotVersion: ForwardCompatibleOptional(Schema.Literal(DISPATCHER_SLOT_VERSION)),
   dispatcherFailoverSyncVersion: ForwardCompatibleOptional(
