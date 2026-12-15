@@ -7,8 +7,12 @@ import {
   DEFAULT_SERVER_SETTINGS,
   OrchestrationDispatchCommandError,
   ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
+  WORKSPACE_MISSING_ERROR_CODE,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -172,6 +176,7 @@ beforeEach(() => {
 
 afterEach(() => {
   useComposerDraftStore.persist.clearStorage();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -553,4 +558,205 @@ it("acknowledges a discarded target without recreating its draft", async () => {
   expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
   expect(options.sendTurn).not.toHaveBeenCalled();
   expect(store.getDraftSession(draftId)).toBeNull();
+});
+
+it.each(["missing-workspace-code", "checkout-recovery-request"] as const)(
+  "fails fast and acknowledges when an existing thread needs checkout recovery (%s)",
+  async (scenario) => {
+    const project = projectFixture(localId);
+    const threadId = ThreadId.make(`missing-${scenario}`);
+    const ref = scopeThreadRef(localId, threadId);
+    const target = { kind: "thread", environmentId: localId, threadId } as const;
+    const baseThread = makeThreadProjectionFixture().thread;
+    vi.mocked(readThreadShell).mockReturnValue(
+      presentThreadShell(localId, {
+        ...baseThread,
+        id: threadId,
+        projectId: project.id,
+        worktreePath: "/workspace/deleted-worktree",
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+        latestRunId: RunId.make("failed-run"),
+        activeRunId: null,
+        itemCount: 2,
+        visibleItemCount: 2,
+        modelSelection: { instanceId: providerId, model: "gpt-5.5" },
+        status: "failed",
+        providerInstanceId: providerId,
+        lastError:
+          scenario === "missing-workspace-code"
+            ? "Workspace folder not found: /workspace/deleted-worktree"
+            : null,
+        lastErrorCode: scenario === "missing-workspace-code" ? WORKSPACE_MISSING_ERROR_CODE : null,
+        pendingRuntimeRequest:
+          scenario === "checkout-recovery-request"
+            ? {
+                id: RuntimeRequestId.make("checkout-recovery:run-1"),
+                kind: "user_input",
+                createdAt: baseThread.updatedAt,
+              }
+            : null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+      }),
+    );
+    const options = createOptions(ref);
+    const delivery = deliveryFixture(target, `missing-checkout-${scenario}`);
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toBe(delivery.text);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledExactlyOnceWith({
+      armId: delivery.armId,
+      deliveryId: delivery.deliveryId,
+    });
+    const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
+    expect(toast?.type).toBe("error");
+    expect(toast?.description).toBe("The workspace folder could not be accessed.");
+  },
+);
+
+it("blocks duplicate auto-sends for one folderId across arms and reload", async () => {
+  const entries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      entries.set(key, value);
+    },
+    removeItem: (key: string) => {
+      entries.delete(key);
+    },
+  };
+  vi.stubGlobal("localStorage", storage);
+
+  const first = newDraft(localId);
+  const firstOptions = createOptions();
+  const firstDelivery = {
+    ...deliveryFixture(first.target, "first-send-delivery"),
+    armId: "arm-first",
+    folderId: "recording-1765770001",
+  };
+  await dispatchSuperwhisperTranscript(firstDelivery, firstOptions);
+  expect(firstOptions.sendTurn).toHaveBeenCalledOnce();
+  expect(useSuperwhisperStore.getState().lastAutoSentRecording).toMatchObject({
+    folderId: "recording-1765770001",
+    deliveryId: "first-send-delivery",
+  });
+  const savedLedger = storage.getItem("jones.superwhisper.lastAutoSend.v1");
+  expect(savedLedger).toContain("recording-1765770001");
+
+  // Simulate a fresh renderer reload with the persisted localStorage ledger intact.
+  useSuperwhisperStore.getState().resetForTests();
+  if (savedLedger) storage.setItem("jones.superwhisper.lastAutoSend.v1", savedLedger);
+
+  const secondThreadId = ThreadId.make("second-thread");
+  const secondRef = scopeThreadRef(localId, secondThreadId);
+  const secondTarget = {
+    kind: "thread",
+    environmentId: localId,
+    threadId: secondThreadId,
+  } as const;
+  useComposerDraftStore.getState().setPrompt(secondRef, "Existing draft");
+  const secondOptions = createOptions(secondRef);
+  const duplicateDelivery = {
+    ...deliveryFixture(secondTarget, "second-send-delivery"),
+    armId: "arm-second",
+    folderId: "recording-1765770001",
+  };
+  await dispatchSuperwhisperTranscript(duplicateDelivery, secondOptions);
+
+  expect(secondOptions.sendTurn).not.toHaveBeenCalled();
+  expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt).toBe(
+    "Existing draft",
+  );
+  expect(secondOptions.bridge.acknowledgeDelivery).toHaveBeenCalledExactlyOnceWith({
+    armId: "arm-second",
+    deliveryId: "second-send-delivery",
+  });
+  const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
+  expect(toast?.type).toBe("warning");
+});
+
+it("allows Superwhisper provider handoff on an idle started thread", async () => {
+  const claudeId = ProviderInstanceId.make("claudeAgent");
+  const claudeProvider: ServerProvider = {
+    ...provider,
+    instanceId: claudeId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    models: [
+      {
+        slug: "claude-opus-5-5",
+        name: "Claude Opus",
+        isCustom: false,
+        capabilities: { optionDescriptors: [] },
+      },
+    ],
+  };
+  vi.mocked(readEnvironmentProviders).mockReturnValue([provider, claudeProvider]);
+  const project = projectFixture(localId);
+  const threadId = ThreadId.make("handoff-thread");
+  const ref = scopeThreadRef(localId, threadId);
+  const target = { kind: "thread", environmentId: localId, threadId } as const;
+  const baseThread = makeThreadProjectionFixture().thread;
+  vi.mocked(readThreadShell).mockReturnValue(
+    presentThreadShell(localId, {
+      ...baseThread,
+      id: threadId,
+      projectId: project.id,
+      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      latestRunId: RunId.make("prior-codex-run"),
+      activeRunId: null,
+      activeProviderThreadId: ProviderThreadId.make("provider-thread-1"),
+      itemCount: 4,
+      visibleItemCount: 4,
+      modelSelection: { instanceId: providerId, model: "gpt-5.5" },
+      status: "completed",
+      providerInstanceId: providerId,
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+    }),
+  );
+  useComposerDraftStore
+    .getState()
+    .setModelSelection(ref, { instanceId: claudeId, model: "claude-opus-5-5" }, { explicit: true });
+  const options = createOptions(ref);
+  await dispatchSuperwhisperTranscript(deliveryFixture(target, "provider-handoff"), options);
+
+  expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      environmentId: localId,
+      input: expect.objectContaining({
+        threadId,
+        modelSelection: expect.objectContaining({
+          instanceId: claudeId,
+          model: "claude-opus-5-5",
+        }),
+        modelSelectionExplicit: true,
+      }),
+    }),
+  );
+});
+
+it("sends when an enabled available provider has a warning status", async () => {
+  const warningProvider: ServerProvider = {
+    ...provider,
+    status: "warning",
+    auth: { status: "unknown" },
+  };
+  vi.mocked(readEnvironmentProviders).mockReturnValue([warningProvider]);
+  const { target, threadId } = newDraft(localId);
+  const options = createOptions();
+  await dispatchSuperwhisperTranscript(deliveryFixture(target, "warning-provider"), options);
+
+  expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      environmentId: localId,
+      input: expect.objectContaining({
+        threadId,
+        modelSelection: expect.objectContaining({ instanceId: providerId }),
+      }),
+    }),
+  );
 });

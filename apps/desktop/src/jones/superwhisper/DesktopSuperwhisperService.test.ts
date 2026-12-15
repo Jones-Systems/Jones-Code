@@ -1488,6 +1488,187 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
+  it.effect(
+    "never re-binds a cancelled recent recording to a newly armed thread while it keeps processing",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, writeFolder, replaceMeta, tick } = yield* fixture();
+          const first = yield* service.arm({ target: thread("first"), modeProfile: "formatted" });
+          yield* writeFolder("recent-cancelled", { rawResult: "first thread speech" });
+          yield* tick();
+          assert.include((yield* service.listActiveArms)[0], {
+            armId: first.armId,
+            state: "bound",
+            boundFolderId: "recent-cancelled",
+          });
+          assert.isTrue((yield* service.cancel({ armId: first.armId })).cancelled);
+
+          const second = yield* service.arm({ target: thread("second"), modeProfile: "formatted" });
+          assert.equal(second.state, "armed");
+          assert.isNull(second.boundFolderId);
+          yield* replaceMeta("recent-cancelled", {
+            rawResult: "first thread speech",
+            llmResult: "First thread speech.",
+          });
+          yield* tick();
+          yield* tick(500);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+          assert.include((yield* service.listActiveArms)[0], {
+            armId: second.armId,
+            state: "armed",
+            boundFolderId: null,
+          });
+
+          yield* writeFolder("fresh-second", {
+            rawResult: "second thread speech",
+            llmResult: "Second thread speech.",
+          });
+          yield* tick();
+          yield* tick();
+          yield* tick(500);
+          assert.include((yield* service.listPendingDeliveries)[0], {
+            armId: second.armId,
+            folderId: "fresh-second",
+            text: "Second thread speech.",
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "persists consumed recordings and lastAutoSent across restarts and ignores corrupt ledgers",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const sharedHome = yield* fs.makeTempDirectoryScoped({
+            prefix: "jones-superwhisper-ledger-",
+          });
+          const stateFilePath = NodePath.join(sharedHome, "state", "superwhisper-consumed.json");
+          const recordingsDir = NodePath.join(sharedHome, "superwhisper", "recordings");
+          yield* Effect.promise(() => NodeFSP.mkdir(recordingsDir, { recursive: true }));
+
+          const makeService = Effect.fnUntraced(function* () {
+            let time = 0;
+            const wallBase = yield* Effect.promise(() => folderTime(recordingsDir));
+            const service = yield* makeDesktopSuperwhisperService({
+              platform: "darwin",
+              homeDir: sharedHome,
+              stateFilePath,
+              nowMonotonicMs: () => time,
+              nowWallIso: () => DateTime.formatIso(DateTime.makeUnsafe(wallBase + 1_000 + time)),
+              pollIntervalMs: 0,
+              watcherFactory: () => ({ close: () => undefined }),
+            }).pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  DesktopAppSettings.layerTest(),
+                  Layer.mock(DesktopWindow.DesktopWindow, {
+                    dispatchSuperwhisperEvent: () => Effect.void,
+                  }),
+                ),
+              ),
+            );
+            const tick = (ms = 0) =>
+              Effect.suspend(() => {
+                time += ms;
+                return service.scanNow;
+              });
+            return { service, tick };
+          });
+
+          const deliveredId = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { service, tick } = yield* makeService();
+              const arm = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+              const folder = NodePath.join(recordingsDir, "sent-once");
+              yield* Effect.promise(async () => {
+                await NodeFSP.mkdir(folder);
+                await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
+                await NodeFSP.writeFile(
+                  NodePath.join(folder, "meta.json"),
+                  JSON.stringify({ rawResult: "spoken once" }),
+                );
+              });
+              yield* tick();
+              yield* tick();
+              yield* tick(500);
+              const [delivery] = yield* service.listPendingDeliveries;
+              if (!delivery) return yield* Effect.die("Expected pending delivery");
+              assert.deepEqual(
+                yield* service.acknowledgeDelivery({
+                  armId: arm.armId,
+                  deliveryId: delivery.deliveryId,
+                }),
+                { acknowledged: true },
+              );
+              return delivery.folderId;
+            }),
+          );
+          assert.equal(deliveredId, "sent-once");
+
+          const persisted = JSON.parse(
+            yield* Effect.promise(() => NodeFSP.readFile(stateFilePath, "utf8")),
+          ) as {
+            version: number;
+            lastAutoSent: { folderId: string; consumedAt: string; outcome: string } | null;
+          };
+          assert.equal(persisted.version, 1);
+          assert.equal(persisted.lastAutoSent?.folderId, "sent-once");
+          assert.equal(persisted.lastAutoSent?.outcome, "delivered");
+          assert.isString(persisted.lastAutoSent?.consumedAt);
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { service, tick } = yield* makeService();
+              const arm = yield* service.arm({
+                target: thread("second"),
+                modeProfile: "formatted",
+              });
+              assert.equal(arm.state, "armed");
+              assert.isNull(arm.boundFolderId);
+              yield* Effect.promise(() =>
+                NodeFSP.writeFile(
+                  NodePath.join(recordingsDir, "sent-once", "meta.json"),
+                  JSON.stringify({ rawResult: "spoken once", llmResult: "Spoken once." }),
+                ),
+              );
+              yield* tick();
+              yield* tick(500);
+              assert.deepEqual(yield* service.listPendingDeliveries, []);
+              assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+            }),
+          );
+
+          yield* Effect.promise(() => NodeFSP.writeFile(stateFilePath, "{corrupt json", "utf8"));
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { service, tick } = yield* makeService();
+              const arm = yield* service.arm({ target: thread("recovered"), modeProfile: "raw" });
+              const folder = NodePath.join(recordingsDir, "after-corrupt");
+              yield* Effect.promise(async () => {
+                await NodeFSP.mkdir(folder);
+                await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
+                await NodeFSP.writeFile(
+                  NodePath.join(folder, "meta.json"),
+                  JSON.stringify({ rawResult: "fresh after corrupt" }),
+                );
+              });
+              yield* tick();
+              yield* tick();
+              yield* tick(500);
+              assert.include((yield* service.listPendingDeliveries)[0], {
+                armId: arm.armId,
+                folderId: "after-corrupt",
+                text: "fresh after corrupt",
+              });
+            }),
+          );
+        }),
+      ),
+  );
+
   it.effect("closes the watcher on scope finalization even with an armed target", () =>
     withFs(
       Effect.gen(function* () {
