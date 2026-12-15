@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   EventId,
+  NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -13,13 +14,16 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -35,6 +39,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { runOrchestratorV2Scenario } from "../../orchestration-v2/testkit/OrchestratorScenario.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 
 // A receipt replay reads its events back from storage, where decoding fills schema
@@ -487,4 +492,198 @@ it.effect(
       assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_effect_outbox`, effectsAfter);
       assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "waits for projected user_input_request questions before filtering scenario runtime-request answers",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:scenario-user-input-sync");
+      const sessionId = ProviderSessionId.make("session:scenario-user-input-sync");
+      const requestId = RuntimeRequestId.make("request:scenario-user-input-sync");
+      const nodeId = NodeId.make("node:scenario-user-input-sync");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:scenario-user-input-sync"),
+        threadId,
+        projectId: ProjectId.make("project:scenario-user-input-sync"),
+        title: "Scenario user input sync",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("scenario-user-input-sync:session"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("scenario-user-input-sync:node"),
+        type: "node.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: nodeId,
+          threadId,
+          runId: null,
+          parentNodeId: null,
+          rootNodeId: nodeId,
+          kind: "user_input_request",
+          status: "waiting",
+          countsForRun: false,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: requestId,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      // Persist the pending runtime request before its user_input_request turn item,
+      // reproducing the race window between runtime_request.updated and turn_item.updated.
+      yield* projections.apply({
+        id: EventId.make("scenario-user-input-sync:request"),
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: sessionId },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+
+      const polledWhileItemMissing = yield* Deferred.make<void>();
+      let pollsWhileItemMissing = 0;
+      const observedOrchestrator: Orchestrator.OrchestratorV2Shape = {
+        ...orchestrator,
+        getThreadProjection: (id) =>
+          orchestrator.getThreadProjection(id).pipe(
+            Effect.tap((projection) => {
+              if (
+                id === threadId &&
+                projection.runtimeRequests.some(
+                  (item) => item.id === requestId && item.status === "pending",
+                ) &&
+                !projection.turnItems.some(
+                  (item) => item.type === "user_input_request" && item.requestId === requestId,
+                )
+              ) {
+                pollsWhileItemMissing += 1;
+                if (pollsWhileItemMissing >= 2) {
+                  return Deferred.succeed(polledWhileItemMissing, undefined).pipe(Effect.asVoid);
+                }
+              }
+              return Effect.void;
+            }),
+          ),
+      };
+
+      const scenarioFiber = yield* runOrchestratorV2Scenario({
+        name: "scenario-user-input-sync",
+        commands: [],
+        projectionThreadIds: [threadId],
+        steps: [
+          {
+            type: "respond_to_next_runtime_request",
+            threadId,
+            commandId: CommandId.make("respond:scenario-user-input-sync"),
+            answers: {
+              schema_vs_ui_flexibility: "Strict schemas (Recommended)",
+              schema_preference: "Strict schemas (Recommended)",
+            },
+          },
+        ],
+      }).pipe(
+        Effect.provideService(Orchestrator.OrchestratorV2, observedOrchestrator),
+        Effect.forkScoped,
+      );
+
+      // Wait until the scenario runner has polled at least twice while the question item is absent;
+      // it must stay waiting instead of dispatching unfiltered answers.
+      yield* Deferred.await(polledWhileItemMissing);
+      assert.isAtLeast(pollsWhileItemMissing, 2);
+      assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
+
+      yield* projections.apply({
+        id: EventId.make("scenario-user-input-sync:item"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("item:scenario-user-input-sync"),
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "schema_vs_ui_flexibility",
+              header: "Fixture",
+              question: "Should this fixture prefer strict schemas or UI flexibility?",
+              options: [
+                {
+                  label: "Strict schemas (Recommended)",
+                  description: "Keep fixture data tightly validated.",
+                },
+                {
+                  label: "UI flexibility",
+                  description: "Allow looser validation.",
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      const result = yield* Fiber.join(scenarioFiber);
+      const projection = result.projections.get(threadId);
+      const resolvedRequest = projection?.runtimeRequests.find((item) => item.id === requestId);
+      assert.equal(resolvedRequest?.status, "resolved");
+      assert.deepEqual(resolvedRequest?.answers, {
+        schema_vs_ui_flexibility: "Strict schemas (Recommended)",
+      });
+      const questionItem = projection?.turnItems.find(
+        (item) => item.type === "user_input_request" && item.requestId === requestId,
+      );
+      assert.equal(questionItem?.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
