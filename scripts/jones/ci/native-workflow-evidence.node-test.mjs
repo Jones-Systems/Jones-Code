@@ -699,8 +699,8 @@ NodeTest.test(
     );
     for (const oracle of [
       "manifest.assertions.length, 91",
-      "manifest.assertions.length, 99",
-      "manifest.assertions.length, 25",
+      "manifest.assertions.length, 100",
+      "manifest.assertions.length, 26",
       "generations.length, variant === 'positive' ? 3 : 1",
       "assertFullQueueEvidence(fixture)",
       "assertDeliveries(beforeCleanup.ledger, fixture, positive)",
