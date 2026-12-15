@@ -7448,25 +7448,6 @@
       ]
     },
     {
-      "id": "jones-conversation-library",
-      "tests": [
-        "apps/server/src/conversations/Service.test.ts",
-        "apps/server/src/conversations/Store.test.ts",
-        "apps/server/src/conversations/http.test.ts",
-        "apps/web/src/components/conversations/ConversationLibraryPage.logic.test.ts",
-        "apps/web/src/components/conversations/ConversationLibraryPage.test.tsx",
-        "apps/web/src/components/sidebar/mainAppLocation.test.ts",
-        "packages/client-runtime/src/conversations/http.test.ts",
-        "packages/client-runtime/src/conversations/import.test.ts",
-        "packages/client-runtime/src/conversations/model.test.ts",
-        "packages/contracts/src/conversationLibrary.test.ts",
-        "packages/shared/src/conversationLibrary.test.ts"
-      ],
-      "commands": [
-        "vp test run apps/server/src/conversations/Service.test.ts apps/server/src/conversations/Store.test.ts apps/server/src/conversations/http.test.ts apps/web/src/components/conversations/ConversationLibraryPage.logic.test.ts apps/web/src/components/conversations/ConversationLibraryPage.test.tsx apps/web/src/components/sidebar/mainAppLocation.test.ts packages/client-runtime/src/conversations/http.test.ts packages/client-runtime/src/conversations/import.test.ts packages/client-runtime/src/conversations/model.test.ts packages/contracts/src/conversationLibrary.test.ts packages/shared/src/conversationLibrary.test.ts --maxWorkers=1 --no-file-parallelism"
-      ]
-    },
-    {
       "id": "jones-checkpoint-capture-custody",
       "tests": ["apps/server/src/jones/checkpointCapture/CaptureRepository.test.ts"],
       "commands": [
@@ -7655,13 +7636,14 @@
       "id": "jones-owner-ui-choices",
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
+        "apps/web/src/components/sidebar/mainAppLocation.test.ts",
         "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
         "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
         "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
         "apps/desktop/src/jones/sshRunner.test.ts"
       ],
       "commands": [
-        "vp test run apps/web/src/jones/navigation/navigationEntries.test.ts apps/web/src/jones/settings/mcpToolsAvailability.test.ts apps/web/src/jones/workstreams/sendAndAdvance.test.ts apps/desktop/src/jones/sshRunner.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/web/src/jones/navigation/navigationEntries.test.ts apps/web/src/components/sidebar/mainAppLocation.test.ts apps/web/src/jones/settings/mcpToolsAvailability.test.ts apps/web/src/jones/workstreams/sendAndAdvance.test.ts apps/desktop/src/jones/sshRunner.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"

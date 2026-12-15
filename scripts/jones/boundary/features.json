@@ -1252,22 +1252,6 @@
       ]
     },
     {
-      "id": "conversation-library",
-      "tests": [
-        "apps/server/src/conversations/Service.test.ts",
-        "packages/client-runtime/src/conversations/model.test.ts",
-        "apps/server/src/conversations/Store.test.ts",
-        "apps/server/src/conversations/http.test.ts",
-        "apps/web/src/components/conversations/ConversationLibraryPage.logic.test.ts",
-        "apps/web/src/components/conversations/ConversationLibraryPage.test.tsx",
-        "apps/web/src/components/sidebar/mainAppLocation.test.ts",
-        "packages/client-runtime/src/conversations/http.test.ts",
-        "packages/client-runtime/src/conversations/import.test.ts",
-        "packages/contracts/src/conversationLibrary.test.ts",
-        "packages/shared/src/conversationLibrary.test.ts"
-      ]
-    },
-    {
       "id": "token-accounting",
       "tests": [
         "apps/server/src/tokenAccounting/TokenAccountingService.test.ts",
@@ -4954,6 +4938,7 @@
       "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime.",
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
+        "apps/web/src/components/sidebar/mainAppLocation.test.ts",
         "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
         "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
         "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
