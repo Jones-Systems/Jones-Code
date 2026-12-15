@@ -2,6 +2,8 @@ import type { ContextMenuItem, ContextMenuSource, ScopedThreadRef } from "@t3too
 import { msg } from "gt-react";
 
 import { m } from "../../i18n/messages";
+import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import { reclaimPopoutForActiveGutter } from "./focusGutterPopoutBridge";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
@@ -39,15 +41,24 @@ export function withThreadPopoutMenu<T extends string>(
   threadRef: ScopedThreadRef,
 ): ReadonlyArray<ContextMenuItem<T | ThreadPopoutMenuId>> {
   const slots = usePopoutSlotStore.getState();
-  const popoutItems: ReadonlyArray<ContextMenuItem<ThreadPopoutMenuId>> = (
-    ["left", "right"] as const
-  ).map((slot, index) => ({
-    id: MENU_ID_BY_SLOT[slot],
-    label: menuLabel(slot, isSameThread(popoutSlotThreadRef(slots[slot]), threadRef)),
-    ...(index === 0 ? { separatorBefore: true } : {}),
-  }));
   const copy = items.findIndex((item) => item.id === "copy");
-  const at = copy === -1 ? items.length : copy;
+  // In the sidebar row menu, Stop thread starts its own section directly above the gutter actions.
+  const stopIndex = items.findIndex(
+    (item) => item.id === "stop-thread" && item.separatorBefore === true && item.icon === undefined,
+  );
+  const afterStop = stopIndex !== -1 && (copy === -1 || stopIndex < copy);
+  const availableSlots: ReadonlyArray<PopoutSlotName> =
+    useFocusModeSessionStore.getState().activeArrangement === "left-aligned"
+      ? ["right"]
+      : ["left", "right"];
+  const popoutItems: ReadonlyArray<ContextMenuItem<ThreadPopoutMenuId>> = availableSlots.map(
+    (slot, index) => ({
+      id: MENU_ID_BY_SLOT[slot],
+      label: menuLabel(slot, isSameThread(popoutSlotThreadRef(slots[slot]), threadRef)),
+      ...(index === 0 && !afterStop ? { separatorBefore: true } : {}),
+    }),
+  );
+  const at = afterStop ? stopIndex + 1 : copy === -1 ? items.length : copy;
   return [...items.slice(0, at), ...popoutItems, ...items.slice(at)];
 }
 
@@ -78,6 +89,10 @@ export function runThreadPopoutMenuAction(
 ): void {
   const slot = slotOfMenuId(id);
   const store = usePopoutSlotStore.getState();
-  if (isSameThread(popoutSlotThreadRef(store[slot]), threadRef)) store.closeSlot(slot);
-  else store.openThreadInSlot(slot, threadRef);
+  if (isSameThread(popoutSlotThreadRef(store[slot]), threadRef)) {
+    store.closeSlot(slot);
+  } else {
+    reclaimPopoutForActiveGutter(slot, threadRef);
+    store.openThreadInSlot(slot, threadRef);
+  }
 }

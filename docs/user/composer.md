@@ -131,6 +131,11 @@ account, search models, and set model options. Favorites appear first, even when
 you have not added any yet. Star models you want to keep there. The account badge
 distinguishes accounts that offer the same model.
 
+When you switch accounts with a shortcut, the composer keeps your current model
+if both accounts use the same provider and the new account supports it.
+Otherwise it tries the model remembered for that account, then the account's
+default model. Hover over a shortcut to see which model it will select.
+
 Account, model, and reasoning shortcuts remain available below the composer,
 including in narrow windows. Choices that cannot be used are disabled. For
 supported models, **M**, **H**, and **E** beside the model control select reasoning

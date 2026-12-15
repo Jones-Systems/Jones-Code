@@ -2,10 +2,12 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 
 // The harness stages the selected scenario at /harness/scenario.mjs.
+const staged = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs");
 const { pairNodeClient } = await import(
-  new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs")
-    ? "./support/node-client.mjs"
-    : "../support/node-client.mjs"
+  staged ? "./support/node-client.mjs" : "../support/node-client.mjs"
+);
+const { waitForRowToSettle } = await import(
+  staged ? "./support/native-ui.mjs" : "../support/native-ui.mjs"
 );
 
 export function assertProjection(snapshot, fixture, title, pinned, assert = NodeAssert.ok) {
@@ -166,7 +168,11 @@ export default async function twoClientsOneServer(ctx) {
     }
     await assertNativeProjection(ctx, fixture, fixture.title, false);
     assertProjection(await ctx.readSnapshot(), fixture, fixture.title, false, ctx.assert);
-    await targetRow(ctx, fixture, false).getByRole("button", { name: fixture.title }).click();
+    // The control row is the last arrival; once it shows, seeding moves the target no further.
+    await ctx.page.locator(`li[data-thread-item$=":${fixture.controlThreadId}"]`).waitFor();
+    const openTarget = targetRow(ctx, fixture, false).getByRole("button", { name: fixture.title });
+    await waitForRowToSettle(openTarget);
+    await openTarget.click();
     await ctx.page.waitForFunction(
       (id) => location.pathname.includes(id) || location.hash.includes(id),
       fixture.threadId,

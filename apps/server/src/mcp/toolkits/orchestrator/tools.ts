@@ -63,7 +63,7 @@ import {
   OrchestratorMcpThreadSettleInput,
   OrchestratorMcpThreadSettleResult,
   OrchestratorMcpThreadSendReceiptLookupInput,
-  OrchestratorMcpThreadSendReceiptLookupResult,
+  PeerSendReceiptResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
   ThreadMetadataMcpUpdateInput,
@@ -332,9 +332,9 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 export const ThreadSendReceiptLookupTool = Tool.make("t3_thread_send_receipt_lookup", {
   description:
-    "Peer protocol only. Read the original authenticated SEND receipt by exact thread, forwarded key and digest. For your own linked send, use t3_thread_send_receipt with the original clientRequestId.",
+    "Peer only. Read by exact thread, forwarded key and digest. Agents use t3_thread_send_receipt with the original clientRequestId.",
   parameters: OrchestratorMcpThreadSendReceiptLookupInput,
-  success: OrchestratorMcpThreadSendReceiptLookupResult,
+  success: PeerSendReceiptResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,

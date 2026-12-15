@@ -3,10 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "vp test run",
     "typecheck": "vp run tsrs:typecheck",
     "smoke": "node scripts/smoke.ts",
     "deploy": "alchemy deploy --stage prod",
+    "seed:jones": "node scripts/seed-jones-scope.mjs",
     "writers": "node scripts/manage.ts",
     "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },

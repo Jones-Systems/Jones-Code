@@ -5,6 +5,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  type OrchestrationV2DelegatedFrom,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -20,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -78,6 +80,122 @@ const layerTest = Layer.mergeAll(
   // The same memoized offers the queue above records into.
   layerOffers,
 );
+
+const seedLiveThread = (name: string, delegatedFrom?: OrchestrationV2DelegatedFrom) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make(`thread:${name}`);
+    const runId = RunId.make(`run:${name}`);
+    const rootNodeId = NodeId.make(`node:${name}:root`);
+    const providerThreadId = ProviderThreadId.make(`provider-thread:${name}`);
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: delegatedFrom ? "agent" : "user",
+      creationSource: delegatedFrom ? "mcp" : "web",
+      ...(delegatedFrom && { linkOrigin: { sessionId: "link", label: "Laptop" }, delegatedFrom }),
+      commandId: CommandId.make(`command:create:${name}`),
+      threadId,
+      projectId: ProjectId.make("project:remote-delegated-task"),
+      title: delegatedFrom ? "Worker" : "Parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    yield* sink.write({
+      commandId: CommandId.make(`command:seed:${name}`),
+      events: [
+        {
+          id: EventId.make(`event:seed-provider-thread:${name}`),
+          type: "provider-thread.updated",
+          threadId,
+          driver,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: providerThreadId,
+            driver,
+            providerInstanceId: instanceId,
+            providerSessionId: null,
+            appThreadId: threadId,
+            ownerNodeId: rootNodeId,
+            nativeThreadRef: { driver, nativeId: `native:${name}`, strength: "strong" },
+            nativeConversationHeadRef: null,
+            status: "active",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        {
+          id: EventId.make(`event:seed-node:${name}`),
+          type: "node.updated",
+          threadId,
+          runId,
+          nodeId: rootNodeId,
+          driver,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: rootNodeId,
+            threadId,
+            runId,
+            parentNodeId: null,
+            rootNodeId,
+            kind: "root_turn",
+            status: "running",
+            countsForRun: true,
+            providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`event:seed-run:${name}`),
+          type: "run.updated",
+          threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId,
+            userMessageId: MessageId.make(`message:seed-user:${name}`),
+            rootNodeId,
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    return { threadId, runId, rootNodeId };
+  });
+
+const remoteChild = {
+  environmentId: EnvironmentId.make("environment:box"),
+  threadId: ThreadId.make("thread:on-the-box"),
+  label: "Box",
+};
 
 /** A parent thread whose run is live, as when its agent calls delegate_task. */
 const seedLiveParent = (name: string) =>
@@ -189,17 +307,11 @@ const seedLiveParent = (name: string) =>
     return { threadId, runId, rootNodeId };
   });
 
-const remoteChild = {
-  environmentId: EnvironmentId.make("environment:box"),
-  threadId: ThreadId.make("thread:on-the-box"),
-  label: "Box",
-};
-
 it.layer(layerTest)("a delegated task in a linked environment", (it) => {
   it.effect("is recorded on its parent without a child thread here, once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const parent = yield* seedLiveParent("records");
+      const parent = yield* seedLiveThread("records");
       const request = {
         type: "delegated_task.remote.request" as const,
         commandId: CommandId.make("command:remote-delegate:records"),
@@ -225,7 +337,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.deepEqual(item?.type === "subagent" ? item.remoteChild : undefined, remoteChild);
       // No thread was created here for the child.
       assert.equal(yield* orchestrator.getThreadShell(remoteChild.threadId), null);
-      const other = yield* seedLiveParent("records-no-task");
+      const other = yield* seedLiveThread("records-no-task");
       const index = yield* (yield* ProjectionStore.ProjectionStoreV2).listActiveShellIndex();
       assert.isTrue(index.find((entry) => entry.id === parent.threadId)?.hasRemoteTasks);
       assert.isFalse(index.find((entry) => entry.id === other.threadId)?.hasRemoteTasks);
@@ -235,14 +347,17 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
         commandId: CommandId.make("command:archive:records"),
         threadId: parent.threadId,
       });
-      assert.isNotNull((yield* orchestrator.getThreadShell(parent.threadId))?.archivedAt);
+      const archived = yield* orchestrator.getThreadProjection(parent.threadId);
+      assert.isNotNull(archived.thread.archivedAt);
+      assert.equal(archived.runs[0]?.delegatedCompletion?.disposition, "disposed");
+      assert.equal(archived.subagents[0]?.completionDelivery?.state, "disposed");
     }),
   );
 
   it.effect("wakes its parent with the result when it completes there", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const parent = yield* seedLiveParent("completes");
+      const parent = yield* seedLiveThread("completes");
       const recorded = yield* orchestrator.dispatch({
         type: "delegated_task.remote.request",
         commandId: CommandId.make("command:remote-delegate:completes"),
@@ -303,6 +418,17 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       const offered = yield* Ref.get(offers);
       assert.equal(offered.length, 1);
       assert.equal(offered[0]?.threadId, parent.threadId);
+
+      // The task has finished, but the parent has not acknowledged its result yet.
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("command:archive:completes"),
+        threadId: parent.threadId,
+      });
+      const archived = yield* orchestrator.getThreadProjection(parent.threadId);
+      assert.equal(archived.subagents[0]?.result, task?.result);
+      assert.equal(archived.subagents[0]?.completionDelivery?.state, "disposed");
+      assert.isNull(archived.runs[0]?.delegatedCompletion?.delivery);
     }),
   );
 
@@ -365,3 +491,77 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       }),
   );
 });
+
+it.effect("keeps a remotely delegated worker open until its restart continuation settles", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const { threadId, runId } = yield* seedLiveThread("restart", {
+      environmentId: EnvironmentId.make("environment:laptop"),
+      threadId: ThreadId.make("thread:parent"),
+      title: "Parent",
+    });
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const continuationId = RunId.make("run:continuation");
+    const effectId = `effect:restart-continuation:${continuationId}`;
+    yield* outbox.enqueue([
+      {
+        id: effectId,
+        commandId: CommandId.make("command:restart-prepare"),
+        threadId,
+        request: { type: "provider-runtime.continue", sourceRunId: continuationId },
+      },
+    ]);
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:shutdown"),
+          type: "run.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: { ...run, status: "cancelled", completedAt: now },
+        },
+        // A second restart cancelled the continuation before its provider started.
+        {
+          id: EventId.make("event:second-shutdown"),
+          type: "run.updated",
+          threadId,
+          runId: continuationId,
+          occurredAt: now,
+          payload: {
+            ...run,
+            id: continuationId,
+            ordinal: 2,
+            userMessageId: MessageId.make("message:continuation"),
+            rootNodeId: null,
+            restartContinuationOfRunId: runId,
+            status: "cancelled",
+            startedAt: null,
+            completedAt: now,
+          },
+        },
+      ],
+    });
+    const autoSettle = (phase: string) =>
+      orchestrator.dispatch({
+        type: "thread.auto-settle",
+        commandId: CommandId.make(`command:auto-settle:${phase}`),
+        threadId,
+        snapshotAt: now,
+      });
+    const workerId = "worker";
+    for (const phase of ["pending", "running"]) {
+      if (phase === "running") yield* outbox.claimNext({ workerId });
+      const error = yield* autoSettle(phase).pipe(Effect.flip);
+      assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+    }
+    assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledAt);
+
+    assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+    yield* autoSettle("done");
+    assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledAt);
+  }).pipe(Effect.provide(layerTest)),
+);

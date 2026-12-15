@@ -47,7 +47,7 @@ beforeEach(() => {
     promotedRetainedDrafts: {},
     logicalProjectDraftThreadKeyByLogicalProjectKey: {},
   });
-  useSuperwhisperStore.getState().reset();
+  useSuperwhisperStore.getState().resetForTests();
   useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
     threadId,
     envMode: "worktree",
@@ -63,6 +63,71 @@ beforeEach(() => {
 afterEach(() => {
   useComposerDraftStore.persist.clearStorage();
   vi.clearAllMocks();
+});
+
+it("advances same-arm snapshots and refreshes metadata without regressing", async () => {
+  const { bridge } = bridgeFixture();
+  const status = await bridge.getStatus();
+  const store = useSuperwhisperStore.getState();
+  const armed = armFixture({ kind: "draft", draftId });
+  const bound = { ...armed, state: "bound", boundFolderId: "folder" } as const;
+  const named = { ...bound, modeName: "Default" };
+  const delivering = { ...named, state: "delivering", deliveryId: "ready" } as const;
+  store.upsertArm(armed);
+  for (const arm of [bound, named, delivering]) {
+    store.setStatus({ ...status, activeArms: [arm] });
+    expect(useSuperwhisperStore.getState().armsById[arm.armId]).toEqual(arm);
+  }
+  store.upsertArm(bound, true);
+  expect(useSuperwhisperStore.getState().armsById[armed.armId]).toEqual(delivering);
+});
+
+it("keeps live recording progress over a stale read but accepts a fresh return to bound", async () => {
+  const { bridge } = bridgeFixture();
+  const status = await bridge.getStatus();
+  const store = useSuperwhisperStore.getState();
+  const arm = armFixture({ kind: "draft", draftId });
+  const stabilizing = { ...arm, state: "stabilizing" } as const;
+  const bound = { ...arm, state: "bound" } as const;
+  store.upsertArm(stabilizing);
+  const stale = Promise.withResolvers<typeof status>();
+  bridge.getStatus.mockReturnValueOnce(stale.promise);
+  const reading = store.refreshStatus(bridge);
+  store.upsertArm(bound);
+  stale.resolve({ ...status, activeArms: [stabilizing] });
+  await reading;
+  expect(useSuperwhisperStore.getState().armsById[arm.armId]).toEqual(bound);
+
+  store.upsertArm(stabilizing);
+  bridge.getStatus.mockResolvedValueOnce({ ...status, activeArms: [bound] });
+  await store.refreshStatus(bridge);
+  expect(useSuperwhisperStore.getState().armsById[arm.armId]).toEqual(bound);
+});
+
+it("prunes only unchanged arms and ignores an older status response arriving last", async () => {
+  const { bridge } = bridgeFixture();
+  const status = await bridge.getStatus();
+  const store = useSuperwhisperStore.getState();
+  const stale = armFixture({ kind: "draft", draftId }, "stale");
+  const fresh = armFixture({ kind: "draft", draftId: "fresh" }, "fresh");
+  const updated = armFixture({ kind: "draft", draftId: "updated" }, "updated");
+  store.upsertArm(stale);
+  store.upsertArm(updated);
+  const first = Promise.withResolvers<typeof status>();
+  bridge.getStatus.mockReturnValueOnce(first.promise);
+  const earlier = store.refreshStatus(bridge);
+  const latest = store.refreshStatus(bridge);
+  store.upsertArm(fresh);
+  const bound = { ...updated, state: "bound" } as const;
+  store.upsertArm(bound);
+  await latest;
+  first.resolve({ ...status, activeArms: [armFixture({ kind: "draft", draftId }, "old")] });
+  await earlier;
+  expect(useSuperwhisperStore.getState().armsById).toEqual({ fresh, updated: bound });
+  expect(useSuperwhisperStore.getState().armIdByTargetKey).toEqual({
+    "draft:fresh": "fresh",
+    "draft:updated": "updated",
+  });
 });
 
 it("rehydrates a displaced retained draft with its setup, options and modes", async () => {
@@ -168,4 +233,26 @@ it("retains before the arm IPC settles and keeps the draft after cancellation", 
   await cancelSuperwhisperArm("arm-1");
   expect(useSuperwhisperStore.getState().armsById).toEqual({});
   expect(store.getDraftSession(draftId)?.retained).toBe(true);
+});
+
+it("retains an unretained draft when an active Superwhisper arm arrives via event or status sync", async () => {
+  const { bridge } = bridgeFixture();
+  const status = await bridge.getStatus();
+  const store = useComposerDraftStore.getState();
+  expect(store.getDraftSession(draftId)?.retained).toBeUndefined();
+
+  const arm = { ...armFixture({ kind: "draft", draftId }, "synced-arm"), state: "bound" as const };
+  useSuperwhisperStore.getState().setStatus({ ...status, activeArms: [arm] });
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.retained).toBe(true);
+
+  const secondDraftId = DraftId.make("event-retained-superwhisper-draft");
+  store.setProjectDraftThreadId(projectRef, secondDraftId, {
+    threadId: ThreadId.make("event-retained-superwhisper-thread"),
+  });
+  expect(useComposerDraftStore.getState().getDraftSession(secondDraftId)?.retained).toBeUndefined();
+
+  useSuperwhisperStore
+    .getState()
+    .upsertArm(armFixture({ kind: "draft", draftId: secondDraftId }, "event-arm"));
+  expect(useComposerDraftStore.getState().getDraftSession(secondDraftId)?.retained).toBe(true);
 });

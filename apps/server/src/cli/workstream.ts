@@ -5,7 +5,24 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag } from "effect/cli";
 import { projectLocationFlags } from "./config.ts";
-import { withThreadTools } from "./thread.ts";
+import { ThreadUsageError, withThreadTools } from "./thread.ts";
+
+function parseAlwaysShowState(raw: string): Effect.Effect<boolean, ThreadUsageError> {
+  switch (raw.trim().toLowerCase()) {
+    case "on":
+    case "true":
+      return Effect.succeed(true);
+    case "off":
+    case "false":
+      return Effect.succeed(false);
+    default:
+      return Effect.fail(
+        new ThreadUsageError({
+          detail: `Invalid always-show state "${raw}". Expected "on" or "off" (or "true"/"false").`,
+        }),
+      );
+  }
+}
 
 const common = {
   ...projectLocationFlags,
@@ -116,6 +133,7 @@ const commands = [
                 workstreamId: Schema.NullOr(Schema.String),
                 workstreamName: Schema.NullOr(Schema.String),
                 revision: Schema.Number,
+                alwaysShow: Schema.optionalKey(Schema.Boolean),
               }),
             );
             const r =
@@ -139,6 +157,33 @@ const commands = [
           }),
         ),
       ),
+    ),
+  ),
+  Command.make("always-show", {
+    ...common,
+    threadId: Argument.String("thread"),
+    state: Argument.String("state").pipe(Argument.optional),
+  }).pipe(
+    Command.withDescription(
+      "Keep a thread always shown in Personal Workstreams (on|off, default: on).",
+    ),
+    Command.withHandler((flags) =>
+      Effect.gen(function* () {
+        const alwaysShow = yield* parseAlwaysShowState(Option.getOrElse(flags.state, () => "on"));
+        yield* withThreadTools(flags, (tools) =>
+          tools
+            .call(
+              "t3_thread_always_show",
+              {
+                threadId: flags.threadId,
+                alwaysShow,
+                environmentId: Option.getOrUndefined(flags.environmentId),
+              },
+              Schema.Unknown,
+            )
+            .pipe(Effect.flatMap((r) => output(flags.json, r))),
+        );
+      }),
     ),
   ),
 ];

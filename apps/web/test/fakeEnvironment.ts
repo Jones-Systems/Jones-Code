@@ -77,7 +77,9 @@ const descriptor = {
   capabilities: {
     repositoryIdentity: true,
     sideChats: true,
+    sideChatDigest: true,
     freshContext: true,
+    worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
     serverResolvedCommandContext: true,
     worktreeDefaultBase: true,

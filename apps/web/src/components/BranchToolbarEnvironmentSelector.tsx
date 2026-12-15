@@ -28,6 +28,7 @@ import {
   SelectValue,
 } from "./ui/select";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { textDirection } from "~/textDirection";
 
 interface BranchToolbarEnvironmentSelectorProps {
   autoEnvironmentLabel?: string | undefined;
@@ -94,12 +95,23 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
           label={activeEnvironment?.label}
           className="size-3 shrink-0"
         />
-        <ComposerContextLabel>{activeDisplayLabel ?? gt`Run on`}</ComposerContextLabel>
+        <ComposerContextLabel>
+          <span
+            dir={
+              activeEnvironment
+                ? textDirection(activeDisplayLabel ?? activeEnvironment.label)
+                : undefined
+            }
+          >
+            {activeDisplayLabel ?? gt`Run on`}
+          </span>
+        </ComposerContextLabel>
       </span>
     );
     return <SharedTooltipTrigger render={lockedRow} label={activeDisplayLabel ?? gt`Run on`} />;
   }
 
+  const triggerLabel = autoEnvironmentLabel ?? activeEnvironment?.label;
   return (
     <Select
       modal={false}
@@ -144,7 +156,9 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
           />
         )}
         <ComposerContextLabel>
-          <SelectValue />
+          <span dir={triggerLabel ? textDirection(triggerLabel) : undefined}>
+            <SelectValue />
+          </span>
         </ComposerContextLabel>
       </SharedTooltipTrigger>
       <SelectPopup
@@ -199,7 +213,12 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
                       label={env.label}
                       className="size-3 shrink-0"
                     />
-                    <span className="min-w-0 flex-1 truncate">{env.displayLabel ?? env.label}</span>
+                    <span
+                      className="min-w-0 flex-1 truncate"
+                      dir={textDirection(env.displayLabel ?? env.label)}
+                    >
+                      {env.displayLabel ?? env.label}
+                    </span>
                     <ProjectPinButton
                       name={env.displayLabel ?? env.label}
                       pinned={env.pinned === true}

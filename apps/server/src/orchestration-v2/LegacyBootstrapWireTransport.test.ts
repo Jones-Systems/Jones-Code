@@ -225,6 +225,7 @@ import {
   RecordedRunJson,
   RecordedThreadBoundedSnapshot,
 } from "./RecordedTypes.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
 // Building the GitHub source-control layer reads gh's Unix socket setting; none is configured here.
 // Any other VCS process from these transport scenarios is still a defect.
@@ -790,6 +791,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
     Layer.succeed(HostProcess.Environment, {}),
     Layer.succeed(HostProcess.Platform, "linux"),
+    Layer.mock(McpProviderSessions.McpProviderSessions)({}),
   );
   const dependencies = Layer.mergeAll(auth, deniedRpcOwners).pipe(
     Layer.provideMerge(config),
@@ -1803,6 +1805,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
           Layer.succeed(HostProcess.Environment, {}),
           Layer.succeed(HostProcess.Platform, "linux"),
+          Layer.mock(McpProviderSessions.McpProviderSessions)({}),
         );
 
         const baseDependencies = Layer.mergeAll(auth, rpcOwners, receivingOwners).pipe(
