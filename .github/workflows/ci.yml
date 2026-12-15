@@ -161,8 +161,10 @@ jobs:
         if: steps.detect.outputs.test_server != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-          # The main and manual controls retain serial timing measurements.
-          INPUT_SERVER_SHARDS: ${{ inputs.server_shards || (github.event_name == 'pull_request' && runner.environment == 'github-hosted' && '6') || '8' }}
+          # Default to 8 shards across PR, main, and self-hosted runs while
+          # preserving the workflow_dispatch override; main and manual controls
+          # retain serial timing measurements in test_server.
+          INPUT_SERVER_SHARDS: ${{ inputs.server_shards || '8' }}
           INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
           PR_WEIGHTS_CREATED_AT: >-
             ${{ github.repository == 'Jones-Systems/Jones-Code' &&

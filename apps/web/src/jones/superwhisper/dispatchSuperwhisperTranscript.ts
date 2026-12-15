@@ -40,11 +40,8 @@ import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRout
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import {
-  composerTargetForSuperwhisper,
-  isShowingSuperwhisperThread,
-  superwhisperOpenAction,
-} from "./superwhisperPresentation";
+import { composerTargetForSuperwhisper } from "./superwhisperPresentation";
+import { openSuperwhisperTarget, superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 const handledDeliveries = new Set<string>();
 const acknowledgedDeliveries = new Set<string>();
@@ -179,10 +176,12 @@ async function sendTranscript(
   let target = initialTarget;
   if (!delivery.text.trim()) {
     toastManager.add(
-      stackedThreadToast({
+      superwhisperTargetToast({
         type: "warning",
         title: m(msg("Superwhisper returned an empty transcript")),
-        actionProps: superwhisperOpenAction(router, target),
+        router,
+        target,
+        fallbackLabel: delivery.target.label,
       }),
     );
     return;
@@ -261,20 +260,21 @@ async function sendTranscript(
           store.finalizePromotedDraftThread(draftId);
         }
         releaseDraftAttachments(snapshot.attachments);
-        const action = superwhisperOpenAction(router, ref);
         if (session?.newThreadWorkstreamId) {
           void assignNewThreadWorkstream(
             { environmentId: ref.environmentId, id: ref.threadId },
             session.newThreadWorkstreamId,
-            action.onClick,
+            () => openSuperwhisperTarget(router, ref),
           );
         }
         if (checkoutUrl) void linkCheckoutPullRequest(ref, checkoutUrl);
         toastManager.add(
-          stackedThreadToast({
+          superwhisperTargetToast({
             type: "success",
             title: m(msg("Sent Superwhisper recording")),
-            ...(!isShowingSuperwhisperThread(router, ref) ? { actionProps: action } : {}),
+            router,
+            target: ref,
+            fallbackLabel: input.titleSeed ?? delivery.target.label,
           }),
         );
       };
@@ -329,14 +329,16 @@ async function sendTranscript(
     recover?.(error);
     const live = resolveLiveComposerDraftTarget(recoveryTarget);
     toastManager.add(
-      stackedThreadToast({
+      superwhisperTargetToast({
         type: "error",
         title:
           live === null
             ? m(msg("Couldn't send Superwhisper recording"))
             : m(msg("Couldn't send Superwhisper recording. Kept in draft.")),
         description: thrownErrorMessage(error, m) ?? undefined,
-        ...(live === null ? {} : { actionProps: superwhisperOpenAction(router, live) }),
+        router,
+        target: live,
+        fallbackLabel: delivery.target.label,
       }),
     );
   } finally {

@@ -1,12 +1,17 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { RegistryContext } from "@effect/atom-react";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { SidebarDraftBlock, useSidebarDrafts } from "../../components/sidebar/SidebarDraftBlock";
+import { ToastProvider } from "../../components/ui/toast";
+import { environmentThreadShells } from "../../state/threads";
+import { makeThreadFixture } from "../../test-fixtures";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
@@ -116,6 +121,147 @@ function mockSuccessfulTurn(preparation?: Promise<void>) {
     return AsyncResult.success({ sequence: 1 });
   });
 }
+
+function ToastFixture() {
+  return (
+    <ToastProvider timeout={0}>
+      <SuperwhisperCoordinator />
+    </ToastProvider>
+  );
+}
+
+it("opens the destination from its live title beneath the sent notification", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture({ ...target, label: "Old draft label" }, "toast-success");
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  const ref = scopeThreadRef(localId, threadId);
+  const shell = makeThreadFixture({ environmentId: localId, id: threadId, title: "Release notes" });
+  const shellAtom = environmentThreadShells.threadShellAtom(ref);
+  const registry = AtomRegistry.make({
+    initialValues: [[shellAtom, shell, { skipInitialRun: true }]],
+  });
+  try {
+    registry.mount(shellAtom);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastFixture />
+      </RegistryContext.Provider>,
+    );
+    using navigate = vi.spyOn(screen.router!, "navigate");
+    await act(() => emit({ type: "delivery-ready", delivery }));
+    const title = page.getByText("Sent Superwhisper recording", { exact: true });
+    const link = page.getByRole("button", { name: shell.title, exact: true });
+    await expect.element(title).toBeVisible();
+    await expect.element(link).toBeVisible();
+    expect(link.element().closest('[data-slot="toast-title"]')).not.toBeNull();
+    const titleRect = title.element().getBoundingClientRect();
+    const linkRect = link.element().getBoundingClientRect();
+    expect(linkRect.top).toBeGreaterThanOrEqual(titleRect.bottom);
+    expect(Math.abs(linkRect.left - titleRect.left)).toBeLessThanOrEqual(1);
+    await expect.element(page.getByRole("button", { name: "Open thread" })).not.toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+    await link.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: localId, threadId },
+    });
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("keeps the error copyable and opens the retained draft by name", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const delivery = deliveryFixture({ ...target, label: "Planning notes" }, "toast-failure");
+  vi.mocked(prepareSuperwhisperTurn).mockRejectedValueOnce(new Error("Connection interrupted"));
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<ToastFixture />);
+  using navigate = vi.spyOn(screen.router!, "navigate");
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  await expect
+    .element(page.getByText("Couldn't send Superwhisper recording. Kept in draft."))
+    .toBeVisible();
+  await expect.element(page.getByText("Connection interrupted")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Copy error" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Planning notes" }).click();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: "/draft/$draftId", params: { draftId } });
+});
+
+it.each(["expired", "held"] as const)(
+  "keeps the %s reason alongside the draft link",
+  async (state) => {
+    using _draft = setupDraft();
+    const { bridge, emit } = bridgeFixture();
+    using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+    await using _screen = await render(<ToastFixture />);
+    const arm = { ...armFixture(target, `toast-${state}`), state, reason: "Recording unavailable" };
+    await act(() => emit({ type: "arm-ended", arm }));
+    await expect.element(page.getByText("Recording unavailable")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
+  },
+);
+
+it("updates the toast link title after promotion", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  const ref = scopeThreadRef(localId, threadId);
+  const shell = makeThreadFixture({
+    environmentId: localId,
+    id: threadId,
+    title: "Promoted release thread",
+  });
+  const shellAtom = environmentThreadShells.threadShellAtom(ref);
+  const registry = AtomRegistry.make({
+    initialValues: [[shellAtom, shell, { skipInitialRun: true }]],
+  });
+  try {
+    registry.mount(shellAtom);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ToastFixture />
+      </RegistryContext.Provider>,
+    );
+    using navigate = vi.spyOn(screen.router!, "navigate");
+    const delivery = { ...deliveryFixture(target, "toast-empty"), text: " " };
+    await act(() => emit({ type: "delivery-ready", delivery }));
+    await expect.element(page.getByText("Superwhisper returned an empty transcript")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    expect(sendTurn).not.toHaveBeenCalled();
+    const store = useComposerDraftStore.getState();
+    await act(() => {
+      store.markDraftThreadPromoting(draftId);
+      store.finalizePromotedDraftThread(draftId);
+    });
+    const promotedLink = page.getByRole("button", { name: shell.title, exact: true });
+    await expect.element(promotedLink).toBeVisible();
+    await promotedLink.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: localId, threadId },
+    });
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("drops the clickable button when a toast's draft is discarded", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+  const arm = { ...armFixture(target, "toast-discard"), state: "expired" as const, reason: null };
+  await act(() => emit({ type: "arm-ended", arm }));
+  await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+  await act(() => useComposerDraftStore.getState().clearDraftThread(draftId));
+  await expect.element(page.getByRole("button", { name: "New draft" })).not.toBeInTheDocument();
+  await expect.element(page.getByText("New draft", { exact: true })).toBeVisible();
+});
 
 it("shows a cancellable start immediately and ignores a late reply after retry", async () => {
   using _draft = setupDraft();
