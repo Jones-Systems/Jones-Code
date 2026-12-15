@@ -1,3 +1,7 @@
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as AgentSettings from "../jones/settings/AgentSettingsService.ts";
+import * as AgentSettingsHandlers from "../jones/mcp/settings/handlers.ts";
+import { AgentSettingsToolkit } from "../jones/mcp/settings/tools.ts";
 import * as AccountRoutingControl from "../jones/mcp/accountRoutingControl.ts";
 import * as DispatcherTools from "../jones/dispatcher/tools.ts";
 import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
@@ -13,6 +17,8 @@ import * as GoalContinuityRuntime from "../jones/goals/continuity/RuntimeIntegra
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as ThreadSelfConfigurationService from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import * as ThreadSelfConfigurationTools from "../jones/threadConfiguration/tools.ts";
+import { ThreadChecklistService } from "../jones/threadChecklists/ThreadChecklistService.ts";
+import * as ThreadChecklistTools from "../jones/threadChecklists/mcpTools.ts";
 import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts";
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
@@ -1841,6 +1847,14 @@ export const layerWorkstreamToolkit = toolkitRegistration(
   workstreamHandlers,
 ).pipe(Layer.provide(AgentWorkstreams.layer));
 
+const layerAgentSettingsToolkit = toolkitRegistration(
+  AgentSettingsToolkit,
+  AgentSettingsHandlers.layer,
+).pipe(
+  Layer.provide(AgentSettings.layer.pipe(Layer.provide(ProjectStore.layer))),
+  Layer.provide(ThreadCommandExecutor.layer),
+);
+
 /** The common tool registrations measured by the agent context budget. */
 export const layerTools = Layer.mergeAll(
   Layer.unwrap(
@@ -1858,6 +1872,7 @@ export const layerTools = Layer.mergeAll(
     }),
   ),
   layerWorkstreamToolkit,
+  layerAgentSettingsToolkit,
   toolkitRegistration(UserResponseRequestToolkit, userResponseRequestHandlers).pipe(
     Layer.provide(UserResponseRequest.layer),
   ),
@@ -1935,6 +1950,18 @@ export const layerTools = Layer.mergeAll(
                 ),
               ),
             ),
+      ),
+    ),
+  ),
+  Layer.unwrap(
+    Effect.serviceOption(ThreadChecklistService).pipe(
+      Effect.map((service) =>
+        Option.isNone(service)
+          ? Layer.empty
+          : toolkitRegistration(
+              ThreadChecklistTools.ThreadChecklistToolkit,
+              ThreadChecklistTools.layer,
+            ).pipe(Layer.provide(Layer.succeed(ThreadChecklistService, service.value))),
       ),
     ),
   ),

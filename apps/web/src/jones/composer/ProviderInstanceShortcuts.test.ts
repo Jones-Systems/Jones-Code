@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderModel,
+} from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
 import { resolveProviderInstanceShortcut } from "./ProviderInstanceShortcuts";
+import { resolveComposerShortcutRailsVisibility } from "./composerShortcutRails";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts";
+import { providerShortcutLabelColor } from "./providerShortcutLabelColor";
+import { resolveModelEffortShortcutRows, withShortcutEffort } from "./composerModelEffortShortcuts";
 
 const instanceId = ProviderInstanceId.make("codex_personal");
 const entry = deriveProviderInstanceEntries([
@@ -248,5 +257,203 @@ describe("provider account model resolution", () => {
         entry: { ...input.entry, continuationGroupKey: "different-google-profile" },
       }).disabledReason,
     ).toBe("Start a new thread to use this provider.");
+  });
+});
+
+const roomy = {
+  eligible: true,
+  formWidth: 900,
+  hostWidth: 1000,
+  conversationHeight: 700,
+  groupWidths: [116, 200],
+  groupHeights: [80, 80],
+};
+
+describe("composer shortcut rails availability", () => {
+  it.each([900, 620, 380, 320])(
+    "keeps the external controls at compact form width %i",
+    (formWidth) => {
+      expect(resolveComposerShortcutRailsVisibility({ ...roomy, formWidth })).toBe(true);
+    },
+  );
+
+  it.each([332, 331, 200, 116])(
+    "keeps groups available for wrapping at host width %i",
+    (hostWidth) => {
+      expect(resolveComposerShortcutRailsVisibility({ ...roomy, hostWidth })).toBe(true);
+    },
+  );
+
+  it.each([480, 320, 160])(
+    "keeps the controls in short conversations of height %i",
+    (conversationHeight) => {
+      expect(resolveComposerShortcutRailsVisibility({ ...roomy, conversationHeight })).toBe(true);
+    },
+  );
+
+  it.each([
+    { formWidth: 0 },
+    { hostWidth: 0 },
+    { conversationHeight: 0 },
+    { eligible: false },
+    { groupWidths: [] },
+    { groupHeights: [0] },
+  ])("retains unavailable or unmounted controls outside the tab order: %j", (change) => {
+    expect(resolveComposerShortcutRailsVisibility({ ...roomy, ...change })).toBe(false);
+  });
+});
+
+function limits(...usedPercent: number[]): ServerProviderUsageLimits {
+  return {
+    checkedAt: "2026-10-20T15:00:00.000Z",
+    windows: usedPercent.map((used, index) => ({
+      id: `quota-${index}`,
+      kind: "other",
+      label: `Quota ${index}`,
+      usedPercent: used,
+    })),
+  };
+}
+
+describe("provider shortcut capacity colors", () => {
+  it.each([
+    [100, "#72df9c"],
+    [50, "#72df9c"],
+    [49.6, "#f2d46c"],
+    [25, "#f2d46c"],
+    [24.6, "#ffa05e"],
+    [10, "#ffa05e"],
+    [9.6, "#ff747d"],
+    [5, "#ff747d"],
+    [0, "#ff747d"],
+  ])("shows %s percent remaining as %s without rounding", (remaining, color) => {
+    expect(providerShortcutLabelColor(limits(100 - remaining))).toBe(color);
+  });
+
+  it("uses the tightest quota rather than averaging or taking the first window", () => {
+    expect(providerShortcutLabelColor(limits(5, 96, 40))).toBe("#ff747d");
+    expect(providerShortcutLabelColor(limits(96, 40, 5))).toBe("#ff747d");
+  });
+
+  it("keeps unknown and unavailable usage neutral", () => {
+    expect(providerShortcutLabelColor(undefined)).toBe("white");
+    expect(providerShortcutLabelColor(limits())).toBe("white");
+    for (const reason of ["unsupported", "probeFailed"] as const) {
+      expect(providerShortcutLabelColor({ ...limits(0), unavailable: { reason } })).toBe("white");
+    }
+  });
+});
+
+const shortcutInstanceId = ProviderInstanceId.make("shortcut-account");
+function model(
+  slug: string,
+  values = ["medium", "high", "xhigh"],
+  isLegacy = false,
+): ServerProviderModel {
+  return {
+    slug,
+    name: slug,
+    isCustom: false,
+    isLegacy,
+    capabilities: {
+      optionDescriptors: [
+        {
+          id: slug.includes("claude") ? "effort" : "reasoningEffort",
+          label: "Effort",
+          type: "select",
+          options: values.map((id) => ({ id, label: id })),
+        },
+      ],
+    },
+  };
+}
+function rows(driver: string, models: ServerProviderModel[]) {
+  return resolveModelEffortShortcutRows({
+    driverKind: ProviderDriverKind.make(driver),
+    instanceId: shortcutInstanceId,
+    models,
+  });
+}
+describe("model effort shortcuts", () => {
+  it("resolves exact Codex families without rewriting provider-owned aliases", () => {
+    const result = rows("codex", [
+      model("gpt-6"),
+      model("gpt-6.1-sol"),
+      model("gpt-6-astra"),
+      model("openai.gpt-6.2-sol"),
+      model("gpt-6.2-astra"),
+    ]);
+    expect(result?.map((row) => row.model)).toEqual(["openai.gpt-6.2-sol", "gpt-6.2-astra"]);
+    expect(result?.flatMap((row) => row.cells).every((cell) => cell.disabledReason === null)).toBe(
+      true,
+    );
+  });
+  it("selects current Claude families with full support before latest version, ignoring legacy and context variants", () => {
+    const result = rows("claudeAgent", [
+      model("claude-opus-5"),
+      model("claude-opus-5-5"),
+      model("claude-opus-6", ["high"]),
+      model("claude-opus-7", undefined, true),
+      model("claude-opus-8-1m"),
+      model("claude-sonnet-5-5"),
+    ]);
+    expect(result?.map((row) => row.model)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+  });
+  it("disables absent families and unsupported efforts rather than replacing them", () => {
+    const result = rows("codex", [model("gpt-6.2-sol", ["medium", "high"]), model("gpt-6-astra")]);
+    expect(result?.[0]?.cells.map((cell) => !!cell.disabledReason)).toEqual([false, false, true]);
+    expect(result?.[1]?.model).toBeUndefined();
+    expect(
+      result?.[1]?.cells.every((cell) => cell.disabledReason?.includes("isn't available")),
+    ).toBe(true);
+    expect(rows("cursor", [])).toBeNull();
+  });
+  it("fails closed on absent target metadata and missing account identity", () => {
+    const target = { ...model("gpt-6.2-sol"), capabilities: null };
+    expect(rows("codex", [target])?.[0]?.cells.every((cell) => cell.disabledReason)).toBe(true);
+    expect(
+      resolveModelEffortShortcutRows({
+        driverKind: ProviderDriverKind.make("codex"),
+        models: [model("gpt-6.2-sol")],
+      })?.[0]?.cells.every((cell) => cell.disabledReason),
+    ).toBe(true);
+  });
+  it("builds one explicit target selection without accepting a fallback or unsupported effort", () => {
+    const selection = {
+      instanceId: shortcutInstanceId,
+      model: "gpt-6-astra",
+      options: [
+        { id: "reasoningEffort", value: "medium" },
+        { id: "fastMode", value: true },
+      ],
+    };
+    const models = [model("gpt-6-astra")];
+    expect(
+      withShortcutEffort(selection, "gpt-6-astra", models, {
+        id: "reasoningEffort",
+        value: "xhigh",
+      }),
+    ).toEqual({
+      ...selection,
+      options: [
+        { id: "fastMode", value: true },
+        { id: "reasoningEffort", value: "xhigh" },
+      ],
+    });
+    expect(
+      withShortcutEffort(selection, "gpt-6.1-sol", models, {
+        id: "reasoningEffort",
+        value: "high",
+      }),
+    ).toBeNull();
+    expect(
+      withShortcutEffort(selection, selection.model, models, {
+        id: "reasoningEffort",
+        value: "max",
+      }),
+    ).toBeNull();
+    expect(
+      withShortcutEffort(selection, selection.model, [], { id: "reasoningEffort", value: "high" }),
+    ).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import { AuthOrchestrationReadScope, AuthSessionId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,6 +14,14 @@ import { mockSessionInvalidation } from "../auth/SessionInvalidation.testkit.ts"
 import * as ServerBrowser from "../../preview/ServerBrowser.ts";
 import * as ServerBrowserStream from "../../preview/ServerBrowserStream.ts";
 import { CompanionHostUnavailable } from "./CompanionHostRegistry.ts";
+import { companionCloseReason } from "./streamCloseReason.ts";
+import {
+  CompanionFrameDecoder,
+  CompanionFrameError,
+  encodeFrames,
+  CHUNK_BYTES,
+  MAX_MESSAGE_BYTES,
+} from "./framing.ts";
 
 it.live("closes the real stream socket with 4504 and bounded host status", () =>
   Effect.gen(function* () {
@@ -72,3 +80,116 @@ it.live("closes the real stream socket with 4504 and bounded host status", () =>
     expect(JSON.parse(result.reason)).toMatchObject({ hostId, state: "offline" });
   }).pipe(Effect.scoped),
 );
+
+describe("companion close reason", () => {
+  it.each(["offline", "timeout", "unknown"] as const)(
+    "bounds complete JSON for %s without losing host identity",
+    (state) => {
+      for (const label of [
+        "a".repeat(64),
+        "漢".repeat(64),
+        "😀".repeat(32),
+        '"\\'.repeat(32),
+        "\n\t\u0000".repeat(20),
+        "\ud800".repeat(64),
+        "👩‍💻".repeat(12),
+        "e\u0301".repeat(32),
+      ]) {
+        const cause = new CompanionHostUnavailable({ hostId: "h".repeat(64), label, state });
+        const reason = companionCloseReason(cause)!;
+        expect(new TextEncoder().encode(reason).byteLength).toBeLessThanOrEqual(123);
+        const decoded = JSON.parse(reason);
+        expect(decoded.hostId).toBe(cause.hostId);
+        expect(decoded.state).toBe(state);
+        if (state === "unknown") expect(decoded.label).toBe("");
+        else if (decoded.label !== "") {
+          const prefix = decoded.label.endsWith("…") ? decoded.label.slice(0, -1) : decoded.label;
+          expect(label.trim().startsWith(prefix)).toBe(true);
+          expect(Array.from(label.trim()).slice(0, Array.from(prefix).length).join("")).toBe(
+            prefix,
+          );
+        }
+      }
+    },
+  );
+  it("preserves fitting labels and ignores other launch failures", () => {
+    expect(
+      JSON.parse(
+        companionCloseReason(
+          new CompanionHostUnavailable({ hostId: "mini", label: " Mini ", state: "offline" }),
+        )!,
+      ).label,
+    ).toBe("Mini");
+    expect(companionCloseReason(new Error("browser launch"))).toBeUndefined();
+  });
+});
+
+describe("companion stream framing", () => {
+  describe("companion framing", () => {
+    it("round-trips large CDP payloads without splitting Unicode scalars", () => {
+      const message = {
+        type: "browser",
+        event: { type: "cdp", threadId: "t", tabId: "p", message: '😀\\"'.repeat(80_000) },
+      } as const;
+      const frames = encodeFrames(message, "screen");
+      expect(frames.length).toBeGreaterThan(1);
+      const decoder = new CompanionFrameDecoder();
+      for (const frame of frames.slice(0, -1)) {
+        expect(new TextEncoder().encode(JSON.parse(frame).data).length).toBeLessThanOrEqual(
+          CHUNK_BYTES,
+        );
+        expect(decoder.accept(frame)).toBeUndefined();
+      }
+      expect(decoder.accept(frames.at(-1)!)).toEqual(message);
+    });
+    it.each([
+      { name: "missing first chunk", parts: [{ index: 1 }] },
+      { name: "duplicate chunk", parts: [{ index: 0 }, { index: 0 }] },
+      { name: "interleaved identity", parts: [{ index: 0 }, { index: 1, id: "other" }] },
+      { name: "UTF-8 overflow", parts: [{ index: 0, data: "😀".repeat(CHUNK_BYTES / 2) }] },
+    ])("rejects $name", ({ parts }) => {
+      const decoder = new CompanionFrameDecoder();
+      expect(() => {
+        for (const part of parts)
+          decoder.accept(
+            JSON.stringify({ type: "chunk", id: "x", final: false, data: "x", ...part }),
+          );
+      }).toThrow(CompanionFrameError);
+    });
+    it("bounds total reassembly and rejects nested chunks", () => {
+      const decoder = new CompanionFrameDecoder();
+      for (let index = 0; index < MAX_MESSAGE_BYTES / CHUNK_BYTES; index++)
+        decoder.accept(
+          JSON.stringify({
+            type: "chunk",
+            id: "x",
+            index,
+            final: false,
+            data: "x".repeat(CHUNK_BYTES),
+          }),
+        );
+      expect(() =>
+        decoder.accept(
+          JSON.stringify({
+            type: "chunk",
+            id: "x",
+            index: MAX_MESSAGE_BYTES / CHUNK_BYTES,
+            final: true,
+            data: "x",
+          }),
+        ),
+      ).toThrow(CompanionFrameError);
+      expect(() =>
+        new CompanionFrameDecoder().accept(
+          JSON.stringify({
+            type: "chunk",
+            id: "x",
+            index: 0,
+            final: true,
+            data: '{"type":"chunk"}',
+          }),
+        ),
+      ).toThrow(CompanionFrameError);
+    });
+  });
+});

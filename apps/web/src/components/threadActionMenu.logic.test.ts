@@ -184,6 +184,39 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("attaches shortcut accelerators without marking snooze presets as shortcuts", () => {
+    const labels: Record<string, string> = {
+      "thread.pin": "⇧⌘P",
+      "thread.settle": "⇧⌘S",
+    };
+    const accelerators: Record<string, string> = {
+      "thread.pin": "Shift+Command+P",
+      "thread.settle": "Shift+Command+S",
+    };
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      shortcutLabel: (command) => labels[command] ?? null,
+      shortcutAccelerator: (command) => accelerators[command] ?? null,
+    });
+    expect(items.find((item) => item.id === "pin")).toMatchObject({
+      label: "Pin thread",
+      detail: "⇧⌘P",
+      accelerator: "Shift+Command+P",
+    });
+    expect(items.find((item) => item.id === "settle")).toMatchObject({
+      label: "Settle thread",
+      detail: "⇧⌘S",
+      accelerator: "Shift+Command+S",
+    });
+    const snoozePreset = items.find((item) => item.id === "snooze")?.children?.[0];
+    expect(snoozePreset).toMatchObject({
+      id: "snooze:hour",
+      label: "In 1 hour",
+      detail: "3:00 PM",
+    });
+    expect(snoozePreset?.accelerator).toBeUndefined();
+  });
 });
 
 describe("buildSidebarThreadMenuItems", () => {
@@ -240,7 +273,8 @@ describe("buildSidebarThreadMenuItems", () => {
       ["filter-by-project", false],
       ["move-workspace", false],
       ["stop-thread", true],
-      ["copy", true],
+      ["copy-thread", true],
+      ["copy", false],
       ["archive", true],
       ["delete", false],
     ]);

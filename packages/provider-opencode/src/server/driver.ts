@@ -32,6 +32,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as OpenCodeAdapterV2 from "./adapter.ts";
 import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
@@ -348,6 +349,15 @@ export const OpenCodeDriver: ProviderDriver<
       environment: processEnv,
       // A rebuilt instance never starts beside its predecessor's unsettled process.
       retirementKeys,
+      // Read at spawn, including after idle expiry. A shared server keeps its
+      // setting until it exits so a toggle cannot interrupt another thread.
+      disableBackgroundCompaction: Effect.gen(function* () {
+        const runtime = yield* runtimeProbe.lastSuccess;
+        if (Option.isNone(runtime) || compareSemverVersions(runtime.value.version, "2.3.1") < 0) {
+          return false;
+        }
+        return !(yield* host.settings.get).backgroundCompactionEnabled;
+      }).pipe(Effect.orElseSucceed(() => true)),
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(

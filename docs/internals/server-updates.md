@@ -549,7 +549,7 @@ source evidence or weakening native review requirements.
 
 Desktop preparation uses an admission handshake after transfer and hashing but
 before mount/copy. Main records admission durably before permitting the worker to
-continue. User Stop is limited to transfer and signals only that disposable
+continue. Download Stop is limited to transfer and signals only that disposable
 captured group, never the app, backend or installer. A result, IPC error or PID
 alone does not establish exit. On restart, a validated retained stage or positive
 captured-worker absence can reconcile transfer; admitted copy work without a
@@ -558,14 +558,36 @@ native target-owned preflight and negotiated helper support before quiescing.
 A cold staged Laptop can obtain this bound preflight without creating a plan or
 reservation; only a later reviewed start authorizes installation.
 
-The running desktop supplies the warm activation helper. It gives the candidate
-up to 15 minutes to finish migrations and produce a trial receipt, checking for
-process exit throughout. Selecting extra migration time records `extendedMigration`
-on this install operation. The outgoing desktop passes `--extended-migration` to
-its detached activation helper for one 30-minute window. This leaves the recovery
-journal and receipt formats unchanged. A live process alone never authorizes
-commit. An older installed helper retains its original deadline for the update
-that replaces it.
+The running desktop supplies the warm activation helper. A writable plan
+advertises `migrationLimit: 1`. The [CLI and app](../user/updating.md#control-laptop-startup-time)
+can set 1–1800 whole seconds for one Laptop attempt. A pre-download CLI
+selection binds to the local environment, active generation and exact release
+artifact. Plan revision checks protect concurrent edits. Reservation consumes
+the choice and forwards `--migration-seconds` privately to `--activate`.
+Omission retains 900 seconds and the legacy `--extended-migration` selects 1800. Older installed helpers retain their original deadlines for the update
+that replaces them. The recovery journal and receipt formats stay unchanged.
+
+The helper measures elapsed time from candidate launch on a monotonic clock.
+It owns a private Unix socket keyed by UID and canonical home, separate from
+the desktop socket and recovery inventory. Live extensions and confirmed stops
+must name the environment, transaction and random trial binding. The activation
+thread deduplicates accepted increments, caps the total at 1800 seconds and
+checks for stop and expiry after receipt and writer verification, immediately
+before manifest publication. An accepted stop enters the existing guarded
+failure path. Missing writer or startup evidence can hold recovery. A queued
+request, missing reply or helper exit cannot prove rollback.
+
+Configured SQLite startup records a best-effort forecast in
+`runtime/jones-migration-timing.json` before pending migration work and records
+actual durations and signed errors as results become known. Retention is eight
+runs, up to 512 steps per run and 2 MiB total. Local medians use successful
+samples in the same database size band by owner, preview status and migration
+ID or explicitly comparable class. The large-database priors for upstream 133
+and 134 come from one observed Laptop run. Other uncalibrated estimates carry
+unknown confidence. Jones and preview batches mark provisional successes as
+rolled back on transaction failure. Interrupted records can remain planned.
+The history contains no SQL, paths, payloads or raw errors. These advisory
+measurements have no role in readiness, deadline or recovery decisions.
 
 For paired rollback the helper invokes the candidate's packaged server with
 `__jones-native-authority-transition` before normal CLI startup. The candidate

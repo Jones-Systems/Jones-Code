@@ -8,13 +8,14 @@ import {
   type Item,
   type ReviewState,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import {
   ArrowRightIcon,
   ArrowUpRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   FolderCodeIcon,
+  InfoIcon,
   ShieldAlertIcon,
   TriangleAlertIcon,
   XIcon,
@@ -38,10 +39,16 @@ import {
   subscribeAttention,
 } from "./attentionPersistence";
 import { requestLink, threadLink } from "./navigation";
-import { notificationResultDetail } from "./outcomePresentation";
+import {
+  notificationResultDetail,
+  requestOutcomeLabel,
+  resolvedOutcomeDetail,
+} from "./outcomePresentation";
 import { admissionPresentation } from "./presentation";
 import { RequestReviewRow } from "./RequestReviewRow";
+import { RequestStatusBadge } from "./RequestStatusBadge";
 import { RequestThreadStatus, RequestThreadTitle } from "./RequestThreadStatus";
+import { requestTone } from "./requestTone";
 import { ReviewControls } from "./ReviewControls";
 import { useFrozenRows, useReview } from "./reviewHooks";
 import { reviewSupportKnownMissing, useReviewController } from "./reviewRuntime";
@@ -353,6 +360,62 @@ function useMultiRowLayout(count: number, frozen: boolean) {
   return multi;
 }
 
+function IncomingStatusIcon({
+  hasPending,
+  hasUncertain,
+  resolvedItems,
+}: {
+  hasPending: boolean;
+  hasUncertain: boolean;
+  resolvedItems: readonly (Item | null)[];
+}) {
+  if (hasPending) {
+    return (
+      <ShieldAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      />
+    );
+  }
+  const tones = resolvedItems
+    .filter((item): item is Item => item !== null)
+    .map((item) => requestTone(item));
+  if (tones.includes("error")) {
+    return (
+      <CircleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-destructive"
+      />
+    );
+  }
+  if (hasUncertain || tones.includes("warning")) {
+    return (
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      />
+    );
+  }
+  if (
+    resolvedItems.length > 0 &&
+    tones.length === resolvedItems.length &&
+    tones.every((tone) => tone === "success")
+  ) {
+    return (
+      <CircleCheckIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-success"
+      />
+    );
+  }
+  return (
+    <InfoIcon
+      aria-hidden="true"
+      className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-muted-foreground"
+    />
+  );
+}
+
 function IncomingStack({
   receiver,
   label,
@@ -363,6 +426,7 @@ function IncomingStack({
   dismiss: () => void;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const visible = canShowOwnerAttention(state);
@@ -383,18 +447,50 @@ function IncomingStack({
   if (!visible || empty) return null;
 
   const soloItem = !isMulti ? frozen.rows[0] : null;
+  const soloKey = soloItem ? bindingKey(soloItem.record) : null;
+  const soloCurrent = soloKey
+    ? (records.find((entry) => bindingKey(entry.record) === soloKey) ?? null)
+    : null;
+  const soloResolved = soloKey && !soloCurrent ? (state.resolvedItems[soloKey] ?? null) : null;
+  const soloUncertain =
+    soloKey !== null && !soloCurrent && !soloResolved && state.uncertain.has(soloKey);
+  const resolvedPinned = frozen.rows
+    .filter(
+      (item) => !records.some((entry) => bindingKey(entry.record) === bindingKey(item.record)),
+    )
+    .map((item) => state.resolvedItems[bindingKey(item.record)] ?? null);
+  const hasPending = isMulti ? count > 0 : Boolean(soloCurrent);
+  const hasUncertain = frozen.rows.some((item) => {
+    const key = bindingKey(item.record);
+    return (
+      !records.some((entry) => bindingKey(entry.record) === key) &&
+      !state.resolvedItems[key] &&
+      state.uncertain.has(key)
+    );
+  });
   const headerTitle = !isMulti
-    ? gt`Approval requested`
-    : count === 1
-      ? gt`1 approval requested`
-      : gt`${{ count }} approvals requested`;
+    ? soloCurrent
+      ? gt`Approval requested`
+      : soloResolved
+        ? requestOutcomeLabel(soloResolved, resolveMessage)
+        : soloUncertain
+          ? gt`Outcome unknown`
+          : gt`Request updated`
+    : count === 0
+      ? hasUncertain
+        ? gt`Outcome unknown`
+        : gt`Requests updated`
+      : count === 1
+        ? gt`1 approval requested`
+        : gt`${{ count }} approvals requested`;
   const receiverMachine = resolveMachineIdentity(label);
 
   return (
     <section aria-label={`Incoming approval requests on ${label}`} className={NOTIFICATION_CLASS}>
-      <ShieldAlertIcon
-        aria-hidden="true"
-        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      <IncomingStatusIcon
+        hasPending={hasPending}
+        hasUncertain={hasUncertain}
+        resolvedItems={resolvedPinned}
       />
       <div className="min-w-0 flex-1">
         <NotificationHeader receiver={receiver} item={soloItem} title={headerTitle} />
@@ -415,28 +511,35 @@ function IncomingStack({
               (entry) => bindingKey(entry.record) === bindingKey(item.record),
             );
             const key = bindingKey(item.record);
+            const resolved = !current ? (state.resolvedItems[key] ?? null) : null;
             const currentPolicyRevision = state.policyRevision ?? state.page?.policyRevision;
             const blocked = !current
-              ? "Resolved · controls disabled"
+              ? resolved
+                ? requestOutcomeLabel(resolved, resolveMessage)
+                : state.uncertain.has(key)
+                  ? gt`Outcome unknown · do not resend`
+                  : gt`Resolved · open Request for outcome`
               : state.loadFailed
-                ? "Review unavailable; refresh Requests."
+                ? gt`Review unavailable; refresh Requests.`
                 : state.policyBarrier
-                  ? "Evaluator settings are changing."
+                  ? gt`Evaluator settings are changing.`
                   : state.pending.has(key)
-                    ? "Recording this decision…"
+                    ? gt`Recording this decision…`
                     : state.uncertain.has(key)
-                      ? "Outcome unknown · do not resend"
+                      ? gt`Outcome unknown · do not resend`
                       : null;
             const approveBlocked =
               !blocked &&
               currentPolicyRevision !== undefined &&
               item.record.envelope.receiverPolicy.revision !== currentPolicyRevision
-                ? "Evaluator settings changed. Review in Requests."
+                ? gt`Evaluator settings changed. Review in Requests.`
                 : null;
             return (
               <IncomingRow
                 key={key}
                 item={item}
+                resolved={resolved}
+                isResolved={!current}
                 receiver={receiver}
                 label={label}
                 multi={isMulti}
@@ -472,6 +575,8 @@ function IncomingStack({
 
 function IncomingRow({
   item,
+  resolved,
+  isResolved,
   receiver,
   label,
   multi,
@@ -482,6 +587,8 @@ function IncomingRow({
   decide,
 }: {
   item: Item;
+  resolved: Item | null;
+  isResolved: boolean;
   receiver: EnvironmentId;
   label: string;
   multi: boolean;
@@ -492,16 +599,31 @@ function IncomingRow({
   decide: ComponentProps<typeof ReviewControls>["mutate"];
 }) {
   const gt = useGT();
-  const view = admissionPresentation(item.record);
+  const resolveMessage = useMessages();
+  const activeItem = resolved ?? item;
+  const view = admissionPresentation(activeItem.record);
   const failure =
-    item.record.category === "evaluation_unavailable" ||
-    item.record.category === "evaluation_interrupted";
+    !isResolved &&
+    (item.record.category === "evaluation_unavailable" ||
+      item.record.category === "evaluation_interrupted");
+  const showRowDismiss = multi && failure;
+  const outcomeDetail = resolved ? resolvedOutcomeDetail(resolved, resolveMessage) : null;
+  const statusContent = resolved ? (
+    <div className="space-y-1">
+      <RequestStatusBadge tone={requestTone(resolved)}>
+        {requestOutcomeLabel(resolved, resolveMessage)}
+      </RequestStatusBadge>
+      {outcomeDetail ? (
+        <p className="text-xs text-muted-foreground wrap-anywhere">{outcomeDetail}</p>
+      ) : null}
+    </div>
+  ) : undefined;
   return (
     <article className="min-w-0 py-2.5 first:pt-0 last:pb-0">
       <div className="flex min-w-0 items-start gap-2">
         <NotificationProjectIcon
           environmentId={receiver}
-          threadId={item.threadId}
+          threadId={activeItem.threadId}
           project={view.project}
         />
         <div className="min-w-0 flex-1">
@@ -511,7 +633,7 @@ function IncomingRow({
           >
             <RequestThreadTitle
               environmentId={receiver}
-              threadId={item.threadId}
+              threadId={activeItem.threadId}
               fallback={view.title ?? gt`Incoming request`}
             />
           </Link>
@@ -527,7 +649,7 @@ function IncomingRow({
               </span>
               <span className="wrap-anywhere">{view.operation}</span>
             </span>
-            {multi || failure ? (
+            {multi || showRowDismiss ? (
               <span className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
                 {multi ? (
                   <Link
@@ -541,7 +663,7 @@ function IncomingRow({
                     <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
                   </Link>
                 ) : null}
-                {failure ? (
+                {showRowDismiss ? (
                   <Tooltip>
                     <TooltipTrigger
                       render={
@@ -580,6 +702,7 @@ function IncomingRow({
           approveDisabled={approveDisabled}
           grantSupported={grants}
           reserveStatusSpace={false}
+          statusContent={statusContent}
           mutate={decide}
         />
       </div>

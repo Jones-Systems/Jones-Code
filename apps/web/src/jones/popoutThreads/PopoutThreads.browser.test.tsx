@@ -17,7 +17,8 @@ import {
   FOCUS_MODE_PREFERENCES_KEY,
   writeFocusModePreferences,
 } from "../focusMode/focusModePreferences";
-import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import { setActiveFocusArrangement, useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot } from "./popoutSlots";
@@ -267,7 +268,11 @@ function resetState() {
   localStorage.removeItem(FOCUS_SIDEBAR_WIDTH_STORAGE_KEY);
   localStorage.removeItem("chat_thread_sidebar_open");
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_WIDTH));
-  useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
+  useFocusModeSessionStore.setState({
+    windowFullscreen: false,
+    fullscreenOverride: null,
+    activeArrangement: null,
+  });
   usePopoutSlotStore.setState({ left: null, right: null });
   usePopoutThreadDetailsStore.setState({ openThreadKeyBySlot: { left: null, right: null } });
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
@@ -277,10 +282,21 @@ function resetState() {
   setDockedMainOutletWidth(null);
 }
 
-async function fixture(options: { readonly viewport: number; readonly focus?: boolean }) {
+async function fixture(options: {
+  readonly viewport: number;
+  readonly focus?: boolean;
+  readonly layout?: FocusModeLayoutPreference;
+}) {
   const original = { width: window.innerWidth, height: window.innerHeight };
   resetState();
-  if (options.focus === true) writeFocusModePreferences({ manualFocusModeEnabled: true });
+  if (options.focus === true || options.layout !== undefined) {
+    writeFocusModePreferences({
+      ...(options.focus === true ? { manualFocusModeEnabled: true } : {}),
+      // Existing two-gutter pop-out tests use 1512px to test narrow gutters; default them to
+      // centered unless a test explicitly exercises auto or left-aligned layout.
+      focusModeLayout: options.layout ?? "centered",
+    });
+  }
   await setViewport(options.viewport);
   return {
     async [Symbol.asyncDispose]() {
@@ -787,5 +803,35 @@ describe("command palette items", () => {
     usePopoutSlotStore.getState().openThreadInSlot("right", b);
     await using _screen = await render(<Items active={null} />, { router: "/" });
     await expect.poll(titles).toEqual(["Close Right Gutter"]);
+  });
+
+  it("offers only right-gutter commands when left-aligned Focus Mode is active", async () => {
+    await using _fixture = await fixture({ viewport: 1512 });
+    setActiveFocusArrangement("left-aligned");
+    usePopoutSlotStore.getState().openThreadInSlot("left", b);
+    await using _screen = await render(<Items active={a} />, { router: "/" });
+    await expect.poll(titles).toEqual(["Open current thread in Right Gutter"]);
+
+    await userEvent.click(
+      page.getByRole("button", { name: "Open current thread in Right Gutter" }),
+    );
+    await expect.poll(titles).toEqual(["Close Right Gutter"]);
+  });
+});
+
+describe("left-aligned Focus Mode single gutter", () => {
+  it("mounts only the right pop-out and keeps a stored left pop-out dormant at laptop widths", async () => {
+    await using _fixture = await fixture({ viewport: 1512, focus: true, layout: "auto" });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    harness.setMain(c);
+    await using _screen = await render(<App />, { router: "/" });
+
+    await expect.poll(gutterState).toBe("active");
+    await expect.poll(() => slotPane("right")).not.toBeNull();
+    expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+    expect(slotPane("left")).toBeNull();
+    expect(composer("thread-a")).toBeNull();
+    expect(slotPane("right")!.contains(composer("thread-b"))).toBe(true);
   });
 });

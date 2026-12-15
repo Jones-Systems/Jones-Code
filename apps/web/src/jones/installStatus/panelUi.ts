@@ -1,3 +1,4 @@
+import { migrationReview } from "./migrationLimit";
 import { randomUUID } from "../../lib/utils";
 import type { DesktopUpdateState, EnvironmentId } from "@t3tools/contracts";
 import type {
@@ -25,6 +26,7 @@ export interface InstallStatusSnapshot {
   readonly previewLaptop: {
     readonly autoInstall?: boolean;
     readonly extendedMigration?: boolean;
+    readonly migrationSeconds?: number;
   };
   readonly native: JonesInstallPlanState | null;
   readonly desktop: DesktopUpdateState | null;
@@ -135,6 +137,8 @@ function previewIdentity(snapshot: InstallStatusSnapshot) {
     native?.current?.planId,
     native?.view.laptopAutoInstall,
     native?.view.autoInstall,
+    native && migrationReview(native, build)?.key,
+    build?.buildStartedAt,
     build?.artifactId,
     build?.sourceSha,
     build?.sourceTree,

@@ -2738,9 +2738,19 @@ it.each([
         return child;
       });
       const operationId = "11111111-1111-4111-8111-111111111111";
-      expect(
-        await controller.install(handle, undefined, { operationId, extendedMigration: true }),
-      ).toMatchObject({
+      if (outcome === "running") {
+        for (const invalid of [
+          { migrationSeconds: 1801 },
+          { migrationSeconds: 3, extendedMigration: true },
+        ]) {
+          expect(
+            await controller.install(handle, undefined, { operationId, ...invalid }),
+          ).toMatchObject({ accepted: false });
+        }
+        expect(plan.bindLaptopInstall).not.toHaveBeenCalled();
+      }
+      const limit = outcome === "running" ? { migrationSeconds: 180 } : { extendedMigration: true };
+      expect(await controller.install(handle, undefined, { operationId, ...limit })).toMatchObject({
         accepted: true,
         completed: false,
       });
@@ -2752,13 +2762,14 @@ it.each([
           controller.manifestPath,
           "--activate",
           intentPath,
-          "--extended-migration",
+          ...(outcome === "running" ? ["--migration-seconds", "180"] : ["--extended-migration"]),
         ],
         { detached: true, stdio: "ignore" },
       );
       expect((await controller.laptopEvidence()).reopenToCheckInstall).toBeUndefined();
       const intent = JSON.parse(await NodeFSP.readFile(intentPath, "utf8"));
       expect(intent).not.toHaveProperty("extendedMigration");
+      expect(intent).not.toHaveProperty("migrationSeconds");
       const journal = {
         intent: outcome === "different-intent" ? { ...intent, listener: "other-listener" } : intent,
         phase: outcome === "blocked" ? "blocked" : "rolled-back",

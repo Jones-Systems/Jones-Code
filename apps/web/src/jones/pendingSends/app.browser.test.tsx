@@ -104,7 +104,7 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
     }),
   };
 });
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));

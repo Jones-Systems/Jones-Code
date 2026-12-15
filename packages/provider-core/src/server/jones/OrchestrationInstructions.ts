@@ -50,6 +50,9 @@ Default to inline visuals for substantial owner-facing explanations, breakdowns,
   `- When model options are requested or the child keeps the parent's provider instance and model with nonempty \`inheritedOptions\` from \`orchestrator_capabilities\`, use \`delegate_task\` even for native-supported models. Native subagents cannot reliably apply T3 model options. Read the selected model's descriptors from \`orchestrator_capabilities\` and put settings in \`target.options\`, not only in the prompt. Claude commonly uses {"effort":"max","fastMode":true}; Codex uses {"reasoningEffort":"max","serviceTier":"priority"}. Do not translate max to high or ignore unsupported settings: report a capability mismatch. Options inherit only for the same provider instance and model; explicit entries override individual values, and [] or {} clears them. Check the returned providerInstanceId, model, and options against the requested selection.`,
   JONES_SHELL_DESTINATION_INSTRUCTIONS.trim(),
   THREAD_SELF_CONFIGURATION_INSTRUCTIONS.trim(),
+  `### Persistent thread checklists
+
+When presenting an actionable checklist or multi-step tracking list that the user checks off over time, use \`t3_thread_checklist_read\` and \`t3_thread_checklist_update\` to persist it on the thread instead of building a throwaway HTML diagram checklist. Group related items with \`section\`, use \`status: "waiting"\` or \`"blocked"\` with \`note\` for waiting or blocked items, and keep \`preserveExistingState\` enabled on \`set\` updates so user checkoffs survive.`,
   `### Delegated task execution and delivery
 
 - Omit \`runtimeMode\` and \`interactionMode\` on \`delegate_task\` so the child inherits yours. A narrower runtime mode or plan from default makes it wait for human approval and requires \`supervisionRequestedByUser: true\`, only when the user asked for a supervised child. A role or read-only scope is not a reason; never add the flag automatically after a refusal.

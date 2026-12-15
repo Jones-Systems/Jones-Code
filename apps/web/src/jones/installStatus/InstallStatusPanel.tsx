@@ -113,8 +113,11 @@ import {
   UnavailableAction,
   type TechnicalDetail,
 } from "./StatusParts";
+import { MigrationLimitInput } from "./MigrationLimitInput";
+import { migrationReview, parseMigrationSeconds } from "./migrationLimit";
 
 interface EditDraft {
+  readonly migrationInput?: string;
   readonly planId: string;
   readonly revision: number;
   readonly selected: ReadonlySet<EnvironmentId>;
@@ -330,6 +333,7 @@ function InstallStatusPlan({
   const gt = useGT();
   const page = layout === "page";
   const [draft, setDraft] = useState<EditDraft | null>(null);
+  const [limitDraft, setLimitDraft] = useState<{ revision: number; value: string }>();
   // A Recovery history jump opens this plan with the held device's details showing.
   const [detail, setDetail] = useState<EnvironmentId | "laptop" | null>(
     () => snapshot.focusEnvironmentId,
@@ -656,7 +660,12 @@ function InstallStatusPlan({
       ...planTarget,
       expectedRevision: revision,
     });
-    if (changingLaptop && state.view.laptopAutoInstall !== 1)
+    if (
+      changingLaptop &&
+      (state.view.laptopAutoInstall !== 1 ||
+        state.view.migrationLimit !== native.view.migrationLimit ||
+        state.laptop.activeGeneration !== native.laptop.activeGeneration)
+    )
       throw new Error("Laptop install options changed. Refresh Install status.");
   };
   const saveInstallOptions = (
@@ -718,7 +727,14 @@ function InstallStatusPlan({
     });
   const editDone = () =>
     void perform("edit", async () => {
-      if (!editing) return;
+      if (!editing || invalidMigration) return;
+      const laptop =
+        draft!.migrationInput === undefined
+          ? draft!.laptop
+          : {
+              ...draft!.laptop,
+              migrationSeconds: parseMigrationSeconds(draft!.migrationInput)!,
+            };
       const select: JonesInstallPlanSelection[] = choices.flatMap((c) => {
         if (!selected.has(c.environmentId) || c.selection === undefined) return [];
         const enableAuto =
@@ -729,16 +745,16 @@ function InstallStatusPlan({
       });
       if (view.preview) {
         if (binding === undefined) throw new Error("Install status is not connected.");
-        await validatePreview(binding, draft!.laptop !== undefined);
+        await validatePreview(binding, laptop !== undefined);
         store.update({
           previewSelection: select,
-          ...(draft!.laptop === undefined
+          ...(laptop === undefined
             ? {}
-            : { previewLaptop: { ...store.get().previewLaptop, ...draft!.laptop } }),
+            : { previewLaptop: { ...store.get().previewLaptop, ...laptop } }),
         });
       } else {
         if (binding === undefined) throw new Error("Install status is not connected.");
-        await validateOptionsEdit(binding, draft!.revision, draft!.laptop !== undefined);
+        await validateOptionsEdit(binding, draft!.revision, laptop !== undefined);
         const autoInstallUpdates = supportsAutoInstall
           ? choices.flatMap((c) => {
               if (!canConfigureAutoInstall(c, selected.has(c.environmentId))) return [];
@@ -758,10 +774,9 @@ function InstallStatusPlan({
             deselect: plan.devices
               .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
               .map((d) => d.environmentId),
-            ...(draft!.laptop === undefined ||
-            (automaticReview && draft!.laptop.autoInstall === true)
+            ...(laptop === undefined || (automaticReview && laptop.autoInstall === true)
               ? {}
-              : { laptop: draft!.laptop }),
+              : { laptop }),
             ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
           },
           binding,
@@ -1229,6 +1244,48 @@ function InstallStatusPlan({
     autoInstallEnabledCount > 0 && autoInstallEnabledCount < autoInstallCount;
   const canChangeMigration =
     canEnableLaptop || (!automaticReview && exactLaptopBuild && availableLaptop?.install === true);
+  const migration = migrationReview(native, snapshot.desktop?.jones?.provenance);
+  const cliSeconds = view.preview ? migration?.seconds : undefined;
+  const staleLimitEdit =
+    editing && draft!.migrationInput !== undefined && draft!.revision !== plan.revision;
+  const migrationInput = editing
+    ? staleLimitEdit
+      ? undefined
+      : draft!.migrationInput
+    : migration && canChangeMigration && limitDraft?.revision === plan.revision
+      ? limitDraft.value
+      : undefined;
+  const migrationValue =
+    migrationInput ??
+    String(laptopOptions.migrationSeconds ?? (extendedMigration ? 1800 : (cliSeconds ?? 900)));
+  const seconds = parseMigrationSeconds(migrationValue);
+  const invalidMigration =
+    staleLimitEdit ||
+    (migrationInput !== undefined && (!migration || !canChangeMigration || seconds === undefined));
+  const unsavedLimit = !editing && !view.preview && migrationInput !== undefined;
+  const changeLimit = (value: string) => {
+    if (editing) {
+      setDraft({ ...draft!, migrationInput: value });
+      return;
+    }
+    if (!view.preview) {
+      setLimitDraft({ revision: plan.revision, value });
+      return;
+    }
+    // Typing edits only the local preview. The start route revalidates it against native state.
+    const current = store.get();
+    if (current.previewId !== plan.planId) return;
+    const migrationSeconds = parseMigrationSeconds(value);
+    setLimitDraft(migrationSeconds === undefined ? { revision: plan.revision, value } : undefined);
+    const {
+      migrationSeconds: _previous,
+      extendedMigration: _legacy,
+      ...other
+    } = current.previewLaptop;
+    store.update({
+      previewLaptop: migrationSeconds === undefined ? other : { ...other, migrationSeconds },
+    });
+  };
   const allLabel = editing
     ? gt`Auto-install all included devices`
     : gt`Auto-install all when downloaded`;
@@ -1281,24 +1338,68 @@ function InstallStatusPlan({
         ) : null}
         {canChangeMigration ? (
           <>
-            <UnavailableAction
-              label={gt`Allow 30 minutes for Laptop migration`}
-              reason={laptopBusyReason}
-            >
-              <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-                <Checkbox
-                  aria-label={gt`Allow 30 minutes for Laptop migration`}
-                  checked={extendedMigration}
-                  disabled={laptopBusy}
-                  onCheckedChange={(checked) =>
-                    updateLaptop({ extendedMigration: checked === true })
+            {migration ? (
+              <>
+                <MigrationLimitInput
+                  value={migrationValue}
+                  onChange={changeLimit}
+                  disabled={laptopBusy || staleLimitEdit}
+                  fromCli={
+                    cliSeconds !== undefined &&
+                    laptopOptions.migrationSeconds === undefined &&
+                    migrationInput === undefined
                   }
                 />
-                <span>
-                  <T>Allow 30 minutes for this migration (normally 15)</T>
-                </span>
-              </label>
-            </UnavailableAction>
+                {staleLimitEdit ? (
+                  <p role="alert">
+                    <T>The Laptop plan changed. Cancel and edit again.</T>
+                  </p>
+                ) : null}
+                {unsavedLimit ? (
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      size="micro"
+                      variant="outline"
+                      disabled={laptopBusy || invalidMigration}
+                      onClick={() => {
+                        if (seconds === undefined) return;
+                        if (seconds === laptopOptions.migrationSeconds) setLimitDraft(undefined);
+                        else updateLaptop({ migrationSeconds: seconds });
+                      }}
+                    >
+                      <T>Save limit</T>
+                    </Button>
+                    <Button
+                      size="micro"
+                      variant="ghost"
+                      disabled={laptopBusy}
+                      onClick={() => setLimitDraft(undefined)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <UnavailableAction
+                label={gt`Allow 30 minutes for Laptop migration`}
+                reason={laptopBusyReason}
+              >
+                <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
+                  <Checkbox
+                    aria-label={gt`Allow 30 minutes for Laptop migration`}
+                    checked={extendedMigration}
+                    disabled={laptopBusy}
+                    onCheckedChange={(checked) =>
+                      updateLaptop({ extendedMigration: checked === true })
+                    }
+                  />
+                  <span>
+                    <T>Allow 30 minutes for this migration (normally 15)</T>
+                  </span>
+                </label>
+              </UnavailableAction>
+            )}
             <p>
               <T>Installing restarts Jones Code and can interrupt active work.</T>
               {laptopAuto ? <T> Laptop may make a full backup copy first.</T> : null}
@@ -1318,7 +1419,7 @@ function InstallStatusPlan({
                   key="download"
                   size={size}
                   variant="outline"
-                  disabled={laptopBusy}
+                  disabled={laptopBusy || invalidMigration || unsavedLimit}
                   onClick={() => action("laptop", "download")}
                 >
                   {view.laptop?.downloadLabel}
@@ -1331,7 +1432,7 @@ function InstallStatusPlan({
                   key="install"
                   size={size}
                   variant="outline"
-                  disabled={laptopBusy}
+                  disabled={laptopBusy || invalidMigration || unsavedLimit}
                   onClick={() => action("laptop", "install")}
                 >
                   <T>Install on Laptop</T>
@@ -1399,7 +1500,12 @@ function InstallStatusPlan({
               </Button>
               {overview ? copyDetailButton : null}
               {!view.readOnly && !editing ? (
-                <Button variant="outline" size="sm" onClick={startEdit}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={invalidMigration || unsavedLimit}
+                  onClick={startEdit}
+                >
                   <T>Edit devices</T>
                 </Button>
               ) : null}
@@ -1909,7 +2015,7 @@ function InstallStatusPlan({
                       <Button
                         variant="ghost-muted"
                         size="micro"
-                        disabled={pending.has("edit")}
+                        disabled={pending.has("edit") || invalidMigration}
                         onClick={editDone}
                       >
                         Done
@@ -1924,7 +2030,12 @@ function InstallStatusPlan({
                       </Button>
                     </>
                   ) : page ? null : (
-                    <Button variant="ghost-muted" size="micro" onClick={startEdit}>
+                    <Button
+                      variant="ghost-muted"
+                      size="micro"
+                      disabled={invalidMigration || unsavedLimit}
+                      onClick={startEdit}
+                    >
                       Edit
                     </Button>
                   )}

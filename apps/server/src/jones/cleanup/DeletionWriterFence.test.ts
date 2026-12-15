@@ -6,6 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   EventId,
+  NodeId,
   ThreadId,
   ProjectId,
   ProviderInstanceId,
@@ -479,6 +480,85 @@ it.effect("unrelated workspaces remain writable through a separate actual EventS
         (yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(foreign)).worktreePath,
         "/synthetic/unrelated",
       );
+    }),
+  ),
+);
+// Progress snapshots are prepared outside a transaction; the fence runs in their commit batch.
+const progressNode = (thread: ThreadId, now: DateTime.Utc) => {
+  const id = NodeId.make(`progress-node:${thread}`);
+  return {
+    id: EventId.make(`progress:${thread}`),
+    type: "node.updated" as const,
+    threadId: thread,
+    occurredAt: now,
+    payload: {
+      id,
+      threadId: thread,
+      runId: null,
+      parentNodeId: null,
+      rootNodeId: id,
+      kind: "assistant_message" as const,
+      status: "running" as const,
+      countsForRun: false,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: now,
+      completedAt: null,
+    },
+  };
+};
+it.effect("a progress snapshot keeps the fence: reserved threads refuse it, others accept it", () =>
+  fixture((input) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const foreign = ThreadId.make("unrelated-progress-thread");
+      const before = yield* sql`SELECT * FROM orchestration_events ORDER BY sequence`;
+      yield* input.second(
+        Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          yield* refused(sink.write({ events: [progressNode(threadId, input.now)] }));
+        }),
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM orchestration_events ORDER BY sequence`,
+        before,
+      );
+      yield* input.second(
+        Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("unrelated-progress-create"),
+                type: "thread.created",
+                threadId: foreign,
+                occurredAt: input.now,
+                payload: {
+                  ...input.original,
+                  id: foreign,
+                  worktreePath: "/synthetic/unrelated-progress",
+                  lineage: {
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                    rootThreadId: foreign,
+                  },
+                },
+              },
+            ],
+          });
+          const written = yield* sink.write({ events: [progressNode(foreign, input.now)] });
+          assert.deepStrictEqual(
+            written.map((stored) => stored.event.id),
+            [EventId.make(`progress:${foreign}`)],
+          );
+        }),
+      );
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      assert.isFalse(yield* projections.isNodeStored(progressNode(threadId, input.now).payload));
+      assert.isTrue(yield* projections.isNodeStored(progressNode(foreign, input.now).payload));
     }),
   ),
 );

@@ -54,6 +54,8 @@ import {
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import * as DateTime from "effect/DateTime";
+import { useOwnerWindow } from "../../lib/ownerWindow";
+import { textDirection } from "../../textDirection";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
@@ -315,6 +317,7 @@ export function JonesLinkedRelationshipsPanel(props: {
       : null;
   const parentProjection = useThreadProjection(parentRef)?.projection;
   const navigate = useNavigate();
+  const view = useOwnerWindow();
   const trigger = useSideThreadTrigger();
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack);
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
@@ -465,6 +468,7 @@ export function JonesLinkedRelationshipsPanel(props: {
     const route = resolveThreadOpenRoute(
       scopeThreadRef(props.environmentId, threadId),
       graph.nodes.get(threadId)?.thread ?? null,
+      view !== window,
     );
     if (route.threadId !== ref.threadId) navigateToThread(route);
   };
@@ -750,9 +754,10 @@ export function JonesLinkedRelationshipsPanel(props: {
                     />
                   ) : (
                     <>
-                      {threadTitle}
-                      <br />
-                      {relationshipHint}
+                      <span className="block font-medium" dir={textDirection(threadTitle)}>
+                        {threadTitle}
+                      </span>
+                      <span className="block text-muted-foreground">{relationshipHint}</span>
                     </>
                   );
                   const relationshipContent = (
@@ -764,7 +769,10 @@ export function JonesLinkedRelationshipsPanel(props: {
                         status={rowStatus}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+                        <span
+                          className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+                          dir={textDirection(threadTitle)}
+                        >
                           {threadTitle}
                         </span>
                         {!isSideChat || entry.relations.length > 0 ? (

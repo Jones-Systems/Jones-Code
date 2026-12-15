@@ -810,6 +810,33 @@ it("negotiates optional auto-install preferences across selections, devices, edi
   expect(() => decodeState({ ...state, view: { ...state.view, autoInstall: 2 } })).toThrow();
 });
 
+it("bounds a one-attempt startup limit on the CLI, plan and activation paths", () => {
+  const request = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const cli = Schema.decodeUnknownSync(JonesInstallPlanCliRequest);
+  const candidate = { ...target, laptopArtifactId: 17 };
+  for (const migrationSeconds of [1, 180, 900, 1800, 0, -1, 1801, 1.5, true, "90"]) {
+    const action = {
+      type: "set-migration-limit",
+      expectedGeneration: "generation-5",
+      expectedDocumentRevision: 0,
+      target: candidate,
+      environmentId,
+      migrationSeconds,
+    };
+    const input = { version: 1, requestId: operationId, type: "jones-install-plan", action };
+    const install = { type: "laptop", planId, action: "install", migrationSeconds };
+    if (typeof migrationSeconds === "number" && [1, 180, 900, 1800].includes(migrationSeconds)) {
+      expect(cli(input)).toEqual(input);
+      expect(request(action)).toEqual(action);
+      expect(request(install)).toEqual(install);
+    } else {
+      expect(() => cli(input)).toThrow();
+      expect(() => request(action)).toThrow();
+      expect(() => request(install)).toThrow();
+    }
+  }
+});
+
 it("negotiates Laptop consent separately and keeps the migration choice on its attempt", () => {
   const request = Schema.decodeUnknownSync(JonesInstallPlanRequest);
   const read = Schema.decodeUnknownSync(JonesInstallPlanState);
