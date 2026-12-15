@@ -5157,6 +5157,7 @@
       "id": "jones-task-cache-isolated-deployment",
       "tests": [
         "infra/task-cache/jones/cacheAuth.test.ts",
+        "infra/task-cache/jones/cleanupBudget.test.ts",
         "infra/task-cache/jones/clientEndpoint.test.ts",
         "infra/task-cache/jones/credentials.test.ts",
         "infra/task-cache/jones/deploymentProfile.test.ts",
@@ -5164,7 +5165,7 @@
         "infra/task-cache/jones/seedScope.test.ts",
         "infra/task-cache/jones/writerAuth.test.ts"
       ],
-      "scope": "The Jones shared task cache deploys as its own Cloudflare stack (JonesTaskCache, jones-task-cache names, jones-task-cache-state store, no blanket adoption) with Axiom optional through one decision shared by the providers, resources, dashboard output and Worker exporter. Credentials are explicit: READER_KEYS, DEVELOPER_KEYS and the ALLOWED_WRITER_WORKFLOW_REFS allowlist, with no ~/.config fallback. Reads authorize with the X-Jones-Task-Cache-Read-Token header, never a URL or OIDC audience, and that header cannot upload or send telemetry. Writes need a strict OIDC push from the pinned repository, owner, main ref and an allowlisted workflow with pull_requests=0. scripts/seed-jones-scope.mjs idempotently registers the t3code scope in D1 and rejects identity drift. Axiom, deployment and Cloudflare credentials, release and the D1 same-name adoption caveat stay separate."
+      "scope": "The Jones shared task cache deploys as its own Cloudflare stack (JonesTaskCache, jones-task-cache names, jones-task-cache-state store, no blanket adoption) with Axiom optional through one decision shared by the providers, resources, dashboard output and Worker exporter. Credentials are explicit: READER_KEYS, an empty DEVELOPER_KEYS object and the ALLOWED_WRITER_WORKFLOW_REFS allowlist, with no ~/.config fallback. The X-Jones-Task-Cache-Read-Token header authorizes reads. Uploads and telemetry require a strict OIDC push from the pinned repository, owner, main ref and an allowlisted workflow with pull_requests=0. Cleanup stays below the Workers Free D1 query limit. scripts/seed-jones-scope.mjs idempotently registers the t3code scope in D1 and rejects identity drift. Axiom, deployment and Cloudflare credentials, release and the D1 same-name adoption caveat stay separate."
     }
   ]
 }

@@ -3,9 +3,9 @@ import { authorize } from "../vendor/vite-plus-remote-cache-cloudflare/src/auth.
 import type { Scope } from "../vendor/vite-plus-remote-cache-cloudflare/src/database.ts";
 import { HttpError } from "../vendor/vite-plus-remote-cache-cloudflare/src/errors.ts";
 import { authorizeJonesCacheWrite } from "../jones/writerAuth.ts";
-import { scopeMatchesPolicy, type WriterPolicy } from "../jones/writerPolicy.ts";
+import type { WriterPolicy } from "../jones/writerPolicy.ts";
 
-function audienceScope(request: Request, scope: Scope, telemetry = false, exactAudience = false) {
+function audienceScope(request: Request, scope: Scope, telemetry = false) {
   const authorization = request.headers.get("authorization");
   if (!authorization || authorization.length > 16 * 1024) throw new HttpError(401, "invalid_token");
   let payload;
@@ -20,8 +20,7 @@ function audienceScope(request: Request, scope: Scope, telemetry = false, exactA
       ? `refs/heads/${payload.base_ref}`
       : scope.branch;
   let endpoint = scope.endpoint;
-  // The Jones deployment's audience is the clean endpoint exactly; a credential-bearing one is refused.
-  if (!exactAudience && typeof payload.aud === "string") {
+  if (typeof payload.aud === "string") {
     try {
       const audience = new URL(payload.aud);
       audience.username = "";
@@ -52,12 +51,11 @@ export async function authorizeTelemetry(
   keys: JWTVerifyGetKey,
   policy?: WriterPolicy,
 ) {
-  if (policy && !scopeMatchesPolicy(scope, policy, false)) throw new HttpError(403, "write_policy");
-  await authorize(
-    request,
-    audienceScope(request, { ...scope, writes_enabled: 1 }, true, policy !== undefined),
-    keys,
-  );
+  if (policy) {
+    await authorizeJonesCacheWrite(request, scope, keys, policy);
+  } else {
+    await authorize(request, audienceScope(request, { ...scope, writes_enabled: 1 }, true), keys);
+  }
   const payload = decodeJwt(request.headers.get("authorization")!.slice(7));
   return `github/${typeof payload.actor === "string" ? payload.actor : "unknown"}`;
 }

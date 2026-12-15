@@ -20,10 +20,10 @@ export async function authorizeJonesCacheWrite(
 ): Promise<WriteIdentity> {
   // A drifted D1 row (another repository, another branch, pull_requests = 1, a credentialed
   // endpoint) denies every write instead of widening who may publish.
-  if (!scopeMatchesPolicy(scope, policy, true)) throw denied();
+  if (!scopeMatchesPolicy(scope, policy)) throw denied();
   // `pull_requests: 0` makes the vendored check accept only `push` runs of the scope's branch.
   // The audience must equal the clean endpoint exactly: no credential-bearing audience is honored.
-  const identity = await authorize(request, { ...scope, pull_requests: 0 }, keys);
+  const identity = await authorize(request, scope, keys);
   if (
     identity.event_name !== "push" ||
     identity.workflow_ref === undefined ||

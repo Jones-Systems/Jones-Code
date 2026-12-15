@@ -56,6 +56,7 @@ it("accepts explicit OIDC-only credentials and rejects unsafe registries", () =>
     [JSON.stringify({ other: reader }), "{}"],
     [valid.READER_KEYS, JSON.stringify({ "ci-reader": developer })],
     [valid.READER_KEYS, JSON.stringify({ maria: reader })],
+    [valid.READER_KEYS, JSON.stringify({ maria: developer })],
     [
       JSON.stringify({ "ci-reader": reader, "other-reader": developer }),
       JSON.stringify({ maria: developer }),
@@ -79,10 +80,11 @@ it.effect("requires every Jones credential input explicitly, with no local-file 
   }),
 );
 
-it.effect("fails the deployment before any Cloudflare call when a registry is malformed", () =>
+it.effect("rejects invalid credentials during deployment config loading", () =>
   Effect.gen(function* () {
     for (const override of [
       { READER_KEYS: "not json" },
+      { DEVELOPER_KEYS: "[]" },
       { DEVELOPER_KEYS: JSON.stringify({ "ci-reader": developer }) },
       { ALLOWED_WRITER_WORKFLOW_REFS: "other/repo/.github/workflows/ci.yml@refs/heads/main" },
       { ALLOWED_WRITER_WORKFLOW_REFS: "   " },
@@ -90,5 +92,18 @@ it.effect("fails the deployment before any Cloudflare call when a registry is ma
       const failure = yield* load({ ...valid, ...override }).pipe(Effect.flip);
       expect(failure).toMatchObject({ _tag: "DeploymentProfileError" });
     }
+  }),
+);
+
+it.effect("rejects a well-formed, non-empty Jones developer registry", () =>
+  Effect.gen(function* () {
+    const failure = yield* load({
+      ...valid,
+      DEVELOPER_KEYS: JSON.stringify({ maria: developer }),
+    }).pipe(Effect.flip);
+    expect(failure).toMatchObject({
+      _tag: "DeploymentProfileError",
+      message: "DEVELOPER_KEYS must be an empty JSON object ({}) for OIDC-only Jones writes.",
+    });
   }),
 );

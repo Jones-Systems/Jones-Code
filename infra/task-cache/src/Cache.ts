@@ -112,8 +112,13 @@ const make = Effect.gen(function* () {
         !(hasReadToken(request) && !writing && operation !== "telemetry")
       )
         return yield* new CacheError({ status: 401, reason: "missing_identity" });
-      const developer = yield* developerIdentity(request, bindings.developerKeys);
-      if (writing || operation === "telemetry") {
+      const requiresWriter = writing || operation === "telemetry";
+      // Jones writes must use OIDC even if a developer registry reaches this handler.
+      const developer = yield* developerIdentity(
+        request,
+        requiresWriter && bindings.writerPolicy ? undefined : bindings.developerKeys,
+      );
+      if (requiresWriter) {
         if (developer === null)
           return yield* new CacheError({ status: 403, reason: "invalid_identity" });
       } else {

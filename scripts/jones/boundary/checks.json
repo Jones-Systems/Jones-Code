@@ -7964,6 +7964,7 @@
       "id": "jones-task-cache-isolated-deployment",
       "tests": [
         "infra/task-cache/jones/cacheAuth.test.ts",
+        "infra/task-cache/jones/cleanupBudget.test.ts",
         "infra/task-cache/jones/clientEndpoint.test.ts",
         "infra/task-cache/jones/credentials.test.ts",
         "infra/task-cache/jones/deploymentProfile.test.ts",

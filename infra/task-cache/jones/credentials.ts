@@ -1,7 +1,5 @@
-// Jones-owned: explicit credential registries for the Jones deployment. READER_KEYS and
-// DEVELOPER_KEYS come from the deployment environment only. There is no fallback to
-// ~/.config/t3-task-cache/*, and an empty DEVELOPER_KEYS ({}) is the supported OIDC-only
-// production setting.
+// Jones-owned: credential registries come from the deployment environment.
+// DEVELOPER_KEYS must be empty so only GitHub OIDC can authorize writes.
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -49,16 +47,10 @@ export function validateCredentialRegistries(input: {
   const developers = parseKeyRegistry(developerKeysKey, input.developerKeys);
   if (!Object.hasOwn(readers, Identity.ciReaderName))
     throw profileError(`${readerKeysKey} must contain "${Identity.ciReaderName}".`);
-  if (Object.hasOwn(developers, Identity.ciReaderName))
+  if (Object.keys(developers).length !== 0)
     throw profileError(
-      `${developerKeysKey} must not contain the read-only "${Identity.ciReaderName}" identity.`,
+      `${developerKeysKey} must be an empty JSON object ({}) for OIDC-only Jones writes.`,
     );
-  // A token that is both a reader and a writer would let the read credential upload artifacts.
-  const writerDigests = new Set(Object.values(developers));
-  for (const [name, digest] of Object.entries(readers)) {
-    if (Object.hasOwn(developers, name) || writerDigests.has(digest))
-      throw profileError(`Reader "${name}" must not share a name or credential with a developer.`);
-  }
   return { readers, developers };
 }
 

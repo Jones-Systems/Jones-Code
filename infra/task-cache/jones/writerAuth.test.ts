@@ -179,19 +179,12 @@ describe("strict Jones cache writes", () => {
 });
 
 describe("Jones telemetry", () => {
-  it("authorizes an exact-audience token and refuses a credential-bearing audience", async () => {
-    const pullRequest = {
-      event_name: "pull_request",
-      ref: "refs/pull/42/merge",
-      base_ref: "main",
-    };
-    expect(await authorizeTelemetry(await bearer(pullRequest), scope, keys, policy)).toBe(
-      "github/maria",
-    );
+  it("accepts a main-branch push from an allowlisted workflow with the exact clean audience", async () => {
+    expect(await authorizeTelemetry(await bearer(), scope, keys, policy)).toBe("github/maria");
     await expect(
       authorizeTelemetry(
         await bearer(
-          pullRequest,
+          {},
           "https://ci-reader:secret@jones-task-cache.example.workers.dev/projects/t3code",
         ),
         scope,
@@ -200,8 +193,33 @@ describe("Jones telemetry", () => {
       ),
     ).rejects.toMatchObject(denied);
     await expect(
-      authorizeTelemetry(await bearer(pullRequest), { ...scope, repository_id: "1" }, keys, policy),
+      authorizeTelemetry(await bearer(), { ...scope, repository_id: "1" }, keys, policy),
     ).rejects.toMatchObject(denied);
+  });
+
+  it("denies pull requests even with the allowlisted workflow and exact audience", async () => {
+    const pullRequest = await bearer({
+      event_name: "pull_request",
+      ref: "refs/pull/42/merge",
+      base_ref: "main",
+    });
+    await expect(authorizeTelemetry(pullRequest, scope, keys, policy)).rejects.toMatchObject(
+      denied,
+    );
+  });
+
+  it("denies main-branch pushes from outside the allowlist", async () => {
+    const unlisted = await bearer({
+      workflow_ref: "Jones-Systems/Jones-Code/.github/workflows/other.yml@refs/heads/main",
+    });
+    await expect(authorizeTelemetry(unlisted, scope, keys, policy)).rejects.toMatchObject(denied);
+  });
+
+  it("denies telemetry when the scope enables PRs or disables writes", async () => {
+    for (const drift of [{ pull_requests: 1 }, { writes_enabled: 0 }])
+      await expect(
+        authorizeTelemetry(await bearer(), { ...scope, ...drift }, keys, policy),
+      ).rejects.toMatchObject(denied);
   });
 });
 
@@ -232,11 +250,10 @@ describe("writer policy", () => {
   });
 
   it("matches only the pinned scope", () => {
-    expect(scopeMatchesPolicy(scope, policy, true)).toBe(true);
-    expect(scopeMatchesPolicy({ ...scope, pull_requests: 1 }, policy, true)).toBe(false);
-    expect(scopeMatchesPolicy({ ...scope, pull_requests: 1 }, policy, false)).toBe(true);
-    expect(
-      scopeMatchesPolicy({ ...scope, endpoint: "http://x/projects/t3code" }, policy, false),
-    ).toBe(false);
+    expect(scopeMatchesPolicy(scope, policy)).toBe(true);
+    expect(scopeMatchesPolicy({ ...scope, pull_requests: 1 }, policy)).toBe(false);
+    expect(scopeMatchesPolicy({ ...scope, endpoint: "http://x/projects/t3code" }, policy)).toBe(
+      false,
+    );
   });
 });

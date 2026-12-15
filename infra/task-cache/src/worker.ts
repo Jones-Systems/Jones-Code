@@ -34,6 +34,8 @@ export const layer = Worker.make(
     const readerKeys = yield* Config.Redacted("READER_KEYS");
     // Jones deployment: pinned repository identity and writer workflow allowlist.
     const writerPolicy = yield* JonesConfig.writerPolicy;
+    const cleanup = Cleanup.budget(writerPolicy !== undefined);
+    const basicDeveloperKeys = writerPolicy ? "{}" : Redacted.value(developerKeys);
     const reads = yield* Cloudflare.RateLimit("READ_LIMITER", {
       namespaceId: "1001",
       simple: { limit: 600, period: 60 },
@@ -46,8 +48,8 @@ export const layer = Worker.make(
       return Cache.Bindings.of({
         INDEX: yield* database.raw,
         ARTIFACTS: (yield* artifacts.raw) as unknown as ProtocolBindings["ARTIFACTS"],
-        GC_BATCH_SIZE: String(Cleanup.batchSize),
-        developerKeys: Redacted.value(developerKeys),
+        GC_BATCH_SIZE: String(cleanup.batchSize),
+        developerKeys: basicDeveloperKeys,
         readerKeys: Redacted.value(readerKeys),
         readLimit: yield* reads.raw,
         storeLimit: yield* writes.raw,
@@ -61,7 +63,7 @@ export const layer = Worker.make(
           Effect.gen(function* () {
             return NativeClients.Bindings.of({
               CLIENTS: yield* nativeClients.raw,
-              developerKeys: Redacted.value(developerKeys),
+              developerKeys: basicDeveloperKeys,
               readerKeys: Redacted.value(readerKeys),
               readLimit: yield* reads.raw,
               storeLimit: yield* writes.raw,
@@ -82,7 +84,7 @@ export const layer = Worker.make(
       ]),
     );
     yield* Cloudflare.Workers.cron("* * * * *", () =>
-      Cleanup.run().pipe(Effect.provide(runtime), Effect.orDie),
+      Cleanup.run(cleanup.batches).pipe(Effect.provide(runtime), Effect.orDie),
     );
     yield* Cloudflare.Workers.cron("0 * * * *", () =>
       Savings.Savings.pipe(

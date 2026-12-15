@@ -56,15 +56,14 @@ export const makeWriterPolicy = (rawWorkflowRefs: string): WriterPolicy => ({
 
 /**
  * The D1 scope row is operator-editable, so the Worker re-checks that it still names this
- * repository and the shared branch. A drifted row denies authorization instead of widening it.
- * `writing` additionally requires that pull requests cannot publish shared entries.
+ * repository and the shared branch, and that pull requests cannot write.
  */
-export function scopeMatchesPolicy(scope: PinnedScope, policy: WriterPolicy, writing: boolean) {
+export function scopeMatchesPolicy(scope: PinnedScope, policy: WriterPolicy) {
   return (
     scope.repository_id === policy.repositoryId &&
     scope.repository_owner_id === policy.repositoryOwnerId &&
     scope.branch === policy.branch &&
     isCleanEndpoint(scope.endpoint) &&
-    (!writing || scope.pull_requests === 0)
+    scope.pull_requests === 0
   );
 }

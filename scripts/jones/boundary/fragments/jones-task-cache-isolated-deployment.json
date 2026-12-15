@@ -3,6 +3,8 @@
   "feature": "jones-task-cache-isolated-deployment",
   "jonesOwnedPaths": [
     "infra/task-cache/jones/cacheAuth.test.ts",
+    "infra/task-cache/jones/cleanupBudget.test.ts",
+    "infra/task-cache/jones/cleanupBudget.ts",
     "infra/task-cache/jones/clientEndpoint.test.ts",
     "infra/task-cache/jones/clientEndpoint.ts",
     "infra/task-cache/jones/credentials.test.ts",
@@ -27,6 +29,7 @@
     "infra/task-cache/alchemy.run.ts",
     "infra/task-cache/scripts/manage.ts",
     "infra/task-cache/src/Cache.ts",
+    "infra/task-cache/src/Cleanup.ts",
     "infra/task-cache/src/deploymentConfig.ts",
     "infra/task-cache/src/remoteCache.ts",
     "infra/task-cache/src/resources.ts",
@@ -55,6 +58,10 @@
     {
       "from": "infra/task-cache/src/Cache.ts",
       "to": "infra/task-cache/jones/writerPolicy.ts"
+    },
+    {
+      "from": "infra/task-cache/src/Cleanup.ts",
+      "to": "infra/task-cache/jones/cleanupBudget.ts"
     },
     {
       "from": "infra/task-cache/src/deploymentConfig.ts",

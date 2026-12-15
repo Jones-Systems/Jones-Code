@@ -18,7 +18,7 @@ const context = { waitUntil: () => {} };
 const basic = (name: string, secret: string) => `Basic ${btoa(`${name}:${secret}`)}`;
 
 // The Worker's real protocol code runs against a real, migrated and seeded SQLite database.
-const worker = Effect.gen(function* () {
+const worker = Effect.fnUntraced(function* (developerKeys = "{}") {
   const { database, query } = migratedDatabase();
   yield* Effect.promise(() => seedScope({ query, endpoint }));
   insertReadyGeneration(database, { scopeId: "t3code", blobId, blobObject: "artifact" });
@@ -26,7 +26,7 @@ const worker = Effect.gen(function* () {
   const layer = Cache.layer.pipe(
     Layer.provide([
       Layer.succeed(Cache.Bindings, {
-        developerKeys: "{}",
+        developerKeys,
         readerKeys: JSON.stringify({ "ci-reader": readerDigest }),
         INDEX: d1Binding(database),
         ARTIFACTS: {
@@ -59,7 +59,7 @@ const handle = (url: string, init: RequestInit = {}) =>
 
 it.effect("downloads with the read-token header alone, with the secret out of the URL", () =>
   Effect.gen(function* () {
-    const { layer } = yield* worker;
+    const { layer } = yield* worker();
     yield* Effect.gen(function* () {
       expect(yield* handle(blob, { headers: { [header]: token } })).toBe(200);
       expect(yield* handle(blob)).toBe(401);
@@ -72,7 +72,7 @@ it.effect("downloads with the read-token header alone, with the secret out of th
 
 it.effect("keeps Basic reader credentials working beside the header", () =>
   Effect.gen(function* () {
-    const { layer } = yield* worker;
+    const { layer } = yield* worker();
     yield* Effect.gen(function* () {
       expect(yield* handle(blob, { headers: { authorization: basic("ci-reader", token) } })).toBe(
         200,
@@ -89,7 +89,7 @@ it.effect("keeps Basic reader credentials working beside the header", () =>
 
 it.effect("never lets the read-token header authorize an upload or telemetry", () =>
   Effect.gen(function* () {
-    const { layer, uploads, database } = yield* worker;
+    const { layer, uploads, database } = yield* worker();
     yield* Effect.gen(function* () {
       for (const operation of ["store", "telemetry"]) {
         const url = `${endpoint}/${operation}`;
@@ -109,9 +109,25 @@ it.effect("never lets the read-token header authorize an upload or telemetry", (
   }),
 );
 
+it.effect("rejects Basic writes even when a valid developer credential is bound", () =>
+  Effect.gen(function* () {
+    const { layer, uploads, database } = yield* worker(JSON.stringify({ maria: readerDigest }));
+    const headers = { authorization: basic("maria", token) };
+    yield* Effect.gen(function* () {
+      // The credential really matches the bound digest.
+      expect(yield* handle(blob, { headers })).toBe(200);
+      for (const operation of ["store", "telemetry"]) {
+        expect(yield* handle(`${endpoint}/${operation}`, { method: "POST", headers })).toBe(403);
+      }
+    }).pipe(Effect.provide(layer));
+    expect(uploads).toEqual([]);
+    expect(database.prepare("SELECT count(*) AS n FROM generations").get()).toEqual({ n: 1 });
+  }),
+);
+
 it.effect("reports an unknown artifact only to an authorized header reader", () =>
   Effect.gen(function* () {
-    const { layer } = yield* worker;
+    const { layer } = yield* worker();
     yield* Effect.gen(function* () {
       const missing = `${endpoint}/blob/00000000-0000-0000-0000-000000000000`;
       expect(yield* handle(missing, { headers: { [header]: token } })).toBe(404);
@@ -122,7 +138,7 @@ it.effect("reports an unknown artifact only to an authorized header reader", () 
 
 it.effect("still rejects unknown routes and methods for header requests", () =>
   Effect.gen(function* () {
-    const { layer } = yield* worker;
+    const { layer } = yield* worker();
     yield* Effect.gen(function* () {
       expect(yield* handle(`${endpoint}/unknown`, { headers: { [header]: token } })).toBe(404);
       expect(
