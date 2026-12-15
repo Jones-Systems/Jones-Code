@@ -1,6 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 import {
+  createPeriodicChromiumGc,
   hostedLinuxBrowserWorkers,
   localVitestWorkers,
   webBrowserChromiumLaunchOptions,
@@ -164,31 +165,28 @@ NodeTest.test("Vitest keeps CLI priority, stricter projects and serial server fi
 });
 
 NodeTest.test(
-  "hosted Linux browser workers bound concurrency in a dedicated group without altering other environments",
+  "hosted Linux browser workers cap concurrency above 3 in a dedicated group without altering 4-vCPU or other environments",
   () => {
     const runBrowser = (changes = {}) =>
       hostedLinuxBrowserWorkers({
         argv: ["node", "/bin/vitest.mjs", "run"],
         env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
         platform: "linux",
-        parallelism: () => 4,
+        parallelism: () => 8,
         ...changes,
       });
 
-    for (const [cores, expected] of [
-      [1, 1],
-      [2, 1],
-      [4, 2],
-      [8, 2],
-      [16, 2],
-    ]) {
+    for (const cores of [1, 2, 4]) {
+      NodeAssert.deepEqual(runBrowser({ parallelism: () => cores }), {});
+    }
+    for (const cores of [5, 8, 16]) {
       NodeAssert.deepEqual(runBrowser({ parallelism: () => cores }), {
-        maxWorkers: expected,
+        maxWorkers: 3,
         sequence: { groupOrder: 2 },
       });
     }
     NodeAssert.deepEqual(runBrowser({ env: { GITHUB_ACTIONS: "true" } }), {
-      maxWorkers: 2,
+      maxWorkers: 3,
       sequence: { groupOrder: 2 },
     });
 
@@ -215,6 +213,74 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "periodic Chromium GC collects once per N distinct test files on each page and tolerates CDP errors",
+  async () => {
+    const gcCalls = [];
+    let detached = 0;
+    const context = {
+      async newCDPSession(page) {
+        return {
+          async send(method) {
+            gcCalls.push({ page, method });
+          },
+          async detach() {
+            detached += 1;
+          },
+        };
+      },
+    };
+    const pageA = { id: "A" };
+    const pageB = { id: "B" };
+    const collect = createPeriodicChromiumGc({ everyFiles: 3 });
+
+    // Repeated calls for the same file only count once.
+    NodeAssert.equal(await collect({ context, page: pageA, testPath: "a1.test.tsx" }), false);
+    NodeAssert.equal(await collect({ context, page: pageA, testPath: "a1.test.tsx" }), false);
+    NodeAssert.equal(await collect({ context, page: pageA, testPath: "a2.test.tsx" }), false);
+    // Page B tracks its own count independently.
+    NodeAssert.equal(await collect({ context, page: pageB, testPath: "b1.test.tsx" }), false);
+    NodeAssert.equal(gcCalls.length, 0);
+
+    // Third distinct file on page A triggers GC and detaches its CDP session.
+    NodeAssert.equal(await collect({ context, page: pageA, testPath: "a3.test.tsx" }), true);
+    NodeAssert.equal(gcCalls.length, 1);
+    NodeAssert.deepEqual(gcCalls[0], { page: pageA, method: "HeapProfiler.collectGarbage" });
+    NodeAssert.equal(detached, 1);
+
+    // Repeating the 3rd file does not re-trigger GC.
+    NodeAssert.equal(await collect({ context, page: pageA, testPath: "a3.test.tsx" }), false);
+    NodeAssert.equal(gcCalls.length, 1);
+
+    // Failing CDP session is swallowed and still detaches if created.
+    let failedDetach = 0;
+    const failingContext = {
+      async newCDPSession() {
+        return {
+          async send() {
+            throw new Error("Target closed");
+          },
+          async detach() {
+            failedDetach += 1;
+          },
+        };
+      },
+    };
+    const pageC = { id: "C" };
+    const collectEvery = createPeriodicChromiumGc({ everyFiles: 1 });
+    NodeAssert.equal(
+      await collectEvery({ context: failingContext, page: pageC, testPath: "c1.test.tsx" }),
+      false,
+    );
+    NodeAssert.equal(failedDetach, 1);
+    NodeAssert.equal(
+      await collectEvery({ context: {}, page: pageC, testPath: "c2.test.tsx" }),
+      false,
+    );
+    NodeAssert.equal(await collectEvery({ context, page: pageC, testPath: undefined }), false);
+  },
+);
+
 NodeTest.test("web browser Chromium launch options apply Linux CI stability args cleanly", () => {
   const first = webBrowserChromiumLaunchOptions({ platform: "linux" });
   const second = webBrowserChromiumLaunchOptions({ platform: "linux" });
@@ -237,7 +303,7 @@ NodeTest.test(
   async () => {
     const { parseCLI, resolveConfig } = await import("vite-plus/test/node");
     const env = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
-    const resolveHosted = async (...args) => {
+    const resolveHosted = async (cores, ...args) => {
       const argv = ["node", "/bin/vitest.mjs", "run", ...args];
       const { options } = parseCLI(["vitest", "run", ...args]);
       const { test } = await resolveConfig(
@@ -257,7 +323,7 @@ NodeTest.test(
                     argv,
                     env,
                     platform: "linux",
-                    parallelism: () => 4,
+                    parallelism: () => cores,
                   }),
                 },
               },
@@ -272,17 +338,22 @@ NodeTest.test(
       }));
     };
 
-    const defaultRun = await resolveHosted();
-    NodeAssert.equal(defaultRun[0].groupOrder, 0);
-    NodeAssert.equal(defaultRun[1].groupOrder, 1);
-    NodeAssert.deepEqual(defaultRun[2], { name: "browser", maxWorkers: 2, groupOrder: 2 });
+    const fourCoreRun = await resolveHosted(4);
+    NodeAssert.equal(fourCoreRun[0].groupOrder, 0);
+    NodeAssert.equal(fourCoreRun[1].groupOrder, 1);
+    NodeAssert.equal(fourCoreRun[2].groupOrder, 0);
 
-    const singleWorker = await resolveHosted("--maxWorkers=1");
+    const eightCoreRun = await resolveHosted(8);
+    NodeAssert.equal(eightCoreRun[0].groupOrder, 0);
+    NodeAssert.equal(eightCoreRun[1].groupOrder, 1);
+    NodeAssert.deepEqual(eightCoreRun[2], { name: "browser", maxWorkers: 3, groupOrder: 2 });
+
+    const singleWorker = await resolveHosted(8, "--maxWorkers=1");
     NodeAssert.deepEqual(
       singleWorker.map(({ maxWorkers }) => maxWorkers),
       [1, 1, 1],
     );
-    const serial = await resolveHosted("--no-file-parallelism");
+    const serial = await resolveHosted(8, "--no-file-parallelism");
     NodeAssert.deepEqual(
       serial.map(({ maxWorkers }) => maxWorkers),
       [1, 1, 1],
