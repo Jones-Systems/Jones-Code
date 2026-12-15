@@ -498,7 +498,9 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     await clickPillAt(5100);
     await expect.element(pill).toHaveAttribute("aria-label", /Showing Hide working\./);
     await userEvent.click(draftRows.nth(1));
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/draft/${promptDraftId}`));
+    await vi.waitFor(() =>
+      expect(router.history.location.pathname).toBe(`/draft/${promptDraftId}`),
+    );
     await expect.element(draftRows.nth(1)).toHaveAttribute("aria-current", "page");
 
     // Thread search hides drafts while searching, then restores them under Hide working.
