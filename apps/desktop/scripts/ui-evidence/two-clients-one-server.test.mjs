@@ -9,12 +9,11 @@ import {
   assertStandardScopes,
   pairNodeClient,
 } from "./support/node-client.mjs";
+import { MOVED_ROW_QUIET_MS, waitForRowToSettle } from "./support/native-ui.mjs";
 import twoClientsOneServer, {
-  MOVED_ROW_QUIET_MS,
   assertProjection,
   metadataBytes,
   targetRowSelector,
-  waitForRowToSettle,
 } from "./scenarios/two-clients-one-server.mjs";
 import { loadScenario } from "./scenario-api.mjs";
 import { stageRun } from "./sandbox.mjs";

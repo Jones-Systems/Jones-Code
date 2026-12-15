@@ -6,10 +6,9 @@ const staged = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs
 const { pairNodeClient } = await import(
   staged ? "./support/node-client.mjs" : "../support/node-client.mjs"
 );
-const { MOVED_ROW_QUIET_MS, waitForRowToSettle } = await import(
+const { waitForRowToSettle } = await import(
   staged ? "./support/native-ui.mjs" : "../support/native-ui.mjs"
 );
-export { MOVED_ROW_QUIET_MS, waitForRowToSettle };
 
 export function assertProjection(snapshot, fixture, title, pinned, assert = NodeAssert.ok) {
   const target = snapshot?.threads.filter((thread) => thread.id === fixture.threadId) ?? [];
