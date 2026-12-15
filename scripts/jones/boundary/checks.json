@@ -2449,8 +2449,8 @@
     },
     {
       "id": "jones-live-event-admission",
-      "tests": ["apps/server/src/jones/orchestration/liveEventAdmission.test.ts"],
-      "commands": ["vp test run apps/server/src/jones/orchestration/liveEventAdmission.test.ts"]
+      "tests": ["apps/server/src/jones/orchestration/shellFanout.test.ts"],
+      "commands": ["vp test run apps/server/src/jones/orchestration/shellFanout.test.ts"]
     },
     {
       "id": "jones-v2-characterization",

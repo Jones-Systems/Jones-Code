@@ -4804,7 +4804,7 @@
     {
       "id": "live-event-admission",
       "scope": "One projected event can advance an empty default buffer up to 9 MiB. Multiple items still share 8 MiB, explicit limits stay hard and unacknowledged events remain fully charged.",
-      "tests": ["apps/server/src/jones/orchestration/liveEventAdmission.test.ts"]
+      "tests": ["apps/server/src/jones/orchestration/shellFanout.test.ts"]
     },
     {
       "id": "performance-diagnostics",
