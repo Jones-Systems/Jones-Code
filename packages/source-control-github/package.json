@@ -30,7 +30,7 @@
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "vp test run",
     "generate": "graphqlgen",
     "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
@@ -40,7 +40,8 @@
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/shared": "workspace:*",
     "@t3tools/source-control-core": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/graphql-generator": "catalog:",

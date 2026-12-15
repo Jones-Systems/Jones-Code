@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only header qualification requires O_NOFOLLOW and the same native descriptor closed in finally.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only header qualification requires O_NOFOLLOW and the same native descriptor closed in finally.
 import * as NodeFS from "node:fs";
 import * as NodeProcess from "node:process";
 import * as NodeSqlite from "node:sqlite";

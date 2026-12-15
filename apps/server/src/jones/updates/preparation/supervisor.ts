@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock; reads the host wall clock deliberately
 // Parent side of off-process update preparation. The serving process only spawns, watches and
 // reads bounded results; every hash, extraction and validation runs in the worker's group.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -14,6 +15,7 @@ import {
   readTerminalRelease,
 } from "./lifecycle.ts";
 import { preparationCleanupDemand } from "./cleanupDemand.ts";
+import { preparationCancellationBudget } from "./cancellationBudget.ts";
 import {
   readQualifiedRuntimeReceipt,
   type QualifiedDigestOptions,
@@ -92,6 +94,7 @@ export type PreparationStopReason =
   | "spawn-failed";
 
 /** Why a worker did not produce a usable result; its message is safe to publish. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class PreparationWorkerError extends Error {
   readonly reason:
     | PreparationStopReason
@@ -172,6 +175,8 @@ export interface PreparationSupervisor {
     options: {
       readonly jobId: string;
       readonly signal?: AbortSignal;
+      /** Await the caller's durable job binding before the worker can launch. */
+      readonly onReserved?: (jobId: string) => Promise<void>;
       readonly onPhase?: (phase: PreparationPhase) => void;
     },
   ) => {
@@ -181,7 +186,7 @@ export interface PreparationSupervisor {
   readonly inspect: (jobId: string) => PreparationJoin | "running" | "unknown";
   readonly reconcile?: (jobId: string) => Promise<PreparationJoin | "running" | "unknown">;
   readonly unreleasedJobs?: () => Promise<ReadonlyArray<string>>;
-  /** Mark a cleanup transition; the next maintenance pass consumes coalesced demand. */
+  /** Mark a cleanup transition for maintenance or the next stage admission. */
   readonly requestSweep?: () => void;
   readonly sweepIfNeeded?: () => Promise<void>;
 
@@ -417,26 +422,35 @@ export function makePreparationSupervisor(options: {
   const joins = new Map<string, PreparationJoin | "running">();
   const runOnce = async <J extends PreparationJob>(
     job: J,
-    jobId: string,
+    { jobId, signal, onReserved, onPhase }: Parameters<PreparationSupervisor["start"]>[1],
     observed: { exit?: PreparationWorkerExit; spawning?: boolean; release?: string },
-    signal: AbortSignal | undefined,
-    onPhase: ((phase: PreparationPhase) => void) | undefined,
   ): Promise<PreparationOutcomeFor<J["kind"]>> => {
+    const env = { ...(options.env ?? process.env) };
+    const { supervisorGraceMs } = preparationCancellationBudget(job, env);
+    const workerLimits =
+      job.kind === "stage" && job.host.platform === "darwin"
+        ? { ...limits, graceMs: Math.max(limits.graceMs, supervisorGraceMs) }
+        : limits;
     const baseDir = await NodeFSP.realpath(options.baseDir);
     if (job.kind === "stage" && (await unreleasedJobs()).length > 0)
       throw new PreparationWorkerError("unreaped");
     const jobs = preparationJobsDirectory(baseDir);
-    await NodeFSP.mkdir(jobs, { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(jobs, { recursive: true });
     const jobDir = NodePath.join(jobs, jobId);
     const lifecycle = preparationLifecycle(baseDir, jobId);
-    // Reserve scratch and never-started evidence together under the lock. An orphaned sweep
-    // must not remove a new job between reservation and launch.
+    // The owner lock covers the reservation, the caller's durable binding and the worker join.
     return withQualifiedRuntimeLock(baseDir, preparationJobLock(jobId), async () => {
-      await NodeFSP.mkdir(jobDir, { mode: 0o700 });
-      let retainJob = false;
+      signal?.throwIfAborted();
+      const existing = await NodeFSP.lstat(jobDir).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code !== "ENOENT") throw cause;
+      });
+      if (existing !== undefined) throw new PreparationWorkerError("unreaped");
+      const launch = await lifecycle.reserve(job.kind);
+      await onReserved?.(jobId);
+      signal?.throwIfAborted();
+      await makePrivateDirectory(jobDir);
       try {
-        const launch = await lifecycle.reserve(job.kind);
-        await NodeFSP.mkdir(NodePath.join(jobDir, "tmp"), { mode: 0o700 });
+        await makePrivateDirectory(NodePath.join(jobDir, "tmp"));
         const request: PreparationRequest = {
           protocol: PREPARATION_PROTOCOL,
           jobId,
@@ -456,16 +470,23 @@ export function makePreparationSupervisor(options: {
           PREPARATION_LIMITS.requestBytes,
         );
         signal?.throwIfAborted();
-        await launch.spawning();
         observed.spawning = true;
+        await launch.spawning();
+        if (signal?.aborted) {
+          // Stop may arrive while the spawning marker is being synced. This supervisor
+          // still has positive proof that it never invoked the worker.
+          await launch.notStarted();
+          observed.release = "not-started";
+          signal.throwIfAborted();
+        }
         let identitySaved: Promise<void> | undefined;
         const exit = await superviseWorker({
           command: options.command,
           jobId,
           jobDir,
           kind: job.kind,
-          env: options.env ?? process.env,
-          limits,
+          env,
+          limits: workerLimits,
           onSpawned: (pid) => {
             identitySaved = launch.started({ pid, processGroup: pid });
             void identitySaved.catch(() => undefined);
@@ -478,7 +499,6 @@ export function makePreparationSupervisor(options: {
         try {
           await identitySaved;
         } catch {
-          retainJob = true;
           throw new PreparationWorkerError("unreaped");
         }
         try {
@@ -487,7 +507,6 @@ export function makePreparationSupervisor(options: {
           // Observation is diagnostic only.
         }
         if (!exit.reaped) {
-          retainJob = true;
           throw new PreparationWorkerError("unreaped");
         }
         if (exit.stopped === "spawn-failed") {
@@ -498,7 +517,6 @@ export function makePreparationSupervisor(options: {
             (worker) => exit.reaped && worker.pid === exit.pid && worker.processGroup === exit.pid,
           );
           if (observed.release !== "released") {
-            retainJob = true;
             throw new PreparationWorkerError(
               observed.release === "cleanup-unconfirmed" ? "cleanup-unconfirmed" : "unreaped",
             );
@@ -519,7 +537,12 @@ export function makePreparationSupervisor(options: {
         return result.outcome as PreparationOutcomeFor<J["kind"]>;
       } finally {
         // Still under the job lock; keep scratch when process/native release is unresolved.
-        if (!retainJob) await remove(jobDir).catch(() => undefined);
+        if (
+          !observed.spawning ||
+          observed.release === "not-started" ||
+          observed.release === "released"
+        )
+          await remove(jobDir).catch(() => undefined);
       }
     });
   };
@@ -534,9 +557,14 @@ export function makePreparationSupervisor(options: {
     const { jobId, signal } = runOptions;
     if (!isPreparationJobId(jobId) || joins.has(jobId))
       throw new Error("Preparation job ID is invalid or already used.");
+    if (job.kind === "stage" && !signal?.aborted)
+      void cleanup.flush("before-stage").catch(() => undefined);
     const observed: { exit?: PreparationWorkerExit; spawning?: boolean; release?: string } = {};
     joins.set(jobId, "running");
-    const queued = enqueue(() => runOnce(job, jobId, observed, signal, runOptions.onPhase));
+    const queued = enqueue(async () => {
+      signal?.throwIfAborted();
+      return runOnce(job, runOptions, observed);
+    });
     // Observe the underlying worker, not the caller's abortable outcome. A sweep never
     // schedules itself, and successful stage settlement can also leave cache scratch.
     if (job.kind !== "sweep")
@@ -596,17 +624,17 @@ export function makePreparationSupervisor(options: {
     return { outcome, settled };
   };
   let sweeping: Promise<PreparationOutcomeFor<"sweep">> | undefined;
-  const sweep = () => {
-    if (sweeping !== undefined) return sweeping;
-    sweeping = start(
+  const enqueueSweep = () => {
+    const pass = start(
       { kind: "sweep", cacheRoot: options.cacheRoot },
       { jobId: NodeCrypto.randomUUID() },
     ).outcome.finally(() => {
-      sweeping = undefined;
+      if (sweeping === pass) sweeping = undefined;
     });
-    return sweeping;
+    sweeping = pass;
+    return pass;
   };
-  const cleanup = preparationCleanupDemand(sweep);
+  const cleanup = preparationCleanupDemand(enqueueSweep);
   const reconcile: NonNullable<PreparationSupervisor["reconcile"]> = async (jobId) => {
     if (joins.get(jobId) === "running") return "running";
     try {
@@ -654,7 +682,7 @@ export function makePreparationSupervisor(options: {
     requestSweep: cleanup.request,
     sweepIfNeeded: cleanup.flush,
     run: (job, runOptions) => start(job, { ...runOptions, jobId: NodeCrypto.randomUUID() }).outcome,
-    sweep,
+    sweep: () => sweeping ?? enqueueSweep(),
   };
 }
 
@@ -665,6 +693,21 @@ export function preparedVerificationOptions(
   return {
     mode: "receipt",
     eventLoop: "shared",
+    fullStageVerification: async ({ stage, host }) => {
+      if (
+        preparation === undefined ||
+        (host.platform !== "linux" && host.platform !== "darwin") ||
+        (host.architecture !== "x64" && host.architecture !== "arm64")
+      )
+        throw new PreparationWorkerError("spawn-failed");
+      const outcome = await preparation.run({
+        kind: "verify",
+        activeVersion: stage.binding.activeVersion,
+        stagedHandle: stage.stagedHandle,
+        host: { platform: host.platform, architecture: host.architecture },
+      });
+      return outcome.staged;
+    },
     fullVerification: async ({ baseDir, version, host }) => {
       if (
         preparation === undefined ||

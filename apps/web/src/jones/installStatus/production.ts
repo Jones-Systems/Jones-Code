@@ -1,6 +1,7 @@
 import type { DesktopBridge, EnvironmentId } from "@t3tools/contracts";
 import { AuthOrchestrationOperateScope, sessionGrantsScope } from "@t3tools/contracts";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isJonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentSession } from "../../state/session";
 import type { EnvironmentPresentation } from "../../state/environments";
@@ -10,6 +11,20 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import type { InstallStatusDevice } from "./panelUi";
 import type { InstallPlanServices } from "./services";
 import { chooseRecoveryPolicy } from "./recoveryReview";
+import { installDeviceName } from "./deviceNames";
+
+export const runJonesOperation: InstallPlanServices["operation"] = async (environmentId, input) => {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    jonesUpdates.operation,
+    { environmentId, input },
+    { reportFailure: false, reportDefect: false },
+  );
+  if (result._tag === "Success") return result.value;
+  const error = squashAtomCommandFailure(result);
+  if (isJonesOperationNotSentError(error)) throw error;
+  throw new Error("The operation has no acknowledged receipt.");
+};
 
 export function productionInstallPlanServices(
   bridge: DesktopBridge,
@@ -21,21 +36,19 @@ export function productionInstallPlanServices(
     const session = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
     const observation = appAtomRegistry.get(jonesUpdates.observation(environmentId));
 
-    const label = environment?.label ?? "Device";
-    const normal = label.trim().toLowerCase();
+    // Display only: the environment ID stays the key for routing, IPC and recovery.
+    const name = installDeviceName(
+      environment?.label ?? "Device",
+      environment?.serverConfig?.environment.platform.machine,
+    );
     return {
       environmentId,
-      label:
-        normal === "home"
-          ? "Laptop"
-          : normal === "mac mini" || normal === "mac-mini"
-            ? "Mini"
-            : normal === "test server"
-              ? "Test"
-              : label,
+      label: name.known ? name.short : (environment?.displayLabel ?? name.short),
+      fullLabel: name.full,
       observation,
       canOperate:
         session._tag === "Success" &&
+        !session.waiting &&
         session.value.authenticated &&
         sessionGrantsScope(session.value, AuthOrchestrationOperateScope),
       ...(observed.get(environmentId)?.lastObservedAt === undefined
@@ -91,16 +104,7 @@ export function productionInstallPlanServices(
         throw new Error("The update request has no acknowledged result.");
       return result.value;
     },
-    operation: async (environmentId, input) => {
-      const result = await runAtomCommand(
-        appAtomRegistry,
-        jonesUpdates.operation,
-        { environmentId, input },
-        { reportFailure: false, reportDefect: false },
-      );
-      if (result._tag !== "Success") throw new Error("The operation has no acknowledged receipt.");
-      return result.value;
-    },
+    operation: runJonesOperation,
     stop: async (environmentId, input) => {
       const result = await runAtomCommand(
         appAtomRegistry,
@@ -108,9 +112,10 @@ export function productionInstallPlanServices(
         { environmentId, input },
         { reportFailure: false, reportDefect: false },
       );
-      if (result._tag !== "Success")
-        throw new Error("Stop is not confirmed. Read the exact operation.");
-      return result.value;
+      if (result._tag === "Success") return result.value;
+      const error = squashAtomCommandFailure(result);
+      if (isJonesOperationNotSentError(error)) throw error;
+      throw new Error("Stop is not confirmed. Read the exact operation.");
     },
     host: fleetHost,
     kick: jonesUpdates.kick,

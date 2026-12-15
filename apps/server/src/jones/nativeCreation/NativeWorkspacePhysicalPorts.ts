@@ -3,7 +3,7 @@ import {
   makeRuntimeUseCreationObserver,
   observeRuntimeUseCreatedMaterial,
 } from "../cleanup/RuntimeUseCreationCapture.ts";
-// @effect-diagnostics nodeBuiltinImport:off - physical ownership needs lstat, which does not follow symlinks.
+// oxlint-disable effecttsgo/node-builtin-import -- physical ownership needs lstat, which does not follow symlinks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { ProjectId, type ProjectScript } from "@t3tools/contracts";

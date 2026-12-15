@@ -23,7 +23,7 @@ export interface ComposerEditorHandle {
   focus: () => void;
   blur: () => void;
   setSelection: (selection: ComposerEditorSelection) => void;
-  /** iOS: resolves once a native edit still in flight has reached `onChangeText`. */
+  /** Reads native edits that have not yet reached `onChangeText`. */
   flushPendingInput: () => Promise<void>;
 }
 
@@ -48,6 +48,8 @@ export interface ComposerEditorProps {
   readonly models?: ReadonlyArray<SelectableMarkdownModel>;
   readonly selection?: ComposerEditorSelection;
   readonly placeholder?: string;
+  /** Follows the placeholder, dimmed; the placeholder then wraps to show whole. */
+  readonly placeholderHint?: string;
   readonly autoFocus?: boolean;
   readonly editable?: boolean;
   /** Blocks user edits while preserving focus, selection, and the software keyboard. */
@@ -63,12 +65,14 @@ export interface ComposerEditorProps {
   readonly textStyle?: StyleProp<TextStyle>;
   readonly onChangeText: (value: string) => void;
   /**
-   * iOS: the owner's reset generation, raised synchronously when it replaces the text outright
-   * (send, discard). Native edits the editor made before applying that reset are dropped.
+   * Raised synchronously when the owner replaces the draft (send, discard, recovery).
+   * Native edits the editor made before applying that reset are dropped.
    */
   readonly readResetGeneration?: () => number;
   readonly onSelectionChange?: (selection: ComposerEditorSelection) => void;
   readonly onPasteImages?: (uris: ReadonlyArray<string>) => void;
+  /** iOS: change in pasted images still loading natively, +n on paste and -n once they settle. */
+  readonly onPasteImagesPending?: (delta: number) => void;
   readonly onContextPress?: (reference: {
     readonly source: string;
     readonly start: number;

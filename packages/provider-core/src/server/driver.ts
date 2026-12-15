@@ -8,6 +8,7 @@ import type {
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
+  ProviderRuntimeModeLimit,
   ServerProvider,
   ServerProviderWorkspaceSnapshot,
 } from "@t3tools/contracts";
@@ -25,6 +26,8 @@ import type { ProviderUsageReader } from "./usage.ts";
 
 export interface ProviderDriverMetadata {
   readonly displayName: string;
+  /** Unlabeled snapshots leave displayName out instead of reporting this one. */
+  readonly snapshotOmitsDisplayName?: boolean;
   /** Defaults to true; false rejects multiple instances of a global resource. */
   readonly supportsMultipleInstances?: boolean;
   readonly hasDefaultInstance?: boolean;
@@ -50,12 +53,21 @@ export interface ProviderInstance {
     cwd: string,
   ) => Effect.Effect<ProviderWorkspaceSnapshot, ProviderDriverError>;
   /**
-   * Cwds whose workspace skills may have changed. The registry rescans only cwds already
+   * Modes this instance offers that cannot run in `cwd`. Must stay cheap: clients ask whenever a
+   * mode picker opens, so read configuration and never start the provider.
+   */
+  readonly runtimeModeLimitsForCwd?: (
+    cwd: string,
+  ) => Effect.Effect<ReadonlyArray<ProviderRuntimeModeLimit>>;
+  /**
+   * Cwds whose workspace skills or models may have changed. The registry rescans only cwds already
    * requested. The stream must end when the instance is torn down.
    */
   readonly workspaceRescans?: Stream.Stream<string>;
   readonly refreshModels?: () => Effect.Effect<void, ProviderDriverError>;
   readonly invalidateCaches?: Effect.Effect<void>;
+  /** Stops idle processes T3 keeps running from the binary an update is about to replace. */
+  readonly beforeUpdate?: Effect.Effect<void>;
   /** Moves a long-lived service onto a newly updated binary before its version is read back. */
   readonly afterUpdate?: Effect.Effect<void, ProviderDriverError>;
   readonly consumeResetCredit?: (
@@ -68,6 +80,8 @@ export interface ProviderInstance {
     readonly modelSelection: import("@t3tools/contracts").ModelSelection;
     readonly prompt: string;
   }) => Effect.Effect<string, import("@t3tools/contracts").TextGenerationError>;
+  /** Its text generation can investigate a checkout read-only, which review guides need. */
+  readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {
     readonly listSessions: (input: {
@@ -111,10 +125,17 @@ export function defaultProviderContinuationIdentity(input: {
 
 export interface ProviderDriverCreateInput<Config> {
   readonly instanceId: ProviderInstanceId;
+  /** True only while this exact driver runtime is published by its registry. */
+  readonly isRegistered?: (() => boolean) | undefined;
   readonly displayName: string | undefined;
   readonly accentColor?: string | undefined;
   readonly environment: ResolvedProviderInstanceEnvironment;
   readonly enabled: boolean;
+  /**
+   * Whether the user lets T3 read this provider's usage files and sign-in. Absent means not
+   * allowed. Read it on each probe: it changes without recreating the instance.
+   */
+  readonly usageAccess?: Effect.Effect<boolean>;
   readonly config: Config;
 }
 

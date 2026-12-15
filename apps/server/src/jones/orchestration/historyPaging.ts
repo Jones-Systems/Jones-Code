@@ -18,9 +18,11 @@ import {
   createThreadHistoryPageBudget,
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
+  isThreadHistoryHumanUserMessage,
   isThreadHistoryUserTurn,
   THREAD_HISTORY_PAGE_POLICY,
   type ThreadHistoryPagePolicy,
+  type ThreadHistoryPrefix,
 } from "../../orchestration-v2/threadHistoryPaging.ts";
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -46,6 +48,7 @@ type RunFacts = {
 const metadataItem = (threadId: ThreadId, row: Metadata) => ({
   id: TurnItemId.make(row.turn_item_id),
   threadId,
+  ordinal: row.ordinal,
   runId: row.run_id === null ? null : RunId.make(row.run_id),
   nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
   type: row.type,
@@ -61,6 +64,7 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
   snapshotSequence: number,
   policy: ThreadHistoryPagePolicy,
 ) {
+  // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
   const parsed = yield* Effect.try(() => decodeThreadHistoryCursor(cursor)).pipe(Effect.option);
   if (Option.isNone(parsed)) return null;
   const decoded = parsed.value;
@@ -76,6 +80,10 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
   const anchor = anchors[0];
   if (anchor === undefined) return null;
 
+  // Match the shared timeline policy for queued inputs and recovery-cancelled runs.
+  const heldRun = sql`(run.status IS 'queued' OR
+    (run.status IS 'cancelled' AND json_extract(run.payload_json, '$.startedAt') IS NULL))`;
+
   // Restrict correction work to runs/attempts that can hide rows. The separate
   // raw prefix count below stays covering-index-only, but is still O(N).
   const hidden = sql`WITH hidden AS (
@@ -89,7 +97,7 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
       SELECT item.rowid
       FROM orchestration_v2_projection_runs AS run
       CROSS JOIN orchestration_v2_projection_turn_items AS item ON item.run_id = run.run_id
-      WHERE run.thread_id = ${threadId} AND run.status = 'cancelled'
+      WHERE run.thread_id = ${threadId} AND ${heldRun}
         AND item.thread_id = ${threadId} AND item.type = 'user_message'
         AND (item.ordinal, item.turn_item_id) < (${anchor.ordinal}, ${anchor.turn_item_id})
         AND json_extract(item.payload_json, '$.inputIntent') = 'queued_turn'
@@ -109,9 +117,9 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
     )`;
   const hiddenAnchor = yield* sql<{ readonly hidden: number }>`
       SELECT 1 AS hidden WHERE EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs
-        WHERE thread_id = ${threadId} AND run_id = ${anchor.run_id}
-          AND (status = 'rolled_back' OR (status = 'cancelled'
+        SELECT 1 FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = ${threadId} AND run.run_id = ${anchor.run_id}
+          AND (run.status IS 'rolled_back' OR (${heldRun}
             AND ${anchor.type} = 'user_message' AND ${anchor.input_intent} = 'queued_turn'))
       ) OR (${anchor.type} = 'run_interrupt_result' AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_run_attempts
@@ -181,7 +189,8 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
         (interruptRuns.has(id) && !readInterrupts.has(id)),
     );
     if (unseen.length > 0) {
-      const runFacts = yield* sql<RunFacts>`SELECT wanted.value AS run_id, run.status,
+      const runFacts = yield* sql<RunFacts>`SELECT wanted.value AS run_id,
+          CASE WHEN run.status IS 'rolled_back' OR ${heldRun} THEN run.status END AS status,
           CASE WHEN wanted.value IN (SELECT value FROM json_each(${encodeIdList([...interruptRuns])}))
           THEN EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items AS request
             WHERE request.thread_id = ${threadId} AND request.run_id = wanted.value
@@ -193,7 +202,7 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
               AND (run.status IS NULL OR run.status <> 'rolled_back')
               AND NOT (first.type = 'user_message'
                 AND json_extract(first.payload_json, '$.inputIntent') = 'queued_turn'
-                AND run.status IS 'cancelled')
+                AND ${heldRun})
             ORDER BY first.ordinal ASC, first.turn_item_id ASC LIMIT 1) END AS first_input_id
           FROM json_each(${encodeIdList(unseen)}) AS wanted
           LEFT JOIN orchestration_v2_projection_runs AS run
@@ -274,12 +283,65 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
     boundary = rows[rows.length - 1]!;
     if (rows.length < THREAD_HISTORY_PAGE_POLICY.maxItems + 2) done = true;
   }
+  const acceptedUserTurns = budget.userTurns();
   selected.splice(budget.keep());
   selected.reverse();
   const oldest = selected[0];
   const hasMoreHistory = oldest !== undefined && oldest.canonicalPosition > 0;
+  // What lies before the page decides whether a later pass can tell the client that older
+  // history holds the message that started it, and which runs began before the page did.
+  const prefix: {
+    hasUserTurn: boolean;
+    hasHumanUserMessage: boolean;
+    startedRuns: Set<string>;
+  } = { hasUserTurn: false, hasHumanUserMessage: false, startedRuns: new Set() };
+  if (hasMoreHistory && oldest !== undefined) {
+    const before = sql`item.thread_id = ${threadId}
+      AND (item.ordinal, item.turn_item_id) < (${oldest.item.ordinal}, ${oldest.sourceItemId})
+      AND item.rowid NOT IN (SELECT item_rowid FROM hidden)`;
+    const pageRuns = [
+      ...new Set(selected.flatMap((row) => (row.item.runId === null ? [] : [row.item.runId]))),
+    ];
+    const earlier = yield* sql<{
+      readonly kind: "user_turn" | "human" | "run";
+      readonly run_id: string | null;
+    }>`${hidden}
+      SELECT 'user_turn' AS kind, NULL AS run_id WHERE EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        WHERE ${before} AND item.type = 'user_message'
+          AND json_extract(item.payload_json, '$.createdBy') = 'user'
+          AND json_extract(item.payload_json, '$.inputIntent') IN ('turn_start', 'queued_turn')
+      )
+      UNION ALL
+      SELECT 'human', NULL WHERE EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        WHERE ${before} AND item.type = 'user_message'
+          AND json_extract(item.payload_json, '$.createdBy') = 'user'
+      )
+      UNION ALL
+      SELECT 'run', started.run_id FROM (
+        SELECT DISTINCT item.run_id AS run_id
+        FROM orchestration_v2_projection_turn_items AS item
+        WHERE ${before} AND item.type IN ('user_message', 'notification')
+          AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(pageRuns)}))
+      ) AS started`;
+    for (const row of earlier) {
+      if (row.kind === "user_turn") prefix.hasUserTurn = true;
+      else if (row.kind === "human") prefix.hasHumanUserMessage = true;
+      else if (row.run_id !== null) prefix.startedRuns.add(row.run_id);
+    }
+  }
+  // A page with no user turn tells the client whether older history holds the message that
+  // started it: a steer needs an earlier user turn, anything else any earlier human message.
+  const hasEarlierUserMessage =
+    hasMoreHistory &&
+    acceptedUserTurns === 0 &&
+    (selected.some((row) => isThreadHistoryHumanUserMessage(row.item))
+      ? prefix.hasUserTurn
+      : prefix.hasHumanUserMessage);
   return {
     hasUserTurns,
+    prefix: prefix as ThreadHistoryPrefix,
     page: {
       items: selected.map((row, position) => ({ ...row, position })),
       nextCursor:
@@ -289,9 +351,11 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
               sourceThreadId: threadId,
               sourceItemId: oldest.sourceItemId,
               position: oldest.canonicalPosition,
+              ordinal: oldest.item.ordinal,
             })
           : null,
       hasMoreHistory,
+      ...(hasEarlierUserMessage ? { hasEarlierUserMessage: true as const } : {}),
     },
   };
 });
@@ -332,3 +396,38 @@ export const readMissingInterruptRequests = Effect.fn(
     }),
   }));
 });
+
+/**
+ * The prefix for re-bounding a direct page. The rows before the page come from the pager, and
+ * the page's own rows before the first one that fits the byte budget join them.
+ */
+export function directSecondStagePrefix(
+  prefix: ThreadHistoryPrefix,
+  pageItems: ReadonlyArray<{
+    readonly sourceItemId: string;
+    readonly item: Parameters<typeof isThreadHistoryUserTurn>[0];
+  }>,
+  firstSourceItemId: string | undefined,
+): ThreadHistoryPrefix {
+  const firstIndex =
+    firstSourceItemId === undefined
+      ? 0
+      : Math.max(
+          0,
+          pageItems.findIndex((row) => String(row.sourceItemId) === firstSourceItemId),
+        );
+  const before = pageItems.slice(0, firstIndex);
+  const startedRuns = new Set(prefix.startedRuns);
+  for (const { item } of before) {
+    if (item.runId != null && (item.type === "user_message" || item.type === "notification")) {
+      startedRuns.add(item.runId);
+    }
+  }
+  return {
+    hasUserTurn: prefix.hasUserTurn || before.some(({ item }) => isThreadHistoryUserTurn(item)),
+    hasHumanUserMessage:
+      prefix.hasHumanUserMessage === true ||
+      before.some(({ item }) => isThreadHistoryHumanUserMessage(item)),
+    startedRuns,
+  };
+}

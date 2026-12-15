@@ -1,5 +1,5 @@
 import { JonesSidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
-import { InstallStatusPanel } from "../../jones/installStatus/InstallStatusPanel";
+import { InstallStatusSidebar } from "../../jones/installStatus/InstallStatusSidebar";
 import { SidebarEnvironmentFilters } from "../../jones/environmentFilters/SidebarEnvironmentFilters";
 import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { memo } from "react";
@@ -7,7 +7,7 @@ import { CompactSidebarHeader } from "../../jones/sidebarHeader/CompactSidebarHe
 import { Link } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -19,6 +19,7 @@ import { cn } from "../../lib/utils";
 import { ThreadStatusFilterPill } from "../../jones/threadStatusFilter/ThreadStatusFilterPill";
 import type { ThreadStatusCounts, ThreadStatusFilter } from "../../jones/threadStatusFilter/model";
 import { SidebarWorkModePill } from "../../jones/workMode/SidebarWorkModePill";
+import { SidebarRunningAgentsPill } from "../../jones/runningAgents/RunningAgentsPill";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -29,11 +30,12 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarFooter, SidebarTrigger } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+import { JonesSidebarProviderUpdatePill } from "../../jones/updates/JonesSidebarProviderUpdatePill";
 export { JonesSidebarUtilityMenu as SidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useGT } from "gt-react";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -41,15 +43,21 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   statusFilter,
   onCycleStatusFilter,
   onHideWorkingThreads,
+  onFilterPinnedThreads,
 }: {
   isElectron: boolean;
   statusCounts?: ThreadStatusCounts;
   statusFilter?: ThreadStatusFilter;
   onCycleStatusFilter?: () => void;
   onHideWorkingThreads?: () => void;
+  onFilterPinnedThreads?: () => void;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const showHistoryNavigationButtons = useClientSettings(
+    (settings) => settings.showHistoryNavigationButtons,
+  );
+  const gt = useGT();
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
     environmentIdentificationMode,
@@ -67,17 +75,17 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       )}
     >
       {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
-      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
+      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
         <SidebarTrigger
           variant={backdropVariant ? "media-navigation" : "ghost"}
           className="relative top-auto translate-y-0"
-          aria-label="Toggle main sidebar"
+          aria-label={gt`Toggle main sidebar`}
         />
       </div>
       <CompactSidebarHeader>
         <div className="flex shrink-0 items-center gap-1">
           <SidebarBrand onBackdrop={backdropVariant !== null} />
-          {isElectron ? (
+          {isElectron && showHistoryNavigationButtons ? (
             <div className="hidden items-center md:flex">
               <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
               <HistoryNavigationButton direction="forward" onBackdrop={backdropVariant !== null} />
@@ -90,8 +98,10 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             filter={statusFilter ?? "all"}
             onCycle={onCycleStatusFilter}
             onHideWorking={onHideWorkingThreads}
+            onPinnedOnly={onFilterPinnedThreads}
           />
         ) : null}
+        <SidebarRunningAgentsPill />
         <SidebarWorkModePill />
         {pillLabel ? (
           <div className="flex h-7 shrink-0 items-center">
@@ -112,6 +122,9 @@ export function SidebarBrandWidthProbe({
   isElectron: boolean;
   onWidthChange: (width: number) => void;
 }) {
+  const showHistoryNavigationButtons = useClientSettings(
+    (settings) => settings.showHistoryNavigationButtons,
+  );
   const observeWidth = (probe: HTMLDivElement) => {
     return observeResize(probe, ([entry]) => {
       if (entry) onWidthChange(entry.borderBoxSize[0]?.inlineSize ?? probe.offsetWidth);
@@ -126,7 +139,9 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
         <SidebarBrandMark onBackdrop={false} />
-        {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
+        {isElectron && showHistoryNavigationButtons ? (
+          <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" />
+        ) : null}
       </div>
     </div>
   );
@@ -141,43 +156,46 @@ function HistoryNavigationButton({
 }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const enabled = useCanNavigateHistory(direction);
-  const label = direction === "back" ? "Go back" : "Go forward";
+  const gt = useGT();
+  const label = direction === "back" ? gt`Go back` : gt`Go forward`;
   const shortcutLabel = shortcutLabelForCommand(
     keybindings,
     direction === "back" ? "navigation.back" : "navigation.forward",
   );
   const Icon = direction === "back" ? ArrowLeftIcon : ArrowRightIcon;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            aria-label={label}
-            className={cn(
-              "[-webkit-app-region:no-drag]",
-              onBackdrop && "relative top-auto translate-y-0",
-            )}
-            disabled={!enabled}
-            onClick={() => navigateHistory(direction)}
-            size="icon-sm"
-            variant={onBackdrop ? "media-navigation" : "ghost"}
-          />
-        }
-      >
-        <Icon className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">
-        {label}
-        {shortcutLabel ? ` (${shortcutLabel})` : ""}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          aria-label={label}
+          className={cn(
+            "[-webkit-app-region:no-drag]",
+            onBackdrop && "relative top-auto translate-y-0",
+          )}
+          disabled={!enabled}
+          onClick={() => navigateHistory(direction)}
+          size="icon-sm"
+          variant={onBackdrop ? "media-navigation" : "ghost"}
+        />
+      }
+      label={
+        <>
+          {label}
+          {shortcutLabel ? ` (${shortcutLabel})` : ""}
+        </>
+      }
+      side="bottom"
+    >
+      <Icon className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 
 function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+  const gt = useGT();
   return (
     <Link
-      aria-label="T3 Code home"
+      aria-label={gt`T3 Code home`}
       className={cn(
         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
@@ -200,20 +218,30 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
           onBackdrop ? "text-white/70" : "text-muted-foreground",
         )}
       >
-        Code
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+        {"Code"}
       </span>
     </span>
   );
 }
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  isElectron = false,
+}: {
+  readonly isElectron?: boolean;
+}) {
   return (
-    <SidebarFooter>
-      <SidebarProviderUpdatePill />
-      <SidebarUpdateArchitectureWarning />
-      <InstallStatusPanel />
+    <SidebarFooter className="@container">
+      {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
+      <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+        <JonesSidebarProviderUpdatePill />
+        <SidebarUpdateArchitectureWarning />
+      </div>
+      <InstallStatusSidebar />
       <SidebarEnvironmentFilters />
-      <JonesSidebarUtilityMenu />
+      <div className={cn(isElectron && "drag-region")}>
+        <JonesSidebarUtilityMenu />
+      </div>
     </SidebarFooter>
   );
 });

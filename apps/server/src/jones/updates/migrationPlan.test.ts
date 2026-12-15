@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Verifies actual database and WAL bytes, timestamps, and fixture cleanup around synchronous node:sqlite.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Verifies actual database and WAL bytes, timestamps, and fixture cleanup around synchronous node:sqlite.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds isolated native database fixture paths for the synchronous candidate CLI adapter.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds isolated native database fixture paths for the synchronous candidate CLI adapter.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { expect, it } from "@effect/vitest";
@@ -31,6 +31,7 @@ it("decodes exact pending arrays without sorting, deduplicating, or replacing th
 
 it("rejects malformed, sparse, and non-array pending IDs on either ledger", () => {
   const sparse = [1, 2];
+  // oxlint-disable-next-line typescript/no-array-delete -- the case needs a hole, which only delete makes.
   delete sparse[0];
   for (const values of [
     undefined,
@@ -80,6 +81,76 @@ const manifest = {
     [105, "UpstreamReferenceIsolation"],
   ] as const,
 };
+it.effect("preflights upstream migration 120 independently of Jones migration 120", () =>
+  Effect.gen(function* () {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-peer-migration-plan-"));
+    const databasePath = NodePath.join(root, "statev2.sqlite");
+    const jones = jonesMigrationEntries.filter(([id]) => id <= 120);
+    const manifests = {
+      upstream: migrationManifest,
+      jones: jones.map(([id, name]) => [id, name] as const),
+    };
+    const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+      effect.pipe(
+        Effect.provide(
+          NodeSqliteClient.layer({
+            filename: databasePath,
+            readerWorker: false,
+            checkpointWorker: false,
+          }),
+        ),
+        Effect.scoped,
+      );
+    try {
+      yield* run(
+        Effect.gen(function* () {
+          yield* runMigrations({ toMigrationInclusive: 119 });
+          yield* runJonesMigrations(jones.filter(([id]) => id < 120));
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            INSERT INTO peer_environment_links (
+              environment_id, secret_name, label, urls_json, access, linked_at, expires_at, last_error
+            ) VALUES
+              ('unreachable', 'unreachable-secret', 'Box', '[]', 'auto',
+               '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Transport: closed'),
+              ('refused', 'refused-secret', 'Box', '[]', 'auto',
+               '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'No such thread.')
+          `;
+        }),
+      );
+      expect(readMigrationPlan({ databasePath, ...manifests })).toEqual({
+        status: "ready",
+        migrationPlan: { pendingUpstream: upstreamFrom(120), pendingJones: [120] },
+      });
+      yield* run(runMigrations({ toMigrationInclusive: 120 }));
+      expect(readMigrationPlan({ databasePath, ...manifests })).toEqual({
+        status: "ready",
+        migrationPlan: { pendingUpstream: upstreamFrom(121), pendingJones: [120] },
+      });
+      yield* run(
+        Effect.gen(function* () {
+          yield* runJonesMigrations(jones);
+          const sql = yield* SqlClient.SqlClient;
+          expect(
+            yield* sql`SELECT environment_id, last_error FROM peer_environment_links ORDER BY environment_id`,
+          ).toEqual([
+            { environment_id: "refused", last_error: "No such thread." },
+            { environment_id: "unreachable", last_error: null },
+          ]);
+          expect(
+            yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 120`,
+          ).toEqual([{ name: "PeerLinkReachabilityErrors" }]);
+          expect(
+            yield* sql`SELECT name FROM jones_sql_migrations WHERE migration_id = 120`,
+          ).toEqual([{ name: "SettlementRestores" }]);
+        }),
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }),
+);
+
 function withDatabase(run: (databasePath: string, root: string) => void) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-migration-plan-"));
   try {
@@ -871,7 +942,11 @@ it("candidate registration predicts the exact pending Jones migrations after rel
       status: "ready",
       migrationPlan: {
         pendingUpstream: [],
-        pendingJones: [156, 157, 158, 159, 160, 161, 162, 163, 164],
+        pendingJones: [
+          156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+          174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+          192, 193, 194, 195, 196, 197,
+        ],
       },
     });
     expect(NodeFS.readFileSync(databasePath)).toEqual(before);

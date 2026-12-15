@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Check the server composition without starting a runtime.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Check the server composition without starting a runtime.
 import * as NodeFS from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -73,6 +74,7 @@ const ports = (
     ),
     restartContinuationPending: () => Effect.succeed(false),
     awaitRestartContinuation: () => Effect.void,
+    delegatedTaskResultPending: () => Effect.succeed(false),
     finalizeDelegatedTask: () => Effect.void,
     dispatch: (command) =>
       Effect.gen(function* () {
@@ -759,4 +761,77 @@ it.effect("retention runs again while the reactor stays started", () =>
       ),
     );
   }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect(
+  "tells a waiter once that its request is held for approval, then still delivers the result",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      yield* prepare(f);
+      let approved = false;
+      const held = {
+        token: "held",
+        state: "pending",
+        request: null,
+        admissionId: "admission:held",
+        observation: "admission_held",
+        outcome: null,
+        result: null,
+      } as never;
+      const peer = Layer.mock(Forwarding.PeerForwarding)({
+        call: (_scope, _tool, _environmentId, input) =>
+          Effect.suspend(() =>
+            approved
+              ? Effect.succeed(answered)
+              : // The peer holds an unchanged observation for the requested wait.
+                (input as { afterToken?: string }).afterToken === "held"
+                ? Effect.sleep(50_000).pipe(Effect.as(held))
+                : Effect.succeed(held),
+          ),
+      });
+      const notices = Effect.gen(function* () {
+        const { messages } = yield* f.projection.getThreadRecords(f.waiter.id, ["messages"]);
+        return messages.filter((message) => message.id.startsWith("message:dependency-held:"));
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* Reactor.DependencyReactor;
+        yield* reactor.start();
+        yield* settle;
+        yield* TestClock.adjust("4 minutes");
+        yield* settle;
+        assert.isEmpty(yield* notices);
+        yield* TestClock.adjust("2 minutes");
+        yield* settle;
+        const [notice] = yield* notices;
+        assert.include(notice?.text ?? "", "has not been delivered");
+        assert.include(notice?.text ?? "", "Do not send it again");
+        assert.include(
+          notice?.text ?? "",
+          "t3_thread_dependency_release for dependency recovered-remote",
+        );
+        assert.equal(
+          notice?.notification?.summary,
+          "Request to Remote receiver is held for approval",
+        );
+        // The waiter is still waiting, and a longer hold says nothing more.
+        assert.notEqual((yield* f.store.get("recovered-remote"))?.state, "delivered");
+        yield* TestClock.adjust("30 minutes");
+        yield* settle;
+        assert.lengthOf(yield* notices, 1);
+        approved = true;
+        yield* TestClock.adjust("1 minute");
+        yield* settle;
+        assert.equal((yield* f.store.get("recovered-remote"))?.result, "Done");
+      }).pipe(
+        Effect.provide(
+          Reactor.layer.pipe(
+            Layer.provide(Watch.layer),
+            Layer.provide(ports(f)),
+            Layer.provide(peer),
+            Layer.provide(NodeCrypto.layer),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(Fixture.layer)),
 );

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Recorder ownership follows native Promise callbacks.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Recorder ownership follows native Promise callbacks.
 
 type RecordingState = {
   readonly state:
@@ -12,6 +12,7 @@ type RecordingState = {
   readonly startedAt?: string;
 };
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class RecordingAttemptUnresolved extends Error {
   readonly outcome = "unknown";
   constructor() {
@@ -21,6 +22,7 @@ export class RecordingAttemptUnresolved extends Error {
   }
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class RecordingCaptureRefused extends Error {
   readonly outcome = "not_started";
   constructor() {

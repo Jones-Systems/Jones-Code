@@ -1,10 +1,12 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
   type ThreadResultRequest,
+  type RemoteAdmissionEnvelope,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,6 +20,9 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Fixture from "./testkit.ts";
+import * as Exit from "effect/Exit";
+import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
+import { admissionOperation, threadSendIdentity } from "./RemoteRequestProtocol.ts";
 
 type Seen = { tool: string; arguments: Record<string, unknown> };
 const threadPorts = Layer.unwrap(
@@ -43,12 +48,17 @@ const threadPorts = Layer.unwrap(
     });
   }),
 );
-const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered") =>
+const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "read-only") =>
   Forwarding.layer.pipe(
     Layer.provideMerge(threadPorts),
     Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
     Layer.provide(
-      Layer.mock(Links.PeerLinks)({ enabled: Effect.succeed(true), get: () => Effect.succeedNone }),
+      Layer.mock(Links.PeerLinks)({
+        disabled: undefined,
+        enabled: Effect.succeed(true),
+        get: () => Effect.succeedNone,
+        currentGeneration: () => Effect.succeedSome("original-link"),
+      }),
     ),
     Layer.provide(
       Layer.mock(Peers.PeerMcpClient)({
@@ -72,6 +82,13 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered") =>
                     : { threadResultRequestVersion: "t3.thread-result-request/v1" },
               } as never);
             if (input.tool === "t3_thread_send") {
+              if (mode === "read-only")
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: "The sender's MCP session does not have write access.",
+                  }),
+                );
               if (mode === "held")
                 return Effect.fail(
                   new OrchestratorMcpFailure({
@@ -158,6 +175,52 @@ it.effect("capability denial occurs before any send or durable intent", () => {
   }).pipe(Effect.provide(withPeer(seen, "old")));
 });
 
+it.effect("a conflicting ordinary SEND key cannot leave a result duty behind", () => {
+  const seen: Seen[] = [];
+  return Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const send = (awaitResult?: true) =>
+      forwarding
+        .call(scopeFor(f), OrchestratorToolkit.tools.t3_thread_send, EnvironmentId.make("peer"), {
+          threadId: f.receiver.id,
+          message: "Same text",
+          clientRequestId: "first-was-ordinary",
+          ...(awaitResult ? { awaitResult } : {}),
+        })
+        .pipe(Effect.flip);
+    assert.equal((yield* send()).code, "orchestration_error");
+    assert.equal((yield* send(true)).code, "request_conflict");
+    assert.lengthOf(
+      seen.filter((call) => call.tool === "t3_thread_send"),
+      1,
+    );
+    assert.deepEqual(yield* f.store.dependencies(f.waiter.id), []);
+    assert.equal((yield* f.store.duties(f.waiter.id)).outgoing, 0);
+  }).pipe(Effect.provide(withPeer(seen, "lost")));
+});
+
+it.effect("a receiver's write refusal releases the await-result duty", () => {
+  const seen: Seen[] = [];
+  return Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const failure = yield* forwarding
+      .call(scopeFor(f), OrchestratorToolkit.tools.t3_thread_send, EnvironmentId.make("peer"), {
+        threadId: f.receiver.id,
+        message: "Need a result",
+        awaitResult: true,
+        clientRequestId: "write-refused",
+      })
+      .pipe(Effect.flip);
+    assert.equal(failure.code, "capability_denied");
+    assert.isUndefined(failure.remoteAdmission);
+    assert.equal(failure.dependency?.state, "released");
+    assert.equal((yield* f.store.duties(f.waiter.id)).outgoing, 0);
+    assert.isTrue(seen.some((call) => call.tool === "t3_thread_send"));
+  }).pipe(Effect.provide(withPeer(seen, "read-only")));
+});
+
 it.effect.each(["held", "lost"] as const)(
   "%s remote response preserves one exact forwarding intent and a visible duty",
   (mode) => {
@@ -224,3 +287,85 @@ it.effect(
     }).pipe(Effect.provide(withPeer(seen, "answered")));
   },
 );
+
+describe("remote request protocol", () => {
+  const envelope = (
+    operationId: string,
+    sessionId = "linked-session",
+  ): RemoteAdmissionEnvelope => ({
+    identity: { clientId: sessionId, linkId: "link" },
+    operation: "t3_thread_send",
+    payload: {
+      params: { resultRequest: { schemaVersion: "t3.thread-result-request/v1", operationId } },
+      invocation: {
+        client: {
+          linked: true,
+          sessionId,
+          remoteOrigin: { environmentId: "authenticated-origin", linkSessionId: "linked-session" },
+        },
+      },
+    },
+    target: {
+      projectId: "project",
+      threadId: "receiver",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    },
+    receiverPolicy: { enabled: false, revision: "test-policy", modelSelection: null },
+  });
+
+  it("extracts only a descriptor bound to the authenticated linked session", () => {
+    assert.deepEqual(admissionOperation(envelope("operation")), {
+      origin: "authenticated-origin",
+      operation: "operation",
+    });
+    assert.isUndefined(admissionOperation(envelope("operation", "different-session")));
+    assert.isUndefined(
+      admissionOperation({
+        ...envelope("operation"),
+        identity: { clientId: "client", linkId: null },
+      }),
+    );
+    assert.isUndefined(admissionOperation({ ...envelope("operation"), payload: null }));
+  });
+
+  it("preserves existing MCP send receipt and message identities when reconciling a forwarded key", () => {
+    assert.deepEqual(threadSendIdentity("linked:original/namespace", "fwd:original/key"), {
+      commandId: "command:mcp:linked%3Aoriginal%2Fnamespace:thread-send:fwd%3Aoriginal%2Fkey",
+      messageId: "message:mcp:linked%3Aoriginal%2Fnamespace:thread-send:fwd%3Aoriginal%2Fkey",
+    });
+  });
+
+  it.effect(
+    "admission records its result identity atomically and a receiver fence refuses a late arrival",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* Fixture.seed;
+        const admissions = yield* Admission.RemoteAdmission;
+        const first = yield* admissions.request({
+          idempotencyKey: "original-key",
+          envelope: envelope("admitted-operation"),
+        });
+        const rows =
+          yield* f.sql`SELECT origin_environment_id, operation_id FROM jones_remote_admissions WHERE id = ${first.id}`;
+        assert.deepEqual(rows, [
+          { origin_environment_id: "authenticated-origin", operation_id: "admitted-operation" },
+        ]);
+        yield* f.sql.withTransaction(f.store.fence("authenticated-origin", "late-operation"));
+        const refused = yield* admissions
+          .request({ idempotencyKey: "late-key", envelope: envelope("late-operation") })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(refused));
+        assert.deepEqual(
+          yield* f.sql`SELECT id FROM jones_remote_admissions WHERE operation_id = 'late-operation'`,
+          [],
+        );
+      }).pipe(
+        Effect.provide(
+          Admission.layerWithEvaluator(() =>
+            Effect.succeed({ verdict: "pass", category: "none", reason: "Test admission" }),
+          ).pipe(Layer.provideMerge(Fixture.layer)),
+        ),
+      ),
+  );
+});

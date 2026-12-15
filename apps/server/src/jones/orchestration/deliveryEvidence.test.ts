@@ -5,6 +5,7 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ThreadLaunchError,
   ProjectId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -14,6 +15,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Database from "../../persistence/Sqlite.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  questionAnswerCommandId,
+} from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { dispatchDeliveryEvidence, launchDeliveryEvidence } from "./deliveryEvidence.ts";
 
 const layer = Receipts.layer.pipe(Layer.provide(Database.layerMemory));
@@ -30,6 +35,38 @@ const command = (key: string) => ({
   createdBy: "user" as const,
   creationSource: "web" as const,
 });
+
+it.effect("public dispatch cannot claim delivery from a receiver-owned question receipt", () =>
+  Effect.gen(function* () {
+    const receipts = yield* Receipts.CommandReceiptStoreV2;
+    const binding = {
+      admissionId: "delivery-evidence",
+      bindingDigest: "a".repeat(64),
+      threadId,
+      requestId: RuntimeRequestId.make("request"),
+    };
+    const input = {
+      type: "runtime-request.respond" as const,
+      commandId: questionAnswerCommandId(binding),
+      threadId,
+      requestId: binding.requestId,
+      answers: { question: ["Independent answer"] },
+    };
+    const inserted = yield* receipts
+      .insertIfAbsent({
+        commandId: input.commandId,
+        threadId,
+        commandType: input.type,
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 1,
+        status: "accepted",
+        error: null,
+      })
+      .pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+    assert.isTrue(inserted);
+    assert.equal((yield* dispatchDeliveryEvidence(receipts, input)).status, "rejected");
+  }).pipe(Effect.provide(layer)),
+);
 
 it.effect("only an exact typed durable dispatch receipt classifies acceptance or rejection", () =>
   Effect.gen(function* () {

@@ -1,6 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import * as Layer from "effect/Layer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic Electron guests only.
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
@@ -14,9 +14,12 @@ const { requestHandler, checkHandler } = vi.hoisted(() => ({
   checkHandler: vi.fn(),
 }));
 vi.mock("electron", () => ({
+  app: { userAgentFallback: "" },
   BrowserWindow: { fromWebContents: () => undefined },
   session: {
     fromPartition: () => ({
+      getSpellCheckerLanguages: () => ["en-US"],
+      availableSpellCheckerLanguages: ["en-US"],
       setPermissionRequestHandler: requestHandler,
       setPermissionCheckHandler: checkHandler,
       webRequest: { onBeforeSendHeaders: vi.fn() },
@@ -28,7 +31,10 @@ import * as ElectronApp from "../../electron/ElectronApp.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 
 // Certificate-error registration is an app listener; clipboard handling never raises one here.
-const layerElectronApp = Layer.mock(ElectronApp.ElectronApp, { on: () => Effect.void });
+const layerElectronApp = Layer.mock(ElectronApp.ElectronApp, {
+  on: () => Effect.void,
+  preferredSystemLanguages: Effect.succeed(["en-US"]),
+});
 
 it.effect(
   "denies clipboard reads on companion guests through both existing permission handlers",
@@ -45,6 +51,7 @@ it.effect(
           pickFolder: unexpectedDialog,
           pickFiles: unexpectedDialog,
           showMessageBox: clipboardDialog,
+          showMessageBoxSync: unexpectedDialog,
           showErrorBox: unexpectedDialog,
         }),
       );

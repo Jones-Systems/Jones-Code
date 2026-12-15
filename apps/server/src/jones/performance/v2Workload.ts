@@ -1,6 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Timings describe the captured synthetic worker only.
-// @effect-diagnostics globalTimers:off -- The bounded arrival schedule clears every owned timer in its finalizer.
-// @effect-diagnostics globalTimersInEffect:off -- Actual offer timestamps measure host scheduling separately from acceptance.
+// oxlint-disable effecttsgo/global-timers -- The bounded arrival schedule clears every owned timer in its finalizer.
 import * as NodeAssert from "node:assert/strict";
 import * as NodePerfHooks from "node:perf_hooks";
 import {

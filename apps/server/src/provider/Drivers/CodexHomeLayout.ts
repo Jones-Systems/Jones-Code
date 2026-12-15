@@ -29,8 +29,18 @@ const KNOWN_SHARED_DIRECTORIES = [
   "thread-writer-locks",
 ] as const;
 
-// auth.lock guards the shadow home's private auth.json.
-const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "auth.lock", "models_cache.json"]);
+// auth.lock and auth.json.lock (newer Codex CLIs) guard the shadow home's private auth.json.
+const PRIVATE_ENTRY_NAMES = new Set([
+  "auth.json",
+  "auth.lock",
+  "auth.json.lock",
+  "models_cache.json",
+]);
+const PARTITIONED_MODELS_CACHE_PATTERN = /^models_cache\.[^.]+\.json$/;
+
+function isPrivateEntryName(entryName: string): boolean {
+  return PRIVATE_ENTRY_NAMES.has(entryName) || PARTITIONED_MODELS_CACHE_PATTERN.test(entryName);
+}
 // Entries each shadow home keeps for itself. SQLite maintenance stays per account, so an account
 // home never links the shared `.sqlite-maintenance.lock` and one account's maintenance cannot
 // block another's. Finder keeps its metadata separately for each directory.
@@ -42,6 +52,10 @@ const SHADOW_LOCAL_ENTRY_NAMES = new Set([
   "tmp",
   ".DS_Store",
 ]);
+// Codex can create this cache in either home first. Never link its sidecars into a
+// different database or remove existing links while a writer could be using them.
+const TURN_METADATA_CACHE = /^turn_metadata_[0-9]+\.sqlite(?:-wal|-shm|-journal)?$/;
+
 // Shadow homes may create local runtime locks first; replace them with shared links because they guard shared state.
 const REPLACEABLE_SHARED_RUNTIME_ENTRIES = new Set(["mcp-oauth-locks", "thread-writer-locks"]);
 
@@ -75,6 +89,22 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
     continuationKey: `codex:home:${sharedHomePath}`,
   };
 });
+
+// Codex accepts bundled plugins only from this path under CODEX_HOME. The shared
+// config names the original home, so shadow homes must override it through their .tmp link.
+const BUNDLED_MARKETPLACE = "openai-bundled";
+
+const quoteCliArg = (value: string) => `"${value.replace(/["\\$`]/g, "\\$&")}"`;
+
+export function codexHomeLaunchArgs(path: Path.Path, layout: CodexHomeLayout, launchArgs: string) {
+  const homePath = layout.effectiveHomePath;
+  if (layout.mode !== "authOverlay" || homePath === undefined) return launchArgs;
+  const source = path.join(homePath, ".tmp", "bundled-marketplaces", BUNDLED_MARKETPLACE);
+  const setting = `marketplaces.${BUNDLED_MARKETPLACE}.source=${JSON.stringify(source)}`;
+  const override = `-c ${quoteCliArg(setting)}`;
+  // User launch args come last so an explicit source still wins.
+  return launchArgs.length > 0 ? `${override} ${launchArgs}` : override;
+}
 
 const CodexShadowHomeContext = {
   sharedHomePath: Schema.String,
@@ -393,43 +423,53 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
     { concurrency: "unbounded" },
   );
 
-  const sharedEntryNames = yield* fileSystem.readDirectory(layout.sharedHomePath).pipe(
-    Effect.catchTags({
-      PlatformError: (cause) =>
-        new CodexShadowHomeFileSystemError({
-          sharedHomePath: layout.sharedHomePath,
-          effectiveHomePath,
-          operation: "readDirectory",
-          path: layout.sharedHomePath,
-          cause,
-        }),
-    }),
+  const readDirectoryEntries = (directoryPath: string) =>
+    fileSystem.readDirectory(directoryPath).pipe(
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          new CodexShadowHomeFileSystemError({
+            sharedHomePath: layout.sharedHomePath,
+            effectiveHomePath,
+            operation: "readDirectory",
+            path: directoryPath,
+            cause,
+          }),
+      }),
+    );
+
+  const [sharedEntryNames, shadowEntryNames] = yield* Effect.all(
+    [readDirectoryEntries(layout.sharedHomePath), readDirectoryEntries(effectiveHomePath)],
+    { concurrency: "unbounded" },
   );
   const entries = new Set<string>(KNOWN_SHARED_DIRECTORIES);
   for (const entryName of sharedEntryNames) {
-    if (!PRIVATE_ENTRY_NAMES.has(entryName) && !SHADOW_LOCAL_ENTRY_NAMES.has(entryName)) {
+    if (
+      !isPrivateEntryName(entryName) &&
+      !SHADOW_LOCAL_ENTRY_NAMES.has(entryName) &&
+      !TURN_METADATA_CACHE.test(entryName)
+    ) {
       entries.add(entryName);
     }
   }
 
   yield* Effect.forEach(
-    PRIVATE_ENTRY_NAMES,
+    shadowEntryNames,
     (entryName) =>
-      entryName === "auth.json"
-        ? Effect.void
-        : removePrivateSymlink({
+      entryName !== "auth.json" && isPrivateEntryName(entryName)
+        ? removePrivateSymlink({
             fileSystem,
             sharedHomePath: layout.sharedHomePath,
             effectiveHomePath,
             entryName,
-          }),
+          })
+        : Effect.void,
     { discard: true },
   );
 
   yield* Effect.forEach(
     entries,
     (entryName) => {
-      if (PRIVATE_ENTRY_NAMES.has(entryName)) {
+      if (isPrivateEntryName(entryName)) {
         return Effect.void;
       }
       return ensureSymlink({

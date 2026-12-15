@@ -19,7 +19,8 @@ import * as Restore from "../settlementRestore/SettlementRestore.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Boundary from "./NativeBoundary.ts";
-import { fixture, threadId, selection } from "./ManagedConsumer.testkit.ts";
+import { threadId, selection } from "./ManagedConsumer.testkit.ts";
+import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 
 const decodeOriginalInput = Schema.decodeEffect(
   Schema.fromJsonString(

@@ -1,7 +1,6 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "composite": true,
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },
@@ -25,6 +24,8 @@
     "../apps/desktop/src/jones/updates/jonesSigningSource.ts",
     "../apps/server/src/cloud/serviceProtocol.ts",
     "../apps/server/src/jones/cloud/qualifiedRuntime.ts",
+    "../apps/server/src/jones/cloud/qualifiedDarwinRuntime.ts",
+    "../apps/server/src/jones/cloud/stageStorage.ts",
     "../apps/server/src/jones/cloud/qualifiedArchive.ts",
     "../apps/server/src/jones/cloud/qualifiedStartup.ts",
     "../apps/server/src/jones/persistence/migrationHistory.ts",
@@ -33,6 +34,7 @@
     "../apps/server/src/jones/updates/stageRevocation.ts",
     "../apps/server/src/jones/updates/stagedSelection.ts",
     "../apps/server/src/jones/updates/recoverStagedSelection.ts",
-    "../apps/server/src/jones/updates/recoverQualifiedStage.ts"
+    "../apps/server/src/jones/updates/recoverQualifiedStage.ts",
+    "../apps/server/integration/jones-e2e/installRehearsal/trace.ts"
   ]
 }

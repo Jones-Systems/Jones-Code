@@ -3,13 +3,15 @@
   "feature": "composer-quick-controls",
   "jonesOwnedPaths": [
     "apps/web/src/jones/composer/ComposerQuickControls.tsx",
-    "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx"
+    "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx",
+    "apps/web/src/jones/composer/composerQuickControlOptions.ts",
+    "apps/web/src/jones/useTimedClick.ts"
   ],
   "hookPaths": [
     "apps/web/src/components/chat/ComposerControlsBar.tsx",
     "apps/web/src/components/chat/restingComposerControlsMeasurement.ts"
   ],
-  "tombstones": [],
+  "tombstones": ["apps/web/src/jones/composer/QuickEffortLabelSlot.tsx"],
   "allowedImports": [
     {
       "from": "apps/web/src/components/chat/ComposerControlsBar.tsx",

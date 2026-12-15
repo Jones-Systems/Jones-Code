@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, type AuthSessionState } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -7,6 +8,7 @@ vi.mock("@t3tools/client-runtime/state/session", async () => {
   const { Atom } = await import("effect/reactivity");
   const Effect = await import("effect/Effect");
   const Data = await import("effect/Data");
+  // oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- A local test failure; no schema contract crosses a boundary.
   class SessionTestError extends Data.TaggedError("SessionTestError")<{
     readonly cause: unknown;
   }> {}

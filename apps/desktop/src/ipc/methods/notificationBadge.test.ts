@@ -62,6 +62,18 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
         expect(native.setBadgeCount).not.toHaveBeenCalled();
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(2);
+        yield* Effect.promise(() =>
+          Promise.resolve(
+            handler(event, {
+              source: "dispatcher",
+              count: 1,
+              image: null,
+            }),
+          ),
+        );
+        expect(native.setBadgeCount).toHaveBeenLastCalledWith(3);
+        yield* Effect.promise(() => Promise.resolve(handler(event, { count: 0, image: null })));
+        expect(native.setBadgeCount).toHaveBeenLastCalledWith(1);
         native.listeners.get("browser-window-focus")!();
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
         expect(native.webContents.send).toHaveBeenCalledWith("desktop:set-notification-badge");

@@ -9,6 +9,7 @@
     "apps/server/src/persistence/DatabaseMaintenance.ts",
     "apps/server/src/persistence/DatabaseStorage.ts",
     "apps/server/src/persistence/Migrations.ts",
+    "apps/server/src/persistence/reconcileV2PreviewMigration.ts",
     "apps/server/src/orchestration-v2/EffectOutbox.ts",
     "apps/server/src/orchestration-v2/EffectOutboxEnqueue.ts",
     "apps/server/src/orchestration-v2/EffectWorker.ts",
@@ -33,6 +34,18 @@
     "apps/server/src/nativeCreation/NativeCreationRepositorySqlite.ts"
   ],
   "allowedImports": [
+    {
+      "from": "apps/server/src/persistence/Migrations.ts",
+      "to": "apps/server/src/jones/updates/migrationTiming.ts"
+    },
+    {
+      "from": "apps/server/src/persistence/Sqlite.ts",
+      "to": "apps/server/src/jones/updates/migrationTiming.ts"
+    },
+    {
+      "from": "apps/server/src/persistence/reconcileV2PreviewMigration.ts",
+      "to": "apps/server/src/jones/updates/migrationTiming.ts"
+    },
     {
       "from": "apps/server/src/persistence/DatabaseMaintenance.ts",
       "to": "apps/server/src/jones/persistence/settlementCompactionPreflight.ts"

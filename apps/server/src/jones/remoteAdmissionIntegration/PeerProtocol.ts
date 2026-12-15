@@ -305,6 +305,18 @@ export const makePeerProtocol = (
             if (retained[0].disposition !== input.disposition) return yield* unavailable();
             return { acknowledged: true as const };
           }
+        } else {
+          // The child's durable attempt binding survives pruning of both the attempt and its result.
+          const retained = yield* sql<{
+            disposition: string;
+          }>`SELECT ack.disposition FROM jones_remote_admission_observation_acks ack
+          JOIN jones_remote_admission_extensions child ON child.admission_id=ack.admission_id
+          WHERE ack.session_id=${session} AND ack.kind='retry' AND ack.observation_key=${input.observationKey}
+            AND child.attempt_id=${input.attemptId}`;
+          if (retained[0]) {
+            if (retained[0].disposition !== input.disposition) return yield* unavailable();
+            return { acknowledged: true as const };
+          }
         }
         const selected = yield* selectObservation(session, input);
         let key = selected.key,

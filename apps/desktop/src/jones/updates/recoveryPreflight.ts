@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Native caller supplies the timestamp used for opaque proof expiry.
+// oxlint-disable effecttsgo/global-date -- Native caller supplies the timestamp used for opaque proof expiry.
 import * as Schema from "effect/Schema";
 import {
   JonesRecoveryPreflight,
@@ -16,6 +16,7 @@ export const NativeRecoveryMeasurement = Schema.Struct({
 });
 export type NativeRecoveryMeasurement = typeof NativeRecoveryMeasurement.Type;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class RecoveryPreflightRefused extends Error {
   readonly code: "recovery-preflight-stale" | "recovery-unsupported" | "recovery-capacity";
 

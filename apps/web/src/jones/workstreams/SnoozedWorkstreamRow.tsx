@@ -26,7 +26,7 @@ export function SnoozedWorkstreamRow({
     if (!result.ok) showPersonalFailure(result.failure);
   };
   return (
-    <li className="min-w-0 list-none">
+    <li className="min-w-0 list-none" data-snoozed-workstream-id={item.id}>
       <button
         type="button"
         aria-label={`Unsnooze Workstream ${item.name}`}

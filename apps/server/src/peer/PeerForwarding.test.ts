@@ -1,37 +1,49 @@
+import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
 import { legacyCapabilities } from "../jones/remoteAdmissionOrigin/capabilities.testkit.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DISPATCHER_SLOT_VERSION,
+  DispatcherSlotError,
+  type DispatcherSlotState,
   EnvironmentId,
+  managedPolicyDeniedMessage,
   MessageId,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type SourceControlCloneRepositoryInput,
   ProjectId,
   ProviderInstanceId,
+  type RemoteTaskSendProof,
   RunId,
   ThreadId,
+  OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer, Tool } from "effect/ai";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import { acceptingSendReceipts } from "../jones/remoteDelegation/RemoteDelegation.testkit.ts";
+import { SendCommit } from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -56,6 +68,8 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import type { ProjectionTimelinePageOptions } from "../orchestration-v2/ProjectionStore.ts";
+import * as TestClock from "effect/testing/TestClock";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
 const box = descriptorOf("environment-box", "Box");
@@ -66,7 +80,9 @@ const boxRun = RunId.make("run:box-auto");
 /** What B's thread service was asked to do. */
 interface Seen {
   readonly sends: ReadonlyArray<ThreadManagement.ThreadManagementSendInput>;
+  readonly sendProofs: ReadonlyArray<RemoteTaskSendProof>;
   readonly waits: ReadonlyArray<ThreadManagement.ThreadManagementWaitInput>;
+  readonly reads: ReadonlyArray<ProjectionTimelinePageOptions>;
   readonly launches: ReadonlyArray<ThreadLaunch.ThreadLaunchInput>;
   readonly projects: ReadonlyArray<ProjectService.ProjectCreateInput>;
   readonly clones: ReadonlyArray<SourceControlCloneRepositoryInput>;
@@ -75,7 +91,9 @@ interface Seen {
 }
 const nothingSeen: Seen = {
   sends: [],
+  sendProofs: [],
   waits: [],
+  reads: [],
   launches: [],
   projects: [],
   clones: [],
@@ -139,21 +157,41 @@ const boxThreadsWith = (
     getThreadShell: shellOf,
     getProjectThreadRecords: (input) => projectionOf(input.threadId),
     getThreadRecords: (threadId) => projectionOf(threadId),
-    getTimelinePage: () =>
-      Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+    getRunCount: () => Effect.succeed(1),
+    getTimelinePage: (_threadId, options) =>
+      Ref.update(seen, (current) => ({ ...current, reads: [...current.reads, options] })).pipe(
+        Effect.as({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+      ),
     listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Effect.gen(function* () {
         const shell = yield* shellOf(input.threadId);
         if (shell === null) return yield* Effect.die(`The box has no thread ${input.threadId}`);
-        return yield* receipts.accept(
+        const capture = yield* SendCommit;
+        const threadCreatedAt = capture?.expectedThreadCreatedAt;
+        yield* Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] }));
+        const result = yield* receipts.accept(
           shell.createdAt,
           { runId: boxRun, status: "running", delivery: "started" },
-          Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
-            Effect.as({ run: run("running"), delivery: "started" } as never),
-          ),
+          capture === undefined || threadCreatedAt === undefined
+            ? Effect.void
+            : Ref.update(seen, (current) => ({
+                ...current,
+                sendProofs: [
+                  ...current.sendProofs,
+                  {
+                    clientRequestId: capture.clientRequestId,
+                    requestDigest: capture.requestDigest,
+                    threadCreatedAt,
+                  },
+                ],
+              })),
         );
+        return {
+          run: { id: result.runId, status: result.status },
+          delivery: result.delivery,
+        } as never;
       }),
     dispatch: (command) =>
       Ref.update(seen, (current) => ({
@@ -189,7 +227,14 @@ const boxThreadsWith = (
       })),
     waitForThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, waits: [...current.waits, input] })).pipe(
-        Effect.as({ threadId: input.threadId, run: run("completed"), timedOut: false }),
+        Effect.as({
+          threadId: input.threadId,
+          run: run("completed"),
+          timedOut: false,
+          ...(input.delegatedResultForRunId === undefined
+            ? {}
+            : { blockingQuestions: { resumeToken: "[]", requests: [] } }),
+        }),
       ),
   });
 };
@@ -271,8 +316,9 @@ const unreachedPort = () =>
  */
 const noOrchestratorPorts: Pick<
   Orchestrator.OrchestratorV2Shape,
-  "remoteSendReceipts" | "followUpCommandOwner"
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 > = {
+  recoverUsageLimitObligations: Effect.void,
   remoteSendReceipts: {
     available: Effect.succeed(false),
     lookup: unreachedPort,
@@ -292,11 +338,63 @@ const noOrchestratorPorts: Pick<
  * OAuth. `linkSession` is filled in once A links, so B's fixture thread reads
  * as one that link started.
  */
-const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
-  servePeer(
+const fixtureDispatcher = (host: string) => {
+  const state = (revision: number): DispatcherSlotState => ({
+    slot: "primary",
+    revision,
+    binding:
+      revision === 0
+        ? null
+        : {
+            threadId: ThreadId.make(host + "-dispatcher"),
+            projectId: boxProject,
+            threadCreatedAt: "2026-01-01",
+            updatedAt: "2026-01-01",
+          },
+    previousThreadId: null,
+    status: revision === 0 ? "unbound" : "ready",
+    modelSummary: null,
+  });
+  return Layer.effect(
+    DispatcherSlotService,
+    Effect.gen(function* () {
+      const current = yield* Ref.make(state(0));
+      const requests = new Map<string, DispatcherSlotState>();
+      return DispatcherSlotService.of({
+        get: Ref.get(current),
+        observeDegradation: () => Effect.void,
+        getFailoverOrder: Effect.succeed(null),
+        setFailoverOrder: () => Effect.die("Unexpected fixture failover write"),
+        bind: () => Effect.die("Unexpected fixture bind"),
+        subscribe: Stream.empty,
+        rotate: ({ clientRequestId, expectedRevision }) =>
+          Effect.gen(function* () {
+            const replay = requests.get(clientRequestId);
+            if (replay) return replay;
+            const revision = (yield* Ref.get(current)).revision;
+            if (expectedRevision !== undefined && expectedRevision !== revision)
+              return yield* new DispatcherSlotError({ code: "revision_conflict" });
+            const next = state(revision + 1);
+            requests.set(clientRequestId, next);
+            yield* Ref.set(current, next);
+            return next;
+          }),
+      });
+    }),
+  );
+};
+
+const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, withDispatcher = false) => {
+  const dispatcher = fixtureDispatcher("box");
+  return servePeer(
     box,
     Layer.mergeAll(
-      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerOrchestratorToolkit.pipe(
+        Layer.provide(withDispatcher ? dispatcher : Layer.empty),
+      ),
+      ...(withDispatcher
+        ? [McpHttpServer.layerDispatcherToolkit.pipe(Layer.provide(dispatcher))]
+        : []),
       McpHttpServer.layerProjectRegistration,
       McpHttpServer.layerThreadToolkit,
     )
@@ -317,6 +415,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       )
       .pipe(
         Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+        Layer.provide(Layer.mock(ThreadImportService.ThreadImportService)({})),
         Layer.provide(boxLaunches(seen)),
         Layer.provide(
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -349,6 +448,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
         Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
       ),
   );
+};
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -371,9 +471,11 @@ const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
   const layerHere = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerDispatcherToolkit,
     McpHttpServer.layerProjectRegistration,
     McpHttpServer.layerThreadToolkit,
   ).pipe(
+    Layer.provide(fixtureDispatcher("laptop")),
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
@@ -444,6 +546,10 @@ const makeLaptop = Effect.gen(function* () {
           followUp: (_scope, _environmentId, _request, sent) => Effect.succeed(sent),
         }),
         Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+        Layer.merge(
+          Layer.mock(ThreadImportService.ThreadImportService)({}),
+          HandoffTestkit.layerUnused,
+        ),
       ),
     ),
     Layer.fresh,
@@ -480,13 +586,87 @@ const makeLaptop = Effect.gen(function* () {
         ),
         Effect.provideService(McpSchema.McpServerClient, mcpClient),
       );
-  return { links: Context.get(linking, PeerLinks.PeerLinks), call };
+  const callAsClient = (name: string, args: Record<string, unknown>) =>
+    server.callTool({ name, arguments: args }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scopeOf("outside-client"),
+        requestNamespace: "client:session-1",
+        thread: undefined,
+        client: { sessionId: "session-1", label: "claude.ai", access: "read-only" },
+      }),
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+    );
+  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
 });
 
 const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect("reads and rotates Dispatcher locally and on a versioned linked host", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* makeLaptop;
+      const local = yield* a.callAsClient("t3_dispatcher_get", {});
+      expect(local.structuredContent).toMatchObject({ status: "unbound", revision: 0 });
+      const localArgs = { clientRequestId: "local-rotate", expectedRevision: 0 };
+      const refused = yield* a.callAsClient("t3_dispatcher_rotate", localArgs);
+      expect(failureOf(refused)).toMatchObject({ code: "capability_denied" });
+      const localRotate = yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", localArgs);
+      expect(localRotate.structuredContent).toMatchObject({
+        revision: 1,
+        binding: { threadId: "laptop-dispatcher" },
+      });
+
+      const remoteArgs = {
+        environmentId: box.environmentId,
+        clientRequestId: "linked-rotate",
+        expectedRevision: 0,
+      };
+      const newer = yield* serveBox(yield* Ref.make(nothingSeen), yield* Ref.make(""), true);
+      yield* linkTo(a.links, newer, "full-access");
+      const advertised = yield* a.callAsClient("orchestrator_capabilities", {
+        environmentId: box.environmentId,
+      });
+      expect(advertised.structuredContent).toMatchObject({
+        features: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION },
+      });
+      const peer = yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", remoteArgs);
+      expect(peer.structuredContent).toMatchObject({
+        revision: 1,
+        binding: { threadId: "box-dispatcher" },
+      });
+      const replay = yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", remoteArgs);
+      expect(replay.structuredContent).toEqual(peer.structuredContent);
+      const read = yield* a.callAsClient("t3_dispatcher_get", { environmentId: box.environmentId });
+      expect(read.structuredContent).toEqual(peer.structuredContent);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("refuses Dispatcher calls to a linked host without the capability", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* makeLaptop;
+      const older = yield* serveBox(yield* Ref.make(nothingSeen), yield* Ref.make(""));
+      yield* linkTo(a.links, older, "full-access");
+      const environmentId = box.environmentId;
+      for (const result of [
+        yield* a.callAsClient("t3_dispatcher_get", { environmentId }),
+        yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", {
+          environmentId,
+          clientRequestId: "linked-unsupported",
+        }),
+      ]) {
+        expect(failureOf(result)).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("Dispatcher slots"),
+        });
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(
@@ -564,6 +744,125 @@ it.effect("an agent here works on a linked environment's threads within its own 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "a policy turning links off stops existing ones from reading threads or probing peers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<Seen>(nothingSeen);
+        const linkSession = yield* Ref.make("");
+        const b = yield* serveBox(seen, linkSession);
+        const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+        yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
+        yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+
+        const readThread = Effect.gen(function* () {
+          const forwarding = yield* PeerForwarding.PeerForwarding;
+          return yield* forwarding.readThread(
+            {
+              environmentId: laptop.environmentId,
+              requestNamespace: "client:test",
+              thread: undefined,
+              client: { sessionId: "test", label: "Test", access: "full-access" },
+              capabilities: new Set(["orchestration"]),
+              issuedAt: 1,
+            },
+            box.environmentId,
+            { threadId: boxThread },
+          );
+        }).pipe(
+          Effect.provide(
+            PeerForwarding.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.mock(ThreadManagement.ThreadManagementService)({}),
+                  // Jones forwarding looks projects up; a locked or unlinked read never reaches it.
+                  Layer.mock(ProjectService.ProjectService)({}),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* readThread.pipe(Effect.provideContext(linking));
+
+        const policy = {
+          organization: "Example Corp",
+          lockedSettings: [],
+          limits: { linkedEnvironments: false },
+        };
+        const locked = yield* Layer.build(
+          layerLinkingEnvironment(
+            laptop,
+            Layer.succeed(
+              ServerSecretStore.ServerSecretStore,
+              Context.get(linking, ServerSecretStore.ServerSecretStore),
+            ),
+            Layer.succeed(SqlClient.SqlClient, Context.get(linking, SqlClient.SqlClient)),
+            ServerSettings.layerTest({}, policy),
+          ),
+        );
+        yield* Ref.set(b.probes, 0);
+        yield* Ref.set(b.bearers, []);
+        const read = yield* readThread.pipe(Effect.provideContext(locked), Effect.result);
+        const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
+        const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
+        expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
+        expect
+          .soft(links)
+          .toMatchObject([
+            { environmentId: box.environmentId, status: "unreachable", lastError: message },
+          ]);
+        expect.soft(yield* Ref.get(b.probes)).toBe(0);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("authenticates the origin of a forwarded wait for an accepted SEND", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const receiver = yield* serveBox(seen, linkSession);
+      const sender = yield* makeLaptop;
+      yield* linkTo(sender.links, receiver, "auto");
+      const { sessionId } = (yield* receiver.linkedSessions)[0]!;
+      yield* Ref.set(linkSession, sessionId);
+
+      const caller = "thread:laptop-full";
+      const sent = yield* sender.call(caller, "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "Continue the task.",
+        clientRequestId: "original-send",
+        expectedThreadCreatedAt: DateTime.formatIso(liveThreadShell(boxThread).createdAt),
+      });
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const { sendProofs } = yield* Ref.get(seen);
+      expect(sendProofs).toHaveLength(1);
+      const proof = sendProofs[0]!;
+      const wait = (remoteTaskSend: RemoteTaskSendProof) =>
+        sender.call(caller, "t3_thread_wait", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          remoteTaskSend,
+        });
+      const waited = yield* wait(proof);
+      expect(waited.isError, JSON.stringify(waited.content)).toBe(false);
+      expect((yield* Ref.get(seen)).waits.at(-1)?.delegatedResultForSend).toEqual({
+        messageId: (sent.structuredContent as { messageId: string }).messageId,
+        origin: { sessionId, environmentId: laptop.environmentId, threadId: caller },
+      });
+      const wrongDigest = proof.requestDigest === "0".repeat(64) ? "f" : "0";
+      const refused = yield* wait({ ...proof, requestDigest: wrongDigest.repeat(64) });
+      expect(failureOf(refused)).toMatchObject({ code: "request_conflict" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("keeps a forwarded wait short and its retries scoped to the caller", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -574,10 +873,19 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       yield* linkTo(a.links, b, "auto");
       yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
 
-      const waited = yield* a.call("thread:laptop-full", "t3_thread_wait", {
+      const overCap = yield* a.call("thread:laptop-full", "t3_thread_wait", {
         environmentId: box.environmentId,
         threadId: boxThread,
         timeoutMs: 600_000,
+      });
+      expect(failureOf(overCap)).toMatchObject({ code: "invalid_request" });
+      expect(failureOf(overCap)?.message).toContain("45000");
+      expect((yield* Ref.get(seen)).waits).toEqual([]);
+
+      const waited = yield* a.call("thread:laptop-full", "t3_thread_wait", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        timeoutMs: 45_000,
       });
       expect(waited.structuredContent).toEqual({
         threadId: boxThread,
@@ -585,7 +893,6 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
         status: "completed",
         timedOut: false,
       });
-      // One capped piece, so the caller's MCP request returns before its client times out.
       expect((yield* Ref.get(seen)).waits.map(({ timeoutMs }) => timeoutMs)).toEqual([45_000]);
 
       const send = (caller: string, clientRequestId: string) =>
@@ -605,6 +912,62 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       expect(retried).toBe(first);
       expect(other).not.toBe(first);
       expect(first).not.toContain("same-key");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("looks up an ordinary linked SEND by the original caller key without sending again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const session = yield* Ref.make("");
+      const receiver = yield* serveBox(seen, session);
+      const sender = yield* makeLaptop;
+      yield* linkTo(sender.links, receiver, "auto");
+      yield* Ref.set(session, (yield* receiver.linkedSessions)[0]!.sessionId);
+      const caller = "thread:laptop-full";
+      const request = {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        clientRequestId: "lost-response",
+      };
+      const lookup = (who: string, input = request) =>
+        sender.call(who, "t3_thread_send_receipt", input);
+      const original = yield* sender.call(caller, "t3_thread_send", {
+        ...request,
+        message: "Synthetic message",
+      });
+      expect(original.isError).toBe(false);
+      const before = yield* Ref.get(seen);
+      expect(before.sends).toHaveLength(1);
+      const recovered = yield* lookup(caller);
+      const result = original.structuredContent;
+      if (!result || typeof result !== "object" || !("messageId" in result))
+        return yield* Effect.die("Expected a send receipt");
+      expect(recovered.structuredContent).toEqual({
+        outcome: "accepted",
+        sent: {
+          messageId: result.messageId,
+          runId: boxRun,
+          status: "running",
+          delivery: "started",
+        },
+      });
+      const unknown = { outcome: "unknown", sent: null };
+      expect((yield* lookup("thread:laptop-other")).structuredContent).toEqual(unknown);
+      expect(
+        (yield* lookup(caller, { ...request, threadId: usersThread })).structuredContent,
+      ).toEqual(unknown);
+      expect(
+        (yield* lookup(caller, { ...request, clientRequestId: "absent" })).structuredContent,
+      ).toEqual(unknown);
+      expect(yield* Ref.get(seen)).toEqual(before);
+      const conflict = yield* sender.call(caller, "t3_thread_send", {
+        ...request,
+        message: "Different message",
+      });
+      expect(failureOf(conflict)?.code).toBe("request_conflict");
+      expect((yield* Ref.get(seen)).sends).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -704,7 +1067,11 @@ it.effect("brings a repository to a linked environment, only through full access
           environmentId: box.environmentId,
           ...args,
         });
-        expect(failureOf(refused), name).toMatchObject({ code: "capability_denied" });
+        const failure = failureOf(refused);
+        expect(failure, name).toMatchObject({ code: "capability_denied" });
+        // The agent's thread is full access; what holds it is the link's access.
+        expect(failure.message, name).toContain("linked environment");
+        expect(failure.message, name).not.toContain("calling thread");
       }
       expect((yield* Ref.get(seen)).clones).toHaveLength(1);
       expect((yield* Ref.get(seen)).projects).toHaveLength(1);
@@ -734,6 +1101,33 @@ it.effect("runs any tool that takes a linked environment there", () =>
       });
       expect(archived.isError).toBe(false);
       expect((yield* Ref.get(seen)).stops).toEqual([`thread.archive ${boxThread}`]);
+      // A cursorless read from here gets the newest page there, as it does locally.
+      const read = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+      });
+      expect(read.isError).toBe(false);
+      const clientRead = yield* a.callAsClient("t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+      });
+      expect(clientRead.isError).toBe(false);
+      expect((yield* Ref.get(seen)).reads).toEqual([
+        { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
+        { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
+      ]);
+      // An item read names its own page, and `historySource` stays on this side of the link.
+      const itemRead = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        itemId: "item-synthetic",
+        historySource: "live",
+      });
+      expect(itemRead.isError).toBe(false);
+      // No forwarded newest-page cursor: the box applies its own unbounded item lookup.
+      expect((yield* Ref.get(seen)).reads.slice(2)).toEqual([
+        { beforePosition: Infinity, itemId: "item-synthetic", limit: 10, view: "messages" },
+      ]);
 
       // This environment's own id keeps the call here.
       const own = yield* a.call("thread:laptop-full", "t3_thread_configure", {
@@ -955,7 +1349,14 @@ it.effect(
       Effect.provide(
         PeerForwarding.layer.pipe(
           Layer.provide(NodeCrypto.layer),
-          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) })),
+          Layer.provide(Sqlite.layerMemory),
+          Layer.provide(
+            Layer.mock(PeerLinks.PeerLinks)({
+              disabled: undefined,
+              enabled: Effect.succeed(true),
+              currentGeneration: () => Effect.succeedSome("original-link"),
+            }),
+          ),
           Layer.provide(
             Layer.mock(ProjectService.ProjectService)({
               getById: (id) => Effect.succeedSome({ id, title: "Source project" } as never),
@@ -964,6 +1365,7 @@ it.effect(
           Layer.provide(
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+              getThreadRecords: (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id))),
             }),
           ),
           Layer.provide(
@@ -994,6 +1396,129 @@ it.effect(
     );
   },
 );
+
+it.effect("keeps an older peer's linked task wait independent of unrelated work", () => {
+  const version = "t3.remote-task-named-settlement/v1";
+  const sendVersion = "jones.remote-task-send-settlement/v1";
+  let advertised: string | undefined;
+  let advertisedSend: string | undefined;
+  const requests: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: laptop.environmentId,
+    requestNamespace: "source-session",
+    issuedAt: 1,
+    capabilities: new Set(["orchestration"]),
+    client: undefined,
+    thread: {
+      threadId: ThreadId.make("thread:source"),
+      providerSessionId: "source-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  const continuation = RunId.make("run:box-continued");
+  return Effect.gen(function* () {
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    for (advertised of [undefined, "t3.remote-task-named-settlement/v2", version]) {
+      const waited = yield* forwarding.waitForThread(
+        scope,
+        box.environmentId,
+        {
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          observeBlockingQuestions: true,
+        },
+        { namedSettlementOnly: true },
+      );
+      expect(waited).toMatchObject({ runId: continuation, status: "completed", timedOut: false });
+      expect(requests.at(-2)?.tool).toBe("orchestrator_capabilities");
+      expect(requests.at(-1)?.arguments).toMatchObject({
+        threadId: boxThread,
+        runId: boxRun,
+        observeBlockingQuestions: true,
+      });
+      expect(requests.at(-1)?.arguments.untilDelegatedWorkSettled).toBe(
+        advertised === version ? true : undefined,
+      );
+    }
+    advertised = version;
+    const remoteTaskSend = {
+      clientRequestId: "restart-send",
+      requestDigest: "d".repeat(64),
+      threadCreatedAt: "2026-01-01T12:00:00.000Z",
+    };
+    const waitForRestart = () =>
+      forwarding.waitForThread(
+        scope,
+        box.environmentId,
+        {
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          remoteTaskSend,
+        },
+        { namedSettlementOnly: true, expectedGeneration: "peer-generation" },
+      );
+    const previousRequests = requests.length;
+    const refused = yield* waitForRestart().pipe(Effect.flip);
+    expect(refused.code).toBe("orchestration_error");
+    expect(requests.slice(previousRequests).map(({ tool }) => tool)).toEqual([
+      "orchestrator_capabilities",
+    ]);
+    advertisedSend = sendVersion;
+    yield* waitForRestart();
+    expect(requests.at(-1)).toMatchObject({
+      tool: "t3_thread_wait",
+      expectedGeneration: "peer-generation",
+      arguments: { runId: boxRun, untilDelegatedWorkSettled: true, remoteTaskSend },
+    });
+  }).pipe(
+    Effect.provide(
+      PeerForwarding.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(PeerLinks.PeerLinks)({
+            disabled: "Linked environments is turned off by policy.",
+            enabled: Effect.succeed(false),
+          }),
+        ),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                requests.push(input);
+                if (input.tool === "orchestrator_capabilities")
+                  return {
+                    ...legacyCapabilities,
+                    features: {
+                      ...legacyCapabilities.features,
+                      remoteTaskNamedSettlementVersion: advertised,
+                      remoteTaskSendSettlementVersion: advertisedSend,
+                    },
+                  } as never;
+                return {
+                  threadId: boxThread,
+                  runId: continuation,
+                  status: "completed",
+                  // The legacy receiver waits for a newer run that is still blocked on approval.
+                  timedOut:
+                    advertised !== version && input.arguments.untilDelegatedWorkSettled === true,
+                } as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("refuses a launch there above the link's access, naming the link", () =>
   Effect.scoped(
@@ -1026,4 +1551,53 @@ it.effect("refuses a launch there above the link's access, naming the link", () 
       expect(failureOf(yield* launchAboveLink).message).toContain("expired");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const refusedRead = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const beforePositionRefusal = refusedRead(
+  `Invalid parameters for tool 't3_thread_read': Unknown argument "beforePosition". Accepted arguments: limit, view.`,
+);
+
+it("recognizes only a validation refusal of beforePosition", () => {
+  const cases: Array<[OrchestratorMcpFailure, boolean]> = [
+    [beforePositionRefusal, true],
+    [
+      refusedRead(
+        `Invalid parameters for tool 't3_thread_read': Unknown arguments "runLimit", "beforePosition". Accepted arguments: limit.`,
+      ),
+      true,
+    ],
+    [refusedRead(`Invalid parameters for tool 't3_thread_read': Unknown argument "limit".`), false],
+    // A thread id can carry the same words; only the refusal's code and prefix count.
+    [
+      new OrchestratorMcpFailure({
+        code: "thread_not_found",
+        message: `Thread Unknown argument "beforePosition". Accepted arguments: x. is no longer available.`,
+      }),
+      false,
+    ],
+  ];
+  for (const [failure, expected] of cases) {
+    expect(PeerForwarding.refusesBeforePosition(failure)).toBe(expected);
+  }
+});
+
+it.effect("retries a newest-page read without its cursor when the peer refuses the cursor", () =>
+  Effect.gen(function* () {
+    const sent: Array<unknown> = [];
+    const olderPeer = (args: unknown): Effect.Effect<string, OrchestratorMcpFailure> => {
+      sent.push(args);
+      return "beforePosition" in (args as object)
+        ? Effect.fail(beforePositionRefusal)
+        : Effect.succeed("forward page");
+    };
+    const params = { threadId: "thread:box-auto", limit: 35 };
+    const newest = { ...params, beforePosition: Number.MAX_SAFE_INTEGER };
+
+    const page = yield* PeerForwarding.readNewestOrRetry(olderPeer, newest, params);
+
+    expect(page).toBe("forward page");
+    expect(sent).toEqual([newest, params]);
+  }),
 );

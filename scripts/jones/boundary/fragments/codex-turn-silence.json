@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "codex-turn-silence",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/codex/CodexTurnSilence.ts",
+    "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+    "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "to": "apps/server/src/jones/provider/codex/CodexTurnSilence.ts"
+    }
+  ]
+}

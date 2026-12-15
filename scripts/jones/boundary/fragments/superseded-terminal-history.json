@@ -18,6 +18,10 @@
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {
+      "from": "apps/server/src/mcp/McpGateway.test.ts",
+      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
+    },
+    {
       "from": "apps/server/src/mcp/McpHttpServer.test.ts",
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
@@ -38,35 +42,7 @@
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/CheckpointRollbackService.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProjectionControlReads.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {

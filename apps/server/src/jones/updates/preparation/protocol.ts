@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // The preparation worker runs outside any Effect runtime. Parent and worker share these
 // shapes and bounds; every value crossing the process boundary is decoded, never trusted.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -64,6 +65,7 @@ export type PreparationJob =
   | {
       readonly kind: "stage";
       readonly candidate: JonesActionsCandidate;
+      readonly storage?: "private" | "legacy";
       readonly cacheRoot: string;
       readonly dbPath: string;
       readonly activeVersion: string;
@@ -193,10 +195,12 @@ function decodeJob(value: unknown): PreparationJob | undefined {
   return r.kind === "stage" &&
     candidate !== undefined &&
     absolute(r.cacheRoot) &&
+    (r.storage === undefined || r.storage === "private" || r.storage === "legacy") &&
     absolute(r.dbPath)
     ? {
         kind: "stage",
         candidate: candidate as unknown as JonesActionsCandidate,
+        ...(r.storage === undefined ? {} : { storage: r.storage }),
         cacheRoot: r.cacheRoot,
         dbPath: r.dbPath,
         activeVersion: r.activeVersion,
@@ -400,11 +404,15 @@ export function preparationFailureError(failure: PreparationFailure): Error {
 
 /** Reads an owner-controlled regular file of at most `limit` bytes without following a link. */
 export async function readBoundedJson(file: string, limit: number): Promise<unknown> {
-  const handle = await NodeFSP.open(file, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
+  const handle = await NodeFSP.open(
+    file,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+  );
   try {
     const stat = await handle.stat();
     if (
       !stat.isFile() ||
+      stat.nlink !== 1 ||
       stat.size > limit ||
       (stat.mode & 0o022) !== 0 ||
       (typeof process.getuid === "function" && stat.uid !== process.getuid())
@@ -419,8 +427,34 @@ export async function readBoundedJson(file: string, limit: number): Promise<unkn
   }
 }
 
-/** Publishes `value` as a complete file: partial write, fsync, rename, then directory fsync. */
-export async function writeDurableJson(file: string, value: unknown, limit: number): Promise<void> {
+// The standalone ledger requires inode identity and no-follow directory handles.
+// Keep its publication faults isolated from worker results and lifecycle writes.
+export const preparationHistoryIO = {
+  join: NodePath.join,
+  dirname: NodePath.dirname,
+  sha256: (bytes: string) => NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
+  inspect: (path: string) => NodeFSP.lstat(path, { bigint: true }),
+  openDirectory: (path: string) =>
+    NodeFSP.open(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_DIRECTORY,
+    ),
+  createPartial: async (file: string) => {
+    const path = file + "." + NodeCrypto.randomUUID() + ".partial";
+    return { path, handle: await NodeFSP.open(path, "wx", 0o600) };
+  },
+  rename: NodeFSP.rename,
+  readdir: (path: string) => NodeFSP.readdir(path),
+  unlink: NodeFSP.unlink,
+};
+
+/** Publishes a complete, synced file, optionally reserving a previously unused destination. */
+export async function writeDurableJson(
+  file: string,
+  value: unknown,
+  limit: number,
+  publication: "replace" | "create" = "replace",
+): Promise<void> {
   const bytes = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
   if (bytes.length > limit) throw new Error("A preparation file exceeds its bound.");
   const partial = `${file}.partial`;
@@ -431,7 +465,13 @@ export async function writeDurableJson(file: string, value: unknown, limit: numb
   } finally {
     await handle.close();
   }
-  await NodeFSP.rename(partial, file);
+  if (publication === "create") {
+    try {
+      await NodeFSP.link(partial, file);
+    } finally {
+      await NodeFSP.unlink(partial);
+    }
+  } else await NodeFSP.rename(partial, file);
   const directory = await NodeFSP.open(NodePath.dirname(file), "r");
   try {
     await directory.sync();

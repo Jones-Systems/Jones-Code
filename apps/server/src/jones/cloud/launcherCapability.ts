@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // The detached launcher publishes native process evidence without loading the server runtime.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -21,6 +22,7 @@ export interface LauncherCapabilityReceipt {
   readonly launcherProtocol: 4;
   readonly qualifiedUpdatesProtocol: 1;
   readonly startupGateProtocol: 1;
+  readonly privateStageProtocol?: 1;
   readonly updateSettlementProtocol?: 1;
   readonly launcherHandoffProtocol?: 1;
   readonly launcherPointer?: Pick<
@@ -55,6 +57,7 @@ function decode(value: unknown): LauncherCapabilityReceipt {
     receipt.launcherProtocol !== 4 ||
     receipt.qualifiedUpdatesProtocol !== 1 ||
     receipt.startupGateProtocol !== 1 ||
+    (receipt.privateStageProtocol !== undefined && receipt.privateStageProtocol !== 1) ||
     (receipt.updateSettlementProtocol !== undefined && receipt.updateSettlementProtocol !== 1) ||
     typeof receipt.baseDir !== "string" ||
     !NodePath.isAbsolute(receipt.baseDir) ||
@@ -197,7 +200,7 @@ export async function publishLauncherCapabilityReceipt(
 ): Promise<void> {
   decode(receipt);
   const directory = NodePath.dirname(receiptPath(receipt.baseDir));
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   await readOwned(receipt.baseDir, NodeOS.userInfo().uid);
   const scratch = NodePath.join(directory, `.jones-launcher-capability-${NodeCrypto.randomUUID()}`);
   const handle = await NodeFSP.open(scratch, "wx", 0o600);

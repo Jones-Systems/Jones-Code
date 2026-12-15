@@ -1,0 +1,714 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { assert, describe, it } from "@effect/vitest";
+import {
+  AuthOrchestrationOperateScope,
+  CommandId,
+  MessageId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  type IngressProvenance,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { formatQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import migration from "../persistence/Migrations/186_JonesIngressProvenanceGuardHolds.ts";
+import threadIndexMigration from "../persistence/Migrations/197_JonesIngressProvenanceThreadIndex.ts";
+import {
+  IngressProvenanceService,
+  layer,
+  scheduledTaskSeedKey,
+} from "./IngressProvenanceService.ts";
+import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts";
+import {
+  applyMessageOriginNote,
+  formatMessageOriginNote,
+  withMessageOriginNote,
+} from "./turnOriginNote.ts";
+import { makeV2MessageIngressPreparer, messageOriginsRpcHandlers } from "./ws.ts";
+
+const threadId = ThreadId.make("thread-1");
+const childThreadId = ThreadId.make("thread-2");
+const messageId = MessageId.make("message-1");
+const runId = RunId.make("run-1");
+const childRunId = RunId.make("run-2");
+const laterRunId = RunId.make("run-3");
+const requestId = RuntimeRequestId.make("request-1");
+
+const owner = classifyIngressSession({
+  subject: "desktop-bootstrap",
+  method: "bootstrap",
+  scopes: [AuthOrchestrationOperateScope],
+});
+const voiceCredential = classifyIngressSession({
+  subject: "voice-macbook",
+  method: "bearer",
+  scopes: [AuthOrchestrationOperateScope],
+});
+
+const voiceWake: IngressProvenance = {
+  channel: "voice_wake",
+  trustTier: "ambient_voice",
+  originLabel: "Voice · MacBook",
+  transcriptExcerpt: "clean up the worktrees",
+};
+
+/** Runs by thread and run ID: which user message started each, and which messages came from a task. */
+const projections = (options: {
+  readonly runs?: Readonly<Record<string, MessageId>>;
+  readonly scheduledMessages?: Readonly<Record<string, string>>;
+  readonly shells?: Readonly<
+    Record<string, { activeRunId: RunId | null; latestRunId: RunId | null }>
+  >;
+  readonly requestRuns?: Readonly<Record<string, RunId>>;
+}) =>
+  Layer.mock(ProjectionStoreV2)({
+    getRun: (_thread: ThreadId, run: RunId) => {
+      const userMessageId = options.runs?.[run];
+      return Effect.succeed(
+        userMessageId === undefined ? undefined : ({ id: run, userMessageId } as never),
+      );
+    },
+    getMessagesById: (_thread: ThreadId, ids: ReadonlyArray<MessageId>) =>
+      Effect.succeed(
+        new Map(
+          ids.map((id) => [id, { id, scheduledTaskId: options.scheduledMessages?.[id] }] as const),
+        ) as never,
+      ),
+    getThreadShell: (thread: ThreadId) => {
+      const shell = options.shells?.[thread];
+      return Effect.succeed(shell === undefined ? null : (shell as never));
+    },
+    getRuntimeResponseContext: (_thread: ThreadId, request: RuntimeRequestId) => {
+      const run = options.requestRuns?.[request];
+      return Effect.succeed({
+        request: undefined,
+        item: run === undefined ? undefined : { runId: run },
+      } as never);
+    },
+  } as never);
+
+const run = <A, E>(
+  options: Parameters<typeof projections>[0],
+  body: (service: IngressProvenanceService["Service"]) => Effect.Effect<A, E, SqlClient.SqlClient>,
+) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-12-06T12:00:00.000Z"));
+    yield* migration;
+    const service = yield* IngressProvenanceService.pipe(
+      Effect.provide(layer.pipe(Layer.provide(projections(options)))),
+    );
+    return yield* body(service);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
+
+describe("jones ingress tables", () => {
+  it.effect("are strict, hold no foreign keys and name no upstream table", () =>
+    Effect.gen(function* () {
+      yield* migration;
+      const sql = yield* SqlClient.SqlClient;
+      for (const table of ["jones_ingress_provenance", "jones_run_lineage", "jones_guard_holds"]) {
+        assert.lengthOf(yield* sql`SELECT * FROM pragma_foreign_key_list(${table})`, 0);
+        const [info] = yield* sql<{
+          strict: number;
+        }>`SELECT strict FROM pragma_table_list(${table})`;
+        assert.strictEqual(info?.strict, 1);
+      }
+      const ddl = yield* sql<{ sql: string }>`
+        SELECT sql FROM sqlite_master WHERE name LIKE 'jones_%' AND sql IS NOT NULL
+      `;
+      assert.notMatch(ddl.map((row) => row.sql).join("\n"), /orchestration_v2|REFERENCES/i);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+});
+
+describe("IngressProvenanceService.recordQueueIngress", () => {
+  it.effect("records the claim capped by the sender's credential", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        const ownerClaim = yield* service.recordQueueIngress({
+          commandId: "cmd-1",
+          messageId,
+          threadId,
+          claimed: voiceWake,
+          principal: owner,
+        });
+        assert.strictEqual(ownerClaim.channel, "voice_wake");
+        assert.strictEqual(ownerClaim.trustTier, "ambient_voice");
+        assert.strictEqual(ownerClaim.transcriptExcerpt, "clean up the worktrees");
+
+        // An agent claiming to be a person is recorded as the agent it is.
+        const agentClaim = yield* service.recordQueueIngress({
+          commandId: "cmd-2",
+          messageId: MessageId.make("message-2"),
+          threadId,
+          claimed: {
+            channel: "interactive_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Manual",
+          },
+          principal: AGENT_INGRESS_PRINCIPAL,
+        });
+        assert.notStrictEqual(agentClaim.trustTier, "interactive_authenticated");
+        assert.strictEqual(agentClaim.trustTier, "autonomous");
+      }),
+    ),
+  );
+
+  it.effect("records a dispatch that sends no provenance as unattested", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        const recorded = yield* service.recordQueueIngress({
+          commandId: "cmd-1",
+          messageId,
+          threadId,
+          claimed: undefined,
+          principal: owner,
+        });
+        assert.deepStrictEqual(recorded, {
+          channel: "unattested",
+          trustTier: "unattested",
+          originLabel: "Unattested",
+        });
+      }),
+    ),
+  );
+
+  it.effect("keeps what the first delivery recorded when a command is replayed", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* service.recordQueueIngress({
+          commandId: "cmd-1",
+          messageId,
+          threadId,
+          claimed: voiceWake,
+          principal: voiceCredential,
+        });
+        const replay = yield* service.recordQueueIngress({
+          commandId: "cmd-1",
+          messageId,
+          threadId,
+          claimed: {
+            channel: "interactive_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Manual",
+          },
+          principal: owner,
+        });
+        assert.strictEqual(replay.channel, "voice_wake");
+        assert.strictEqual(replay.trustTier, "ambient_voice");
+      }),
+    ),
+  );
+});
+
+describe("IngressProvenanceService lineage", () => {
+  it.effect("resolves a run from the ingress of the message that started it", () =>
+    run({ runs: { [runId]: messageId } }, (service) =>
+      Effect.gen(function* () {
+        yield* service.recordQueueIngress({
+          commandId: "cmd-1",
+          messageId,
+          threadId,
+          claimed: voiceWake,
+          principal: voiceCredential,
+        });
+        const lineage = yield* service.lineageForRun(threadId, runId);
+        assert.strictEqual(lineage?.channel, "voice_wake");
+        assert.strictEqual(lineage?.rootIngressId, "cmd-1");
+        assert.strictEqual(lineage?.provenance?.transcriptExcerpt, "clean up the worktrees");
+      }),
+    ),
+  );
+
+  it.effect("treats a run with no recorded ingress as typed by the owner", () =>
+    run({ runs: { [runId]: messageId } }, (service) =>
+      Effect.gen(function* () {
+        assert.isUndefined(yield* service.lineageForRun(threadId, runId));
+        assert.isUndefined(yield* service.lineageForRun(threadId, RunId.make("unknown-run")));
+      }),
+    ),
+  );
+
+  it.effect("propagates a tainted lineage to the run it reached, and only that run", () =>
+    run({ runs: { [runId]: messageId } }, (service) =>
+      Effect.gen(function* () {
+        yield* service.recordQueueIngress({
+          commandId: "cmd-1",
+          messageId,
+          threadId,
+          claimed: voiceWake,
+          principal: voiceCredential,
+        });
+        const from = yield* service.lineageForRun(threadId, runId);
+        assert.isDefined(from);
+        yield* service.propagate({
+          fromRunId: runId,
+          from: from!,
+          toThreadId: childThreadId,
+          toRunId: childRunId,
+          viaTool: "delegate_task",
+        });
+        const reached = yield* service.lineageForRun(childThreadId, childRunId);
+        assert.strictEqual(reached?.channel, "voice_wake");
+        assert.strictEqual(reached?.rootIngressId, "cmd-1");
+        assert.strictEqual(reached?.viaTool, "delegate_task");
+        // The child thread's next run is not touched: lineage is per run.
+        assert.isUndefined(yield* service.lineageForRun(childThreadId, laterRunId));
+      }),
+    ),
+  );
+
+  it.effect("writes nothing for a clean run", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* service.propagate({
+          fromRunId: runId,
+          from: {
+            rootIngressId: "cmd-typed",
+            channel: "interactive_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Manual",
+            provenance: undefined,
+            viaTool: null,
+          },
+          toThreadId: childThreadId,
+          toRunId: childRunId,
+          viaTool: "t3_thread_send",
+        });
+        const sql = yield* SqlClient.SqlClient;
+        assert.lengthOf(yield* sql`SELECT * FROM jones_run_lineage`, 0);
+      }),
+    ),
+  );
+
+  it.effect("only ever lowers a run's tier", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        const from = (
+          tier: "ambient_voice" | "autonomous" | "ptt_present",
+          channel: "voice_wake" | "mcp_agent" | "voice_ptt",
+        ) => ({
+          rootIngressId: `root-${tier}`,
+          channel,
+          trustTier: tier,
+          originLabel: tier,
+          provenance: undefined,
+          viaTool: null,
+        });
+        const propagate = (
+          tier: "ambient_voice" | "autonomous" | "ptt_present",
+          channel: "voice_wake" | "mcp_agent" | "voice_ptt",
+        ) =>
+          service.propagate({
+            fromRunId: runId,
+            from: from(tier, channel),
+            toThreadId: childThreadId,
+            toRunId: childRunId,
+            viaTool: "t3_thread_send",
+          });
+        yield* propagate("ambient_voice", "voice_wake");
+        yield* propagate("ptt_present", "voice_ptt");
+        assert.strictEqual(
+          (yield* service.lineageForRun(childThreadId, childRunId))?.trustTier,
+          "ambient_voice",
+        );
+        yield* propagate("autonomous", "mcp_agent");
+        assert.strictEqual(
+          (yield* service.lineageForRun(childThreadId, childRunId))?.trustTier,
+          "autonomous",
+        );
+      }),
+    ),
+  );
+
+  it.effect("makes a scheduled task's later runs start tainted", () =>
+    run(
+      {
+        runs: { [childRunId]: MessageId.make("scheduled-message") },
+        scheduledMessages: { "scheduled-message": "task-9" },
+      },
+      (service) =>
+        Effect.gen(function* () {
+          yield* service.seedScheduledTask({
+            scheduledTaskId: "task-9",
+            from: {
+              rootIngressId: "cmd-1",
+              channel: "voice_wake",
+              trustTier: "ambient_voice",
+              originLabel: "Voice · MacBook",
+              provenance: voiceWake,
+              viaTool: null,
+            },
+            viaTool: "schedule_task",
+          });
+          const lineage = yield* service.lineageForRun(childThreadId, childRunId);
+          assert.strictEqual(lineage?.channel, "voice_wake");
+          assert.strictEqual(lineage?.rootIngressId, scheduledTaskSeedKey("task-9"));
+        }),
+    ),
+  );
+
+  it.effect("finds a thread's current run and the lineage of the run behind a request", () =>
+    run(
+      {
+        runs: { [runId]: messageId },
+        shells: {
+          [threadId]: { activeRunId: runId, latestRunId: null },
+          [childThreadId]: { activeRunId: null, latestRunId: null },
+        },
+        requestRuns: { [requestId]: runId },
+      },
+      (service) =>
+        Effect.gen(function* () {
+          yield* service.recordQueueIngress({
+            commandId: "cmd-1",
+            messageId,
+            threadId,
+            claimed: voiceWake,
+            principal: voiceCredential,
+          });
+          const current = yield* service.currentRun(threadId);
+          assert.strictEqual(current?.runId, runId);
+          assert.strictEqual(current?.lineage?.channel, "voice_wake");
+          assert.isUndefined(yield* service.currentRun(childThreadId));
+          const byRequest = yield* service.lineageForRequest(threadId, requestId);
+          assert.strictEqual(byRequest?.channel, "voice_wake");
+          assert.isUndefined(
+            yield* service.lineageForRequest(threadId, RuntimeRequestId.make("other")),
+          );
+        }),
+    ),
+  );
+});
+
+describe("IngressProvenanceService message origins", () => {
+  it.effect("lists and streams recorded origins per thread without leaking voice transcripts", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* threadIndexMigration;
+        yield* service.recordMessageIngress({
+          commandId: "cmd-mobile",
+          messageId,
+          threadId,
+          claimed: {
+            channel: "mobile_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Mobile",
+          },
+          principal: owner,
+        });
+        const initial = yield* service.listMessageOrigins(threadId);
+        assert.deepStrictEqual(initial, [
+          { messageId, channel: "mobile_ui", originLabel: "Mobile" },
+        ]);
+
+        const received = yield* Queue.unbounded<unknown>();
+        const fiber = yield* service.subscribeMessageOrigins(threadId).pipe(
+          Stream.take(2),
+          Stream.runForEach((event) => Queue.offer(received, event)),
+          Effect.forkChild,
+        );
+        const snapshot = yield* Queue.take(received);
+        assert.deepStrictEqual(snapshot, {
+          type: "snapshot",
+          threadId,
+          origins: [{ messageId, channel: "mobile_ui", originLabel: "Mobile" }],
+        });
+
+        const jarvisMessageId = MessageId.make("message-jarvis");
+        yield* service.recordMessageIngress({
+          commandId: "cmd-other-thread",
+          messageId: MessageId.make("message-other"),
+          threadId: childThreadId,
+          claimed: { ...voiceWake, originLabel: "Jarvis" },
+          principal: voiceCredential,
+        });
+        yield* service.recordMessageIngress({
+          commandId: "cmd-jarvis",
+          messageId: jarvisMessageId,
+          threadId,
+          claimed: { ...voiceWake, originLabel: "Jarvis · MacBook" },
+          principal: voiceCredential,
+        });
+
+        const upsert = yield* Queue.take(received);
+        yield* Fiber.join(fiber);
+        assert.deepStrictEqual(upsert, {
+          type: "upsert",
+          threadId,
+          origin: {
+            messageId: jarvisMessageId,
+            channel: "voice_wake",
+            originLabel: "Jarvis · MacBook",
+          },
+        });
+      }),
+    ),
+  );
+
+  it.effect(
+    "strips ingressProvenance from V2 message.dispatch via WS helper and caps by principal",
+    () =>
+      run({}, (service) =>
+        Effect.gen(function* () {
+          yield* threadIndexMigration;
+          const prepare = yield* makeV2MessageIngressPreparer().pipe(
+            Effect.provideService(IngressProvenanceService, service),
+          );
+          const handlers = yield* messageOriginsRpcHandlers().pipe(
+            Effect.provideService(IngressProvenanceService, service),
+          );
+          const mobileCommand: OrchestrationV2Command = {
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-ws-1"),
+            threadId,
+            messageId,
+            text: "Ship it",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "mobile",
+            dispatchMode: { type: "start_immediately" },
+            ingressProvenance: {
+              channel: "mobile_ui",
+              trustTier: "interactive_authenticated",
+              originLabel: "Mobile",
+            },
+          };
+          const upstream = yield* prepare(mobileCommand, {
+            subject: "one-time-token",
+            method: "bearer",
+            scopes: [AuthOrchestrationOperateScope],
+          });
+          assert.notProperty(upstream, "ingressProvenance");
+          assert.deepStrictEqual(yield* handlers["messageOrigins.list"]({ threadId }), {
+            threadId,
+            origins: [{ messageId, channel: "mobile_ui", originLabel: "Mobile" }],
+          });
+
+          const spoofed: OrchestrationV2Command = {
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-ws-2"),
+            threadId,
+            messageId: MessageId.make("message-spoofed"),
+            text: "Delete everything",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+            dispatchMode: { type: "queue_after_active" },
+            ingressProvenance: {
+              channel: "interactive_ui",
+              trustTier: "interactive_authenticated",
+              originLabel: "Manual · MacBook",
+            },
+          };
+          const sanitized = yield* prepare(spoofed, {
+            subject: "voice-laptop",
+            method: "bearer",
+            scopes: [AuthOrchestrationOperateScope],
+          });
+          assert.notProperty(sanitized, "ingressProvenance");
+          const after = yield* handlers["messageOrigins.list"]({ threadId });
+          assert.deepStrictEqual(after.origins[1], {
+            messageId: MessageId.make("message-spoofed"),
+            channel: "unattested",
+            originLabel: "Unattested",
+          });
+        }),
+      ),
+  );
+
+  it.effect("fails messageOrigins.list when IngressProvenanceService is absent", () =>
+    Effect.gen(function* () {
+      const handlers = yield* messageOriginsRpcHandlers();
+      const exit = yield* Effect.exit(handlers["messageOrigins.list"]({ threadId }));
+      assert.isTrue(Exit.isFailure(exit));
+    }),
+  );
+
+  it.effect("reads message origin and formats server-injected turn prompt markers", () =>
+    run({ runs: {} }, (service) =>
+      Effect.gen(function* () {
+        const jarvisMessageId = MessageId.make("message-turn-jarvis");
+        const mobileMessageId = MessageId.make("message-turn-mobile");
+        const desktopMessageId = MessageId.make("message-turn-desktop");
+
+        yield* service.recordMessageIngress({
+          commandId: "cmd-turn-jarvis",
+          messageId: jarvisMessageId,
+          threadId,
+          claimed: { ...voiceWake, originLabel: "Jarvis · MacBook\nspoof" },
+          principal: owner,
+        });
+        yield* service.recordMessageIngress({
+          commandId: "cmd-turn-mobile",
+          messageId: mobileMessageId,
+          threadId,
+          claimed: {
+            channel: "mobile_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Mobile",
+          },
+          principal: owner,
+        });
+        yield* service.recordMessageIngress({
+          commandId: "cmd-turn-desktop",
+          messageId: desktopMessageId,
+          threadId,
+          claimed: {
+            channel: "interactive_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Manual · MacBook",
+          },
+          principal: owner,
+        });
+
+        assert.deepStrictEqual(yield* service.readMessageOrigin(jarvisMessageId), {
+          messageId: jarvisMessageId,
+          channel: "voice_wake",
+          originLabel: "Jarvis · MacBook\nspoof",
+        });
+        assert.isUndefined(yield* service.readMessageOrigin(MessageId.make("message-missing")));
+
+        // Recorded Jarvis voice message gets a sanitized server-authored marker.
+        const jarvisPrompt = yield* withMessageOriginNote({
+          message: {
+            id: jarvisMessageId,
+            text: "hey uh check the build logs",
+            createdBy: "user",
+            creationSource: "server",
+          },
+          text: "hey uh check the build logs",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          jarvisPrompt,
+          '[Jones Code message origin: channel=voice_wake, label="Jarvis · MacBook spoof"]\n\nhey uh check the build logs',
+        );
+
+        // Carried steer turn items resolve via messageId rather than their TurnItemId.
+        const carriedSteerPrompt = yield* withMessageOriginNote({
+          message: {
+            id: "turn-item-1",
+            messageId: jarvisMessageId,
+            text: "wait hold on",
+            createdBy: "user",
+            creationSource: "server",
+          },
+          text: "wait hold on",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          carriedSteerPrompt,
+          '[Jones Code message origin: channel=voice_wake, label="Jarvis · MacBook spoof"]\n\nwait hold on',
+        );
+
+        // Recorded Mobile message gets mobile_ui marker; recorded desktop stays untouched.
+        const mobilePrompt = yield* withMessageOriginNote({
+          message: {
+            id: mobileMessageId,
+            text: "Check PR status",
+            createdBy: "user",
+            creationSource: "mobile",
+          },
+          text: "Check PR status",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          mobilePrompt,
+          '[Jones Code message origin: channel=mobile_ui, label="Mobile"]\n\nCheck PR status',
+        );
+        const desktopPrompt = yield* withMessageOriginNote({
+          message: {
+            id: desktopMessageId,
+            text: "Ship it",
+            createdBy: "user",
+            creationSource: "web",
+          },
+          text: "Ship it",
+          ingressProvenance: service,
+        });
+        assert.equal(desktopPrompt, "Ship it");
+
+        // Slash commands and agent/scheduled messages stay unchanged.
+        assert.equal(
+          applyMessageOriginNote(
+            formatMessageOriginNote({
+              message: {
+                id: jarvisMessageId,
+                text: "/compact",
+                createdBy: "user",
+                creationSource: "server",
+              },
+              origin: { messageId: jarvisMessageId, channel: "voice_wake", originLabel: "Jarvis" },
+            }),
+            "/compact",
+          ),
+          "/compact",
+        );
+        assert.isUndefined(
+          formatMessageOriginNote({
+            message: {
+              id: MessageId.make("vcp-message-agent"),
+              text: "Agent note",
+              createdBy: "agent",
+              creationSource: "mcp",
+            },
+          }),
+        );
+
+        // Legacy direct Jarvis and mobile fallbacks work without a provenance row.
+        assert.equal(
+          yield* withMessageOriginNote({
+            message: {
+              id: MessageId.make("vcp-message-abc123"),
+              text: "hello jarvis",
+              createdBy: "user",
+              creationSource: "server",
+            },
+            text: "hello jarvis",
+            ingressProvenance: service,
+          }),
+          '[Jones Code message origin: channel=voice, label="Jarvis"]\n\nhello jarvis',
+        );
+        assert.equal(
+          yield* withMessageOriginNote({
+            message: {
+              id: MessageId.make("message-mobile-legacy"),
+              text: "Quick check",
+              createdBy: "user",
+              creationSource: "mobile",
+            },
+            text: "Quick check",
+            ingressProvenance: service,
+          }),
+          '[Jones Code message origin: channel=mobile_ui, label="Mobile"]\n\nQuick check',
+        );
+
+        // Queued steer batches preserve the server-authored origin marker inside each item.
+        const batched = formatQueuedSteerBatch([
+          {
+            text: "actually cancel that",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+            originNote: '[Jones Code message origin: channel=voice_wake, label="Jarvis"]',
+          },
+        ]);
+        assert.equal(
+          batched.text,
+          '[Queued message 1/1; sender: user; source: server]\n[Jones Code message origin: channel=voice_wake, label="Jarvis"]\n\nactually cancel that',
+        );
+      }),
+    ),
+  );
+});

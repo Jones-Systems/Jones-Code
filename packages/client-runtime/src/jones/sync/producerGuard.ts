@@ -11,18 +11,27 @@ export interface SubscriptionProducer {
 
 export function makeProducerGuard(
   session: SubscriptionRef.SubscriptionRef<Option.Option<RpcSession>>,
+  /** A socket that is still synchronizing owns its subscription before `session` publishes it. */
+  openingSession?: SubscriptionRef.SubscriptionRef<Option.Option<RpcSession>>,
 ) {
   let active: SubscriptionProducer | undefined;
   const isCurrent = (producer: SubscriptionProducer) =>
     active?.session === producer.session &&
     active.subscriptionEpoch === producer.subscriptionEpoch &&
-    Option.getOrNull(SubscriptionRef.getUnsafe(session)) === producer.session;
+    (Option.getOrNull(SubscriptionRef.getUnsafe(session)) === producer.session ||
+      (openingSession !== undefined &&
+        Option.getOrNull(SubscriptionRef.getUnsafe(openingSession)) === producer.session));
   return {
     begin: (producer: SubscriptionProducer) =>
       Effect.sync(() => {
         active = producer;
       }),
     isCurrent,
+    // Drops the active producer's remaining items until a resubscribe begins a successor.
+    retire: () =>
+      Effect.sync(() => {
+        active = undefined;
+      }),
     // The state semaphore may have waited after the caller acquired its apply lock.
     // Check here so a replacement during that wait cannot commit old data or freshness.
     commit: <A>(

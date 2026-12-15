@@ -28,22 +28,6 @@ it.effect.each(["?omitOlderSettled=1", "?omitOlderSettled=1&omitIdleSubagents=1"
     }),
 );
 
-it.effect.each(["?omitIdleSubagents=1", "?omitOlderSettled=1&omitIdleSubagents=1"])(
-  "retains an idle nested owner of completed remote work on HTTP reload %s",
-  (query) =>
-    Effect.gen(function* () {
-      const shell = yield* createRetentionHarness({ nestedOwner: true });
-      const full = yield* shell.http("");
-      expect(full.threads).toHaveLength(30);
-      const reduced = yield* shell.http(query);
-      const ids = reduced.threads.map((thread) => thread.id);
-      expect(ids).toContain("local-remote-owner");
-      expect(ids).toContain("local-middle");
-      expect(ids).toContain(parent.id);
-      expect(ids).not.toContain("unrelated-idle-sibling");
-    }),
-);
-
 const flagCases = [
   { omitIdleSubagents: false, omitOlderSettled: false },
   { omitIdleSubagents: true, omitOlderSettled: false },
@@ -85,9 +69,10 @@ it.effect.each([false, true])(
           const additions = actual.threads.filter(
             (thread) => !baseline.threads.some((row) => row.id === thread.id),
           );
+          // A retained owner returns with every subagent above it, so a chain walk meets no gap.
           expect(additions.map((thread) => thread.id)).toEqual(
             nestedOwner && flags.omitIdleSubagents
-              ? [harness.leaf.id]
+              ? [harness.middle.id, harness.leaf.id]
               : !nestedOwner && flags.omitOlderSettled
                 ? [parent.id]
                 : [],

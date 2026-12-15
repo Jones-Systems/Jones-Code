@@ -84,10 +84,19 @@ export const JonesUpdateCapability = Schema.Struct({
   exactSource: Schema.optionalKey(Schema.Boolean),
   /** Exact-source staging can retire a caller-bound selection; requires download and exactSource. */
   replaceStaged: Schema.optionalKey(Schema.Boolean),
-  /** Durable operations require download and install support. Absent means unsupported. */
+  /** New durable operations require download and install support. */
   operations: Schema.optionalKey(Schema.Literal(1)),
+  /** This host supports the V2 start and fence routes for admission-bound operations. */
+  boundAdmission: Schema.optionalKey(Schema.Literal(1)),
+  /** Exact receipts remain readable on this host while new durable operations are disabled. */
+  operationReceipts: Schema.optionalKey(Schema.Literal(1)),
   recoveryPolicy: Schema.optionalKey(Schema.Literal(1)),
   abandonStage: Schema.optionalKey(Schema.Literal(1)),
+  /**
+   * The host keeps a bounded history of finished download and install records and serves it as
+   * `progressHistory`. Absent means an older host, which records only the latest operation.
+   */
+  progressHistory: Schema.optionalKey(Schema.Literal(1)),
   reason: Schema.optionalKey(
     Schema.Literals([
       "bootstrap-required",
@@ -230,6 +239,13 @@ export const JonesUpdateState = Schema.Struct({
   policy: Schema.optionalKey(JonesUpdatePolicy),
   /** Structured download or install steps. Older hosts omit it; older clients ignore it. */
   progress: Schema.optionalKey(JonesUpdateProgress),
+  /**
+   * Earlier finished records, newest first, for operations other than `progress`. Older hosts
+   * omit it; older clients ignore it. Each entry keeps the strict `schema: 1` shape.
+   */
+  progressHistory: Schema.optionalKey(
+    Schema.Array(JonesUpdateProgress).check(Schema.isMaxLength(4)),
+  ),
   lastCheck: Schema.optionalKey(JonesUpdateLastCheck),
   /** The staged build's source or tree is the one already running; installing it changes nothing. */
   stagedAlreadyRunning: Schema.optionalKey(Schema.Literal(true)),

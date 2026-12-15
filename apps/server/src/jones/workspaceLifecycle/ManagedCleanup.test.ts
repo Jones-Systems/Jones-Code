@@ -1,4 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { nativePlatform } from "../workspaceRetirement/Filesystem.ts";
 import { NativeObservations } from "../workspaceRetirement/NativeObservations.ts";
 import { LifecycleRegistry } from "./RegistryCli.ts";
 import * as RetirementGate from "../workspaceRetirement/RemovalGate.ts";
@@ -28,14 +30,18 @@ import * as GitManager from "../../git/GitManager.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Settlement from "../../orchestration-v2/ThreadSettlementService.ts";
+import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
+import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as ProjectScripts from "../../project/ProjectSetupScriptRunner.ts";
 import * as PullRequests from "../../pullRequest/PullRequestService.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as Storage from "../../storageCleanup.ts";
 import * as Terminals from "../../terminal/Manager.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import * as Removal from "../cleanup/DeletionWorktreeRemoval.ts";
-import { fixture, projectId, threadId } from "./ManagedConsumer.testkit.ts";
+import { projectId, threadId } from "./ManagedConsumer.testkit.ts";
+import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 
 const recordLineage = Effect.fnUntraced(function* (f: Effect.Success<typeof fixture>) {
   yield* f.seed;
@@ -67,14 +73,24 @@ const fixtureProbe = () => ({
 
 const decodeCleanupRules = Schema.decodeUnknownEffect(WorktreeCleanupRules);
 
+// The CI log timestamps each stage. No clock reading influences this test.
+const markNativeOutputStage = (stage: string) => {
+  if (nativePlatform === "darwin" && process.env.CI === "true") {
+    process.stdout.write(`[ManagedCleanup] ${stage}\n`);
+  }
+};
+
 it.effect("settlement records exact native output duties with retirement disabled", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      markNativeOutputStage("start");
       const f = yield* fixture;
       const path = yield* Path.Path;
       let nativeRemovals = 0;
       yield* Effect.gen(function* () {
+        markNativeOutputStage("fixtureAndLayers");
         yield* recordLineage(f);
+        markNativeOutputStage("lineage");
         f.state.assess();
         const worktree = yield* f.fs.realPath(f.linked);
         const fixtureRoot = yield* f.fs.realPath(f.root);
@@ -99,6 +115,7 @@ it.effect("settlement records exact native output duties with retirement disable
           beginProduction(f.linked, "native-disposed", [path.join(worktree, "absent-output")]),
         );
         yield* Effect.promise(() => finishProduction(disposed, "failed"));
+        markNativeOutputStage("producerSetup");
         const sibling = path.join(fixtureRoot, "sibling");
         yield* f.runGit(["worktree", "add", "-b", "sibling", sibling], f.repo);
         const other = yield* Effect.promise(() =>
@@ -127,6 +144,7 @@ it.effect("settlement records exact native output duties with retirement disable
           occurredAt: yield* DateTime.now,
         }).pipe(Stream.ensuring(Deferred.succeed(finished, undefined)));
         const scripts: string[] = [];
+        markNativeOutputStage("siblingAndSettlementSetup");
         yield* Effect.gen(function* () {
           const settlement = yield* Settlement.make;
           yield* settlement.start();
@@ -141,9 +159,14 @@ it.effect("settlement records exact native output duties with retirement disable
           Effect.provide(
             Layer.mergeAll(
               Settings.layerTest(cleanupSettings),
+              PendingSettleScripts.layer,
               Layer.mock(GitManager.GitManager)({}),
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+                resolve: () => Effect.succeed(null),
+              }),
               Layer.mock(PullRequests.PullRequestService)({
                 subscribeMerges: Effect.succeed(Stream.empty),
+                subscribeRefreshes: Stream.empty,
               }),
               Layer.mock(Terminals.TerminalManager)({
                 closeIdle: () => Effect.void,
@@ -159,6 +182,7 @@ it.effect("settlement records exact native output duties with retirement disable
             ),
           ),
         );
+        markNativeOutputStage("settlementThroughDrain");
         expect(scripts).toEqual([f.linked]);
         const sql = yield* SqlClient.SqlClient;
         const intents = yield* sql<{
@@ -250,6 +274,7 @@ it.effect("settlement records exact native output duties with retirement disable
           state: "active",
           worktree: active.record.binding,
         };
+        markNativeOutputStage("checkSettlementAndPrepareHeld");
         const held = yield* RetirementRuntime.evaluate(request).pipe(
           Effect.provideService(LifecycleRegistry, {
             resume: () => Effect.die("A proposal must not resume a checkout"),
@@ -265,6 +290,7 @@ it.effect("settlement records exact native output duties with retirement disable
             temporaryRoots: [],
           }),
         );
+        markNativeOutputStage("evaluateHeld");
         expect(held.outcome.state).toBe("held");
         expect(held.outcome.reasonCodes).toContain("observation_failed");
         expect(held.outcome.outputObligations).toHaveLength(allocations.length + 1);
@@ -275,7 +301,9 @@ it.effect("settlement records exact native output duties with retirement disable
           ]),
         );
         yield* sql`UPDATE jones_workspace_retirement_intents SET script_state='failed',script_started_at='1970-01-01T00:00:00.000Z' WHERE thread_id=${threadId} AND script_state='completed'`;
+        markNativeOutputStage("checkHeldAndPrepareGated");
         const gated = yield* RetirementRuntime.evaluate(request);
+        markNativeOutputStage("evaluateGated");
         expect(gated.outcome.state).toBe("held");
         expect(gated.outcome.reasonCodes).toContain("settle_script_unfinished");
         expect(gated.outcome.outputObligations).toHaveLength(allocations.length);
@@ -288,7 +316,9 @@ it.effect("settlement records exact native output duties with retirement disable
             path.basename(other.path),
           ),
         );
+        markNativeOutputStage("checkGatedAndPrepareUnavailable");
         const unavailable = yield* RetirementRuntime.evaluate(request);
+        markNativeOutputStage("evaluateUnavailable");
         expect(unavailable.outcome.state).toBe("held");
         expect(unavailable.outcome.reasonCodes).toContain("native_output_observation_unavailable");
         expect(unavailable.outcome.outputObligations).toEqual([]);
@@ -304,6 +334,7 @@ it.effect("settlement records exact native output duties with retirement disable
         for (const root of roots) expect(yield* f.fs.exists(root)).toBe(true);
         expect(yield* f.fs.exists(sibling)).toBe(true);
         expect(nativeRemovals).toBe(0);
+        markNativeOutputStage("finalChecks");
       }).pipe(
         Effect.provideService(NativeObservations, {
           services: async () => fixtureProbe(),
@@ -402,9 +433,14 @@ it.effect.each([
             Effect.provide(
               Layer.mergeAll(
                 Settings.layerTest(),
+                PendingSettleScripts.layer,
                 Layer.mock(GitManager.GitManager)({}),
+                Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+                  resolve: () => Effect.succeed(null),
+                }),
                 Layer.mock(PullRequests.PullRequestService)({
                   subscribeMerges: Effect.succeed(Stream.empty),
+                  subscribeRefreshes: Stream.empty,
                 }),
                 Layer.mock(Terminals.TerminalManager)({
                   closeIdle: () => Effect.void,
@@ -544,6 +580,8 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
           const fixtureSql = yield* SqlClient.SqlClient;
           yield* fixtureSql`UPDATE jones_workspace_retirement_intents SET script_state='completed',script_completed_at=settled_at,script_exit_code=0 WHERE worktree=${f.linked}`;
           yield* fixtureSql`UPDATE jones_workspace_duty_claims SET released_at=acquired_at WHERE kind='settlement-intent' AND worktree=${f.linked}`;
+          // Settling queued a script that no settlement owner here starts or clears.
+          yield* fixtureSql`DELETE FROM pending_settle_scripts WHERE thread_id=${threadId}`;
           if (mode !== "missing") f.state.assess();
           if (mode === "head-changed")
             yield* f.runGit(["commit", "--allow-empty", "-m", "changed-head"], f.linked);
@@ -569,14 +607,23 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
           }).pipe(
             Effect.provide(
               Storage.layer.pipe(
+                Layer.provide(PendingSettleScripts.layer),
                 Layer.provide(f.configured),
                 Layer.provide(Layer.succeed(Git.GitVcsDriver, f.git)),
                 Layer.provide(Settings.layerTest(cleanupSettings)),
+                Layer.provide(
+                  Layer.mock(TaskFolders.TaskFolders)({
+                    find: () => Effect.succeed(null),
+                    registeredPathReason: (target) =>
+                      Effect.succeed(target === f.repo ? "registered project" : null),
+                  }),
+                ),
                 Layer.provide(
                   Layer.mock(GitManager.GitManager)({ invalidateStatus: () => Effect.void }),
                 ),
                 Layer.provide(
                   Layer.mock(Terminals.TerminalManager)({
+                    listMetadata: Effect.succeed([]),
                     subscribeMetadata: () => Effect.succeed(() => {}),
                   }),
                 ),

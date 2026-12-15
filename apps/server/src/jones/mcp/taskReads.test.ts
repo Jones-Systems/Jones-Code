@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -100,7 +101,7 @@ const serviceLayer = (
       Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          readRemoteTaskObservation: () => Effect.sync(() => undefined),
+          readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
@@ -113,7 +114,12 @@ const serviceLayer = (
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({
-          delegate: () => Effect.succeed({ taskId }),
+          delegate: () =>
+            Effect.succeed({
+              taskId,
+              clientRequestId: "test-delegation",
+              environmentId: remoteChild.environmentId,
+            }),
           runStatus: (caller, observedTask) =>
             Effect.sync(() => {
               assert.deepEqual(caller, scope);
@@ -206,6 +212,10 @@ describe("MCP task read selection", () => {
         let cursorCaptured = false;
         let streamClosed = false;
         const sibling = storedUpdate(NodeId.make("unrelated-task"));
+        const question = {
+          requestId: RuntimeRequestId.make("request:task-reads-remote"),
+          runId: remoteChild.runId,
+        };
         assert.isTrue(isOrchestrationV2DomainEvent(sibling.event));
         const events =
           scenario === "siblings"
@@ -253,6 +263,18 @@ describe("MCP task read selection", () => {
                 ],
               };
             }),
+          readRemoteTaskObservation: () =>
+            Effect.sync(() =>
+              scenario === "question" && reads > 1
+                ? {
+                    schemaVersion: "t3.remote-task-observation/v1",
+                    environmentId: remoteChild.environmentId,
+                    threadId: remoteChild.threadId,
+                    originalRunId: remoteChild.runId,
+                    blockingQuestions: { resumeToken: "question", requests: [question] },
+                  }
+                : undefined,
+            ),
           streamStoredEventsFrom: (input) => {
             assert.deepEqual(input, {
               threadId: parentId,
@@ -288,6 +310,17 @@ describe("MCP task read selection", () => {
         assert.isTrue(streamClosed);
         assert.equal(result.waitTimedOut, scenario === "siblings");
         assert.equal(result.hasPendingQuestion, scenario === "question");
+        assert.deepEqual(
+          result.waitReason,
+          scenario === "question"
+            ? {
+                kind: "user_question",
+                environmentId: remoteChild.environmentId,
+                threadId: remoteChild.threadId,
+                ...question,
+              }
+            : undefined,
+        );
         assert.equal(
           result.status,
           scenario === "completion" || scenario === "undecodable" ? "completed" : "running",
@@ -473,15 +506,18 @@ describe("MCP task read selection", () => {
           messageRoles: ["assistant"],
           messageRunIds: [childRunId],
           turnItemRunIds: [childRunId],
-          turnItemTypes: ["assistant_message", "error"],
+          turnItemTypes: ["assistant_message", "error", "system_notice", "run_interrupt_result"],
         },
       };
-      assert.deepEqual(
-        calls,
-        Array.from({ length: expectedReads }, () => [expectedTaskRead, control, resultRead]).flat(),
-      );
+      // The transcript is read only to derive a finished run's result, so a run still waiting
+      // for input never reads it.
+      const transcriptReads = waitingForInput ? 0 : 1;
+      assert.deepEqual(calls, [
+        ...Array.from({ length: expectedReads }, () => [expectedTaskRead, control]).flat(),
+        ...Array.from({ length: transcriptReads }, () => resultRead),
+      ]);
       assert.equal(controlReads, expectedReads);
-      assert.equal(resultReads, expectedReads);
+      assert.equal(resultReads, transcriptReads);
     }),
   );
 
@@ -542,7 +578,17 @@ describe("MCP task read selection", () => {
           return yield* service.taskStatus(scope, taskId);
         }).pipe(Effect.provide(layer));
         assert.deepEqual(calls, [expectedTaskRead]);
-        const resultRunIds = followupStatus === "running" ? [followupId, originalId] : [followupId];
+        const resultRunIds = [followupId, originalId];
+        const resultRead: ReadCall = {
+          threadId: childId,
+          fields: ["messages", "turnItems"],
+          options: {
+            messageRoles: ["assistant"],
+            messageRunIds: resultRunIds,
+            turnItemRunIds: resultRunIds,
+            turnItemTypes: ["assistant_message", "error", "system_notice", "run_interrupt_result"],
+          },
+        };
         assert.deepEqual(childCalls, [
           {
             threadId: childId,
@@ -562,16 +608,8 @@ describe("MCP task read selection", () => {
               omitSettledSubagents: true,
             },
           },
-          {
-            threadId: childId,
-            fields: ["messages", "turnItems"],
-            options: {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: ["assistant_message", "error"],
-            },
-          },
+          // A running follow-up has no result to derive yet, so its transcript stays unread.
+          ...(followupStatus === "completed" ? [resultRead] : []),
         ]);
         assert.equal(result.childRunId, originalId);
         assert.equal(result.status, followupStatus);

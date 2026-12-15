@@ -8,6 +8,7 @@ describe("sidebar utility locations", () => {
     expect(isSidebarUtilityPage("/pull-requests")).toBe(true);
     expect(isSidebarUtilityPage("/work-queue")).toBe(true);
     expect(isSidebarUtilityPage("/requests")).toBe(true);
+    expect(isSidebarUtilityPage("/install-status")).toBe(true);
     expect(isSidebarUtilityPage("/voice-review")).toBe(true);
     expect(isSidebarUtilityPage("/")).toBe(false);
   });

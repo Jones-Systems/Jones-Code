@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Independently verify raw fragment bytes in the synchronous synthetic consumer fixture.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Independently verify raw fragment bytes in the synchronous synthetic consumer fixture.
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it, expect } from "@effect/vitest";
@@ -400,7 +401,7 @@ const serviceLayer = (
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
           list: () => Effect.succeed([]),
         }),
-        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -458,6 +459,7 @@ function readFixture() {
   let acknowledgements = 0;
   const selections: Array<unknown> = [];
   const layer = serviceLayer({
+    getRunCount: (id) => Effect.succeed((id === f.parent.thread.id ? f.parent : child).runs.length),
     getThreadRecords: (id) => Effect.succeed(id === f.parent.thread.id ? f.parent : child),
     getThreadShell: () => Effect.succeed(liveThreadShell(child.thread.id, { activeRunId: null })),
     getProjectThreadRecords: () => Effect.succeed(child),

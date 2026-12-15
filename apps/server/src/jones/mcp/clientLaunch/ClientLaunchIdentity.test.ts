@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import {
   canonicalRequestJson,
   clientLaunchDigest,
@@ -14,7 +14,7 @@ it("uses RFC 8785 ordering, numbers and escaping", () => {
       literals: [null, true, false],
     }),
   ).toBe(
-    '{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"€$\\u000f\\nA\'B\\\"\\\\\\\"/"}',
+    '{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"€$\\u000f\\nA\'B\\"\\\\\\"/"}',
   );
   expect(canonicalRequestJson({ "€": 1, "\r": 2, "😀": 3, "1": 4, ö: 5, "\u0080": 6, דּ: 7 })).toBe(
     '{"\\r":2,"1":4,"\u0080":6,"ö":5,"€":1,"😀":3,"דּ":7}',
@@ -75,4 +75,45 @@ it("distinguishes auto source choices in client launch request identity", () => 
       projectId,
     ),
   );
+});
+
+it("binds new launch choices without changing legacy request digests", () => {
+  const projectId = ProjectId.make("project");
+  const request = { clientRequestId: "launch-key", title: "Inspect source", message: "Inspect it" };
+  const digest = clientLaunchDigest(request, projectId);
+  expect(clientLaunchDigest({ ...request, generateTitle: false }, projectId)).toBe(digest);
+  expect(clientLaunchDigest({ ...request, generateTitle: true }, projectId)).not.toBe(digest);
+  expect(clientLaunchDigest({ ...request, outputSchema: { type: "object" } }, projectId)).not.toBe(
+    digest,
+  );
+  const worktree = { ...request, workspaceStrategy: { type: "worktree" as const } };
+  expect(
+    clientLaunchDigest(
+      { ...worktree, workspaceStrategy: { type: "worktree", repositories: [] } },
+      projectId,
+    ),
+  ).not.toBe(clientLaunchDigest(worktree, projectId));
+});
+
+it("preserves a legacy concrete digest and binds Auto to its requested representative", () => {
+  const projectId = ProjectId.make("project");
+  const concrete = {
+    clientRequestId: "key",
+    title: "hi",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+  };
+  const explicit = clientLaunchDigest(concrete, projectId);
+  expect(explicit).toBe("2eb4b54a8e10c64118a1a09ca815d1a2cb15c97edb00941b7479e800bd7defd8");
+  expect(clientLaunchDigest({ ...concrete, accountRouting: undefined }, projectId)).toBe(explicit);
+  const auto = { ...concrete, accountRouting: { mode: "auto" as const } };
+  expect(clientLaunchDigest(auto, projectId)).not.toBe(explicit);
+  expect(
+    clientLaunchDigest(
+      {
+        ...auto,
+        modelSelection: { ...auto.modelSelection, instanceId: ProviderInstanceId.make("codex-2") },
+      },
+      projectId,
+    ),
+  ).not.toBe(clientLaunchDigest(auto, projectId));
 });

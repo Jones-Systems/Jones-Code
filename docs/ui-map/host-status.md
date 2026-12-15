@@ -6,6 +6,18 @@ for both draft and server routes. Its selected gateway and retained samples
 belong to the app session, independently of the displayed thread environment.
 The [thread/chat map](thread-chat.md) owns other entry paths.
 
+## Slow request warning
+
+The shared web and desktop warning names the machines handling slow requests
+independently of the CPU readings and the open thread. In the
+[browser fixture](../../apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx),
+let two Mini requests and one Laptop request cross the delay threshold while
+a VPS request finishes early. The collapsed title should name Mini and Laptop
+once each. Choose **Show requests** to check the full labels, then **Hide
+requests**. Completing one Mini request should change only the count. Completing
+the other should leave Laptop alone and the final completion should close the
+warning. The fixture uses synthetic requests and clears them on exit.
+
 ## Journey and focused evidence
 
 Use an isolated app with a configured telemetry gateway or task-owned synthetic
@@ -35,3 +47,17 @@ This source/dev-server correspondence is not packaged-build attestation.
 Visibility, expiry, source removal and cancellation have focused automated
 coverage; native shells, real cross-host transports, and other entry paths
 retain their separate verification needs.
+
+## Toolbar clearance while resizing
+
+Open a thread with all four host readings and the right panel closed. Narrow
+the window until the readings compress, then widen it again. The readings
+should fit before the toolbar with an 8px gap. All four should remain visible
+through the compression threshold, and widening should restore their full
+labels and units.
+
+The [chat browser test](../../apps/web/src/components/ChatView.browser.test.tsx)
+checks this journey in the shared renderer with four synthetic host samples
+and the actual chat toolbar. The [clearance test](../../apps/web/src/jones/hostStatus/useHeaderControlsClearance.browser.test.tsx)
+also checks that the reserved width follows changes in the toolbar and drops
+away when the toolbar moves clear of the chat column.

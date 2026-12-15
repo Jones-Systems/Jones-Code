@@ -886,7 +886,14 @@ one point. Logical CPU count and total RAM come from that node's metadata. CPU
 uses `system.cpu` percentage units and the complete macOS or Linux dimension set.
 The executing dimensions are summed; idle, iowait, and steal are excluded, and
 Linux guest dimensions are counted once. The result is 0–100% of total host CPU
-capacity, without dividing by logical core count.
+capacity, without dividing by logical core count. Optional `cpuDemandPercent`
+queries `system.load/load1` on both Linux and macOS and normalizes it to
+`(load1 / logicalCpuCount) * 100`, allowing readings above 100% when runnable
+demand exceeds available cores. On Linux, optional `cpuWaitPercent` also reads
+`system.cpu_some_pressure` (`some 10`, 0–100%) to report the share of the last
+ten seconds with at least one runnable task waiting for a CPU core. Missing,
+malformed, or stale demand or wait samples are omitted without dropping CPU or
+RAM or aging `sampledAt`.
 
 Occupied RAM remains on the wire for compatibility: total bytes minus native
 `system.ram/free` MiB, including reclaimable memory. The optional
@@ -900,20 +907,25 @@ Optional storage fields report one exact `disk.space` filesystem on the selected
 node, never a sum of mounts or physical disks. Free space is `avail`; total is
 `avail + used + reserved_for_root`, including blocks reserved for root.
 The gateway validates the returned node, mount label, individual dimension
-freshness and GiB units. Missing, malformed or stale storage leaves the other
+freshness (up to 15 minutes, accommodating Netdata's `diskspace.plugin`
+slow-worker backoff without aging the host's 30-second live `sampledAt`) and
+GiB units. Missing, malformed or stale storage leaves the other
 metrics available. Mount overrides accept absolute paths using letters, digits,
 underscores, dots, slashes and hyphens; pattern syntax is rejected. The Mac
 collector must publish a matching chart; source changes cannot enable it.
 
 The header shows compact whole numbers such as `VPS · 24% · 41`: total-host CPU
-percentage and available RAM in GiB. Hover and keyboard focus show one bullet per
-CPU, available/total RAM, Mac swap I/O and free/total main-filesystem storage
+percentage (switching to normalized demand above 100%, such as `140%`, when
+`Math.round(cpuDemandPercent) > 100`) and available RAM in GiB (or swap I/O in
+MB/s on macOS). Hover and keyboard focus show one bullet per CPU (including busy
+and demand percentages when available), Linux CPU wait (`Xs / 10s (Y%)`),
+available/total RAM, Mac swap I/O and free/total main-filesystem storage
 reading, with units. Available RAM on macOS remains a collector estimate.
-CPU and RAM colors use their unrounded utilization, and either can raise
-the badge background; the RAM color is not a direct measurement of memory
-pressure. The breadcrumb receives its natural width first; complete badges fit
-into the remaining space in VPS, Test, Mini, Home order, with hidden badges
-removed from keyboard focus.
+CPU and RAM colors use their unrounded utilization (or overloaded CPU demand
+when above 100%), and either can raise the badge background; the RAM color is
+not a direct measurement of memory pressure. The breadcrumb receives its natural
+width first; complete badges fit into the remaining space in VPS, Test, Mini,
+Home order, with hidden badges removed from keyboard focus.
 
 Source timestamps older than 30 seconds become unavailable. The client expires
 presented values at 30 seconds even while another request is pending, polls every

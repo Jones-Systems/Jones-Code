@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { expect } from "vite-plus/test";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -63,6 +63,50 @@ it.effect("unknown native failures stay retained while unrelated threads load in
       expect(independent.value).toBe(1);
     }),
   ),
+);
+
+it.effect(
+  "exact local reconciliation releases a failed load and cannot release its successor",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const retain = makeRetainedNativeLoads<number, string>(
+          yield* Scope.Scope,
+          () => "conflict",
+        );
+        const thread = ThreadId.make("reconciled-load");
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let finishOriginal = (): void => {
+          throw new Error("Missing retained completion");
+        };
+        const original = yield* retain(
+          thread,
+          "original",
+          Effect.gen(function* () {
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(release);
+            return yield* Effect.fail("publication failed");
+          }),
+          undefined,
+          undefined,
+          (complete) => {
+            finishOriginal = complete;
+          },
+        ).pipe(Effect.exit, Effect.forkChild);
+        yield* Deferred.await(entered);
+        finishOriginal();
+        const pending = yield* retain(thread, "successor", Effect.succeed(1)).pipe(Effect.exit);
+        expect(Exit.isFailure(pending)).toBe(true);
+        yield* Deferred.succeed(release, undefined);
+        expect(Exit.isFailure(yield* Fiber.join(original))).toBe(true);
+        const successor = yield* retain(thread, "successor", Effect.succeed(1));
+        finishOriginal();
+        const conflict = yield* retain(thread, "unrelated", Effect.succeed(2)).pipe(Effect.exit);
+        expect(Exit.isFailure(conflict)).toBe(true);
+        yield* successor.complete;
+      }),
+    ),
 );
 
 it.effect(

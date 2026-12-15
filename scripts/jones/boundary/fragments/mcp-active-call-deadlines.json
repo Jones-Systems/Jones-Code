@@ -1,0 +1,22 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mcp-active-call-deadlines",
+  "jonesOwnedPaths": [
+    "packages/provider-acp/src/jones/mcpActiveCall.ts",
+    "packages/provider-acp/src/jones/mcpActiveCall.test.ts",
+    "packages/provider-acp/src/jones/mcpOverAcpActiveCall.test.ts",
+    "apps/server/src/jones/mcp/AcpMcpActiveCall.test.ts"
+  ],
+  "hookPaths": ["packages/provider-acp/src/server/mcpOverAcpBridge.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/AcpMcpStdioBridge.ts",
+      "to": "packages/provider-acp/src/jones/mcpActiveCall.ts"
+    },
+    {
+      "from": "packages/provider-acp/src/server/mcpOverAcpBridge.ts",
+      "to": "packages/provider-acp/src/jones/mcpActiveCall.ts"
+    }
+  ]
+}

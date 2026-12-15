@@ -2,6 +2,9 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 
+export const usageLimitSettlementBlockerMessage = (reason: string): string =>
+  `Provider usage-limit recovery is still open (${reason}).`;
+
 /** Durable Jones intent, with upstream settleAfterRun's later-message and watch guards. */
 export const terminalDisposition = (input: {
   readonly projection: Pick<
@@ -10,12 +13,14 @@ export const terminalDisposition = (input: {
   >;
   readonly acceptedAt: DateTime.Utc;
   readonly duties: { readonly outgoing: number; readonly owed: number };
-}): "ignore" | "cancel" | "settle" => {
+  readonly usageLimitRecoveryReason?: string | null;
+}): "ignore" | "cancel" | "hold" | "settle" => {
   const { projection, duties } = input;
   const intent = projection.thread.selfSettlement;
   if (intent == null) return "ignore";
   if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null)
     return "cancel";
+  if (input.usageLimitRecoveryReason != null) return "hold";
   const run = projection.runs.find((candidate) => candidate.id === intent.runId);
   if (run === undefined) return "cancel";
   // Waiting includes checkpoint finalization; provider terminal alone is insufficient.

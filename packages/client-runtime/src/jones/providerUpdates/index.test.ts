@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 
 import {
   canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
   hasOneClickUpdateProviderCandidate,
+  propagateFleetProviderLatestVersions,
   providerUpdateNotificationKey,
   type ProviderUpdateCandidate,
 } from "./index.ts";
@@ -95,16 +101,20 @@ describe("provider update instance selection", () => {
     },
   );
 
-  it("does not offer an update when the command is absent", () => {
-    const snapshot = provider("manual");
+  it("offers a managed runtime that has no update command, but not a manual one", () => {
+    const snapshot = provider("managed");
+    const manual = provider("manual", {
+      versionAdvisory: { ...snapshot.versionAdvisory, canUpdate: false, updateCommand: null },
+    });
     expect(
       targets([
         {
           ...snapshot,
           versionAdvisory: { ...snapshot.versionAdvisory, updateCommand: null },
         },
+        manual,
       ]),
-    ).toEqual([]);
+    ).toEqual(["managed"]);
   });
 
   it.each([false, true])("uses the newest snapshot before filtering (reverse=%s)", (reverse) => {
@@ -155,5 +165,220 @@ describe("provider update instance selection", () => {
         { ...first, versionAdvisory: { ...first.versionAdvisory, canUpdate: false } },
       ]),
     );
+  });
+});
+
+const mini = EnvironmentId.make("mini");
+const vps = EnvironmentId.make("vps");
+
+function currentProvider(
+  id: string,
+  advisory: Partial<NonNullable<ServerProvider["versionAdvisory"]>> = {},
+  overrides: Partial<Omit<ServerProvider, "versionAdvisory">> = {},
+) {
+  const snapshot = provider(id);
+  return {
+    ...snapshot,
+    version: "0.117.0",
+    ...overrides,
+    versionAdvisory: {
+      ...snapshot.versionAdvisory,
+      status: "current",
+      currentVersion: "0.117.0",
+      latestVersion: "0.117.0",
+      message: "Up to date.",
+      ...advisory,
+    },
+  } satisfies ServerProvider;
+}
+
+function latestProvider(latestVersion = "0.118.0") {
+  return currentProvider("wallace", { status: "behind_latest", latestVersion });
+}
+
+function propagate(
+  miniProviders: ReadonlyArray<ServerProvider>,
+  vpsProviders: ReadonlyArray<ServerProvider>,
+) {
+  return propagateFleetProviderLatestVersions(
+    new Map([
+      [mini, miniProviders],
+      [vps, vpsProviders],
+    ]),
+  );
+}
+
+function compatibility(latestVersionStatus: "broken" | "unsupported") {
+  return {
+    status: "supported",
+    latestVersionStatus,
+    message: null,
+    recommendedRange: null,
+    recommendedVersion: null,
+  } satisfies ServerProvider["compatibilityAdvisory"];
+}
+
+describe("fleet provider latest versions", () => {
+  it("promotes stale advisories on another machine while preserving local update settings", () => {
+    const source = latestProvider();
+    const remote = currentProvider("codex", { canInstallVersion: true });
+    const manual = currentProvider("manual", { canUpdate: false, updateCommand: null });
+    const result = propagate([source], [remote, manual]);
+
+    expect(result.get(mini)?.[0]).toBe(source);
+    expect(result.get(vps)).toEqual(
+      [remote, manual].map((snapshot) => ({
+        ...snapshot,
+        versionAdvisory: {
+          ...snapshot.versionAdvisory,
+          status: "behind_latest",
+          latestVersion: "0.118.0",
+        },
+      })),
+    );
+    expect(remote.versionAdvisory.status).toBe("current");
+  });
+
+  it("promotes sibling instances on the same machine", () => {
+    const source = latestProvider();
+    const sibling = currentProvider("malcolm");
+    const result = propagate([source, sibling], []);
+
+    expect(
+      collectProviderUpdateCandidates(result.get(mini) ?? []).map((entry) => entry.instanceId),
+    ).toEqual(["wallace", "malcolm"]);
+  });
+
+  it("shares the highest stable release even when its source is already current", () => {
+    const updated = currentProvider("updated", {
+      currentVersion: "0.120.0",
+      latestVersion: "0.120.0",
+    });
+    const result = propagate([updated, latestProvider("0.119.0")], [currentProvider("codex")]);
+
+    expect(result.get(mini)?.[0]).toBe(updated);
+    expect(result.get(vps)?.[0]?.versionAdvisory).toMatchObject({
+      status: "behind_latest",
+      latestVersion: "0.120.0",
+    });
+  });
+
+  it("keeps release evidence isolated by driver", () => {
+    const claude = currentProvider(
+      "claude",
+      {},
+      { driver: ProviderDriverKind.make("claudeAgent") },
+    );
+    expect(propagate([latestProvider()], [claude]).get(vps)?.[0]).toBe(claude);
+  });
+
+  it.each([
+    { label: "disabled", snapshot: { ...latestProvider(), enabled: false } },
+    {
+      label: "broken",
+      snapshot: { ...latestProvider(), compatibilityAdvisory: compatibility("broken") },
+    },
+    {
+      label: "unsupported",
+      snapshot: { ...latestProvider(), compatibilityAdvisory: compatibility("unsupported") },
+    },
+    { label: "prerelease", snapshot: latestProvider("0.119.0-beta.1") },
+    { label: "unparseable", snapshot: latestProvider("rolling") },
+  ])("does not share a $label release", ({ snapshot }) => {
+    const remote = currentProvider("codex");
+    expect(propagate([snapshot], [remote]).get(vps)?.[0]).toBe(remote);
+  });
+
+  it.each([
+    currentProvider("disabled", {}, { enabled: false }),
+    currentProvider("broken", {}, { compatibilityAdvisory: compatibility("broken") }),
+    currentProvider("unsupported", {}, { compatibilityAdvisory: compatibility("unsupported") }),
+    currentProvider("no-release-check", { latestVersion: null }),
+    currentProvider("unversioned", { currentVersion: null }, { installedVersion: null }),
+    currentProvider("unparseable", { currentVersion: "unknown" }),
+    currentProvider("already-current", { currentVersion: "0.118.0" }),
+    currentProvider("installed-newer", { currentVersion: "0.119.0" }),
+    currentProvider("already-advertised", { latestVersion: "0.118.0" }),
+    currentProvider("newer-prerelease-advertised", { latestVersion: "0.119.0-beta.1" }),
+  ])("leaves $instanceId unchanged", (snapshot) => {
+    expect(propagate([latestProvider()], [snapshot]).get(vps)?.[0]).toBe(snapshot);
+  });
+
+  it("preserves snapshots without a version advisory", () => {
+    const { versionAdvisory: _, ...snapshot } = currentProvider("legacy");
+    expect(propagate([latestProvider()], [snapshot]).get(vps)?.[0]).toBe(snapshot);
+  });
+
+  it("uses the installed version when present and the legacy version when absent", () => {
+    const installed = currentProvider(
+      "installed",
+      { currentVersion: null },
+      { installedVersion: "0.117.1", version: "0.117.2" },
+    );
+    const legacy = currentProvider("legacy", { currentVersion: null }, { version: "0.117.2" });
+
+    expect(
+      propagate([latestProvider()], [installed, legacy])
+        .get(vps)
+        ?.map((snapshot) => snapshot.versionAdvisory?.currentVersion),
+    ).toEqual(["0.117.1", "0.117.2"]);
+  });
+
+  it("uses the freshest snapshot per instance within each environment", () => {
+    const oldest = latestProvider("0.120.0");
+    const freshest = { ...latestProvider(), checkedAt: laterCheckedAt };
+    const remote = currentProvider("wallace");
+    const latestRemote = { ...remote, checkedAt: laterCheckedAt };
+
+    const result = propagate([freshest, oldest], [remote, latestRemote]);
+    expect(result.get(mini)).toEqual([freshest]);
+    expect(result.get(vps)).toEqual([
+      {
+        ...latestRemote,
+        versionAdvisory: {
+          ...latestRemote.versionAdvisory,
+          status: "behind_latest",
+          latestVersion: "0.118.0",
+        },
+      },
+    ]);
+  });
+
+  it("holds an already-up-to-date result through later observations of the same release", () => {
+    const firstReport = { ...latestProvider(), checkedAt: laterCheckedAt };
+    const laterReport = currentProvider("later", {
+      currentVersion: "v0.118.0",
+      latestVersion: "v0.118.0",
+      checkedAt: laterCheckedAt,
+    });
+    const remote = currentProvider(
+      "codex",
+      {},
+      {
+        updateState: {
+          status: "succeeded",
+          startedAt: checkedAt,
+          finishedAt: checkedAt,
+          message: "Already up to date.",
+          output: null,
+        },
+      },
+    );
+
+    expect(propagate([laterReport, firstReport], [remote]).get(vps)?.[0]).toBe(remote);
+    expect(propagate([firstReport, laterReport], [remote]).get(vps)?.[0]).toBe(remote);
+
+    const newRelease = currentProvider(
+      "later",
+      {
+        currentVersion: "0.119.0",
+        latestVersion: "0.119.0",
+        checkedAt: null,
+      },
+      { checkedAt: laterCheckedAt },
+    );
+    expect(
+      propagate([firstReport, newRelease], [remote]).get(vps)?.[0]?.versionAdvisory,
+    ).toMatchObject({ status: "behind_latest", latestVersion: "0.119.0" });
   });
 });

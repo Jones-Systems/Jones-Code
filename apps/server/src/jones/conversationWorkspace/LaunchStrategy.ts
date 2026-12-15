@@ -28,6 +28,7 @@ export const make = Effect.gen(function* () {
   const resolve = Effect.fn("AutoLaunchStrategy.resolve")(function* (input: {
     readonly strategy: LaunchStrategy;
     readonly eagerAllocation: boolean;
+    readonly startFromOrigin?: boolean;
     readonly instanceId: ProviderInstanceId;
   }) {
     const strategy = input.strategy;
@@ -45,7 +46,16 @@ export const make = Effect.gen(function* () {
       (driver === "codex" || driver === "claudeAgent");
     const resolution: AutoLaunchResolution = conversation
       ? { strategy, fallbackDriver: undefined }
-      : { strategy: { ...strategy, type: "worktree" }, fallbackDriver: driver };
+      : {
+          strategy: {
+            ...strategy,
+            type: "worktree",
+            ...(input.startFromOrigin === undefined
+              ? {}
+              : { startFromOrigin: input.startFromOrigin }),
+          },
+          fallbackDriver: driver,
+        };
     return resolution;
   });
 

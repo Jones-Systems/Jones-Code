@@ -189,7 +189,7 @@ export const runtimeOn = (sql: SqlClient.SqlClient, withProbe: boolean) =>
     withProbe ? probeLayer : false,
   );
 
-export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
+export const seedTasks = Effect.fnUntraced(function* (taskCount = 1, suffix = "") {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sink = yield* Sink.EventSinkV2;
   const start = yield* Start.ProviderTurnStartServiceV2;
@@ -243,7 +243,7 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
       (now) =>
         ({
           ...value,
-          id: EventId.make(`fixture:refusal:${++sequence}`),
+          id: EventId.make(`fixture:refusal${suffix}:${++sequence}`),
           occurredAt: now,
         }) as OrchestrationV2DomainEvent,
     );
@@ -261,11 +261,12 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
     createdBy: "user",
     creationSource: "web",
   });
+  const parentMessage = MessageId.make(`message:parent${suffix}`);
   yield* orchestrator.dispatch({
     type: "message.dispatch",
-    commandId: CommandId.make("send:parent"),
+    commandId: CommandId.make(`send:parent${suffix}`),
     threadId,
-    messageId: MessageId.make("message:parent"),
+    messageId: parentMessage,
     text: "Synthetic parent",
     attachments: [],
     modelSelection: selection,
@@ -274,8 +275,8 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
     creationSource: "web",
   });
   const initial = yield* orchestrator.getThreadProjection(threadId);
-  const parent = initial.runs[0]!;
-  const taskId = NodeId.make("task:refusal-child");
+  const parent = initial.runs.find((r) => r.userMessageId === parentMessage)!;
+  const taskId = NodeId.make(`task:refusal-child${suffix}`);
   const now = yield* DateTime.now;
   const task: OrchestrationV2Subagent = {
     id: taskId,
@@ -324,7 +325,7 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
   });
   yield* orchestrator.dispatch({
     type: "delegated_task.remote.complete",
-    commandId: CommandId.make("complete:child"),
+    commandId: CommandId.make(`complete:child${suffix}`),
     parentThreadId: threadId,
     taskId,
     status: "completed",
@@ -332,7 +333,7 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
     stoppedThere: "ran-out",
   });
   for (let index = 1; index < taskCount; index++) {
-    const siblingId = NodeId.make(`task:refusal-sibling:${index}`);
+    const siblingId = NodeId.make(`task:refusal-sibling${suffix}:${index}`);
     yield* sink.write({
       events: [
         yield* event({
@@ -346,7 +347,7 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
     });
     yield* orchestrator.dispatch({
       type: "delegated_task.remote.complete",
-      commandId: CommandId.make(`complete:sibling:${index}`),
+      commandId: CommandId.make(`complete:sibling${suffix}:${index}`),
       parentThreadId: threadId,
       taskId: siblingId,
       status: "completed",
@@ -359,7 +360,7 @@ export const seedTasks = Effect.fnUntraced(function* (taskCount = 1) {
   const dispatchDelivery = (key = "initial") =>
     orchestrator.dispatch({
       type: "message.dispatch",
-      commandId: CommandId.make(`delivery:${key}`),
+      commandId: CommandId.make(`delivery${suffix}:${key}`),
       threadId,
       messageId: delivery.messageId,
       text: "Delegated result",

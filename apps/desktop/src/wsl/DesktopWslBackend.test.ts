@@ -77,6 +77,7 @@ const layerBackendConfiguration = Layer.succeed(
 
 const layerNet = Layer.succeed(NetService.NetService, {
   canListenOnHost: () => Effect.succeed(true),
+  probeListenOnHost: () => Effect.succeed(true),
   isPortAvailableOnLoopback: () => Effect.succeed(true),
   hasListenerOnHost: () => Effect.succeed(false),
   reserveLoopbackPort: () => Effect.succeed(41773),
@@ -149,7 +150,11 @@ describe("DesktopWslBackend", () => {
 
       yield* recordOwnershipFailure();
       const refusal = yield* backend.lastPreflightError;
-      assert.include(Option.getOrThrow(refusal), "Another T3 Code server");
+      const message = Option.getOrThrow(refusal);
+      assert.include(message, "Another Jones Code server");
+      assert.include(message, "Windows and WSL are unsupported for Jones Code");
+      assert.notInclude(message, "t3 update");
+      assert.notInclude(message, "npx t3@latest");
       yield* backend.reconcile;
       assert.equal(startCount, 1);
       assert.deepEqual(yield* backend.lastPreflightError, refusal);
@@ -163,8 +168,15 @@ describe("DesktopWslBackend", () => {
       assert.equal(startCount, 2);
       assert.deepEqual(yield* backend.lastPreflightError, Option.none());
       const nextSpec = registeredSpec;
-      if (nextSpec?.onStateDirOwned === undefined) throw new Error("Expected ownership callback");
-      yield* nextSpec.onStateDirOwned();
+      if (!nextSpec?.onStartupFailure) throw new Error("Expected startup failure callback");
+      yield* nextSpec.onStartupFailure({
+        kind: "incompatible-database",
+        reason: "Incompatible database",
+        output: "",
+      });
+      yield* backend.reconcile;
+      assert.equal(startCount, 2);
+      assert.deepEqual(yield* backend.lastPreflightError, Option.some("Incompatible database"));
       yield* settings.setWslBackendEnabled(false);
       yield* backend.reconcile;
       yield* settings.setWslBackendEnabled(true);

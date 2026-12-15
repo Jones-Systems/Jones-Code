@@ -1,4 +1,8 @@
-import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@t3tools/contracts";
+import {
+  isWebhookDedupeTemplate,
+  scheduledTaskModelSelectionsEqual,
+  scheduledTaskThreadMode,
+} from "@t3tools/contracts";
 import type {
   ModelSelection,
   ServerConfig,
@@ -215,6 +219,7 @@ export type ScheduledTaskDraft = {
   readonly enabled: boolean;
   readonly startFromOrigin: boolean;
   readonly runtimeMode: RuntimeMode;
+  readonly gateScript: string;
 };
 
 function draftSignature(draft: ScheduledTaskDraft): string {
@@ -245,6 +250,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.enabled,
     draft.startFromOrigin,
     draft.runtimeMode,
+    draft.gateScript,
   ]);
 }
 
@@ -253,18 +259,6 @@ export function hasScheduledTaskDraftChanges(
   current: ScheduledTaskDraft,
 ): boolean {
   return draftSignature(initial) !== draftSignature(current);
-}
-
-export function moveDraftToThread(
-  draft: ScheduledTaskDraft,
-  thread: { readonly id: ThreadId; readonly projectId: ProjectId },
-): ScheduledTaskDraft {
-  return {
-    ...draft,
-    threadId: thread.id,
-    projectId: thread.projectId,
-    threadMode: draft.threadMode === "new_thread" ? "continue" : draft.threadMode,
-  };
 }
 
 /** Leaves the thread but keeps the mode. Matches MCP: new threads stay out of the shared checkout. */
@@ -279,12 +273,33 @@ export function unbindDraftFromThread(draft: ScheduledTaskDraft): ScheduledTaskD
   };
 }
 
+function workspaceDraft(strategy: ScheduledTask["workspaceStrategy"]) {
+  return {
+    workspace: strategy.type,
+    baseRef:
+      strategy.type === "worktree" || strategy.type === "auto" ? (strategy.baseRef ?? "") : "main",
+    checkoutPath: strategy.type === "existing_worktree" ? strategy.worktreePath : "",
+    startFromOrigin: strategy.type === "worktree" ? (strategy.startFromOrigin ?? false) : true,
+  } satisfies Partial<ScheduledTaskDraft>;
+}
+
+/** Back in the task's own project, its saved thread and workspace return; a read-only picker can't offer them. */
 export function changeDraftProject(
   draft: ScheduledTaskDraft,
   projectId: ProjectId,
 ): ScheduledTaskDraft {
   if (projectId === draft.projectId) return draft;
-  return { ...unbindDraftFromThread(draft), projectId };
+  const saved = draft.task;
+  if (saved && projectId === saved.projectId) {
+    const restored = {
+      ...draft,
+      ...workspaceDraft(saved.workspaceStrategy),
+      projectId,
+      threadId: saved.threadId,
+    };
+    return draft.threadMode === "new_thread" ? unbindDraftFromThread(restored) : restored;
+  }
+  return { ...unbindDraftFromThread(draft), projectId, baseRef: "", checkoutPath: "" };
 }
 
 export function createDraft(
@@ -307,6 +322,7 @@ export function createDraft(
     enabled: true,
     startFromOrigin: true,
     runtimeMode: "full-access",
+    gateScript: "",
   };
 }
 
@@ -321,21 +337,10 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     modelSelectionIsExplicit: true,
     schedule: scheduleDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
-    workspace: task.workspaceStrategy.type,
-    baseRef:
-      task.workspaceStrategy.type === "worktree" || task.workspaceStrategy.type === "auto"
-        ? (task.workspaceStrategy.baseRef ?? "")
-        : "main",
-    checkoutPath:
-      task.workspaceStrategy.type === "existing_worktree"
-        ? task.workspaceStrategy.worktreePath
-        : "",
+    ...workspaceDraft(task.workspaceStrategy),
     enabled: task.enabled,
-    startFromOrigin:
-      task.workspaceStrategy.type === "worktree"
-        ? (task.workspaceStrategy.startFromOrigin ?? false)
-        : true,
     runtimeMode: task.runtimeMode,
+    gateScript: task.gateScript ?? "",
   };
 }
 
@@ -347,7 +352,16 @@ export function scheduledTaskUpsertInputFromDraft(
   if (!draft.projectId || !draft.modelSelection || !schedule) return null;
   const baseRef = draft.baseRef.trim();
   return {
-    ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
+    ...(draft.task
+      ? {
+          id: draft.task.id,
+          requireExisting: true,
+          modelSelectionChanged: !scheduledTaskModelSelectionsEqual(
+            draft.modelSelection,
+            draft.task.modelSelection,
+          ),
+        }
+      : {}),
     title: draft.title.trim(),
     prompt: draft.prompt.trim(),
     projectId: draft.projectId,

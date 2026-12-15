@@ -19,7 +19,9 @@
     "packages/provider-core/src/server/textGenerationOperations.ts",
     "apps/server/src/peer/RemoteDelegation.ts",
     "apps/server/src/peer/PeerForwarding.ts",
-    "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.ts"
+    "apps/server/src/orchestration-v2/CommandReceiptStore.ts",
+    "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.ts",
+    "apps/server/src/orchestration-v2/RestartBackgroundNote.ts"
   ],
   "tombstones": [
     "apps/server/src/persistence/Migrations/064_PeerLinks.ts",
@@ -27,12 +29,56 @@
   ],
   "allowedImports": [
     {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/linkedSendReceipt.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/tools.ts",
+      "to": "apps/server/src/jones/peerTransport/SendOriginTool.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/handlers.ts",
+      "to": "apps/server/src/jones/peerTransport/SendOriginTool.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchLookup.ts"
+    },
+    {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
       "to": "apps/server/src/jones/remoteAdmissionIntegration/cancelTool.ts"
     },
     {
       "from": "apps/server/src/mcp/McpToolAccess.ts",
       "to": "apps/server/src/jones/remoteAdmissionIntegration/mcp.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/CommandReceiptStore.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadMessageIntake.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/project/ProjectService.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     },
     {
       "from": "apps/server/src/peer/PeerLinks.ts",
@@ -105,6 +151,10 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/remoteDelegation/ObservationHooks.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/remoteDelegation/BlockingQuestions.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
@@ -185,6 +235,10 @@
     {
       "from": "apps/server/src/peer/PeerForwarding.test.ts",
       "to": "apps/server/src/jones/remoteDelegation/RemoteDelegation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     }
   ]
 }

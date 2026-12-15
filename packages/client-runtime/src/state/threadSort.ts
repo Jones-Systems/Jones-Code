@@ -1,7 +1,12 @@
 import type { ProjectId } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { planPinnedReorder, toSortableTimestamp } from "@t3tools/shared/jones/pinOrder";
+import {
+  groupMemberKeys,
+  toSortableTimestamp,
+  type GroupedOrderRow,
+} from "@t3tools/shared/jones/pinOrder";
+import { LEADING_ORDER_TIER } from "@t3tools/shared/pinOrderKey";
 
 export { generateSpreadPinOrderKeys, pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 
@@ -128,7 +133,7 @@ export function getThreadSortTimestamp(
   return getLatestUserMessageTimestamp(thread);
 }
 
-function activeThreadAnchorTimestampMs(thread: {
+export function activeThreadAnchorTimestampMs(thread: {
   readonly createdAt: string;
   readonly unsettledAt?: string | null | undefined;
 }): number {
@@ -177,62 +182,109 @@ export function getLatestThreadForProject<
   return latest;
 }
 
-// Jones: the pinned-order helpers live in @t3tools/shared so the server's MCP
-// pin placement plans keys exactly as the sidebars do.
+// Jones: the pinned-order and group-placement helpers live in @t3tools/shared so the
+// server's MCP pin placement plans keys exactly as the sidebars do.
 export {
+  bottomOfPinnedRunOrderKey,
   planPinnedReorder,
   sortPinnedThreadsByOrderKey,
   toSortableTimestamp,
 } from "@t3tools/shared/jones/pinOrder";
 
-export function sortActiveThreadsByOrderKey<
-  T extends {
-    readonly id: string;
-    readonly createdAt: string;
-    readonly unsettledAt?: string | null | undefined;
-    readonly activeOrderKey?: string | null | undefined;
-    readonly environmentId?: string | undefined;
-  },
->(threads: readonly T[]): T[] {
-  if (threads.length < 2) return [...threads];
-  const timestamps = new Map<T, number>();
-  for (const thread of threads) {
-    if (thread.activeOrderKey == null) {
-      timestamps.set(thread, activeThreadAnchorTimestampMs(thread));
-    }
+const IMPLIED_KEY_WIDTH = 10;
+const IMPLIED_KEY_MAX_MS = 26 ** IMPLIED_KEY_WIDTH - 1;
+
+/**
+ * Sort key for the Active section. A thread nobody arranged takes an implied key from its
+ * anchor time, newest first, in a tier ahead of every arranged key. A move then only writes
+ * the moved thread, even beside threads whose server is offline.
+ */
+export function activeThreadSortKey(thread: {
+  readonly createdAt: string;
+  readonly unsettledAt?: string | null | undefined;
+  readonly activeOrderKey?: string | null | undefined;
+}): string {
+  if (thread.activeOrderKey != null) return thread.activeOrderKey;
+  return activeOrderKeyAt(activeThreadAnchorTimestampMs(thread));
+}
+
+export function activeOrderKeyAt(timestamp: number): string {
+  let value = IMPLIED_KEY_MAX_MS - Math.min(Math.max(timestamp, 0), IMPLIED_KEY_MAX_MS);
+  let digits = "";
+  for (let index = 0; index < IMPLIED_KEY_WIDTH; index += 1) {
+    digits = String.fromCharCode(97 + (value % 26)) + digits;
+    value = Math.floor(value / 26);
   }
+  // A trailing "a" leaves no room to place a thread directly above this one.
+  return `${LEADING_ORDER_TIER}${digits}n`;
+}
+
+type ActiveOrderRow = GroupedOrderRow & {
+  readonly unsettledAt?: string | null | undefined;
+  readonly activeOrderKey?: string | null | undefined;
+  readonly activeOrderAt?: string | null | undefined;
+};
+
+/** How a shelf mode places Active threads. */
+export interface ActiveOrder<T> {
+  /** The sort key of an ungrouped thread. */
+  readonly key: (thread: T) => string;
+  /** The place a user gave this thread, or null when none still holds at `since`. */
+  readonly arrangedKey: (thread: T, since: number) => string | null;
+  /** When a group's first thread last returned, as seen when its group formed at `formedAt`. */
+  readonly originAt?: (thread: T, formedAt: number) => number;
+}
+
+const ACTIVE_ORDER: ActiveOrder<ActiveOrderRow> = {
+  key: activeThreadSortKey,
+  arrangedKey: (thread) => thread.activeOrderKey ?? null,
+};
+
+/**
+ * Sort keys for the Active section. A group sits at its first thread's place and does not follow
+ * its members' runs, or move when a member joins. Drop and move planners read these keys so that
+ * they match the listed order. `context` adds the visible threads of other sections, so a member
+ * that settles or snoozes still holds the group's place.
+ */
+export function activeSortKeys<T extends ActiveOrderRow>(
+  threads: readonly T[],
+  order: ActiveOrder<T> = ACTIVE_ORDER,
+  context: readonly T[] = threads,
+): Map<T, string> {
+  // A first thread's return before its group formed supersedes a move saved before that return.
+  const placedAt = (thread: T, formedAt?: number) =>
+    Math.max(
+      activeThreadAnchorTimestampMs(thread),
+      formedAt === undefined ? 0 : (order.originAt?.(thread, formedAt) ?? 0),
+    );
+  const arranged = (thread: T, formedAt?: number) =>
+    order.arrangedKey(thread, placedAt(thread, formedAt));
+  const memberKeys = groupMemberKeys(
+    threads,
+    context,
+    arranged,
+    (thread, formedAt) =>
+      arranged(thread, formedAt) ?? activeOrderKeyAt(placedAt(thread, formedAt)),
+    // A key saved without a time came from before stamps; treat it as older than every member.
+    (thread) => toSortableTimestamp(thread.activeOrderAt ?? undefined) ?? -Infinity,
+  );
+  return new Map(threads.map((thread) => [thread, memberKeys.get(thread) ?? order.key(thread)]));
+}
+
+export function sortActiveThreadsByOrderKey<T extends ActiveOrderRow>(
+  threads: readonly T[],
+  order?: ActiveOrder<T>,
+  context?: readonly T[],
+): T[] {
+  if (threads.length < 2) return [...threads];
+  const keys = activeSortKeys(threads, order, context);
   return [...threads].sort((left, right) => {
-    const leftKey = left.activeOrderKey;
-    const rightKey = right.activeOrderKey;
-    if (leftKey == null && rightKey != null) return -1;
-    if (leftKey != null && rightKey == null) return 1;
-    let order = 0;
-    if (leftKey != null && rightKey != null) {
-      order = leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-    } else {
-      order = timestamps.get(right)! - timestamps.get(left)!;
-    }
+    const leftKey = keys.get(left)!;
+    const rightKey = keys.get(right)!;
     return (
-      order ||
+      (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0) ||
       left.id.localeCompare(right.id) ||
       (left.environmentId ?? "").localeCompare(right.environmentId ?? "")
     );
   });
-}
-
-export function planPinnedMove(input: {
-  readonly orderedIds: readonly string[];
-  readonly keysById: ReadonlyMap<string, string | null | undefined>;
-  readonly movedId: string;
-  readonly direction: "up" | "down";
-}): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> | null {
-  const { orderedIds, keysById, movedId, direction } = input;
-  const from = orderedIds.indexOf(movedId);
-  if (from === -1) return null;
-  const to = direction === "up" ? from - 1 : from + 1;
-  if (to < 0 || to >= orderedIds.length) return null;
-  const newOrder = [...orderedIds];
-  newOrder.splice(from, 1);
-  newOrder.splice(to, 0, movedId);
-  return planPinnedReorder({ orderedIds: newOrder, keysById, movedId });
 }

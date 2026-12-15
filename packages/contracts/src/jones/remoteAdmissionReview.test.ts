@@ -29,7 +29,12 @@ import {
   RemoteAdmissionChangesHttpQuery,
   RemoteAdmissionBlockedAuditReason,
   RemoteAdmissionBlockedMark,
+  RemoteAdmissionDispatchResult,
+  RemoteAdmissionLaunchDiagnosis,
+  RemoteAdmissionRecheckResult,
+  RemoteAdmissionReviewItem,
 } from "./remoteAdmissionReview.ts";
+import { OwnerRequestEdit, OwnerRequestsResult } from "./requestManagement.ts";
 
 const persistedRecordJson = Schema.fromJsonString(RemoteAdmissionRecord);
 const decodeBlockedAuditReason = Schema.decodeSync(RemoteAdmissionBlockedAuditReason);
@@ -287,5 +292,125 @@ describe("remote admission review compatibility", () => {
     expect(oldDecode({ ...legacyError, current }).message).toBe(legacyError.message);
     expect(() => oldDecode(conflict)).toThrow();
     expect(() => decodeUnknownReviewError(legacyError)).toThrow();
+  });
+});
+
+describe("request status resolution additive fields", () => {
+  const baseExtension = {
+    grantable: false,
+    grantUnavailableReason: "operation_not_covered",
+    grant: null,
+    evaluator: null,
+    blocked: null,
+    accessBasis: null,
+    attemptId: null,
+    result: null,
+    recoveredResult: null,
+    originNotifiedAt: null,
+    retryEligible: false,
+    recheckEligible: false,
+  };
+  const decodeItem = Schema.decodeUnknownSync(RemoteAdmissionReviewItem);
+  const decodeRecheck = Schema.decodeUnknownSync(RemoteAdmissionRecheckResult);
+  const decodeDispatch = Schema.decodeUnknownSync(RemoteAdmissionDispatchResult);
+  const decodeDiagnosis = Schema.decodeUnknownSync(RemoteAdmissionLaunchDiagnosis);
+  const item = { record, extension: baseExtension };
+  const diagnosis = {
+    reasonCode: "contradictory_evidence",
+    contradictions: ["invalid_receipt", "project_mismatch"],
+    observedAt: "2026-12-05T00:00:00.000Z",
+  };
+
+  it("keeps a review item without the new keys decodable and unchanged", () => {
+    const decoded = decodeItem(item);
+    expect(decoded.extension).toEqual(baseExtension);
+    expect("dispatch" in decoded.extension).toBe(false);
+    expect("launchDiagnosis" in decoded.extension).toBe(false);
+  });
+
+  it("carries a classified dispatch and a launch diagnosis only when present", () => {
+    const dispatch = {
+      outcome: "failure",
+      reasonCode: "orchestration_error",
+      errorCode: "orchestration_error",
+      message: "The thread is waiting for input.",
+    };
+    const decoded = decodeItem({
+      ...item,
+      extension: { ...baseExtension, dispatch, launchDiagnosis: diagnosis },
+    });
+    expect(decoded.extension.dispatch).toEqual(dispatch);
+    expect(decoded.extension.launchDiagnosis).toEqual(diagnosis);
+    expect(
+      decodeItem({
+        ...item,
+        extension: { ...baseExtension, dispatch: null, launchDiagnosis: null },
+      }).extension.dispatch,
+    ).toBeNull();
+    expect(decodeDispatch({ ...dispatch, errorCode: null, message: null }).errorCode).toBeNull();
+  });
+
+  it("rejects a dispatch outcome or diagnosis contradiction outside the existing literals", () => {
+    expect(() =>
+      decodeDispatch({ outcome: "pending", reasonCode: "x", errorCode: null, message: null }),
+    ).toThrow();
+    expect(() =>
+      decodeDispatch({ outcome: "success", reasonCode: "", errorCode: null, message: null }),
+    ).toThrow();
+    expect(() => decodeDiagnosis({ ...diagnosis, contradictions: ["invented"] })).toThrow();
+    expect(decodeDiagnosis(diagnosis).contradictions).toEqual(diagnosis.contradictions);
+  });
+
+  it("returns an inconclusive recheck as a normal result with no recovered result", () => {
+    const old = { item, recoveredResult: null };
+    expect("diagnosis" in decodeRecheck(old)).toBe(false);
+    const inconclusive = decodeRecheck({ ...old, diagnosis });
+    expect(inconclusive.recoveredResult).toBeNull();
+    expect(inconclusive.diagnosis).toEqual(diagnosis);
+    expect(decodeRecheck({ ...old, diagnosis: null }).diagnosis).toBeNull();
+  });
+
+  it("adds optional dispatch outcome to a request summary and acknowledgement to dismiss", () => {
+    const summary = {
+      id: "admission",
+      operation: "t3_thread_send",
+      status: "dispatched",
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      recoveryOutcome: null,
+      label: null,
+      revision: digest,
+      dismissed: false,
+      canDismiss: false,
+    };
+    const decodeResult = Schema.decodeUnknownSync(OwnerRequestsResult);
+    const target = { receiverEnvironmentId: "receiver", action: "inspect" } as const;
+    expect(
+      "dispatchOutcome" in
+        (decodeResult({ ...target, request: summary }) as { request: object }).request,
+    ).toBe(false);
+    expect(
+      (
+        decodeResult({ ...target, request: { ...summary, dispatchOutcome: "unknown" } }) as {
+          request: { dispatchOutcome: string };
+        }
+      ).request.dispatchOutcome,
+    ).toBe("unknown");
+    expect(() =>
+      decodeResult({ ...target, request: { ...summary, dispatchOutcome: "created" } }),
+    ).toThrow();
+    const decodeEdit = Schema.decodeUnknownSync(OwnerRequestEdit);
+    const edit = {
+      receiverEnvironmentId: "receiver",
+      id: "admission",
+      expectedRevision: digest,
+      action: "dismiss",
+    };
+    expect(decodeEdit(edit)).toEqual(edit);
+    expect(decodeEdit({ ...edit, acknowledgeUnknown: true })).toEqual({
+      ...edit,
+      acknowledgeUnknown: true,
+    });
+    expect(() => decodeEdit({ ...edit, acknowledgeUnknown: "yes" })).toThrow();
   });
 });

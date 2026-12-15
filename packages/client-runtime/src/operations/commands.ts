@@ -1,5 +1,6 @@
 import { resolveDefaultWorktreeBaseBranch } from "@t3tools/shared/git";
 import { requireMonitorGuardedSettle } from "../jones/threadMonitor/guardedSettle.ts";
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { requireQueuedRunStart } from "../jones/queue/commands.ts";
 export { promoteQueuedBatch, type PromoteQueuedBatchInput } from "../jones/queue/commands.ts";
@@ -13,24 +14,29 @@ import {
   OrchestrationV2CheckpointUnavailableError,
   OrchestrationDispatchCommandError,
   WS_METHODS,
+  type AccountRouting,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
   type NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type PlanId,
   type ProjectId,
   type ProjectIconOverride,
   type ProjectScript,
+  type ProjectTrackedFolder,
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type ThreadGroup,
   type ThreadId,
+  type ThreadToolOverrides,
   type ThreadEnvMode,
   type UploadChatAttachment,
   type GuestMessageId,
@@ -38,8 +44,9 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Cause from "effect/Cause";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -47,12 +54,19 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
+  currentSession,
   EnvironmentRpcUnavailableError,
   getInitialServerConfig,
-  isRpcClientError,
+  isLostTransportCause,
   request,
+  requestGuarded,
+  requestInSession,
 } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { freezePreparedTurnRequest } from "./jonesPreparedTurn.ts";
+import { translatableMessage, type MarkedText } from "../errors/translatable.ts";
+import { msg } from "gt-i18n";
+import { findRevertCheckpoint } from "../state/threadCheckpoints.ts";
 
 interface CommandMetadata {
   readonly commandId?: CommandId;
@@ -67,6 +81,7 @@ export interface CreateProjectInput extends CommandMetadata {
   readonly createWorkspaceRootIfMissing?: boolean;
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
+  readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
 }
 
 export interface UpdateProjectInput extends CommandMetadata {
@@ -79,6 +94,11 @@ export interface UpdateProjectInput extends CommandMetadata {
   readonly faviconPath?: string | null;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
+  /** Replaces the whole list. Paths only mean something on the project's own environment. */
+  readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  /** Added to, and removed by path from, the list as the server has it. */
+  readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly untrackFolders?: ReadonlyArray<string>;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -129,6 +149,7 @@ export interface ReorderPinnedThreadInput extends ThreadCommandInput {
 
 export interface ReorderActiveThreadInput extends ThreadCommandInput {
   readonly orderKey: string;
+  readonly expectedPosition?: ActiveThreadExpectedPosition;
 }
 
 export interface SnoozeThreadInput extends ThreadCommandInput {
@@ -167,6 +188,16 @@ export interface SetThreadInteractionModeInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
 }
 
+export interface SetThreadToolOverridesInput extends ThreadCommandInput {
+  readonly toolOverrides: ThreadToolOverrides;
+}
+
+export interface SetThreadGroupInput extends ThreadCommandInput {
+  readonly group: ThreadGroup | null;
+  /** The group the caller saw. A thread that changed group since then rejects the edit. */
+  readonly expectedGroup?: ThreadGroup | null;
+}
+
 interface StartThreadBootstrap {
   readonly createThread?: {
     readonly projectId: ProjectId;
@@ -177,13 +208,25 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    /** The group the new thread starts in. */
+    readonly group?: ThreadGroup;
+  };
+  /**
+   * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
+   * Used only with an explicit `modelSelection`; otherwise the server's current one is read.
+   */
+  readonly existingThread?: {
+    readonly projectId: ProjectId;
+    readonly title: string;
   };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
+    readonly plainProjectBaseBranch?: string;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
+    readonly repositories?: ReadonlyArray<{ readonly path: string }>;
     readonly baseFreshness?: Extract<
       OrchestrationV2ThreadLaunchWorkspaceStrategy,
       { type: "worktree" }
@@ -194,6 +237,9 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly accountRouting?: AccountRouting;
+  /** Capability of the environment receiving this fresh launch. */
+  readonly serverSupportsAccountAutoRouting?: boolean;
   /** Client-only capability hint; never sent in the launch payload. */
   readonly serverResolvesWorktreeBase?: boolean;
   readonly manualContinuationOfRunId?: RunId;
@@ -217,8 +263,15 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly allowQueuedToolBoundaryDelivery?: boolean;
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
+  /** Jones: optional ingress provenance forwarded on V2 `message.dispatch` when the server advertises support. */
+  readonly ingressProvenance?: import("@t3tools/contracts").IngressProvenance;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
+  /**
+   * Resends a send whose reply was lost on every new socket until the server answers, for a
+   * caller that cannot otherwise learn whether it landed. Stops when the connection stops trying.
+   */
+  readonly resendUntilAnswered?: boolean;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -263,6 +316,7 @@ export interface ForkSideChatInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly title?: string;
+  readonly digestOnly?: boolean;
 }
 
 export interface MergeThreadBackInput extends CommandMetadata {
@@ -294,6 +348,7 @@ export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
 }
 
 export interface EditQueuedRunInput extends ThreadCommandInput {
+  readonly modelSelection?: ModelSelection;
   readonly runId: RunId;
   readonly text: string;
   /**
@@ -315,8 +370,37 @@ const allocateCommandId = Effect.fn("EnvironmentCommands.allocateCommandId")(fun
   return CommandId.make(yield* random.uuidV4());
 });
 
-const dispatch = (command: OrchestrationV2Command) =>
-  request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
+const CommandDispatchObserver = Context.Reference<((session: RpcSession) => void) | undefined>(
+  "EnvironmentCommands/DispatchObserver",
+  { defaultValue: () => undefined },
+);
+
+export function withCommandDispatch<A, E, R, D>(
+  effect: Effect.Effect<A, E, R>,
+  onDispatch: (session: RpcSession) => D,
+) {
+  return Effect.suspend(() => {
+    let dispatched: D | undefined;
+    return effect.pipe(
+      Effect.provideService(CommandDispatchObserver, (session) => {
+        dispatched = onDispatch(session);
+      }),
+      Effect.map((value) => ({ value, dispatched })),
+    );
+  });
+}
+
+const dispatch = Effect.fnUntraced(function* (
+  command: OrchestrationV2Command,
+  negotiatedSession?: RpcSession,
+) {
+  const observe = yield* CommandDispatchObserver;
+  if (negotiatedSession === undefined && observe === undefined)
+    return yield* request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
+  const session = negotiatedSession ?? (yield* currentSession());
+  observe?.(session);
+  return yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
+});
 
 // The socket can close after the server accepted the frame but before it answered.
 // The server replays an accepted commandId from its receipt, so the same command
@@ -328,33 +412,17 @@ const MAX_LOST_TRANSPORT_RESENDS = 2;
 // alone would leave the send pending forever.
 const MESSAGE_DISPATCH_TIMEOUT = "60 seconds";
 
-const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(function* (
-  command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
-  resendAfterSocketLoss: boolean,
-) {
+const resendAfterSocketLoss = Effect.fn("EnvironmentCommands.resendAfterSocketLoss")(function* <
+  A,
+  E,
+  R,
+>(attempt: Effect.Effect<A, E, R>, maxResends = MAX_LOST_TRANSPORT_RESENDS) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const attempt = dispatch(command).pipe(
-    Effect.timeoutOrElse({
-      duration: MESSAGE_DISPATCH_TIMEOUT,
-      orElse: () =>
-        Effect.fail(
-          new EnvironmentRpcUnavailableError({
-            environmentId: supervisor.target.environmentId,
-            message: `${supervisor.target.label} did not confirm the message within 60 seconds.`,
-          }),
-        ),
-    }),
-  );
-  if (!resendAfterSocketLoss) return yield* attempt;
   for (let resends = 0; ; resends += 1) {
     const attemptSession = yield* SubscriptionRef.get(supervisor.session);
     const exit = yield* Effect.exit(attempt);
     if (Exit.isSuccess(exit)) return exit.value;
-    // Closing the session interrupts the request, which can beat the protocol error.
-    const lostTransport =
-      Cause.hasInterruptsOnly(exit.cause) ||
-      exit.cause.reasons.some((reason) => reason._tag === "Fail" && isRpcClientError(reason.error));
-    if (!lostTransport || resends >= MAX_LOST_TRANSPORT_RESENDS) return yield* exit;
+    if (!isLostTransportCause(exit.cause) || resends >= maxResends) return yield* exit;
     const replacement = yield* Effect.raceFirst(
       SubscriptionRef.changes(supervisor.session).pipe(
         Stream.filter(
@@ -373,9 +441,40 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
     if (Option.isNone(replacement)) return yield* exit;
   }
 });
+export { resendAfterSocketLoss };
 
-const getProjection = (threadId: ThreadId) =>
-  request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, { threadId });
+const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(function* (
+  command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
+  resend: boolean,
+  maxResends?: number,
+) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const attempt = dispatch(command).pipe(
+    Effect.timeoutOrElse({
+      duration: MESSAGE_DISPATCH_TIMEOUT,
+      orElse: () =>
+        Effect.fail(
+          new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            ...translatableMessage(
+              msg`${{ host: supervisor.target.label }} did not confirm the message within 60 seconds.`,
+            ),
+          }),
+        ),
+    }),
+  );
+  return yield* resend ? resendAfterSocketLoss(attempt, maxResends) : attempt;
+});
+
+const getProjection = (
+  threadId: ThreadId,
+  options?: Omit<OrchestrationV2GetThreadProjectionInput, "threadId">,
+) =>
+  request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, {
+    threadId,
+    acceptPrunedOffWindowMessages: true,
+    ...options,
+  });
 
 const persistAttachments = Effect.fn("EnvironmentCommands.persistAttachments")(function* (
   threadId: ThreadId,
@@ -416,6 +515,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly createWorkspaceRootIfMissing?: boolean;
         readonly defaultModelSelection?: ModelSelection | null;
         readonly scripts?: ReadonlyArray<ProjectScript>;
+        readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
       }
     | {
         readonly type: "project.update";
@@ -425,6 +525,9 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly workspaceRoot?: string;
         readonly defaultModelSelection?: ModelSelection | null;
         readonly scripts?: ReadonlyArray<ProjectScript>;
+        readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+        readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
+        readonly untrackFolders?: ReadonlyArray<string>;
       }
     | {
         readonly type: "project.delete";
@@ -452,6 +555,7 @@ export const createProject = Effect.fn("EnvironmentCommands.createProject")(func
       ? {}
       : { defaultModelSelection: input.defaultModelSelection }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+    ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
   });
 });
 
@@ -474,6 +578,9 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
       ? {}
       : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+    ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
+    ...(input.trackFolders === undefined ? {} : { trackFolders: input.trackFolders }),
+    ...(input.untrackFolders === undefined ? {} : { untrackFolders: input.untrackFolders }),
     ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
   });
@@ -639,12 +746,27 @@ export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedT
 export const reorderActiveThread = Effect.fn("EnvironmentCommands.reorderActiveThread")(function* (
   input: ReorderActiveThreadInput,
 ) {
-  return yield* dispatch({
-    type: "thread.active.reorder",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    orderKey: input.orderKey,
-  });
+  // Use the same session for negotiation and dispatch, including during reconnect.
+  const session = input.expectedPosition === undefined ? undefined : yield* currentSession();
+  if (
+    session !== undefined &&
+    (yield* session.initialConfig).environment.capabilities.threadActiveReorderExpectedPosition !==
+      true
+  ) {
+    return yield* new OrchestrationDispatchCommandError({
+      message: "This environment does not support guarded thread positioning.",
+    });
+  }
+  return yield* dispatch(
+    {
+      type: "thread.active.reorder",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      orderKey: input.orderKey,
+      ...(input.expectedPosition === undefined ? {} : { expectedPosition: input.expectedPosition }),
+    },
+    session,
+  );
 });
 
 export const unpinThread = Effect.fn("EnvironmentCommands.unpinThread")(function* (
@@ -751,6 +873,17 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
   },
 );
 
+export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadToolOverrides")(
+  function* (input: SetThreadToolOverridesInput) {
+    return yield* dispatch({
+      type: "thread.tool-overrides.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      toolOverrides: input.toolOverrides,
+    });
+  },
+);
+
 export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRuntimeMode")(
   function* (input: SetThreadRuntimeModeInput) {
     return yield* dispatch({
@@ -773,10 +906,49 @@ export const setThreadInteractionMode = Effect.fn("EnvironmentCommands.setThread
   },
 );
 
+export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
+  input: SetThreadGroupInput,
+) {
+  return yield* dispatch({
+    type: "thread.group.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    group: input.group,
+    ...(input.expectedGroup === undefined ? {} : { expectedGroup: input.expectedGroup }),
+  });
+});
+
+const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
+
+const accountAutoRoutingUnavailableMessage = () =>
+  translatableMessage(msg("This environment does not support automatic account selection."));
+
+/** The selected session lacks Auto support. No launch RPC was issued on it. */
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Local Jones error with no wire encoding; a Schema migration is outside this upstream sync.
+export class AccountAutoRoutingSessionError extends Data.TaggedError(
+  "AccountAutoRoutingSessionError",
+)<{
+  readonly message: string;
+  readonly i18nMessage?: MarkedText;
+}> {}
+
 export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
   input = structuredClone(input);
+  const bootstrap = input.bootstrap?.createThread;
+  if (
+    input.accountRouting !== undefined &&
+    (bootstrap === undefined || input.serverSupportsAccountAutoRouting !== true)
+  ) {
+    return yield* bootstrap === undefined
+      ? new OrchestrationDispatchCommandError(
+          translatableMessage(
+            msg("Automatic account selection is available only when starting a new thread."),
+          ),
+        )
+      : new OrchestrationDispatchCommandError(accountAutoRoutingUnavailableMessage());
+  }
   const commandId = yield* allocateCommandId(input);
   const attachments = yield* persistAttachments(
     input.threadId,
@@ -788,12 +960,13 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     input.message.attachments,
     attachments,
   );
-  const bootstrap = input.bootstrap?.createThread;
   const conversation = input.bootstrap?.conversation;
+  const existingThread = input.bootstrap?.existingThread;
   let prepareWorktree = input.bootstrap?.prepareWorktree;
   if (
     prepareWorktree !== undefined &&
     prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.plainProjectBaseBranch === undefined &&
     prepareWorktree.baseFreshness === undefined &&
     input.serverResolvesWorktreeBase !== true
   ) {
@@ -811,9 +984,11 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     prepareWorktree = { ...prepareWorktree, baseBranch };
   }
   if (bootstrap !== undefined || prepareWorktree !== undefined || conversation !== undefined) {
-    const existingProjection =
-      bootstrap === undefined ? yield* getProjection(input.threadId) : null;
-    const thread = bootstrap ?? existingProjection!.thread;
+    const thread =
+      bootstrap ??
+      (existingThread !== undefined && input.modelSelection !== undefined
+        ? { ...existingThread, modelSelection: input.modelSelection }
+        : (yield* getProjection(input.threadId, { fields: [] })).thread);
     const workspaceStrategy =
       conversation !== undefined
         ? {
@@ -826,6 +1001,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
                 : { baseRef: prepareWorktree.baseBranch }),
+              ...(prepareWorktree.plainProjectBaseBranch === undefined
+                ? {}
+                : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
               ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
               ...(prepareWorktree.baseFreshness === undefined
                 ? {}
@@ -833,6 +1011,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               ...(prepareWorktree.startFromOrigin === undefined
                 ? {}
                 : { startFromOrigin: prepareWorktree.startFromOrigin }),
+              ...(prepareWorktree.repositories === undefined
+                ? {}
+                : { repositories: prepareWorktree.repositories }),
             }
           : bootstrap?.worktreePath
             ? {
@@ -857,9 +1038,11 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         title: input.titleSeed ?? thread.title,
         generateTitle: input.titleSeed !== undefined,
         modelSelection: input.modelSelection ?? thread.modelSelection,
+        ...(input.accountRouting === undefined ? {} : { accountRouting: input.accountRouting }),
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         workspaceStrategy,
+        ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
         initialMessage: {
           messageId: input.message.messageId,
           text: input.message.text,
@@ -872,6 +1055,12 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
 
   const requestedMode = input.dispatchMode ?? "auto";
   if (requestedMode === "start") {
+    const startIngressProvenance =
+      input.ingressProvenance !== undefined &&
+      (yield* getInitialServerConfig()).environment.capabilities
+        .supportsMessageIngressProvenance === true
+        ? input.ingressProvenance
+        : undefined;
     return freezePreparedTurnRequest({
       method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
       payload: {
@@ -881,15 +1070,24 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
+        ...(startIngressProvenance === undefined
+          ? {}
+          : { ingressProvenance: startIngressProvenance }),
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
-        text: input.message.text,
+        text:
+          input.manualContinuationOfRunId !== undefined &&
+          input.message.text.trim().length === 0 &&
+          attachments.length === 0
+            ? MANUAL_CONTINUATION_FALLBACK_TEXT
+            : input.message.text,
         ...(context ? { context } : {}),
         ...(input.message.idleCompaction === undefined
           ? {}
           : { idleCompaction: input.message.idleCompaction }),
         attachments,
+        ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.modelSelectionExplicit === undefined
           ? {}
@@ -977,6 +1175,10 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
+      ...(input.ingressProvenance !== undefined &&
+      capabilities.supportsMessageIngressProvenance === true
+        ? { ingressProvenance: input.ingressProvenance }
+        : {}),
       ...(serverResolvesCommandContext && requestedMode !== "queue"
         ? { deliveryIntent: requestedMode }
         : {}),
@@ -992,6 +1194,20 @@ export const dispatchPreparedThreadTurn = Effect.fn(
   "EnvironmentCommands.dispatchPreparedThreadTurn",
 )(function* (prepared: PreparedThreadTurn) {
   if (prepared.method === ORCHESTRATION_V2_WS_METHODS.launchThread) {
+    if (prepared.payload.accountRouting !== undefined) {
+      return yield* requestGuarded(prepared.method, prepared.payload, {
+        validateSession: (session) =>
+          session.initialConfig.pipe(
+            Effect.flatMap((config) =>
+              config.environment.capabilities.accountAutoRouting === true
+                ? Effect.void
+                : Effect.fail(
+                    new AccountAutoRoutingSessionError(accountAutoRoutingUnavailableMessage()),
+                  ),
+            ),
+          ),
+      });
+    }
     return yield* request(prepared.method, prepared.payload);
   }
   return yield* request(prepared.method, prepared.payload);
@@ -1005,9 +1221,16 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     prepared.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
     prepared.payload.type === "message.dispatch"
   ) {
-    return yield* dispatchMessage(prepared.payload, input.resendAfterSocketLoss ?? true);
+    return yield* dispatchMessage(
+      prepared.payload,
+      input.resendAfterSocketLoss ?? true,
+      input.resendUntilAnswered ? Infinity : undefined,
+    );
   }
-  return yield* dispatchPreparedThreadTurn(prepared);
+  const send = dispatchPreparedThreadTurn(prepared);
+  return yield* input.resendAfterSocketLoss === false
+    ? send
+    : resendAfterSocketLoss(send, input.resendUntilAnswered ? Infinity : undefined);
 });
 
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (
@@ -1015,7 +1238,10 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 ) {
   let threadId = input.threadId;
   if (input.subagentId !== undefined) {
-    const projection = yield* getProjection(input.threadId);
+    const projection = yield* getProjection(input.threadId, {
+      fields: ["subagents"],
+      subagentId: input.subagentId,
+    });
     const subagent = projection.subagents.find((agent) => agent.id === input.subagentId);
     if (subagent?.origin === "app_owned" && subagent.childThreadId !== null) {
       // The parent ends the task even when its child lost track of it. Older
@@ -1056,7 +1282,9 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     }
   }
   if (runId === undefined) {
-    const projection = yield* getProjection(threadId);
+    const projection = yield* getProjection(threadId, {
+      fields: ["runs", "providerThreads", "turnItems"],
+    });
     runId = projection.runs.findLast(
       (run) =>
         run.status === "preparing" ||
@@ -1156,21 +1384,17 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
         checkpointId: CheckpointId.make(input.checkpointId),
       });
     }
-    const projection = yield* getProjection(input.threadId);
-    const checkpoint =
-      projection.checkpoints.find(
-        (candidate) => candidate.id === input.checkpointId && candidate.scopeId === input.scopeId,
-      ) ??
-      projection.checkpoints.findLast((candidate) =>
-        input.turnCount === 0
-          ? candidate.ordinalWithinScope === 0 && candidate.appRunOrdinal === null
-          : candidate.appRunOrdinal === input.turnCount,
-      );
+    const projection = yield* getProjection(input.threadId, {
+      fields: ["checkpoints", "checkpointScopes"],
+      omitCheckpointFiles: true,
+    });
+    const checkpoint = findRevertCheckpoint(projection, input.turnCount);
     if (
       checkpoint === undefined ||
-      // Missing snapshots support conversation rewind only.
+      (checkpoint.conversationOnly && input.restoreFiles !== false) ||
+      // Missing or failed snapshots support conversation rewind only.
       (checkpoint.status !== "ready" &&
-        !(input.restoreFiles === false && checkpoint.status === "missing"))
+        !(input.restoreFiles === false && checkpoint.status !== "stale"))
     ) {
       const target =
         input.checkpointId === undefined
@@ -1195,7 +1419,9 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
 export const stopThreadSession = Effect.fn("EnvironmentCommands.stopThreadSession")(function* (
   input: StopThreadSessionInput,
 ) {
-  const projection = yield* getProjection(input.threadId);
+  const projection = yield* getProjection(input.threadId, {
+    fields: ["providerSessions"],
+  });
   const commandId = yield* allocateCommandId(input);
   let result = { sequence: 0 };
   for (const session of projection.providerSessions) {
@@ -1225,21 +1451,26 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
   });
 });
 
-/** Forks the thread's latest stable point into a hidden side chat; works while it runs. */
+/**
+ * Opens a hidden side chat with recent activity or the latest stable context. A fork
+ * lost to the socket is resent, so a retry cannot leave the first, empty side chat behind.
+ */
 export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(function* (
   input: ForkSideChatInput,
 ) {
-  return yield* dispatch({
-    type: "thread.fork",
-    commandId: yield* allocateCommandId(input),
-    createdBy: "user",
-    creationSource: input.creationSource ?? "web",
-    sourceThreadId: input.sourceThreadId,
-    targetThreadId: input.targetThreadId,
-    sourcePoint: { type: "latest_stable" },
-    sideChat: true,
-    ...(input.title === undefined ? {} : { title: input.title }),
-  });
+  return yield* resendAfterSocketLoss(
+    dispatch({
+      type: "thread.fork",
+      commandId: yield* allocateCommandId(input),
+      createdBy: "user",
+      creationSource: input.creationSource ?? "web",
+      sourceThreadId: input.sourceThreadId,
+      targetThreadId: input.targetThreadId,
+      sourcePoint: input.digestOnly ? { type: "side_chat_digest" } : { type: "latest_stable" },
+      sideChat: true,
+      ...(input.title === undefined ? {} : { title: input.title }),
+    }),
+  );
 });
 
 export const mergeThreadBack = Effect.fn("EnvironmentCommands.mergeThreadBack")(function* (
@@ -1260,25 +1491,29 @@ export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueu
   input: ResumeThreadQueueInput,
 ) {
   if (input.runId !== undefined) yield* requireQueuedRunStart();
-  return yield* dispatch({
-    ...(input.runId === undefined
-      ? { type: "queue.resume" as const }
-      : { type: "queued-run.start" as const, runId: input.runId }),
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-  });
+  return yield* resendAfterSocketLoss(
+    dispatch({
+      ...(input.runId === undefined
+        ? { type: "queue.resume" as const }
+        : { type: "queued-run.start" as const, runId: input.runId }),
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+    }),
+  );
 });
 
 export const promoteQueuedRun = Effect.fn("EnvironmentCommands.promoteQueuedRun")(function* (
   input: PromoteQueuedRunInput,
 ) {
-  return yield* dispatch({
-    type: "queued-message.promote-to-steer",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    queuedRunId: input.queuedRunId,
-    targetRunId: input.targetRunId,
-  });
+  return yield* resendAfterSocketLoss(
+    dispatch({
+      type: "queued-message.promote-to-steer",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      queuedRunId: input.queuedRunId,
+      targetRunId: input.targetRunId,
+    }),
+  );
 });
 
 export const reorderQueuedRun = Effect.fn("EnvironmentCommands.reorderQueuedRun")(function* (
@@ -1328,6 +1563,7 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     threadId: input.threadId,
     runId: input.runId,
     text: input.text,
+    ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(attachments === undefined ? {} : { attachments }),
     ...(input.edit?.context && attachments
       ? {
@@ -1360,6 +1596,34 @@ export const linkThreadPullRequest = Effect.fn("EnvironmentCommands.linkThreadPu
     });
   },
 );
+export type LinkThreadIssueInput = Omit<
+  Extract<OrchestrationV2Command, { type: "thread.issue.link" }>,
+  "type" | "commandId"
+> &
+  CommandMetadata;
+export type UnlinkThreadIssueInput = Omit<
+  Extract<OrchestrationV2Command, { type: "thread.issue.unlink" }>,
+  "type" | "commandId"
+> &
+  CommandMetadata;
+export const linkThreadIssue = Effect.fn("EnvironmentCommands.linkThreadIssue")(function* (
+  input: LinkThreadIssueInput,
+) {
+  return yield* dispatch({
+    ...input,
+    type: "thread.issue.link",
+    commandId: yield* allocateCommandId(input),
+  });
+});
+export const unlinkThreadIssue = Effect.fn("EnvironmentCommands.unlinkThreadIssue")(function* (
+  input: UnlinkThreadIssueInput,
+) {
+  return yield* dispatch({
+    ...input,
+    type: "thread.issue.unlink",
+    commandId: yield* allocateCommandId(input),
+  });
+});
 export type WatchThreadPullRequestInput = Omit<
   Extract<OrchestrationV2Command, { type: "thread.pull-request.watch" }>,
   "type" | "commandId"

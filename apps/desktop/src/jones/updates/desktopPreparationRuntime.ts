@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolves the bundled worker and settings paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Resolves the bundled worker and settings paths.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
@@ -8,6 +8,7 @@ import {
   type BackgroundPreparationController,
 } from "./backgroundPreparation.ts";
 import type { JonesDesktopUpdateOptions } from "./JonesDesktopUpdates.ts";
+import { listJonesStageSweepHandles } from "./stageSweep.ts";
 import {
   createJonesStagingWorker,
   forkJonesStagingChild,
@@ -74,6 +75,7 @@ export function createJonesDesktopPreparation(input: {
             updatesRoot: controller.updaterRoot,
             handle,
           }),
+        historicalHandles: () => listJonesStageSweepHandles(controller.updaterRoot),
       })),
     /** Stops scheduling and the running job's process group; owned by the updater's scope. */
     close: async () => {

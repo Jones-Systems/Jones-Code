@@ -15,12 +15,15 @@ interface WordOpenTraceTarget {
   readonly post: (phase: WordOpenPhase) => void;
 }
 
+/** The name a window gives a document worker to have it trace from boot, before any open arrives. */
+export const wordOpenTraceWorkerName = "jones-word-open-trace";
+
 /** Opt-in worker diagnostics carry phase metadata only, never document contents. */
 export function createWordOpenTrace(enabled: boolean, target?: WordOpenTraceTarget) {
   if (!enabled) return undefined;
   const sink = target ?? {
     now: () => performance.now(),
-    // @effect-diagnostics-next-line cryptoRandomUUID:off -- Diagnostic token only; not a production identity or authority.
+    // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Diagnostic token only; not a production identity or authority.
     uuid: () => crypto.randomUUID(),
     mark: (name: string) => {
       performance.mark(name);

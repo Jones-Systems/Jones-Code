@@ -1,0 +1,154 @@
+import type {
+  MessageId,
+  NodeId,
+  OrchestrationV2ThreadProjection,
+  TurnItemId,
+  RemoteTaskSendProof,
+  RunId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { runtimeRequestRun } from "./BlockingQuestions.ts";
+import { delegatedPeerOrigin } from "./LaunchFences.ts";
+
+export interface LinkedDelegatedSend {
+  readonly messageId: MessageId;
+  readonly origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>;
+}
+
+export interface LinkedDelegatedSendResult {
+  readonly messageId: MessageId;
+  readonly replyItemId: TurnItemId | null;
+  readonly model: string;
+  readonly executedModel: string | null;
+}
+
+export const readTaskSendReceipt = Effect.fn("RemoteDelegation.readTaskSendReceipt")(function* (
+  sql: SqlClient.SqlClient,
+  scope: McpInvocationScope,
+  thread: OrchestrationV2ThreadProjection["thread"],
+  runId: RunId,
+  proof: RemoteTaskSendProof,
+) {
+  const origin = delegatedPeerOrigin(scope);
+  if (
+    origin === undefined ||
+    thread.linkOrigin?.sessionId !== origin.sessionId ||
+    DateTime.formatIso(thread.createdAt) !== proof.threadCreatedAt
+  )
+    return undefined;
+  const store = makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql));
+  const result = yield* store.lookup({
+    originNamespace: scope.requestNamespace,
+    linkSessionId: origin.sessionId,
+    threadId: thread.id,
+    clientRequestId: proof.clientRequestId,
+    requestDigest: proof.requestDigest,
+    expectedThreadCreatedAt: proof.threadCreatedAt,
+  });
+  return result.outcome === "accepted" &&
+    result.sent.runId === runId &&
+    result.sent.delivery !== "steered"
+    ? result.sent
+    : undefined;
+});
+
+export function attributedTaskSend(
+  origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>,
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "attempts">,
+  runId: RunId,
+  messageId: string,
+) {
+  const run = projection.runs.find(({ id }) => id === runId);
+  const message = projection.messages.find(
+    (message) =>
+      message.id === messageId &&
+      message.role === "user" &&
+      message.runId === runId &&
+      message.linkedSender?.environmentId === origin.environmentId &&
+      message.linkedSender.threadId === origin.threadId,
+  );
+  if (run === undefined || message === undefined) return undefined;
+  const attempt = projection.attempts.find(
+    (candidate) => candidate.runId === run.id && candidate.rootNodeId === message.nodeId,
+  );
+  return { run, message, attempt };
+}
+
+type TaskResultProjection = Pick<
+  OrchestrationV2ThreadProjection,
+  | "thread"
+  | "attempts"
+  | "runs"
+  | "nodes"
+  | "subagents"
+  | "messages"
+  | "providerThreads"
+  | "runtimeRequests"
+>;
+
+export function selectNamedTaskScope(
+  child: TaskResultProjection,
+  originalRunId: RunId,
+  sent: ReturnType<typeof attributedTaskSend>,
+) {
+  // A separately accepted SEND can own an in-place replacement while it is current.
+  // Other replacements have no authority to supply this task's answer.
+  const excludedRunIds = new Set(
+    child.attempts
+      .filter(
+        (attempt) =>
+          attempt.reason === "steering_restart" &&
+          (sent?.attempt?.reason !== "steering_restart" ||
+            attempt.runId !== originalRunId ||
+            attempt.attemptOrdinal > sent.attempt.attemptOrdinal),
+      )
+      .map((attempt) => attempt.runId),
+  );
+  const inPlace = sent?.attempt?.reason === "steering_restart" ? sent.attempt : undefined;
+  const nodeRoots = new Map(child.nodes.map(({ id, rootNodeId }) => [id, rootNodeId]));
+  const ownsNode = (nodeId: NodeId) => (nodeRoots.get(nodeId) ?? nodeId) === inPlace?.rootNodeId;
+  const tasks =
+    inPlace === undefined
+      ? child.subagents
+      : child.subagents.filter(
+          (task) => task.runId !== originalRunId || ownsNode(task.parentNodeId),
+        );
+  const ownedTasks = new Set(tasks.map(({ id }) => id));
+  const ownedProjection =
+    inPlace === undefined
+      ? child
+      : {
+          ...child,
+          subagents: tasks,
+          messages: child.messages.filter(
+            ({ delegatedCompletion }) =>
+              delegatedCompletion?.parentRunId !== originalRunId ||
+              delegatedCompletion.taskIds.every((id) => ownedTasks.has(id)),
+          ),
+          providerThreads: child.providerThreads.map((thread) => ({
+            ...thread,
+            ...(thread.pendingBackgroundTasks === undefined
+              ? {}
+              : {
+                  pendingBackgroundTasks: thread.pendingBackgroundTasks.filter(
+                    (task) =>
+                      task.runId !== originalRunId ||
+                      task.attemptId == null ||
+                      task.attemptId === inPlace.id,
+                  ),
+                }),
+          })),
+          runtimeRequests: child.runtimeRequests.filter(
+            (request) =>
+              runtimeRequestRun(child, request) !== originalRunId ||
+              request.nodeId == null ||
+              ownsNode(request.nodeId),
+          ),
+        };
+  return { ownedProjection, excludedRunIds };
+}

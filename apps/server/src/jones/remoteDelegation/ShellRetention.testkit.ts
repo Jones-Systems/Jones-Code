@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   AuthSessionId,
   EnvironmentAuthenticatedAuth,
@@ -215,6 +216,8 @@ export const createRetentionHarness = (
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
       Layer.provide(NodeServices.layer),
+      // HTTP handlers hash response bodies for ETags.
+      Layer.provide(NodeCrypto.layerDigest),
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact disposable fixtures execute production storage, qualification, reservation and unlink/removal paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact disposable fixtures execute production storage, qualification, reservation and unlink/removal paths.
 import { policyProbe } from "./LinuxInfrastructureEvidence.testkit.ts";
 import { consumerDecision, CONSUMER_LIMITS } from "./ConsumerProbe.ts";
 import { canonical } from "./Filesystem.ts";
@@ -1098,28 +1098,50 @@ export const retirementCases: Record<string, () => Promise<void>> = {
       true,
     );
   },
-  "final checkpoint gate is unchanged: only runs with a ready checkpoint settle, failed and rolled_back still hold":
+  "final checkpoint gate: captured runs need a ready checkpoint; failed and rolled_back runs need no outstanding capture":
     async () => {
-      // Checkpoint statuses are ready | missing | error | stale; none means "in progress", and capture
-      // never runs for failed or rolled_back runs. Admitting those runs needs an owner decision.
+      // Checkpoint statuses are ready | missing | error | stale; none means "in progress". The durable
+      // `checkpoint.capture` outbox effect is the pending marker for runs that never gain a checkpoint.
       const ready = (runId: string) => [{ runId, status: "ready" }];
+      const capture = (status: string) => [{ status }];
       for (const status of ["failed", "rolled_back"]) {
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, []), false);
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run")), false);
-      }
-      for (const status of ["completed", "cancelled", "interrupted"]) {
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run")), true);
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("other")), false);
+        // No pending capture: admitted, whether no effect exists or every effect is terminal.
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, [], []), true);
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run"), []), true);
+        for (const settled of ["succeeded", "failed", "cancelled"])
+          NodeAssert.equal(
+            finalCheckpointSettled({ id: "run", status }, [], capture(settled)),
+            true,
+          );
+        // A pending, running or unrecognized capture still holds.
+        for (const outstanding of ["pending", "running", "unknown"])
+          NodeAssert.equal(
+            finalCheckpointSettled({ id: "run", status }, ready("run"), capture(outstanding)),
+            false,
+          );
         NodeAssert.equal(
-          finalCheckpointSettled({ id: "run", status }, [{ runId: "run", status: "stale" }]),
+          finalCheckpointSettled(
+            { id: "run", status },
+            [],
+            [{ status: "succeeded" }, { status: "pending" }],
+          ),
           false,
         );
       }
-      NodeAssert.equal(
-        finalCheckpointSettled({ id: "run", status: "running" }, ready("run")),
-        false,
-      );
-      NodeAssert.equal(finalCheckpointSettled(undefined, []), true);
+      // Ready-checkpoint admission is unchanged and ignores capture effects.
+      for (const status of ["completed", "cancelled", "interrupted"]) {
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run"), []), true);
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, [], []), false);
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("other"), []), false);
+        NodeAssert.equal(
+          finalCheckpointSettled({ id: "run", status }, [{ runId: "run", status: "stale" }], []),
+          false,
+        );
+      }
+      // Live and unrecognized run statuses hold regardless of evidence.
+      for (const status of ["queued", "running", "waiting", "superseded", "unknown"])
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run"), []), false);
+      NodeAssert.equal(finalCheckpointSettled(undefined, [], []), true);
     },
   "tracked changes journal precedes no-follow symlink disposal and keeps the external target": () =>
     fixture(async ({ base, repo, worktree, input }) => {
@@ -1268,11 +1290,17 @@ export const retirementCases: Record<string, () => Promise<void>> = {
   "settlement replay never starts another script and completion is durable": () =>
     fixture(async ({ base, worktree }) => {
       const f = await fixtureSql(NodePath.join(base, "jones.sqlite3"));
+      f.db.exec(
+        "CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT)",
+      );
       f.db
         .prepare(
           "INSERT INTO jones_workspace_retirement_intents(event_id,thread_id,worktree,settled_at) VALUES(?,?,?,?)",
         )
         .run("event", "thread", worktree, "2026-11-06T00:00:00Z");
+      f.db
+        .prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?)")
+        .run("thread", '{"deletedAt":null}');
       try {
         await Effect.runPromise(
           Effect.gen(function* () {
@@ -1285,6 +1313,17 @@ export const retirementCases: Record<string, () => Promise<void>> = {
               "completed",
             );
             NodeAssert.equal(yield* store.startScript("event"), false);
+            f.db
+              .prepare(
+                "INSERT INTO jones_workspace_retirement_intents(event_id,thread_id,worktree,settled_at) VALUES(?,?,?,?)",
+              )
+              .run("deleted", "thread", worktree, "2026-11-07T00:00:00Z");
+            f.db
+              .prepare(
+                "UPDATE orchestration_v2_projection_threads SET payload_json=? WHERE thread_id=?",
+              )
+              .run('{"deletedAt":"2026-11-07T00:00:00Z"}', "thread");
+            NodeAssert.equal(yield* store.startScript("deleted"), false);
           }).pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql)),
         );
       } finally {
@@ -1574,21 +1613,34 @@ export const retirementCases: Record<string, () => Promise<void>> = {
   "the absent-checkout probe reports only an intent receipt whose checkout is gone": () =>
     fixture(async ({ base, repo, worktree, input }) => {
       const f = await fixtureSql(NodePath.join(base, "interrupted-probe.sqlite3"));
-      const probe = () =>
+      const run = <A>(effect: Effect.Effect<A, RetirementError, Receipts>) =>
         Effect.runPromise(
-          interruptedCheckoutAbsent(worktree).pipe(
-            Effect.provide(layer),
-            Effect.provideService(SqlClient.SqlClient, f.sql),
-          ),
+          effect.pipe(Effect.provide(layer), Effect.provideService(SqlClient.SqlClient, f.sql)),
         );
+      const probe = () => run(interruptedCheckoutAbsent(worktree));
       try {
         NodeAssert.equal(await probe(), null);
         await interruptedRetirement(f, input, await exitedHolder());
         NodeAssert.equal(await probe(), null);
         await command(repo, ["worktree", "remove", "--", worktree]);
-        NodeAssert.equal((await probe())?.receipt.id, "interrupted-receipt");
-        f.db.exec("UPDATE jones_workspace_retirement_receipts SET state='partial'");
+        const stale = await probe();
+        NodeAssert.ok(stale);
+        NodeAssert.equal(stale.receipt.id, "interrupted-receipt");
+        await run(
+          Effect.gen(function* () {
+            const store = yield* Receipts;
+            yield* store.finish({ ...stale.receipt, state: "partial" });
+            NodeAssert.equal((yield* store.interrupted(worktree))?.state, "partial");
+          }),
+        );
         NodeAssert.equal(await probe(), null);
+        // Changing only the indexed state must never make a partial receipt resumable.
+        f.db
+          .prepare(
+            "UPDATE jones_workspace_retirement_receipts SET state='intent' WHERE receipt_id=?",
+          )
+          .run(stale.receipt.id);
+        await NodeAssert.rejects(probe, { reason: "receipt_mismatch", target: worktree });
       } finally {
         f.close();
       }
@@ -1615,7 +1667,7 @@ export interface OutputStub {
   readonly owner: string;
   readonly class: string;
   readonly state: string;
-  readonly worktree: null;
+  readonly worktree: RetirementReceipt["binding"] | null;
 }
 /** The two registry operations a settled retirement's output finalization uses. */
 export interface RegistryStub {
@@ -2034,7 +2086,68 @@ export const absentCheckoutCases = (
           }
         });
         forgotten.length = 0;
-        // Both settle paths share this finalization, and either spelling of the path finds the entries.
+        // A confirmed proposal can read outputs before the executor finds an interrupted receipt.
+        await fixture(async ({ base, repo, worktree, input }) => {
+          const alias = NodePath.join(base, "alias");
+          await NodeFSP.symlink(base, alias);
+          const spelled = NodePath.join(alias, "checkout");
+          const f = await fixtureSql(NodePath.join(base, "outputs-reconcile.sqlite3"));
+          try {
+            f.db.exec(`
+              CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,payload_json TEXT,deleted_at TEXT);
+              CREATE TABLE projection_projects(workspace_root TEXT,deleted_at TEXT,tracked_folders_json TEXT NOT NULL DEFAULT '[]');
+              CREATE TABLE native_creation_intents(worktree_path TEXT);
+              CREATE TABLE jones_native_workspace_admissions(worktree_path TEXT);
+            `);
+            f.db.prepare("INSERT INTO projection_projects(workspace_root) VALUES (?)").run(repo);
+            const remaining = new Map(
+              records(worktree).map((r) => [r.id, { ...r, worktree: input.expected }]),
+            );
+            remaining.set("replacement", {
+              ...remaining.get("active-build")!,
+              id: "replacement",
+              worktree: { ...input.expected, ino: input.expected.ino + 1 },
+            });
+            const configured = {
+              show: () => Effect.succeed({ generation: null, assessment: null }),
+              outputs: (root: string) =>
+                Effect.succeed(root === worktree ? [...remaining.values()] : []),
+              forgetOutputs: (entries: readonly OutputStub[]) =>
+                Effect.sync(() => {
+                  for (const entry of entries) remaining.delete(entry.id);
+                }),
+            };
+            const request = {
+              worktree: spelled,
+              projectRoot: repo,
+              cause: "owner_action" as const,
+              registry: configured,
+            };
+            const proposal = await evaluate(f.sql, { ...request, execute: false });
+            NodeAssert.equal(proposal.state, "proposed");
+            const result = await evaluate(f.sql, {
+              ...request,
+              execute: true,
+              ownerCoverage: { fingerprint: proposal.outcome.fingerprint!, paths: [] },
+              admit: Effect.promise(async () => {
+                await interruptedRetirement(f, input, {
+                  ...(await holderIdentity()),
+                  boot_id: "a boot before the restart",
+                });
+                await command(repo, ["worktree", "remove", "--", worktree]);
+              }),
+            });
+            NodeAssert.equal(result.state, "retired");
+            NodeAssert.deepEqual(result.reasons, ["interrupted_after_removal"]);
+            NodeAssert.deepEqual(
+              [...remaining.keys()],
+              ["evidence-log", "retired-build", "other-worktree", "replacement"],
+            );
+          } finally {
+            f.close();
+          }
+        });
+        // Duplicate entries found under both spellings are forgotten only once.
         await fixture(async ({ base, worktree, input }) => {
           const alias = NodePath.join(base, "alias");
           await NodeFSP.symlink(base, alias);

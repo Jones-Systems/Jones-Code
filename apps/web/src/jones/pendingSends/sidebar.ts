@@ -118,9 +118,9 @@ function createSidebarSnapshot(threads: readonly EnvironmentThreadShell[]) {
 
 export function usePendingSidebarThreads(threads: readonly EnvironmentThreadShell[]) {
   const getSnapshot = createSidebarSnapshot(threads);
-  return useSyncExternalStore(pendingSends.subscribe, getSnapshot);
+  return useSyncExternalStore(pendingSends.subscribeSidebar, getSnapshot);
 }
 export function usePendingSidebarThread(thread: EnvironmentThreadShell) {
   const getSnapshot = createThreadSnapshot(thread);
-  return useSyncExternalStore(pendingSends.subscribe, getSnapshot);
+  return useSyncExternalStore(pendingSends.subscribeSidebar, getSnapshot);
 }

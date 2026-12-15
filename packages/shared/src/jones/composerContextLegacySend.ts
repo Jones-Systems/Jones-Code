@@ -50,6 +50,9 @@ function inlineLabel(record: ComposerContextRecord): string {
         : `${record.lineStart}-${record.lineEnd}`;
     return `@${slug}:${range}`;
   }
+  if (record.kind === "workstream") {
+    return `Workstream: ${record.label}`;
+  }
   return record.label;
 }
 

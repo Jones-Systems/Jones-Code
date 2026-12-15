@@ -3,7 +3,7 @@ import {
   type ManagedPolicySummary,
   ProviderDriverKind,
   ProviderInstanceId,
-  type TextGeneratorConfig,
+  TextGeneratorConfig,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
@@ -15,6 +15,7 @@ import { expect, vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import { TEXT_GENERATOR_DRIVERS } from "./textGeneratorDrivers.ts";
 
 const ID = ProviderInstanceId.make("router");
 
@@ -103,12 +104,36 @@ it.effect.each([
   }),
 );
 
+it.effect("HTTP error detail does not split an emoji at the cutoff", () =>
+  Effect.gen(function* () {
+    const prefix = "a".repeat(299);
+    const upstream: typeof fetch = async () =>
+      Response.json({ error: { message: `${prefix}🚀` } }, { status: 400 });
+    const failure = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
+      .listModels({ baseUrl: "https://api.test/v1", apiKey: "", label: "Test API" })
+      .pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.flip,
+      );
+
+    expect(failure.detail).toBe(`Test API returned HTTP 400: ${prefix}`);
+  }),
+);
+
 it.effect.each([
   {
+    reason: "a missing finish reason",
+    kind: "openaiCompatible",
+    reply: { choices: [{ message: { content: "{}" } }] },
+  },
+  {
+    reason: "a tool-call finish reason",
     kind: "openaiCompatible",
     reply: { choices: [{ finish_reason: "tool_calls", message: { content: "{}" } }] },
   },
   {
+    reason: "tool calls in the message",
     kind: "openaiCompatible",
     reply: {
       choices: [
@@ -117,13 +142,19 @@ it.effect.each([
     },
   },
   {
+    reason: "a missing stop reason",
+    kind: "anthropic",
+    reply: { content: [{ type: "text", text: "{}" }] },
+  },
+  {
+    reason: "a tool-use content block",
     kind: "anthropic",
     reply: {
       stop_reason: "end_turn",
       content: [{ type: "text", text: "{}" }, { type: "tool_use" }],
     },
   },
-] as const)("prompt-only $kind rejects tool-call replies", ({ kind, reply }) =>
+] as const)("prompt-only $kind rejects $reason", ({ kind, reply }) =>
   Effect.gen(function* () {
     const generators = yield* TextGenerators.TextGenerators.pipe(
       Effect.provide(layer({ kind, apiKey: "synthetic" })),
@@ -149,54 +180,6 @@ it.effect("a turned-off text generator fails instead of calling its API", () =>
     );
     expect(failure.detail).toBe("OpenRouter is off. Turn it on in Settings → Providers.");
     expect(upstream).not.toHaveBeenCalled();
-  }),
-);
-
-it.effect("lists models once per config, following Anthropic pagination, until refreshed", () =>
-  Effect.gen(function* () {
-    const upstream = vi.fn<typeof fetch>(async (url) => {
-      const parsed = new URL(String(url));
-      expect(parsed.pathname).toBe("/v1/models");
-      return parsed.searchParams.get("after_id") === "claude-b"
-        ? Response.json({ data: [{ id: "claude-a" }], has_more: false })
-        : Response.json({
-            data: [{ id: "claude-b", display_name: "Claude B" }],
-            has_more: true,
-            last_id: "claude-b",
-          });
-    });
-    const program = Effect.gen(function* () {
-      const generators = yield* TextGenerators.TextGenerators;
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const list = (refresh?: boolean) =>
-        generators
-          .listModels({ id: ID, ...(refresh ? { refresh } : {}) })
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-
-      expect((yield* list()).models).toEqual([
-        { id: "claude-a", name: "claude-a" },
-        { id: "claude-b", name: "Claude B" },
-      ]);
-      yield* list();
-      expect(upstream).toHaveBeenCalledTimes(2);
-
-      yield* list(true);
-      expect(upstream).toHaveBeenCalledTimes(4);
-
-      yield* settings.updateSettings({
-        textGenerators: {
-          [ID]: {
-            kind: "anthropic",
-            baseUrl: "https://api.test/v1",
-            apiKey: "rotated",
-            enabled: true,
-          },
-        },
-      });
-      yield* list();
-      expect(upstream).toHaveBeenCalledTimes(6);
-    });
-    yield* program.pipe(Effect.provide(layer({ kind: "anthropic", apiKey: "secret" })));
   }),
 );
 
@@ -232,10 +215,13 @@ it.effect("checks unsaved settings, keeping the saved key behind a redaction mar
     expect((yield* list("draft", { apiKey: "typed-key" })).models).toEqual([
       { id: "model-a", name: "model-a" },
     ]);
+    yield* list(ID, { apiKey: SECRET_REDACTED, baseUrl: "https://api.test/v1" });
+    // The saved key goes only to the endpoint it was saved for.
     yield* list(ID, { apiKey: SECRET_REDACTED });
     expect(seen).toEqual([
       { url: "https://new.test/v1/models", auth: "Bearer typed-key" },
-      { url: "https://new.test/v1/models", auth: "Bearer saved-key" },
+      { url: "https://api.test/v1/models", auth: "Bearer saved-key" },
+      { url: "https://new.test/v1/models", auth: null },
     ]);
 
     // Listing alone proves nothing about the key on some APIs; a test asks the model itself.

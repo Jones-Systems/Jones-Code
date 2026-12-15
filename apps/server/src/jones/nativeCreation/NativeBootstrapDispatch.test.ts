@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeBuffer from "node:buffer";
@@ -12,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -28,7 +31,7 @@ import * as Workspace from "./NativeCreationWorkspacePreparation.ts";
 import * as WorkspaceTypes from "./NativeCreationWorkspaceTypes.ts";
 import * as Provider from "./NativeCreationProviderExecution.ts";
 import * as Stage from "./NativeCreationStageDispatch.ts";
-import { dispatchNativeBootstrap } from "./NativeBootstrapDispatch.ts";
+import { dispatchNativeBootstrap, nativeBootstrapWorktreePath } from "./NativeBootstrapDispatch.ts";
 import {
   NativePreparationBinding,
   nativeCreationCanonicalJson,
@@ -36,6 +39,11 @@ import {
   nativePreparationCommand,
   validateNativeCreationPreparation,
 } from "./NativeCreationPreparation.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 const database = SqlitePersistence.layerMemory;
 const ownerLayer = RepositorySqlite.layer.pipe(Layer.provideMerge(database));
 const actor = AuthSessionId.make("synthetic-bootstrap-actor");
@@ -117,7 +125,7 @@ const fixture = Effect.gen(function* () {
     },
   };
 });
-const base = Layer.mergeAll(ownerLayer, IdAllocator.layer, NodeServices.layer);
+const base = Layer.mergeAll(ownerLayer, layerIdAllocatorWithRandom, NodeServices.layer);
 const withPrincipal = <A, E, R>(
   effect: Effect.Effect<A, E, R | EnvironmentAuthenticatedPrincipal>,
 ) => effect.pipe(Effect.provideService(EnvironmentAuthenticatedPrincipal, principal));
@@ -457,4 +465,24 @@ it.effect("receiving bootstrap codec rejects historical command wire before effe
     );
     assert.deepStrictEqual(yield* configured.sql`SELECT * FROM orchestration_v2_effect_outbox`, []);
   }).pipe(Effect.provide(base)),
+);
+
+it.effect("native bootstrap keeps same-named project folders and slash-dash branches apart", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const worktreesDir = "/synthetic/worktrees";
+    const at = (projectCwd: string, branch: string) =>
+      nativeBootstrapWorktreePath({ worktreesDir, projectCwd, branch }, path);
+
+    // Two projects whose roots share a folder name once shared one checkout path per branch.
+    assert.notStrictEqual(at("/a/app", "feature/login"), at("/b/app", "feature/login"));
+    // One project's `feature/login` and `feature-login` once flattened to the same folder.
+    assert.notStrictEqual(at("/a/app", "feature/login"), at("/a/app", "feature-login"));
+    // The same project and branch keep one stable path below the managed root.
+    assert.strictEqual(at("/a/app", "feature/login"), at("/a/app/", "feature/login"));
+    const relative = path.relative(worktreesDir, at("/a/app", "feature/login")).split(path.sep);
+    assert.strictEqual(relative.length, 2);
+    assert.match(relative[0]!, /^app-[0-9a-f]{8}$/);
+    assert.match(relative[1]!, /^feature-login-[0-9a-f]{16}$/);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

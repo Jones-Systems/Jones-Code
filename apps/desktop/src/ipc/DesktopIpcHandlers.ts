@@ -2,9 +2,17 @@ import { registerDesktopUpdateIpc } from "../jones/updates/updateIpcRegistration
 import * as Effect from "effect/Effect";
 
 import { receiveProviderAuthCallback, cancelProviderAuthCallback } from "./methods/providerAuth.ts";
+import {
+  appleSpeechAvailable,
+  appleSpeechPrepare,
+  appleSpeechTranscribe,
+} from "./methods/appleSpeech.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
 import * as CompanionIpc from "../jones/previewCompanion/ipcMethods.ts";
 import { openDeviceMediaTunnel, closeDeviceMediaTunnel } from "../jones/deviceMedia/ipcMethods.ts";
+import { installSuperwhisperIpcHandlers } from "../jones/superwhisper/index.ts";
+import { installJarvisStatusIpcHandlers } from "../jones/jarvis/index.ts";
+import { installUiVariationsIpcHandlers } from "../jones/uiVariations/index.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import {
@@ -32,11 +40,16 @@ import {
   ensureSshEnvironment,
   fetchSshEnvironmentDescriptor,
   fetchSshSessionState,
+  releaseSshTunnelClaim,
   resolveSshHost,
   resolveSshPasswordPrompt,
 } from "./methods/sshEnvironment.ts";
 import {
   getAppBranding,
+  isCustomFrontend,
+  restoreBundledFrontend,
+  chooseCustomFrontend,
+  getDatabaseMigrationProgress,
   getPreviewAutomationRuntimeIdentity,
   getLocalEnvironmentBootstraps,
   getLocalEnvironmentBearerToken,
@@ -47,12 +60,15 @@ import {
   getWindowFullscreenState,
   openExternal,
   readMedia,
+  writeClipboardPng,
   restartAudioService,
   openSystemSettings,
   checkSystemPermission,
   pasteAsText,
   probeRemoteEditors,
   revealWindow,
+  allowThreadPopout,
+  revealThreadPopout,
   pickFolder,
   toLocalBackendPath,
   pickProjectFavicon,
@@ -89,6 +105,7 @@ import {
   uninstallCliCommand,
   addCliCommandToPath,
 } from "./methods/cliCommand.ts";
+import { startFileDrag } from "./methods/fileDrag.ts";
 
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
@@ -103,6 +120,10 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handleSync(takeLegacyLocalStorage);
   yield* ipc.handle(completeLegacyLocalStorage);
   yield* ipc.handleSync(getAppBranding);
+  yield* ipc.handleSync(isCustomFrontend);
+  yield* ipc.handle(restoreBundledFrontend);
+  yield* ipc.handle(chooseCustomFrontend);
+  yield* ipc.handle(getDatabaseMigrationProgress);
   yield* ipc.handle(getPreviewAutomationRuntimeIdentity);
   yield* installRelayTelemetryEnabled();
   yield* ipc.handleSync(getSystemLocale);
@@ -115,6 +136,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(getHostEnvironmentId);
   yield* ipc.handle(getLocalEnvironmentBearerToken);
 
+  yield* ipc.handle(startFileDrag);
   yield* ipc.handle(restartAudioService);
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);
@@ -139,9 +161,13 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(resolveSshHost);
   yield* ipc.handle(ensureSshEnvironment);
+  yield* ipc.handle(releaseSshTunnelClaim);
   yield* ipc.handle(disconnectSshEnvironment);
   yield* ipc.handle(openDeviceMediaTunnel);
   yield* ipc.handle(closeDeviceMediaTunnel);
+  yield* installSuperwhisperIpcHandlers();
+  yield* installJarvisStatusIpcHandlers();
+  yield* installUiVariationsIpcHandlers();
   yield* ipc.handle(fetchSshEnvironmentDescriptor);
   yield* ipc.handle(bootstrapSshBearerSession);
   yield* ipc.handle(fetchSshSessionState);
@@ -165,12 +191,18 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(showContextMenu);
   yield* ipc.handle(openExternal);
   yield* ipc.handle(readMedia);
+  yield* ipc.handle(writeClipboardPng);
   yield* ipc.handle(receiveProviderAuthCallback);
   yield* ipc.handle(cancelProviderAuthCallback);
   yield* ipc.handle(openSystemSettings);
   yield* ipc.handle(checkSystemPermission);
+  yield* ipc.handle(appleSpeechAvailable);
+  yield* ipc.handle(appleSpeechPrepare);
+  yield* ipc.handle(appleSpeechTranscribe);
   yield* ipc.handle(pasteAsText);
   yield* ipc.handle(revealWindow);
+  yield* ipc.handle(allowThreadPopout);
+  yield* ipc.handle(revealThreadPopout);
   yield* ipc.handle(syncHtmlFullscreen);
   yield* ipc.handle(probeRemoteEditors);
   yield* registerDesktopUpdateIpc(ipc);

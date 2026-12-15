@@ -9,42 +9,57 @@ import {
   BearerConnectionCredential,
   BearerConnectionProfile,
   BearerConnectionRegistration,
+  DpopConnectionCredential,
   RelayConnectionRegistration,
   SshConnectionProfile,
-  SshConnectionRegistration,
 } from "../connection/catalog.ts";
 import {
   BearerConnectionTarget,
-  ConnectionTransientError,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
 } from "../connection/model.ts";
-import {
-  PullRequestRoutingPermissions,
-  makePullRequestRoutingPermissions,
-} from "../connection/pullRequestRoutingPermissions.ts";
+import { makePullRequestRoutingPermissions } from "../connection/pullRequestRoutingPermissions.ts";
 import {
   ConnectionCatalogDocument,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   catalogRoutes,
+  connectionCredentialFromCatalog,
   connectionCompatibilityRouteBinding,
   decodeConnectionCompatibilityHints,
   listConnectionCompatibilityHints,
   setConnectionCompatibilityHintInRecords,
   putConnectionProfileInCatalog,
+  putConnectionCredentialInCatalog,
   removeConnectionProfileFromCatalog,
   setRoutesInCatalog,
+  reorderEnvironmentsInCatalog,
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
+  setConnectionPinnedInCatalog,
 } from "./storageDocument.ts";
 
 const decodeConnectionCatalogDocument = Schema.decodeUnknownEffect(ConnectionCatalogDocument);
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const decodeCatalogDocument = Schema.decodeUnknownSync(ConnectionCatalogDocument);
+const currentCatalogJson = Schema.fromJsonString(ConnectionCatalogDocument);
+const { directDpopCredentials: _extension, ...legacyFields } = ConnectionCatalogDocument.fields;
+// The receiving v1 decoder rejects unknown tags inside credentials and ignores new fields.
+const legacyCatalogJson = Schema.fromJsonString(
+  Schema.Struct({
+    ...legacyFields,
+    credentials: Schema.Array(
+      Schema.Struct({ connectionId: Schema.String, credential: BearerConnectionCredential }),
+    ),
+  }),
+);
+const encodeCurrentCatalog = Schema.encodeSync(currentCatalogJson);
+const decodeCurrentCatalog = Schema.decodeSync(currentCatalogJson);
+const encodeLegacyCatalog = Schema.encodeSync(legacyCatalogJson);
+const decodeLegacyCatalog = Schema.decodeSync(legacyCatalogJson);
 
 const RELAY_TARGET = new RelayConnectionTarget({
   environmentId: ENVIRONMENT_ID,
@@ -79,6 +94,91 @@ const REMOTE_TOKEN = new TokenStore.RemoteDpopAccessToken({
 });
 
 describe("ConnectionCatalogDocument", () => {
+  it("reorders listed environments and keeps other targets and route preference", () => {
+    const second = new RelayConnectionTarget({
+      environmentId: EnvironmentId.make("second"),
+      label: "Second",
+    });
+    const third = new RelayConnectionTarget({
+      environmentId: EnvironmentId.make("third"),
+      label: "Third",
+    });
+    const document = {
+      ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
+      targets: [BEARER_TARGET, second, RELAY_TARGET, third],
+      disabledEnvironmentIds: [ENVIRONMENT_ID],
+    };
+    const ordered = reorderEnvironmentsInCatalog(document, [
+      second.environmentId,
+      ENVIRONMENT_ID,
+      second.environmentId,
+      EnvironmentId.make("removed"),
+    ]);
+    expect(ordered.targets).toEqual([second, BEARER_TARGET, RELAY_TARGET, third]);
+    expect(ordered.disabledEnvironmentIds).toBe(document.disabledEnvironmentIds);
+    expect(reorderEnvironmentsInCatalog(ordered, [second.environmentId])).toBe(ordered);
+  });
+
+  it("keeps unrelated saved credentials readable by a client without direct DPoP support", () => {
+    const directId = EnvironmentId.make("direct-dpop-environment");
+    const directTarget = new BearerConnectionTarget({
+      environmentId: directId,
+      label: "DPoP host",
+      connectionId: "direct-dpop-route",
+    });
+    const first = registerConnectionInCatalog(
+      EMPTY_CONNECTION_CATALOG_DOCUMENT,
+      new BearerConnectionRegistration({
+        target: BEARER_TARGET,
+        profile: BEARER_PROFILE,
+        credential: BEARER_CREDENTIAL,
+      }),
+    );
+    const keyBound = new DpopConnectionCredential({
+      accessToken: "synthetic-direct-token",
+      expiresAtEpochMs: 1_000_000,
+    });
+    const paired = registerConnectionInCatalog(
+      first,
+      new BearerConnectionRegistration({
+        target: directTarget,
+        profile: new BearerConnectionProfile({
+          connectionId: directTarget.connectionId,
+          environmentId: directId,
+          label: directTarget.label,
+          httpBaseUrl: "https://direct.example.test",
+          wsBaseUrl: "wss://direct.example.test",
+        }),
+        credential: keyBound,
+      }),
+    );
+    const encoded = encodeCurrentCatalog(paired);
+    const restored = decodeLegacyCatalog(encoded);
+    expect(restored.targets).toEqual([BEARER_TARGET, directTarget]);
+    expect(restored.credentials).toEqual(first.credentials);
+    expect(restored.profiles[0]).toEqual(BEARER_PROFILE);
+    const rewritten = decodeCurrentCatalog(encodeLegacyCatalog(restored));
+    expect(connectionCredentialFromCatalog(rewritten, BEARER_TARGET.connectionId)).toEqual(
+      Option.some(BEARER_CREDENTIAL),
+    );
+
+    const upgraded = decodeCurrentCatalog(encoded);
+    expect(connectionCredentialFromCatalog(upgraded, directTarget.connectionId)).toEqual(
+      Option.some(keyBound),
+    );
+    const changedAuth = putConnectionCredentialInCatalog(
+      upgraded,
+      directTarget.connectionId,
+      BEARER_CREDENTIAL,
+    );
+    expect(changedAuth.directDpopCredentials).toBeUndefined();
+    // Removal also leaves a tombstone so a later relay listing does not restore the environment.
+    expect(removeConnectionFromCatalog(upgraded, directId)).toEqual({
+      ...first,
+      removedEnvironmentIds: [directId],
+    });
+  });
+
   it.effect("persists explicit GitHub trust and forgets it when a connection is removed", () =>
     Effect.gen(function* () {
       let document = EMPTY_CONNECTION_CATALOG_DOCUMENT;
@@ -182,25 +282,6 @@ describe("ConnectionCatalogDocument", () => {
     }),
   );
 
-  it.effect("does not enable GitHub routing when permission persistence fails", () =>
-    Effect.gen(function* () {
-      const entry = { target: BEARER_TARGET, profile: Option.some(BEARER_PROFILE), enabled: true };
-      expect(yield* (yield* PullRequestRoutingPermissions).get(entry)).toBe("off");
-      const permissions = yield* makePullRequestRoutingPermissions({
-        read: Effect.succeed([]),
-        write: () =>
-          Effect.fail(
-            new ConnectionTransientError({
-              reason: "remote-unavailable",
-              detail: "storage unavailable",
-            }),
-          ),
-      });
-      yield* permissions.set(entry, "read-write").pipe(Effect.flip);
-      expect(yield* permissions.get(entry)).toBe("off");
-    }),
-  );
-
   it("replaces obsolete connection metadata without discarding a reusable DPoP token", () => {
     const bearer = registerConnectionInCatalog(
       {
@@ -229,21 +310,25 @@ describe("ConnectionCatalogDocument", () => {
   });
 
   it("removes every catalog record owned by an explicit disconnect", () => {
+    const registration = new BearerConnectionRegistration({
+      target: BEARER_TARGET,
+      profile: BEARER_PROFILE,
+      credential: BEARER_CREDENTIAL,
+    });
     const registered = registerConnectionInCatalog(
       {
         ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
         remoteDpopTokens: [REMOTE_TOKEN],
       },
-      new BearerConnectionRegistration({
-        target: BEARER_TARGET,
-        profile: BEARER_PROFILE,
-        credential: BEARER_CREDENTIAL,
-      }),
+      registration,
     );
 
-    expect(removeConnectionFromCatalog(registered, ENVIRONMENT_ID)).toEqual(
-      EMPTY_CONNECTION_CATALOG_DOCUMENT,
-    );
+    const removed = removeConnectionFromCatalog(registered, ENVIRONMENT_ID);
+    expect(removed).toEqual({
+      ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
+      removedEnvironmentIds: [ENVIRONMENT_ID],
+    });
+    expect(registerConnectionInCatalog(removed, registration).removedEnvironmentIds).toEqual([]);
   });
 
   it("stores a DPoP token for a registered relay environment", () => {
@@ -256,18 +341,6 @@ describe("ConnectionCatalogDocument", () => {
       ...registered,
       remoteDpopTokens: [REMOTE_TOKEN],
     });
-  });
-
-  it("ignores a late DPoP token after the environment is removed", () => {
-    const registered = registerConnectionInCatalog(
-      EMPTY_CONNECTION_CATALOG_DOCUMENT,
-      new RelayConnectionRegistration({ target: RELAY_TARGET }),
-    );
-    const removed = removeConnectionFromCatalog(registered, ENVIRONMENT_ID);
-
-    expect(putRemoteDpopTokenInCatalog(removed, REMOTE_TOKEN)).toEqual(
-      EMPTY_CONNECTION_CATALOG_DOCUMENT,
-    );
   });
 
   it("does not store DPoP tokens for a different environment or connection kind", () => {
@@ -303,6 +376,45 @@ describe("ConnectionCatalogDocument", () => {
     });
 
     expect(decoded.disabledEnvironmentIds).toEqual([]);
+    expect(decoded.pinnedEnvironmentIds).toEqual([]);
+  });
+
+  it("pins saved and platform environments without touching records, and clears pin on removal", () => {
+    const platformId = EnvironmentId.make("platform-1");
+    const registered = registerConnectionInCatalog(
+      EMPTY_CONNECTION_CATALOG_DOCUMENT,
+      new BearerConnectionRegistration({
+        target: BEARER_TARGET,
+        profile: BEARER_PROFILE,
+        credential: BEARER_CREDENTIAL,
+      }),
+    );
+
+    const pinned = setConnectionPinnedInCatalog(registered, ENVIRONMENT_ID, true);
+    expect(pinned.pinnedEnvironmentIds).toEqual([ENVIRONMENT_ID]);
+    expect(pinned.targets).toEqual(registered.targets);
+    expect(pinned.credentials).toEqual(registered.credentials);
+    expect(setConnectionPinnedInCatalog(pinned, ENVIRONMENT_ID, true)).toBe(pinned);
+
+    const withPlatform = setConnectionPinnedInCatalog(pinned, platformId, true);
+    expect(withPlatform.pinnedEnvironmentIds).toEqual([ENVIRONMENT_ID, platformId]);
+
+    expect(
+      setConnectionPinnedInCatalog(withPlatform, platformId, false).pinnedEnvironmentIds,
+    ).toEqual([ENVIRONMENT_ID]);
+    expect(
+      registerConnectionInCatalog(
+        pinned,
+        new BearerConnectionRegistration({
+          target: BEARER_TARGET,
+          profile: BEARER_PROFILE,
+          credential: BEARER_CREDENTIAL,
+        }),
+      ).pinnedEnvironmentIds,
+    ).toEqual([ENVIRONMENT_ID]);
+    expect(removeConnectionFromCatalog(withPlatform, ENVIRONMENT_ID).pinnedEnvironmentIds).toEqual([
+      platformId,
+    ]);
   });
 
   it("switches a saved environment off and back on without touching its records", () => {
@@ -341,37 +453,6 @@ describe("ConnectionCatalogDocument", () => {
     );
   });
 
-  it("persists the normalized SSH profile and its paired token beside its target", () => {
-    const target = new SshConnectionTarget({
-      environmentId: ENVIRONMENT_ID,
-      label: "SSH",
-      connectionId: "ssh-1",
-    });
-    const profile = new SshConnectionProfile({
-      connectionId: target.connectionId,
-      environmentId: target.environmentId,
-      label: target.label,
-      target: {
-        alias: "devbox",
-        hostname: "devbox.example.test",
-        username: "developer",
-        port: 22,
-      },
-    });
-    const document = registerConnectionInCatalog(
-      EMPTY_CONNECTION_CATALOG_DOCUMENT,
-      new SshConnectionRegistration({ target, profile, credential: BEARER_CREDENTIAL }),
-    );
-
-    expect(document.targets).toEqual([target]);
-    expect(document.profiles).toEqual([profile]);
-    expect(document.credentials).toEqual([
-      { connectionId: target.connectionId, credential: BEARER_CREDENTIAL },
-    ]);
-    // Removing the route forgets its token too.
-    expect(removeConnectionFromCatalog(document, ENVIRONMENT_ID).credentials).toEqual([]);
-  });
-
   it("keeps every route of an environment and drops only a removed route's records", () => {
     const withBearer = registerConnectionInCatalog(
       { ...EMPTY_CONNECTION_CATALOG_DOCUMENT, remoteDpopTokens: [REMOTE_TOKEN] },
@@ -398,20 +479,6 @@ describe("ConnectionCatalogDocument", () => {
     const bearerOnly = setRoutesInCatalog(withRelay, ENVIRONMENT_ID, [BEARER_TARGET]);
     expect(bearerOnly.credentials).toHaveLength(1);
     expect(bearerOnly.remoteDpopTokens).toEqual([]);
-  });
-
-  it("keeps an environment's position in the catalog when its routes change", () => {
-    const other = new RelayConnectionTarget({
-      environmentId: EnvironmentId.make("environment-2"),
-      label: "Other",
-    });
-    const document = {
-      ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
-      targets: [RELAY_TARGET, other],
-    };
-    expect(
-      setRoutesInCatalog(document, ENVIRONMENT_ID, [BEARER_TARGET, RELAY_TARGET]).targets,
-    ).toEqual([BEARER_TARGET, RELAY_TARGET, other]);
   });
 });
 
@@ -458,7 +525,7 @@ describe("saved compatibility hints", () => {
       hint,
     ]);
     expect(records).toEqual([hint]);
-    for (const invalid of [null, {}, "bad", Array(129).fill(hint), undefined]) {
+    for (const invalid of [null, {}, "bad", Array.from({ length: 129 }, () => hint), undefined]) {
       expect(decodeConnectionCompatibilityHints(invalid)).toEqual([]);
       expect(decodeCatalogDocument({ ...savedOff, compatibilityHints: invalid })).toEqual(savedOff);
     }
@@ -631,7 +698,9 @@ describe("saved compatibility hints", () => {
       connectionCompatibilityRouteBinding([{ target: BEARER_TARGET, profile: Option.none() }]),
     ).toBeNull();
     expect(connectionCompatibilityRouteBinding([bearerRoute, bearerRoute])).toBeNull();
-    expect(connectionCompatibilityRouteBinding(Array(17).fill(relayRoute))).toBeNull();
+    expect(
+      connectionCompatibilityRouteBinding(Array.from({ length: 17 }, () => relayRoute)),
+    ).toBeNull();
     expect(
       connectionCompatibilityRouteBinding([
         bearerRoute,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises the generated host program with synthetic filesystem and process services.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the generated host program with synthetic filesystem and process services.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

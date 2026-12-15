@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
@@ -67,6 +68,7 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     settlementSupported: false,
     snoozeSupported: false,
     pinningSupported: false,
+    multiplePullRequestsSupported: true,
     isPinned: false,
     dropVerb: null,
     dragOverPinned: false,
@@ -77,10 +79,8 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     isRouteThread: false,
     readOpensPullRequestsInRightPanel: () => false,
     jumpLabel: null,
-    currentEnvironmentId: thread.environmentId,
     environmentLabel: "Synthetic environment",
     environmentMachine: "server",
-    scratchMachineLabel: null,
     project: null,
     projectDisplayName: null,
     providerEntryByInstanceId: new Map(),
@@ -149,7 +149,6 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
       <ul>
         <NonSortableThreadRow
           {...props}
-          currentEnvironmentId={null}
           environmentLabel="Unrecognized host"
           environmentMachine="cloud"
         />

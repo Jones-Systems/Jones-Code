@@ -18,7 +18,9 @@ type SendSnapshot = Pick<
   | "reviewComments"
   | "threadContexts"
   | "environmentContexts"
->;
+> & {
+  workstreamContexts?: ComposerThreadDraftState["workstreamContexts"];
+};
 type SendOwner = {
   routeThreadKey: string;
   currentRouteThreadKeyRef: Ref<string | null>;
@@ -44,6 +46,7 @@ function matchesDraftContent(
     current.previewAnnotations === expected.previewAnnotations &&
     current.reviewComments === expected.reviewComments &&
     current.threadContexts === expected.threadContexts &&
+    current.workstreamContexts === expected.workstreamContexts &&
     current.environmentContexts === expected.environmentContexts
   );
 }
@@ -91,6 +94,7 @@ export function restoreFailedComposerSend(
       (draft?.previewAnnotations.length ?? 0) === 0 &&
       (draft?.reviewComments.length ?? 0) === 0 &&
       (draft?.threadContexts.length ?? 0) === 0 &&
+      (draft?.workstreamContexts.length ?? 0) === 0 &&
       (draft?.environmentContexts.length ?? 0) === 0
     : !composerDraftHasUserContent(draft);
   if (!canRestore) return false;
@@ -113,6 +117,7 @@ export function restoreFailedComposerSend(
   store.setPreviewAnnotations(input.composerDraftTarget, snapshot.previewAnnotations);
   store.setReviewComments(input.composerDraftTarget, snapshot.reviewComments);
   store.setThreadContexts(input.composerDraftTarget, snapshot.threadContexts);
+  store.setWorkstreamContexts(input.composerDraftTarget, snapshot.workstreamContexts ?? []);
   store.setEnvironmentContexts(input.composerDraftTarget, snapshot.environmentContexts);
   if (isDisplayed) {
     input.resetCursor({

@@ -2,9 +2,22 @@ import { enableCliCompileCache } from "./cliCompileCache.ts";
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
 // ACP bridge/call and Jones private protocols (native restore, server compute) dispatch before the
-// full CLI graph, socket guard and compile cache, and never fall through to server initialization.
+// full CLI graph and socket guard, and never fall through to server initialization. Server compute
+// uses the CLI compile cache only when its parent applied the same policy and marked the worker env.
 export async function runCliCommand() {
   const command = process.argv[2];
+  if (process.argv.length === 3 && (command === "--version" || command === "-v")) {
+    // SSH setup probes the installed version; it needs neither the socket guards nor Effect.
+    const { printCliVersion } = await import("./cliVersion.ts");
+    printCliVersion();
+    return;
+  }
+  if (command === "__jones-native-authority-transition") {
+    const { runNativeAuthorityTransition } =
+      await import("./jones/updates/nativeAuthorityTransition.ts");
+    await runNativeAuthorityTransition();
+    return;
+  }
   if (command === "__jones-reconcile-preparation") {
     const { runNativeEffectsRecoveryCommand } =
       await import("./jones/updates/preparation/nativeEffectsRecovery.ts");
@@ -13,14 +26,21 @@ export async function runCliCommand() {
   }
   if (command === "__jones-server-compute") {
     // Never fall through, including when bootstrap validation or native loading rejects the command.
+    if (process.env.JONES_SERVER_COMPUTE_COMPILE_CACHE === "1") enableCliCompileCache();
     const { runServerComputeWorkerCommand } = await import("./jones/serverCompute/worker.ts");
     await runServerComputeWorkerCommand(process.argv.slice(3));
     return;
   }
-  // Install the socket guard before importing code that can open outbound connections.
-  const { ignoreMacosTypeOfServiceEinval } = await import("./outboundHttp.ts");
+  // Install the socket guards before importing code that can open outbound connections.
+  // Fast paths such as the Cursor SDK worker never reach runCli, so they need these here too.
+  const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
+    await import("./outboundHttp.ts");
   ignoreMacosTypeOfServiceEinval();
-  if (command === "__document-text") {
+  extendConnectionAttemptTimeout();
+  if (command === "__remove-worktree-contents") {
+    const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
+    removeWorktreeContents(process.argv[3]!);
+  } else if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {
       process.stdout.write(await extractDocumentText(process.argv[3]!, process.argv[4]!));
@@ -42,11 +62,28 @@ export async function runCliCommand() {
     enableCliCompileCache();
     const { runPreparationWorkerCommand } = await import("./jones/updates/preparation/worker.ts");
     await runPreparationWorkerCommand(process.argv.slice(3));
+  } else if (command === "__shell-open") {
+    const { runWindowsShellOpenWorker } = await import("./process/windowsShellOpenWorker.ts");
+    runWindowsShellOpenWorker();
+  } else if (command === "__peer-name-lookup") {
+    const { runPeerNameLookupWorker } = await import("./peer/peerNameLookupWorker.ts");
+    runPeerNameLookupWorker();
   } else if (command === "__speech-worker") {
     const mode = process.argv[3];
+    if (mode === "synthesis") {
+      const { runLocalSynthesisWorker } = await import("./speech/localSynthesisWorker.ts");
+      await runLocalSynthesisWorker();
+      return;
+    }
     if (mode !== "discover" && mode !== "model") throw new Error("Unknown speech worker mode.");
     const { runNativeSpeechWorker } = await import("./speech/native.ts");
     await runNativeSpeechWorker(mode, process.argv[4]);
+  } else if (command === "__cursor-sdk-worker") {
+    const [NodeServices, { runCursorSdkWorker }] = await Promise.all([
+      import("@effect/platform-node/NodeServices"),
+      import("@t3tools/provider-cursor/server/worker"),
+    ]);
+    await runCursorSdkWorker(NodeServices.layer);
   } else {
     enableCliCompileCache();
     // Windows desktop launches without stdin; attach before reading, except on fast paths using pipes.

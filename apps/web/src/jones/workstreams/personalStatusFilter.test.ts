@@ -52,6 +52,7 @@ describe("personal status filter storage", () => {
     "input",
     "done",
     "hide-working",
+    "pinned",
     "hide-input",
     "hide-done",
   ])("restores the %s selection", (filter) => {
@@ -285,6 +286,7 @@ function fixture() {
     input: [betaInput],
     done: [alphaDone, betaDone, unassigned, stale],
     "hide-working": [betaDone, unassigned, betaInput, stale, alphaDone],
+    pinned: [alphaDone, betaInput],
   };
   const select = (
     filters: ReadonlyMap<string, PersonalStatusFilter | null>,
@@ -334,6 +336,7 @@ describe("personal status membership", () => {
   it.each([
     ["all", ["alpha-working", "alpha-done"]],
     ["hide-working", ["alpha-done"]],
+    ["pinned", ["alpha-done"]],
     ["hide-input", ["alpha-working", "alpha-done"]],
     ["hide-done", ["alpha-working"]],
   ] as const)("applies %s only to its assigned group", (filter, ids) => {
@@ -399,6 +402,7 @@ describe("personal status membership", () => {
         input: [f.betaInput],
         done: [f.betaDone],
         "hide-working": f.threads,
+        pinned: [f.alphaDone],
       }),
     ).toEqual([f.betaDone]);
   });

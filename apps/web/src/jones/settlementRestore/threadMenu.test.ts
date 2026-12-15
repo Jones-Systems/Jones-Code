@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import {
   CommandId,
   EnvironmentAuthorizationError,
@@ -46,6 +47,7 @@ const sidebarMenu = (isSettled: boolean, canOperate = true) =>
     canSnoozeNow: !isSettled,
     isRegeneratingTitle: false,
     isRunning: false,
+    hasCompletedRun: true,
     supports: {
       settlement: true,
       autoSettleOptOut: true,

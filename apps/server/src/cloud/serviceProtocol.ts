@@ -59,6 +59,16 @@ const unquoteWindowsArgument = (raw: string) =>
 export const serviceTaskIsDisabled = (taskXml: string): boolean =>
   /<Settings>[\s\S]*?<\/Settings>/.exec(taskXml)?.[0].includes("<Enabled>false</Enabled>") === true;
 
+/** schtasks reads undeclared XML in the ANSI code page, but UTF-16LE with a BOM as written. */
+export const encodeServiceTask = (taskXml: string): Uint8Array =>
+  Buffer.from(`\uFEFF${taskXml}`, "utf16le");
+
+/** A unit file's text: UTF-16LE task files have a BOM, other units (and older tasks) are UTF-8. */
+export const decodeServiceUnit = (bytes: Uint8Array): string =>
+  bytes[0] === 0xff && bytes[1] === 0xfe
+    ? Buffer.from(bytes.buffer, bytes.byteOffset + 2, bytes.byteLength - 2).toString("utf16le")
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+
 /** A task as Task Scheduler should hold it while its service must stay stopped. */
 export const disabledServiceTask = (taskXml: string): string =>
   serviceTaskIsDisabled(taskXml)
@@ -152,6 +162,7 @@ export interface ServiceLauncherContext {
   /** The running launcher's own version; absence does not imply it matches the child. */
   readonly launcherVersion?: string;
   readonly qualifiedUpdatesProtocol?: 1;
+  readonly privateStageProtocol?: 1;
   readonly qualifiedRecoveryProtocol?: 1;
   readonly stateRecoveryPolicyProtocol?: 1;
   readonly updateOperationsProtocol?: 1;
@@ -455,10 +466,18 @@ export function parseLegacyServiceState(value: string) {
   }
 }
 
-export function serviceStateHasPendingUpdate(value: string): boolean {
+export function serviceStateHasPendingUpdate(
+  value: string,
+  protocol?: SupportedLauncherProtocol,
+): boolean {
   try {
     const parsed: unknown = JSON.parse(value);
-    return isRecord(parsed) && isRecord(parsed.update) && parsed.update.status === "pending";
+    return (
+      isRecord(parsed) &&
+      (protocol === undefined || parsed.protocol === protocol) &&
+      isRecord(parsed.update) &&
+      parsed.update.status === "pending"
+    );
   } catch {
     return false;
   }
@@ -536,6 +555,7 @@ export function decodeServiceLauncherContext(value: string): ServiceLauncherCont
       ? { launcherVersion: parsed.launcherVersion }
       : {}),
     ...(parsed.qualifiedUpdatesProtocol === 1 ? { qualifiedUpdatesProtocol: 1 as const } : {}),
+    ...(parsed.privateStageProtocol === 1 ? { privateStageProtocol: 1 as const } : {}),
     ...(parsed.qualifiedRecoveryProtocol === 1 ? { qualifiedRecoveryProtocol: 1 as const } : {}),
     ...(parsed.stateRecoveryPolicyProtocol === 1
       ? { stateRecoveryPolicyProtocol: 1 as const }

@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "homebrew-api-latest-version",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/homebrewUpgradeEnv.test.ts",
+    "packages/provider-core/src/server/jones/homebrewApiLatestVersion.ts",
+    "packages/provider-core/src/server/jones/homebrewApiLatestVersion.test.ts"
+  ],
+  "hookPaths": ["packages/provider-core/src/server/maintenance.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/provider-core/src/server/maintenanceResolver.ts",
+      "to": "packages/provider-core/src/server/jones/homebrewApiLatestVersion.ts"
+    },
+    {
+      "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
+      "to": "packages/provider-core/src/server/jones/homebrewApiLatestVersion.ts"
+    }
+  ]
+}

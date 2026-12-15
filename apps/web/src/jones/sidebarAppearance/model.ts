@@ -7,6 +7,8 @@ export const SIDEBAR_APPEARANCE_OPTIONS = {
   workstreamSpacing: ["default", "roomy", "tight"],
   workstreamTitleWeight: ["default", "medium", "regular"],
   workstreamTitleBrightness: ["default", "muted"],
+  workstreamFilterButtons: ["hidden", "visible"],
+  workstreamAccentLine: ["visible", "hidden"],
   pillBackgroundOpacity: [30, 15, 4, 0],
   countStyle: ["verbose", "numeric-right"],
   deviceLabel: ["label", "icon"],
@@ -28,6 +30,12 @@ export const SidebarAppearance = Schema.Struct({
   workstreamTitleBrightness: Schema.Literals(
     SIDEBAR_APPEARANCE_OPTIONS.workstreamTitleBrightness,
   ).pipe(Schema.withDecodingDefaultKey(Effect.succeed("muted" as const))),
+  workstreamFilterButtons: Schema.Literals(SIDEBAR_APPEARANCE_OPTIONS.workstreamFilterButtons).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("hidden" as const)),
+  ),
+  workstreamAccentLine: Schema.Literals(SIDEBAR_APPEARANCE_OPTIONS.workstreamAccentLine).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("visible" as const)),
+  ),
   pillBackgroundOpacity: Schema.Literals(SIDEBAR_APPEARANCE_OPTIONS.pillBackgroundOpacity).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(4 as const)),
   ),
@@ -62,6 +70,8 @@ export const SIDEBAR_APPEARANCE_PRESETS: Readonly<
     workstreamSpacing: "roomy",
     workstreamTitleWeight: "medium",
     workstreamTitleBrightness: "muted",
+    workstreamFilterButtons: "hidden",
+    workstreamAccentLine: "visible",
     pillBackgroundOpacity: 4,
     countStyle: "numeric-right",
     deviceLabel: "icon",
@@ -73,6 +83,8 @@ export const SIDEBAR_APPEARANCE_PRESETS: Readonly<
     workstreamSpacing: "default",
     workstreamTitleWeight: "default",
     workstreamTitleBrightness: "default",
+    workstreamFilterButtons: "visible",
+    workstreamAccentLine: "visible",
     pillBackgroundOpacity: 30,
     countStyle: "verbose",
     deviceLabel: "label",
@@ -125,6 +137,8 @@ export const SIDEBAR_APPEARANCE_SCOPE_ATTRIBUTE_NAMES: readonly string[] = [
   "data-jones-ws-spacing",
   "data-jones-ws-title-weight",
   "data-jones-ws-title-brightness",
+  "data-jones-ws-filter-buttons",
+  "data-jones-ws-accent-line",
   "data-jones-pill-bg",
   "data-jones-thread-title-boost",
 ];
@@ -142,6 +156,8 @@ export function sidebarAppearanceScope(value: SidebarAppearance): {
     "data-jones-ws-spacing": value.workstreamSpacing,
     "data-jones-ws-title-weight": value.workstreamTitleWeight,
     "data-jones-ws-title-brightness": value.workstreamTitleBrightness,
+    "data-jones-ws-filter-buttons": value.workstreamFilterButtons,
+    "data-jones-ws-accent-line": value.workstreamAccentLine,
     "data-jones-pill-bg": String(value.pillBackgroundOpacity),
   };
   const variables: Record<string, string> = {};

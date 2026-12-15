@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Durable receipts live outside userdata so a native rollback cannot erase dispatch history.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -8,6 +9,7 @@ import * as Schema from "effect/Schema";
 import {
   FleetEnrollment,
   FleetHostOperation,
+  FleetLeaderReportRevision,
   FleetOperationId,
   FleetSourceSha,
 } from "@t3tools/contracts/jones/fleet-updates";
@@ -25,6 +27,8 @@ const StoredDirective = Schema.Struct({
   ),
 });
 
+export const DIRECTIVE_HISTORY_LIMIT = 128;
+
 /**
  * What this host knows about following its laptop. The leader is bound to the enrollment that
  * published it, so re-enrolling discards it. The automatic-activation time is host-wide and
@@ -39,6 +43,7 @@ export const FleetFollowerRecord = Schema.Struct({
       /** Absent on a record written before the laptop sent provenance; it waits for a new one. */
       committedTree: Schema.optionalKey(FleetSourceSha),
       publishedAt: Schema.String,
+      revision: Schema.optionalKey(FleetLeaderReportRevision),
     }),
   ),
   /** The follower's own operation, reused until it settles so a retry never mints another install. */
@@ -54,18 +59,32 @@ export const FleetFollowerRecord = Schema.Struct({
   directiveHistory: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({ directiveId: FleetOperationId, prior: Schema.NullOr(StoredDirective) }),
-    ).check(Schema.isMaxLength(128)),
+    ).check(Schema.isMaxLength(DIRECTIVE_HISTORY_LIMIT)),
   ),
   releasedDirectives: Schema.optionalKey(
-    Schema.Array(FleetOperationId).check(Schema.isMaxLength(128)),
+    Schema.Array(FleetOperationId).check(Schema.isMaxLength(DIRECTIVE_HISTORY_LIMIT)),
+  ),
+  fencedDirectives: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        directiveId: FleetOperationId,
+        bindingHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+        /** Written with the denial in releasedDirectives. Older fences lack this proof. */
+        rollbackDenied: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ).check(Schema.isMaxLength(DIRECTIVE_HISTORY_LIMIT)),
   ),
 });
 export type FleetFollowerRecord = typeof FleetFollowerRecord.Type;
 
 export interface FleetHostStore {
+  readonly readDiagnostics?: (
+    operationId?: string,
+  ) => ReturnType<typeof readFleetDiagnosticsEvidence>;
   readonly readEnrollment: () => Promise<FleetEnrollment | null>;
+  /** Runs an asynchronous change under the same lock as reviewed route admission. */
   readonly editEnrollment: (
-    change: (old: FleetEnrollment | null) => FleetEnrollment,
+    change: (old: FleetEnrollment | null) => FleetEnrollment | Promise<FleetEnrollment>,
   ) => Promise<FleetEnrollment>;
   readonly readOperation: (id: string) => Promise<FleetHostOperation | null>;
   readonly editOperation: (
@@ -73,18 +92,37 @@ export interface FleetHostStore {
     change: (old: FleetHostOperation | null) => FleetHostOperation,
   ) => Promise<FleetHostOperation>;
   readonly readFollower: () => Promise<FleetFollowerRecord | null>;
+  readonly withConfirmedOperationRoute: <A>(
+    admit: (enrollment: FleetEnrollment | null, follower: FleetFollowerRecord | null) => Promise<A>,
+  ) => Promise<A>;
   readonly editFollower: (
     change: (old: FleetFollowerRecord | null) => FleetFollowerRecord,
   ) => Promise<FleetFollowerRecord>;
+  readonly transactFollower: <A>(
+    change: (
+      old: FleetFollowerRecord | null,
+      enrollment: FleetEnrollment | null,
+    ) => { readonly record: FleetFollowerRecord | null; readonly result: A },
+  ) => Promise<A>;
 }
 
+const FOLLOWER_BYTES = 64 * 1024;
 const isEnrollment = Schema.is(FleetEnrollment);
 const isFollower = Schema.is(FleetFollowerRecord);
 const isOperation = Schema.is(FleetHostOperation);
 const isOperationId = Schema.is(FleetOperationId);
 
+export async function syncDirectory(path: string) {
+  const directory = await NodeFSP.open(path, "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
 export async function ownedDirectory(path: string, privateMode: boolean) {
-  await NodeFSP.mkdir(path, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(path, { recursive: true });
   const stat = await NodeFSP.lstat(path);
   if (
     !stat.isDirectory() ||
@@ -94,12 +132,7 @@ export async function ownedDirectory(path: string, privateMode: boolean) {
   ) {
     throw new Error("Fleet receipt directory ownership is unknown.");
   }
-  const parent = await NodeFSP.open(NodePath.dirname(path), "r");
-  try {
-    await parent.sync();
-  } finally {
-    await parent.close();
-  }
+  await syncDirectory(NodePath.dirname(path));
 }
 
 export async function read<T>(
@@ -109,7 +142,7 @@ export async function read<T>(
 ): Promise<T | null> {
   const file = await NodeFSP.open(
     path,
-    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
   ).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -150,12 +183,7 @@ export async function replace(path: string, value: unknown) {
       await file.close();
     }
     await NodeFSP.rename(temporary, path);
-    const directory = await NodeFSP.open(NodePath.dirname(path), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
+    await syncDirectory(NodePath.dirname(path));
   } finally {
     await NodeFSP.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
@@ -181,6 +209,23 @@ export function serialized<T>(key: string, operation: () => Promise<T>): Promise
   return result;
 }
 
+/** Diagnostics observe atomic files without acquiring a writer lock or creating the ledger. */
+export async function readFleetDiagnosticsEvidence(baseDir: string, operationId?: string) {
+  const directory = NodePath.join(baseDir, "runtime", "jones-fleet");
+  const enrollment = await read(NodePath.join(directory, "enrollment.json"), isEnrollment);
+  const record = await read(NodePath.join(directory, "follower.json"), isFollower, FOLLOWER_BYTES);
+  const candidate = operationId ?? record?.operation?.operationId;
+  const operation =
+    candidate === undefined || !isOperationId(candidate)
+      ? null
+      : await read(NodePath.join(directory, `${candidate}.json`), isOperation);
+  return {
+    enrollment,
+    record,
+    operation: operation?.input.operationId === candidate ? operation : null,
+  };
+}
+
 export function createFleetHostStore(baseDir: string): FleetHostStore {
   const runtime = NodePath.join(baseDir, "runtime");
   const directory = NodePath.join(runtime, "jones-fleet");
@@ -196,11 +241,18 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
       await ownedDirectory(directory, true);
       return withQualifiedRuntimeLock(baseDir, "jones-fleet", operation);
     });
+  const readFollower = () => read(follower, isFollower, FOLLOWER_BYTES);
+  const writeFollower = async (record: FleetFollowerRecord) => {
+    if (!isFollower(record) || Buffer.byteLength(JSON.stringify(record)) + 1 > FOLLOWER_BYTES)
+      throw new Error("Invalid or oversized fleet follower record.");
+    await replace(follower, record);
+  };
   return {
+    readDiagnostics: (operationId) => readFleetDiagnosticsEvidence(baseDir, operationId),
     readEnrollment: () => locked(() => read(enrollment, isEnrollment)),
     editEnrollment: (change) =>
       locked(async () => {
-        const next = change(await read(enrollment, isEnrollment));
+        const next = await change(await read(enrollment, isEnrollment));
         if (!isEnrollment(next)) throw new Error("Invalid fleet enrollment.");
         await replace(enrollment, next);
         return next;
@@ -215,13 +267,29 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
         await replace(path, next);
         return next;
       }),
-    readFollower: () => locked(() => read(follower, isFollower)),
+    readFollower: () => locked(readFollower),
+    withConfirmedOperationRoute: (admit) =>
+      locked(async () => {
+        const enrollmentRecord = await read(enrollment, isEnrollment);
+        const followerRecord = await readFollower();
+        // The absence of enrollment and any visible rename must both survive restart.
+        await syncDirectory(directory);
+        return admit(enrollmentRecord, followerRecord);
+      }),
     editFollower: (change) =>
       locked(async () => {
-        const next = change(await read(follower, isFollower));
-        if (!isFollower(next)) throw new Error("Invalid fleet follower record.");
-        await replace(follower, next);
+        const next = change(await readFollower());
+        await writeFollower(next);
         return next;
+      }),
+    transactFollower: (change) =>
+      locked(async () => {
+        const current = await readFollower();
+        const { record, result } = change(current, await read(enrollment, isEnrollment));
+        if (record !== null && record !== current) await writeFollower(record);
+        // A previous rename may be visible even if its directory sync failed.
+        else await syncDirectory(directory);
+        return result;
       }),
   };
 }

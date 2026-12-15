@@ -1,7 +1,9 @@
 import {
   CommandId,
   MessageId,
+  OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
+  REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -14,11 +16,24 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { admissionRequestKey } from "../remoteAdmissionIntegration/RequestKey.ts";
+import { canonicalSendArguments } from "../remoteDelegation/shared.ts";
+// oxlint-disable effecttsgo/node-builtin-import -- Compare the persisted wire-argument fingerprint.
+import * as NodeCrypto from "node:crypto";
 
 const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+const LinkedPeer = Schema.Struct({
+  linkSessionId: Schema.NonEmptyString,
+  sourceEnvironmentId: Schema.NonEmptyString,
+  sourceThreadId: Schema.NullOr(Schema.NonEmptyString),
+  destinationId: Schema.NonEmptyString,
+});
 const Capture = Schema.Struct({
+  linkedPeer: Schema.optionalKey(LinkedPeer),
   originNamespace: Schema.NonEmptyString,
   clientRequestId: Schema.NonEmptyString,
   requestDigest: digest,
@@ -34,6 +49,10 @@ const Capture = Schema.Struct({
 export type SendCapture = typeof Capture.Type;
 export interface SendCommitContext extends SendCapture {
   readonly commandId: CommandId;
+}
+export interface RejectionContext {
+  readonly capture: SendCommitContext;
+  readonly threadCreatedAt: DateTime.Utc;
 }
 export const SendCommit = Context.Reference<SendCommitContext | undefined>(
   "jones/orchestration/RemoteSendCommit",
@@ -83,6 +102,13 @@ const Row = Schema.Struct({
   recorded_at: Schema.NonEmptyString,
 });
 const decodeRow = Schema.decodeUnknownEffect(Row, { onExcessProperty: "error" });
+const decodeStoredSend = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
+const decodeSendInput = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendInput);
+const encodeSendInput = Schema.encodeEffect(OrchestratorMcpThreadSendInput);
+const sendRequestDigest = (encoded: Readonly<Record<string, unknown>>) =>
+  NodeCrypto.createHash("sha256").update(canonicalSendArguments(encoded)).digest("hex");
 const freeze = <A>(value: A): A => {
   if (value !== null && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
@@ -92,6 +118,7 @@ const freeze = <A>(value: A): A => {
 };
 export interface ReceiptLookup {
   readonly originNamespace: string;
+  readonly linkSessionId?: string;
   readonly threadId: ThreadId;
   readonly clientRequestId: string;
   readonly requestDigest: string;
@@ -99,7 +126,7 @@ export interface ReceiptLookup {
 }
 export type ReceiptOutcome =
   | { readonly outcome: "accepted"; readonly sent: OrchestratorMcpThreadSendResult }
-  | { readonly outcome: "unknown"; readonly sent: null };
+  | { readonly outcome: "unknown" | "rejected"; readonly sent: null };
 
 /** Original acceptance only: exact message/run/item from this transaction, never latest-run inference. */
 export const acceptedResult = Effect.fn("RemoteSendReceipt.acceptedResult")(function* (
@@ -164,7 +191,7 @@ export const acceptedResult = Effect.fn("RemoteSendReceipt.acceptedResult")(func
   }).pipe(Effect.mapError((cause) => fail("invalid_accepted_result", cause)));
 });
 
-/** Uses migration 157's private sparse ledger. The accepting EventSink owns its transaction. */
+/** Uses migration 163's private sparse ledger. The accepting EventSink owns its transaction. */
 export const makeRemoteSendReceiptStore = (
   sql: SqlClient.SqlClient,
   tables: JonesTablePresence,
@@ -204,6 +231,29 @@ export const makeRemoteSendReceiptStore = (
     row.request_digest === input.requestDigest &&
     (input.expectedThreadCreatedAt === undefined ||
       row.expected_created_at === input.expectedThreadCreatedAt);
+  const matchAccepted = Effect.fn("RemoteSendReceipt.matchAccepted")(function* (
+    originNamespace: string,
+    params: unknown,
+  ) {
+    const input = yield* decodeSendInput(params);
+    const { clientRequestId, threadId, expectedThreadCreatedAt } = input;
+    if (clientRequestId === undefined) return "absent" as const;
+    const found = yield* read(commandIdFor(originNamespace, clientRequestId));
+    if (found === undefined) return "absent" as const;
+    const requestDigest = sendRequestDigest(yield* encodeSendInput(input));
+    if (found.row.request_digest !== requestDigest) return "digest_mismatch" as const;
+    if (
+      !matches(found.row, {
+        originNamespace,
+        clientRequestId,
+        threadId,
+        requestDigest,
+        expectedThreadCreatedAt,
+      })
+    )
+      return yield* fail("corrupt_receipt_binding");
+    return "matched" as const;
+  });
   const forCommit = Effect.fn("RemoteSendReceipt.forCommit")(function* (
     capture: SendCommitContext,
   ) {
@@ -240,7 +290,7 @@ export const makeRemoteSendReceiptStore = (
         return yield* fail("accepted_result_binding_conflict");
       const recordedAt = DateTime.formatIso(yield* DateTime.now);
       const resultJson = yield* encodeSentJson(validated);
-      // Plain INSERT is intentional: migration 157 rejects UPDATE and duplicate INSERT, including REPLACE.
+      // Plain INSERT is intentional: migration 163 rejects UPDATE and duplicate INSERT, including REPLACE.
       yield* sql`INSERT INTO jones_remote_send_receipts (command_id, origin_namespace, client_request_id,
       request_digest, thread_id, expected_created_at, result_json, recorded_at)
       VALUES (${capture.commandId}, ${capture.originNamespace}, ${capture.clientRequestId}, ${capture.requestDigest},
@@ -251,20 +301,155 @@ export const makeRemoteSendReceiptStore = (
       isReceiptError(cause) ? cause : fail("receipt_write_failed", cause),
     ),
   );
-  const lookup = Effect.fn("RemoteSendReceipt.lookup")(function* (
-    input: ReceiptLookup,
-  ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError> {
-    if (
-      !/^[0-9a-f]{64}$/.test(input.requestDigest) ||
-      input.originNamespace.length === 0 ||
-      input.clientRequestId.length === 0
-    )
-      return yield* fail("invalid_lookup_binding");
-    const found = yield* read(commandIdFor(input.originNamespace, input.clientRequestId));
-    return found !== undefined && matches(found.row, input)
-      ? { outcome: "accepted" as const, sent: found.sent }
-      : { outcome: "unknown" as const, sent: null };
-  });
+  const rejectionAvailable = tables("jones_linked_send_rejections").pipe(
+    Effect.mapError((cause) => fail("rejection_ledger_unavailable", cause)),
+  );
+
+  // Called only after the fresh rejection won insertIfAbsent and finalized its sequence.
+  const recordRejection = Effect.fn("RemoteSendReceipt.recordRejection")(
+    function* (
+      { capture, threadCreatedAt }: RejectionContext,
+      receipt: {
+        readonly commandId: CommandId;
+        readonly threadId: ThreadId;
+        readonly commandType: string;
+        readonly status: string;
+        readonly acceptedAt: DateTime.Utc;
+        readonly resultSequence: number;
+      },
+    ) {
+      const peer = capture.linkedPeer;
+      if (peer === undefined || !(yield* rejectionAvailable)) return;
+      if (
+        Option.isNone(yield* Effect.serviceOption(sql.transactionService)) ||
+        receipt.commandType !== "message.dispatch" ||
+        receipt.status !== "rejected" ||
+        receipt.commandId !== capture.commandId ||
+        receipt.threadId !== capture.threadId ||
+        capture.expectedThreadCreatedAt !== undefined ||
+        !/^fwd:[0-9a-f]{64}$/.test(capture.clientRequestId) ||
+        (yield* forCommit(capture)) !== undefined
+      )
+        return yield* fail("rejection_envelope_conflict");
+
+      const birth = DateTime.formatIso(threadCreatedAt);
+      const rejectedAt = DateTime.formatIso(receipt.acceptedAt);
+      const rows = yield* sql`INSERT INTO jones_linked_send_rejections
+        (command_id, origin_namespace, forwarded_key, link_session_id, source_environment_id,
+         source_thread_id, destination_id, thread_id, thread_created_at, digest_version,
+         request_digest, rejected_at, result_sequence)
+        SELECT c.command_id, ${capture.originNamespace}, ${capture.clientRequestId},
+          ${peer.linkSessionId}, ${peer.sourceEnvironmentId}, ${peer.sourceThreadId}, ${peer.destinationId},
+          t.thread_id, t.created_at, ${REMOTE_FOLLOW_UP_RECEIPT_VERSION}, ${capture.requestDigest},
+          c.accepted_at, c.result_sequence
+        FROM orchestration_command_receipts c
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = c.aggregate_id
+        WHERE c.command_id = ${capture.commandId} AND c.aggregate_kind = 'thread'
+          AND c.command_type = 'message.dispatch' AND c.status = 'rejected'
+          AND c.accepted_at = ${rejectedAt} AND c.result_sequence = ${receipt.resultSequence}
+          AND t.thread_id = ${capture.threadId} AND t.created_at = ${birth}
+        RETURNING command_id`;
+      if (rows.length !== 1) return yield* fail("rejection_binding_changed");
+    },
+    Effect.mapError((cause) =>
+      isReceiptError(cause) ? cause : fail("rejection_write_failed", cause),
+    ),
+  );
+
+  // Unlike v1, ordinary SEND never infers rejection from an admission or missing acceptance.
+  const lookupLinked = Effect.fn("RemoteSendReceipt.lookupLinked")(
+    function* (
+      input: ReceiptLookup,
+      peer: typeof LinkedPeer.Type,
+    ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError | SqlError> {
+      const unknown = { outcome: "unknown", sent: null } as const;
+      if (
+        (input.linkSessionId !== undefined && input.linkSessionId !== peer.linkSessionId) ||
+        !(yield* available) ||
+        !(yield* rejectionAvailable)
+      )
+        return unknown;
+      const commandId = commandIdFor(input.originNamespace, input.clientRequestId);
+      const found = yield* read(commandId);
+      if (found !== undefined) {
+        if (!matches(found.row, input)) return unknown;
+        const conflict =
+          yield* sql`SELECT 1 FROM jones_linked_send_rejections WHERE command_id = ${commandId}`;
+        return conflict.length === 0 ? { outcome: "accepted", sent: found.sent } : unknown;
+      }
+      if (input.expectedThreadCreatedAt !== undefined) return unknown;
+      const proof = yield* sql`SELECT 1 FROM jones_linked_send_rejections p
+        JOIN orchestration_command_receipts c ON c.command_id = p.command_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
+        WHERE p.command_id = ${commandId} AND p.origin_namespace = ${input.originNamespace}
+          AND p.forwarded_key = ${input.clientRequestId} AND p.thread_id = ${input.threadId}
+          AND p.digest_version = ${REMOTE_FOLLOW_UP_RECEIPT_VERSION} AND p.request_digest = ${input.requestDigest}
+          AND p.link_session_id = ${peer.linkSessionId} AND p.destination_id = ${peer.destinationId}
+          AND p.source_environment_id = ${peer.sourceEnvironmentId} AND p.source_thread_id IS ${peer.sourceThreadId}
+          AND t.created_at = p.thread_created_at
+          AND c.aggregate_kind = 'thread' AND c.aggregate_id = p.thread_id
+          AND c.command_type = 'message.dispatch' AND c.status = 'rejected'
+          AND c.accepted_at = p.rejected_at AND c.result_sequence = p.result_sequence`;
+      return proof.length === 1 ? { outcome: "rejected", sent: null } : unknown;
+    },
+    (effect) =>
+      sql.withTransaction(effect).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => ({ outcome: "unknown", sent: null }) as const),
+      ),
+  );
+  const lookup = Effect.fn("RemoteSendReceipt.lookup")(
+    function* (
+      input: ReceiptLookup,
+    ): Effect.fn.Return<ReceiptOutcome, RemoteSendReceiptError | SqlError> {
+      if (
+        !/^[0-9a-f]{64}$/.test(input.requestDigest) ||
+        input.originNamespace.length === 0 ||
+        input.clientRequestId.length === 0
+      )
+        return yield* fail("invalid_lookup_binding");
+      const unknown = { outcome: "unknown", sent: null } as const;
+      const found = yield* read(commandIdFor(input.originNamespace, input.clientRequestId));
+      if (found !== undefined)
+        return matches(found.row, input) ? { outcome: "accepted", sent: found.sent } : unknown;
+      if (input.linkSessionId === undefined || !(yield* tables("jones_remote_admissions")))
+        return unknown;
+      // An immutable admission for this exact authenticated key was refused before
+      // dispatch. Missing, approved or potentially dispatched rows prove nothing.
+      const key = admissionRequestKey(
+        input.originNamespace,
+        "t3_thread_send",
+        input.clientRequestId,
+      );
+      const [admission] = yield* sql<{ params: string }>`
+      SELECT json_extract(envelope_json, '$.payload.params') AS params
+      FROM jones_remote_admissions
+      WHERE client_id = ${input.linkSessionId} AND idempotency_key = ${key}
+        AND status IN ('denied', 'cancelled') AND command_id IS NULL
+        AND json_extract(envelope_json, '$.operation') = 't3_thread_send'
+        AND json_extract(envelope_json, '$.payload.invocation.requestNamespace') = ${input.originNamespace}
+        AND json_extract(envelope_json, '$.payload.params.threadId') = ${input.threadId}
+        AND json_extract(envelope_json, '$.payload.params.clientRequestId') = ${input.clientRequestId}`;
+      if (admission === undefined) return unknown;
+      const encoded = yield* decodeStoredSend(admission.params).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (
+        encoded === undefined ||
+        (input.expectedThreadCreatedAt !== undefined &&
+          encoded.expectedThreadCreatedAt !== input.expectedThreadCreatedAt)
+      )
+        return unknown;
+      return sendRequestDigest(encoded) === input.requestDigest
+        ? { outcome: "rejected", sent: null }
+        : unknown;
+    },
+    (effect) =>
+      sql.withTransaction(effect).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError((cause) => (isReceiptError(cause) ? cause : fail("lookup_failed", cause))),
+      ),
+  );
   const withSendCommit = Effect.fn("RemoteSendReceipt.withSendCommit")(function* <A, E, R>(
     input: SendCapture,
     operation: Effect.Effect<A, E, R>,
@@ -303,12 +488,23 @@ export const makeRemoteSendReceiptStore = (
     },
     Effect.mapError((cause) => fail("receipt_prune_failed", cause)),
   );
-  return { available, forCommit, record, lookup, withSendCommit, pruneBefore };
+  return {
+    available,
+    forCommit,
+    record,
+    recordRejection,
+    lookup,
+    matchAccepted,
+    withSendCommit,
+    pruneBefore,
+    linked: { available: rejectionAvailable, lookup: lookupLinked },
+  };
 };
 export type RemoteSendReceiptPorts = Pick<
   ReturnType<typeof makeRemoteSendReceiptStore>,
   "available" | "lookup" | "withSendCommit" | "pruneBefore"
 > & {
+  readonly linked?: ReturnType<typeof makeRemoteSendReceiptStore>["linked"];
   /** Inside withSendCommit: acquire/release the target lock for workspace preparation only. */
   readonly guardPreparation: <A, E, R>(
     commandId: CommandId,

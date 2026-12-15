@@ -20,11 +20,24 @@ export const RuntimeIdentityObservation = Schema.Union([
 ]);
 export type RuntimeIdentityObservation = typeof RuntimeIdentityObservation.Type;
 
+export const CodexThreadSettingsObservation = Schema.Struct({
+  sourceEvent: Schema.Literals([
+    "thread/start",
+    "thread/resume",
+    "thread/fork",
+    "thread/settings/updated",
+  ]),
+  model: Schema.NullOr(TrimmedNonEmptyString),
+  effort: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type CodexThreadSettingsObservation = typeof CodexThreadSettingsObservation.Type;
+
 export const ObservedRuntimeIdentity = Schema.Struct({
   backend: RuntimeIdentityObservation,
   model: RuntimeIdentityObservation,
   account: RuntimeIdentityObservation,
   serviceTier: RuntimeIdentityObservation,
+  threadSettings: Schema.optionalKey(CodexThreadSettingsObservation),
 });
 export type ObservedRuntimeIdentity = typeof ObservedRuntimeIdentity.Type;
 

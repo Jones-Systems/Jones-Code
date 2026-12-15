@@ -1,10 +1,13 @@
-// @effect-diagnostics nodeBuiltinImport:off - plain Node script CI runs against the built client.
+// oxlint-disable effecttsgo/node-builtin-import -- plain Node script CI runs against the built client.
 // Boots the built web client in headless Chromium and fails if it reaches showBootError.
 // Source-level browser tests never run the production chunk graph, where boot breaks hide.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { chromium } from "playwright";
+import { guardLaptopTests } from "../../../scripts/jones/laptop-test-guard.ts";
+
+guardLaptopTests("playwright");
 
 const distDir = NodeURL.fileURLToPath(new URL("../dist/", import.meta.url));
 const origin = "http://t3-boot.test";

@@ -23,6 +23,67 @@ const REPOSITORY_DIRECTORY = /^(?:apps|packages|scripts|native|infra|docs|\.gith
 // path-checked: brace lists, shell variables and expressions resolve only at run time.
 const TOKEN_SEPARATOR = /[\s'"`()<>;|&,=:\\]+/;
 const TOKEN_CHARACTERS = /^[A-Za-z0-9_.\-/+*]+$/;
+// Options that consume the following token when written without `=`.
+const VITEST_VALUE_OPTIONS = new Set([
+  "--config",
+  "--dir",
+  "--exclude",
+  "--filter",
+  "--grep",
+  "--include",
+  "--maxWorkers",
+  "--outputFile",
+  "--project",
+  "--reporter",
+  "--root",
+  "--testNamePattern",
+  "-c",
+  "-t",
+]);
+const NODE_TEST_VALUE_OPTIONS = new Set([
+  "--conditions",
+  "--env-file",
+  "--env-file-if-exists",
+  "--experimental-loader",
+  "--experimental-test-isolation",
+  "--experimental-test-tag-filter",
+  "--import",
+  "--loader",
+  "--require",
+  "--test-concurrency",
+  "--test-coverage-branches",
+  "--test-coverage-exclude",
+  "--test-coverage-functions",
+  "--test-coverage-include",
+  "--test-coverage-lines",
+  "--test-global-setup",
+  "--test-isolation",
+  "--test-name-pattern",
+  "--test-random-seed",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-rerun-failures",
+  "--test-shard",
+  "--test-skip-pattern",
+  "--test-timeout",
+  "--watch-kill-signal",
+  "--watch-path",
+  "-C",
+  "-r",
+]);
+const NODE_TEST_SWITCHES = new Set([
+  "--experimental-test-coverage",
+  "--experimental-test-module-mocks",
+  "--no-warnings",
+  "--test",
+  "--test-coverage-include-all",
+  "--test-force-exit",
+  "--test-only",
+  "--test-randomize",
+  "--test-update-snapshots",
+  "--watch",
+  "--watch-preserve-output",
+]);
 
 function trackedFiles(root = ROOT) {
   const listed = execFileSync("git", ["-C", root, "ls-files", "-z"], {
@@ -134,8 +195,165 @@ const withoutComments = (text) =>
     .filter((line) => !/^\s*#/.test(line))
     .join("\n");
 
-// A ci or advisory runner must name its tests: the glob itself, or every matched file.
-// Paths may be relative to the runner's directory, as in a package script.
+function workflowTestArguments(source) {
+  const lines = source.split(/\r?\n/);
+  const scripts = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const step = /^(\s*)(-\s+)?run:\s*(.*)$/.exec(lines[index]);
+    if (!step) continue;
+    const [, indent, dash, value] = step;
+    const blockStyle = /^([|>])[-+]?(?:\s+#.*)?\s*$/.exec(value)?.[1];
+    if (!blockStyle) {
+      scripts.push(value.replace(/^(['"])(.*)\1$/, "$2"));
+      continue;
+    }
+    const block = [];
+    const keyIndent = indent.length + (dash?.length ?? 0);
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1];
+      if (next.trim() && next.match(/^ */)[0].length <= keyIndent) break;
+      block.push(next);
+      index += 1;
+    }
+    const firstContentLine = block.find((line) => /[^ ]/.test(line)) ?? "";
+    const baseIndent = firstContentLine.match(/^ */)[0].length;
+    const script = block.map((line) => line.slice(baseIndent)).join("\n");
+    // Between lines at the base indent, one break becomes a space and blank lines each
+    // yield one newline. Breaks adjacent to more-indented content stay literal.
+    scripts.push(
+      blockStyle === ">"
+        ? script.replace(
+            /(?<=^|\n)([^ \t\n][^\n]*)(\n+)(?=[^ \t\n])/g,
+            (_, line, breaks) => line + (breaks.length === 1 ? " " : breaks.slice(1)),
+          )
+        : script,
+    );
+  }
+  return runnerTestArguments(scripts);
+}
+
+const ANSI_C_ESCAPES = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  E: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "?": "?",
+};
+
+function decodeAnsiCQuoted(text) {
+  const decoded = text.replace(
+    /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|c([ -~])|([\s\S]))/g,
+    (match, octal, hex, shortUnicode, longUnicode, control, escaped) => {
+      if (octal) return String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
+      if (hex) return String.fromCharCode(Number.parseInt(hex, 16));
+      if (shortUnicode || longUnicode) {
+        const codePoint = Number.parseInt(shortUnicode ?? longUnicode, 16);
+        return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+      }
+      if (control)
+        return String.fromCharCode(control === "?" ? 0x7f : control.charCodeAt(0) & 0x1f);
+      return ANSI_C_ESCAPES[escaped] ?? match;
+    },
+  );
+  return decoded.split("\0", 1)[0];
+}
+
+function decodeShellWord(word) {
+  return word.replace(
+    /\$'((?:\\[\s\S]|[^'\\])*)'|'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
+    (_, ansiCQuoted, singleQuoted, doubleQuoted, escaped) => {
+      if (ansiCQuoted !== undefined) return decodeAnsiCQuoted(ansiCQuoted);
+      if (singleQuoted !== undefined) return singleQuoted;
+      if (doubleQuoted !== undefined)
+        return doubleQuoted.replace(/\\([$`"\\\n])/g, (_, char) => (char === "\n" ? "" : char));
+      return escaped === "\n" ? "" : escaped;
+    },
+  );
+}
+
+function runnerTestArguments(scripts, { allowVitest = true } = {}) {
+  const argumentsPassed = new Set();
+  for (const script of scripts) {
+    // Keep quoted text together so prose and command substitutions cannot stand in for a command.
+    const tokens =
+      script.match(
+        /(?:\$'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'#\\])+|[;&|\n]|#[^\n]*/g,
+      ) ?? [];
+    const collect = (commandWords) => {
+      const start = commandWords.findIndex((word) => !/^\w+=/.test(word));
+      const [program, ...args] = commandWords
+        .slice(start < 0 ? commandWords.length : start)
+        .map(decodeShellWord);
+      const nodeTest = program === "node" && args[0] === "--test";
+      const vitest =
+        program === "vitest" ||
+        (program === "vp" && args[0] === "test") ||
+        (/^(?:vp|vpr|pnpm)$/.test(program ?? "") &&
+          /^(?:run )?(?:--filter \S+ )*test(?: |$)|^exec vitest(?: |$)/.test(args.join(" ")));
+      const python = /^python(?:3(?:\.\d+)?)?$/.test(program ?? "");
+      if (python) {
+        const file = args.find((arg) => arg !== "-B");
+        if (file) argumentsPassed.add(file.replace(/^\.\//, ""));
+      } else if (nodeTest || (allowVitest && vitest)) {
+        const valueOptions = nodeTest ? NODE_TEST_VALUE_OPTIONS : VITEST_VALUE_OPTIONS;
+        const files = [];
+        let positionalOnly = false;
+        for (let index = 0; index < args.length; index += 1) {
+          const arg = args[index];
+          if (!positionalOnly && arg.startsWith("-")) {
+            if (arg === "--") {
+              positionalOnly = true;
+              continue;
+            }
+            const flag = arg.split("=", 1)[0];
+            if (valueOptions.has(flag)) {
+              if (arg === flag) {
+                index += 1;
+                if (nodeTest && (args[index] === undefined || args[index].startsWith("-"))) return;
+              } else if (nodeTest && (!flag.startsWith("--") || arg.length === flag.length + 1)) {
+                return;
+              }
+            } else if (nodeTest && !NODE_TEST_SWITCHES.has(arg)) {
+              // An unsupported Node option may consume a filename. Skip this command.
+              return;
+            }
+            continue;
+          }
+          files.push(arg.replace(/^\.\//, ""));
+        }
+        for (const file of files) argumentsPassed.add(file);
+      }
+    };
+    let words = [];
+    for (const token of tokens) {
+      if (/^[;&|\n]$/.test(token) || token.startsWith("#")) {
+        collect(words);
+        words = [];
+      } else if (!/^(?:\\\n)+$/.test(token)) words.push(token);
+    }
+    collect(words);
+  }
+  return argumentsPassed;
+}
+
+// Standalone tests in a workspace package run through its test script.
+// The root UI evidence suite has a separate advisory entry point.
+function packageTestArguments(source, entry) {
+  const scriptName =
+    entry.runner === "package.json" && entry.kind === "advisory" ? "test:ui-evidence" : "test";
+  const script = source ? JSON.parse(source).scripts?.[scriptName] : undefined;
+  return runnerTestArguments(typeof script === "string" ? [script] : [], { allowVitest: false });
+}
+
+// A ci or advisory runner must run its glob or every matched file.
 function runnerProblems(matched, files, readText) {
   const problems = [];
   const tracked = new Set(files);
@@ -146,19 +364,27 @@ function runnerProblems(matched, files, readText) {
       continue;
     }
     const source = readText(entry.runner);
-    // A glob named only in a YAML comment runs nothing.
-    const text = /\.ya?ml$/.test(entry.runner) ? withoutComments(source) : source;
+    const workflowArguments = /\.ya?ml$/.test(entry.runner) ? workflowTestArguments(source) : null;
     const directory = path.posix.dirname(entry.runner);
+    const packageArguments =
+      path.posix.basename(entry.runner) === "package.json"
+        ? packageTestArguments(source, entry)
+        : null;
     const spellings = (name) => [
       name,
       ...(directory !== "." && name.startsWith(`${directory}/`)
         ? [name.slice(directory.length + 1)]
         : []),
     ];
-    const names = (name) => spellings(name).some((spelling) => text.includes(spelling));
+    const names = (name) => {
+      if (packageArguments) return packageArguments.has(path.posix.relative(directory, name));
+      return spellings(name).some((spelling) =>
+        workflowArguments ? workflowArguments.has(spelling) : source.includes(spelling),
+      );
+    };
     if (!names(entry.glob) && !tests.every(names))
       problems.push(
-        `${entry.glob}: ${entry.runner} neither contains this glob nor names every test it matches`,
+        `${entry.glob}: ${entry.runner} neither runs this glob nor runs every test it matches`,
       );
   }
   return problems;

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { nextTerminalAttachSeedState } from "@t3tools/client-runtime/state/terminal";
@@ -39,6 +40,10 @@ vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: (() => true) as never,
   readEnvironmentScope: (() => true) as never,
+}));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironment: () => null,
 }));
 
 import { TerminalViewport } from "../../components/ThreadTerminalDrawer";

@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Task-isolated native owner, directory and shared-database fixtures; no provider turns.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-isolated native owner, directory and shared-database fixtures; no provider turns.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as ConversationPolicy from "../conversationWorkspace/ConversationPolicy.ts";
@@ -41,6 +42,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
+import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -49,10 +52,13 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as Manager from "../../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import * as Ownership from "../../serverOwnership.ts";
 import * as Incarnation from "./sharedAdmission/DatabaseIncarnation.ts";
 import { prepareSyntheticOpen } from "./sharedAdmission/DatabaseIncarnation.fixture.ts";
@@ -144,7 +150,7 @@ const fixture = <A, E>(
     readonly open: ReturnType<Manager.ProviderSessionManagerV2["Service"]["open"]>;
     readonly openFor: (
       id: ThreadId,
-      cwd?: string,
+      cwd?: string | null,
     ) => ReturnType<Manager.ProviderSessionManagerV2["Service"]["open"]>;
     readonly close: ReturnType<Manager.ProviderSessionManagerV2["Service"]["close"]>;
     readonly restartManager: Effect.Effect<void, RuntimeUseError>;
@@ -170,6 +176,7 @@ const fixture = <A, E>(
     readonly setBeforeProducer: (hook: Effect.Effect<void, RuntimeUseError>) => void;
     readonly updateWorkspace: (path: string, id?: ThreadId) => Effect.Effect<void, RuntimeUseError>;
     readonly dbPath: string;
+    readonly fileSystem: FileSystem.FileSystem;
     readonly workspace: string;
     readonly loseOwner: Effect.Effect<void>;
     readonly captureSessionUse: ReturnType<typeof captureRuntimeUseSession>;
@@ -234,7 +241,7 @@ const fixture = <A, E>(
         const persistence = Layer.effectDiscard(
           Effect.gen(function* () {
             yield* Incarnation.bindOpen(open);
-            yield* runMigrations();
+            yield* withTestMigrationTemplate(runMigrations());
             yield* Incarnation.revalidateOpen(open);
           }),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })));
@@ -242,6 +249,9 @@ const fixture = <A, E>(
           EventStore.layer,
           ProjectionStore.layer,
           ProjectStore.layer,
+          // Upstream: the sink and manager track thread viewers and prepared compactions.
+          ThreadViewers.layer,
+          BackgroundCompactionService.layer,
         ).pipe(Layer.provideMerge(persistence));
         const sink = EventSink.layer.pipe(Layer.provideMerge(stores));
         let calls = 0;
@@ -427,6 +437,7 @@ const fixture = <A, E>(
           CommandOutputHub.layer.pipe(Layer.provideMerge(sink)),
           registry,
           McpProviderSessions.layer,
+          ThreadCommandExecutor.layer,
           // These unused capabilities die on invocation. No fake ingestion or MCP
           // result substitutes for the actual journal/manager/EventSink/SQL path.
           Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({}),
@@ -440,6 +451,8 @@ const fixture = <A, E>(
             Layer.succeed(AgentScope, {
               wrap: ({ command, args }) => Effect.succeed({ command, args }),
               oomKilled: () => Effect.succeed(false),
+              hold: () => Effect.void,
+              controlGroups: Effect.undefined,
               stop: () => Effect.void,
               kill: () => Effect.succeed(false),
               clear: () => Effect.suspend(() => beforeClear),
@@ -535,6 +548,7 @@ const fixture = <A, E>(
           // Direct native-load calls below inherit that same revalidation port.
           const revalidateFixtureStart = Effect.fn("RuntimeUseManager.testRevalidateStart")(
             function* (id: ThreadId) {
+              // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
               yield* Effect.try(() => inspectHeldDatabaseOwner(owner.heldRuntimeOwner));
               const current = yield* projections.getThread(id);
               if (
@@ -558,7 +572,7 @@ const fixture = <A, E>(
                 }),
             ),
           );
-          const openFor = (id: ThreadId, cwd = workspace) =>
+          const openFor = (id: ThreadId, cwd: string | null = workspace) =>
             sessions.open({
               revalidateStartAdmission: revalidateFixtureStart(id),
               threadId: id,
@@ -788,6 +802,7 @@ const fixture = <A, E>(
               });
             }, Effect.mapError(runtimeUseError)),
             dbPath,
+            fileSystem: fs,
             workspace,
             loseOwner: Effect.sync(() => invalidateCheckedServerOwnership(owner.heldRuntimeOwner)),
             captureSessionUse: bindHeldDatabaseOwner(owner.heldRuntimeOwner).pipe(
@@ -867,6 +882,36 @@ const fixture = <A, E>(
   );
 
 describe("actual raw manager durable pre-effect open", () => {
+  it.effect.each(["missing", "regular file", "symlink"] as const)(
+    "classifies a workspace replaced by a %s before entering the adapter",
+    (replacement) =>
+      fixture((input) =>
+        Effect.gen(function* () {
+          const fs = input.fileSystem;
+          yield* fs.remove(input.workspace, { recursive: true });
+          if (replacement === "regular file") yield* fs.writeFileString(input.workspace, "file");
+          if (replacement === "symlink") {
+            const other = NodePath.join(NodePath.dirname(input.workspace), "other");
+            yield* fs.makeDirectory(other);
+            yield* fs.symlink(other, input.workspace);
+          }
+          for (const cwd of [input.workspace, null]) {
+            const error = yield* Effect.flip(input.openFor(threadId, cwd));
+            if (replacement === "symlink") {
+              assert.instanceOf(error, Manager.ProviderSessionOpenError);
+              assert.nestedPropertyVal(error, "cause.reason", "runtime_use_workspace_alias");
+            } else {
+              assert.instanceOf(error, ProviderWorkspaceMissingError);
+              assert.propertyVal(error, "cwd", input.workspace);
+              assert.propertyVal(error, "threadId", threadId);
+            }
+          }
+          assert.strictEqual(input.calls(), 0);
+          assert.deepStrictEqual(yield* (yield* makeRuntimeUseStore).pending(), []);
+        }),
+      ),
+  );
+
   it.effect(
     "a real conversation binding journals its own directory under the actual owner and rejects later project drift",
     () =>

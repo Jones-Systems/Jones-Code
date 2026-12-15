@@ -6,9 +6,7 @@ import * as Queue from "effect/Queue";
 export const makePromisePorts = <R = never>() =>
   Effect.gen(function* () {
     const queue = yield* Queue.unbounded<Effect.Effect<void, never, R>>();
-    yield* Effect.forever(Queue.take(queue).pipe(Effect.flatMap((job) => job))).pipe(
-      Effect.forkScoped,
-    );
+    yield* Effect.forever(Queue.take(queue).pipe(Effect.flatten)).pipe(Effect.forkScoped);
     return <A, E>(effect: Effect.Effect<A, E, R>): Promise<A> =>
       new Promise<A>((resolve, reject) => {
         Queue.offerUnsafe(

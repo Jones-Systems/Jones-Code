@@ -13,6 +13,12 @@ export function splitTests(tests: Iterable<string>): {
 
 export function requiresFullQualification(files: ReadonlyArray<string> | null): boolean;
 
+// decide()'s arguments with the Jones undeclared cross-workspace reads applied.
+export function selectionInputs(
+  files: ReadonlyArray<string> | null,
+  packages: ReadonlyArray<WorkspacePackage>,
+): [files: Array<string> | null, packages: Array<WorkspacePackage>, full: boolean];
+
 export function ciNotes(
   files: ReadonlyArray<string> | null,
   packages: ReadonlyArray<WorkspacePackage>,

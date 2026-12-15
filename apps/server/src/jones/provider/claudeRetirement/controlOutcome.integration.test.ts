@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -38,6 +39,11 @@ import {
   CLAUDE_MODEL_SELECTION,
   MULTI_TURN_FIRST_PROMPT,
 } from "../../../orchestration-v2/testkit/fixtures/shared.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 it.effect.each(["rejected", "silent"] as const)(
   "Claude %s cancel releases the exact failed claim while native retirement stays fenced",
@@ -366,5 +372,8 @@ it.effect.each(["rejected", "silent"] as const)(
           assert.isDefined(findProviderControlOutcomeUnknown(released.cause));
         yield* Fiber.interrupt(daemon);
       }).pipe(Effect.ensuring(releaseGates), Effect.scoped, Effect.provide(layer));
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(layerIdAllocatorWithRandom, NodeServices.layer)),
+    ),
 );

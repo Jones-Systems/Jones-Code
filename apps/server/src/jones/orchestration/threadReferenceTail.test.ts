@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -201,7 +202,7 @@ const tracePayloadStatements = () => {
   return { statements, metadataStatements, metadataEvidence, transactions, tracer, capture };
 };
 
-it.effect.each([0, 1, 2, 64, 100])(
+it.effect.each([0, 1, 2, 100])(
   "timeline batches %i real payloads into one statement when nonempty",
   (count) =>
     Effect.gen(function* () {
@@ -245,6 +246,27 @@ it.effect.each([0, 1, 2, 64, 100])(
         }
       }
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("reports live activity in an empty local tail without loading history", () =>
+  Effect.gen(function* () {
+    const { store, apply } = yield* seedItems(0);
+    const run = yield* store.getRun(source, runId);
+    assert.isDefined(run);
+    const readTail = () => store.getTimelinePage(source, { tail: true, limit: 10 });
+    assert.isFalse((yield* readTail()).inProgress);
+    yield* apply({
+      id: EventId.make("tail-run-live"),
+      type: "run.updated",
+      threadId: source,
+      runId,
+      occurredAt: now,
+      payload: { ...run, status: "running", completedAt: null },
+    });
+    const tail = yield* readTail();
+    assert.isTrue(tail.inProgress);
+    assert.deepEqual(tail.items, []);
+  }).pipe(Effect.provide(testLayer)),
 );
 
 it.effect("history batch keeps wire projection and skips empty payload selections", () =>

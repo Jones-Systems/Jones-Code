@@ -226,7 +226,8 @@ These facts hold for the DMG above and affect any install or update plan:
   update its admission record, so that build refuses to start. Use the Jones updater or the
   [native helper's manual-install route](../../apps/desktop/src/jones/updates/jonesNativeHelperSource.ts)
   (`--inspect-manual-install` and `--manual-install`) with an approved,
-  hash-bound plan. To see a startup refusal while no Jones Code process is
+  hash-bound plan; [the fleet update runbook](./fleet-update.md#laptop-manual-install)
+  stages that plan from a verified artifact. To see a startup refusal while no Jones Code process is
   running, use this terminal command:
 
   ```bash
@@ -235,12 +236,16 @@ These facts hold for the DMG above and affect any install or update plan:
 
   Never edit the admission record or transaction files to get past the fence.
 
-  Automatic updates and the default manual route budget a full state copy:
-  `cp -c` can fall back to copying. For clone-required manual recovery, add
-  `"stateRecovery": "clone-required"` to the hash-bound plan and pass
-  `--require-clone` to both inspect and apply, before any `--` or remainder
-  arguments. Inspect must report `stateRecovery: clone-required`; older helpers
-  reject the flag. This mode uses `clonefile(2)` for the database, WAL/SHM and
+  Manual installs default to clone-required recovery when the state and the
+  application are on the same APFS volume: the
+  [staging script](./fleet-update.md#laptop-manual-install) writes
+  `"stateRecovery": "clone-required"` into the hash-bound plan and prints
+  inspect and apply commands with `--require-clone`, before any `--` or
+  remainder arguments. Inspect must report `stateRecovery: clone-required`;
+  older helpers reject the flag. Use `clone-or-copy`, which budgets a full
+  state copy because `cp -c` can fall back to copying, only when they are on
+  different volumes. Automatic updates budget the same full copy. Clone-required
+  recovery uses `clonefile(2)` for the database, WAL/SHM and
   required settings, and holds installation before app replacement if a clone
   fails. Its budget is the candidate app's full size on the application volume
   plus 256 MiB per distinct volume involved. The reserve is physically allocated
@@ -274,11 +279,15 @@ These facts hold for the DMG above and affect any install or update plan:
   its artifacts. It does not launch or install an app. Changed or ambiguous
   evidence remains held; never edit journal phases to clear the fence.
 
-- A successful activation keeps the replaced bundle beside the stable app as
-  `Jones Code.app.jones-previous-GENERATION`. Staging can also leave
-  `Jones Code.app.jones-incoming-TRANSACTION`, named with the update
-  transaction ID. These siblings are recovery material. Remove them only after confirming that no update transaction or
-  recovery hold still refers to them.
+- A successful activation keeps the replaced bundle at
+  `runtime/jones-rollbacks/GENERATION/Jones Code.app` under the Jones Code home.
+  The rollback store has a `.metadata_never_index` marker to keep its bundles
+  out of Spotlight results. Bundle swaps use atomic renames, so the runtime
+  and stable app must be on the same volume. Recovery and retention still
+  recognize the legacy `Jones Code.app.jones-previous-GENERATION` sibling.
+  Staging, a failed swap, or a rollback can leave a
+  `Jones Code.app.jones-incoming-TRANSACTION` sibling as recovery material.
+  Use the recovery and retention commands to check references before removing it.
 
 - To permanently retire selected backup SQLite files while preserving the live
   database, settings copies, `pair.json` bytes, receipts, journals and apps, use

@@ -1,4 +1,8 @@
 name: Jones packaged picker
+run-name: >-
+  ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      format('Jones packaged picker · push {0}/{1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) ||
+      'Jones packaged picker' }}
 
 on:
   pull_request:
@@ -6,11 +10,13 @@ on:
     paths:
       - .github/workflows/artifact-desktop-mac.yml
       - .github/workflows/jones-packaged-picker.yml
+      - scripts/jones/ci-native-gate/**
       - apps/desktop/**
       - scripts/build-desktop-artifact.ts
       - scripts/update-release-package-versions.ts
       - scripts/stamp-jones-build.ts
       - scripts/jones/updates/**
+      - scripts/jones/ci/nightly-mac-artifact.mjs
       - packages/shared/src/jones/nativeWriterFence*
       - apps/server/src/jones/updates/**
       - apps/server/vite.config.ts
@@ -35,15 +41,54 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: jones-packaged-picker-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  group: jones-packaged-picker-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}${{ github.event.workflow_run.event == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: true
 
 jobs:
-  locate:
-    name: Locate current-source producer
+  # The PR producer builds only when artifact-desktop-mac.yml's gate selects macOS.
+  # This job runs the same profile on the same diff, so locate neither waits on a
+  # Linux runner for a DMG that will not exist nor starts the macOS picker. Only an
+  # explicit macos=false skips; a failed gate leaves the output empty and locates.
+  producer_gate:
+    name: Select producer from the PR diff
     if: >-
       github.repository == 'Jones-Systems/Jones-Code' &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      macos: ${{ steps.gate.outputs.macos }}
+    steps:
+      - name: Checkout exact gate source
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          git sparse-checkout set --no-cone /scripts/jones/ci-native-gate/
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "$SOURCE_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Select producer from the exact merge-base diff
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/jones/ci-native-gate/native-gate.mjs desktop-artifact
+
+  locate:
+    name: Locate current-source producer
+    needs: producer_gate
+    if: >-
+      !cancelled() &&
+      github.repository == 'Jones-Systems/Jones-Code' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        needs.producer_gate.outputs.macos != 'false') ||
        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')))
@@ -68,18 +113,38 @@ jobs:
           git -c protocol.version=2 fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Check scheduled producer attempt
+        id: nightly
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A triggering revision that predates the preflight cannot have skipped the build.
+          if [[ -f scripts/jones/ci/nightly-mac-artifact.mjs ]]; then
+            node scripts/jones/ci/nightly-mac-artifact.mjs picker
+          fi
+
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15
+        if: steps.nightly.outputs.duplicate != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: true
           run-install: true
       - name: Locate producer within a finite budget
         id: producer
+        if: steps.nightly.outputs.duplicate != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/jones/updates/packaged-picker-smoke.ts --locate
+          SCHEDULED_PRODUCER: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule' }}
+        run: |
+          set -euo pipefail
+          node scripts/jones/updates/packaged-picker-smoke.ts --locate
+          if [[ "$SCHEDULED_PRODUCER" == true && -f scripts/jones/ci/nightly-mac-artifact.mjs ]]; then
+            node scripts/jones/ci/nightly-mac-artifact.mjs verify-selection
+          fi
       - name: Preserve producer selection
+        if: steps.nightly.outputs.duplicate != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: picker-producer-${{ github.run_id }}-${{ github.run_attempt }}
@@ -90,7 +155,11 @@ jobs:
   picker:
     name: Native packaged picker (diagnostic)
     needs: locate
-    if: needs.locate.outputs.applicable == 'true'
+    # workflow_run skips the PR-only gate, so require success from locate explicitly.
+    if: >-
+      !cancelled() &&
+      needs.locate.result == 'success' &&
+      needs.locate.outputs.applicable == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -113,7 +182,7 @@ jobs:
       - name: Verify Apple Silicon runner
         run: test "$(uname -m)" = arm64
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: false

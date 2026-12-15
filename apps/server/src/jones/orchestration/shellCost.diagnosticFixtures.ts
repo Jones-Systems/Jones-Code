@@ -1,6 +1,6 @@
 import { isArrayNonEmpty } from "effect/Array";
 import * as Schema from "effect/Schema";
-// @effect-diagnostics nodeBuiltinImport:off -- Opt-in synthetic diagnostic; no application state or product telemetry.
+// oxlint-disable effecttsgo/node-builtin-import -- Opt-in synthetic diagnostic; no application state or product telemetry.
 import * as NodeConsole from "node:console";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -461,6 +461,7 @@ export function fileBackedScenario(large: boolean) {
       const dimensions = configuration(large);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
       const root = process.env.JONES_SHELL_COST_M1_ROOT;
       if (!root || !path.isAbsolute(root))
         throw new Error(
@@ -482,6 +483,7 @@ export function fileBackedScenario(large: boolean) {
         /(?:^|\/)(?:\.t3|\.codex|userdata)(?:\/|$)/.test(resolvedRoot)
       )
         throw new Error("M1 scratch must be outside the repository, /tmp and application state");
+      // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
       const storage = yield* Effect.tryPromise(() =>
         NodeFSP.statfs(resolvedRoot, { bigint: true }),
       );
@@ -590,7 +592,7 @@ export function fileBackedScenario(large: boolean) {
           const index = Number(row.thread_id.split(":").at(-1));
           assert.strictEqual(row.session_error, `synthetic M1 session failure:${index}`);
         }
-        // @effect-diagnostics-next-line globalConsoleInEffect:off -- Caller owns stdout evidence outside the repository.
+        // oxlint-disable-next-line effecttsgo/global-console-in-effect -- Caller owns stdout evidence outside the repository.
         NodeConsole.log(
           encodeJson({
             diagnostic: "v2-shell-cost-m1",

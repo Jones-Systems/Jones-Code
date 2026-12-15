@@ -1,3 +1,4 @@
+import { unusedAuthorization } from "../connection/unusedAuthorization.ts";
 import type {
   JonesUpdateProvenance,
   JonesUpdateState,
@@ -5,6 +6,7 @@ import type {
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts";
 import { normalizeDpopHtu } from "@t3tools/shared/dpopCommon";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -19,6 +21,7 @@ import { JonesUpdateState as JonesUpdateStateSchema } from "@t3tools/contracts/j
 import {
   compareJonesSource,
   createJonesUpdateAtoms,
+  isJonesOperationNotSentError,
   jonesExactSourceResultError,
   jonesInstallRefusal,
   jonesFollowerHold,
@@ -106,6 +109,19 @@ it("refuses already-running downloads from host proof or conservative full commi
   expect(refusal({ ...state, stagedAlreadyRunning: true }, "stale")).toContain(
     "current update status",
   );
+  expect(refusal({ ...state, phase: "preparing", stagedHandle: "changed" })).toBe(
+    "An update operation is already in progress.",
+  );
+  const follower = { ...state, policy: { role: "follower" as const, leaderSource: installed.sha } };
+  expect(refusal(follower)).toBe(
+    "This host follows its laptop and uses the last laptop source it recorded: aaaaaaa.",
+  );
+  expect(
+    refusal({
+      ...follower,
+      capability: { ...state.capability, install: false, reason: "bootstrap-required" },
+    }),
+  ).toBe("Installing needs a qualified launcher on this host first.");
   expect(
     refusal({
       ...state,
@@ -196,6 +212,7 @@ it.effect(
       } as unknown as EnvironmentRegistry["Service"]);
       const authorizations: Array<string | undefined> = [];
       const authorization = RemoteEnvironmentAuthorization.of({
+        ...unusedAuthorization,
         renewDpopBeforeExpiry: () => Effect.die("Unexpected socket renewal in HTTP fixture"),
         rememberCheckedDescriptor: () => Effect.void,
         authorizeBearer: () => Effect.die("Unexpected bearer authorization"),
@@ -313,7 +330,7 @@ it.effect(
         operationId: "11111111-1111-4111-8111-111111111111",
         requestId: "22222222-2222-4222-8222-222222222222",
       };
-      const result = yield* Effect.promise(() =>
+      const result = yield* Effect.exit(
         updates.action.run(registry, {
           environmentId: target.environmentId,
           input: { action: "reconcile", input },
@@ -326,7 +343,7 @@ it.effect(
       expect(posts).toEqual([{ url: `${origin}/api/jones-updates/reconcile`, input }]);
       loseReply = true;
       expect(
-        yield* Effect.promise(() =>
+        yield* Effect.exit(
           updates.action.run(registry, {
             environmentId: target.environmentId,
             input: { action: "reconcile", input },
@@ -341,15 +358,13 @@ it.effect("starts observation after an initially disconnected mount prepares its
     const connections = yield* SubscriptionRef.make(Option.none<string>());
     const disconnected = yield* Deferred.make<void>();
     let reads = 0;
-    const observed = yield* observeJonesUpdateState(
-      SubscriptionRef.changes(connections),
-      (after) =>
-        after === undefined
-          ? Effect.sync(() => {
-              reads++;
-              return staged;
-            })
-          : Effect.never,
+    const observed = yield* observeJonesUpdateState(SubscriptionRef.changes(connections), (after) =>
+      after === undefined
+        ? Effect.sync(() => {
+            reads++;
+            return staged;
+          })
+        : Effect.never,
     ).pipe(
       Stream.tap((state) =>
         state === null ? Deferred.succeed(disconnected, undefined) : Effect.void,
@@ -609,6 +624,35 @@ it.effect("stamps heardAt on every successful read, including an unchanged long-
     const [first, second, failed] = results.map((snapshot) => snapshot.heardAt);
     expect(second! - first!).toBe(25_000);
     expect(failed).toBe(second);
+  }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect("timestamps an unsupported response without advancing the last successful read", () =>
+  Effect.gen(function* () {
+    const polling = yield* Deferred.make<void>();
+    let reads = 0;
+    const observer = yield* observeJonesUpdateSnapshot(
+      Stream.succeed(Option.some("prepared")),
+      () =>
+        ++reads === 1
+          ? Effect.succeed(staged)
+          : Deferred.succeed(polling, undefined).pipe(
+              Effect.andThen(Effect.sleep("2 seconds")),
+              Effect.andThen(
+                Effect.fail({ _tag: "RemoteEnvironmentAuthUndeclaredStatusError", status: 404 }),
+              ),
+            ),
+      () => Effect.never,
+    ).pipe(Stream.take(2), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(polling);
+    yield* TestClock.adjust("2 seconds");
+    const [first, unsupported] = yield* Fiber.join(observer);
+    expect(unsupported).toMatchObject({
+      state: null,
+      freshness: "unsupported",
+      heardAt: first!.heardAt,
+      unsupportedAt: first!.heardAt! + 2_000,
+    });
   }).pipe(Effect.provide(TestClock.layer())),
 );
 
@@ -882,7 +926,7 @@ describe("exact-source action resolution", () => {
   const unavailable = (decision: ReturnType<typeof resolve>) =>
     decision.status === "unavailable" ? decision.reason : decision.step.kind;
 
-  it("lets a host that follows its laptop take only the laptop's installed source", () => {
+  it("lets a host that follows its laptop take only the last reported laptop source", () => {
     const leader = { role: "follower" as const, leaderSource: target };
     expect(resolve(hostState({ policy: leader }))).toMatchObject({ status: "ready" });
     const other = resolve(
@@ -903,7 +947,7 @@ describe("exact-source action resolution", () => {
     expect(jonesFollowerHold({ ...staged, provenance: targetBuild })).toBeUndefined();
     const { policy: _policy, ...standalone } = staged;
     expect(jonesFollowerHold(standalone)).toBeUndefined();
-    expect(jonesFollowerSummary(staged)).toBe("Follows its laptop · takes only source aaaaaaa");
+    expect(jonesFollowerSummary(staged)).toBe("Follows its laptop · last reported source aaaaaaa");
   });
 
   it("downloads the target by source when the host advertises exact selection, whatever it offers", () => {
@@ -1271,9 +1315,9 @@ it("presents same-minute outcomes with exact-version stamps without changing ide
   ).toBe(`Blocked: ${fromVersion}0 → ${targetVersion}0`);
 });
 
-it.effect(
-  "Stop bypasses a long operation request while later operation reads remain serialized",
-  () =>
+it.effect.each(["active", "expired"] as const)(
+  "Stop bypasses a long operation request while a queued %s read rechecks its guard",
+  (poll) =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("operation-lanes");
       const target = new PrimaryConnectionTarget({
@@ -1355,26 +1399,25 @@ it.effect(
         ),
       );
       const registry = AtomRegistry.make();
-      const pending: Array<Promise<unknown>> = [];
+      const pending: Array<Fiber.Fiber<unknown, unknown>> = [];
       yield* Effect.addFinalizer(() =>
-        Effect.promise(async () => {
-          release();
-          try {
-            await Promise.allSettled(pending);
-          } finally {
-            registry.dispose();
-          }
-        }),
+        Effect.sync(release).pipe(
+          Effect.andThen(Effect.forEach(pending, Fiber.await, { discard: true })),
+          Effect.ensuring(Effect.sync(() => registry.dispose())),
+        ),
       );
       const updates = createJonesUpdateAtoms(runtime);
-      const started = updates.operation.run(registry, {
-        environmentId,
-        input: { action: "operationStart", input },
-      });
+      const started = yield* Effect.forkChild(
+        updates.operation.run(registry, {
+          environmentId,
+          input: { action: "operationStart", input },
+        }),
+        { startImmediately: true },
+      );
       pending.push(started);
       yield* Effect.raceFirst(
         Deferred.await(entered),
-        Effect.promise(() => started).pipe(
+        Fiber.await(started).pipe(
           Effect.flatMap((result) =>
             Effect.die(
               new Error("operationStart settled before entering the held fetch", { cause: result }),
@@ -1382,17 +1425,24 @@ it.effect(
           ),
         ),
       );
-      const read = updates.operation.run(registry, {
-        environmentId,
-        input: { action: "operationRead", input: readInput },
-      });
+      let polling = true;
+      const read = yield* Effect.forkChild(
+        updates.operation.run(registry, {
+          environmentId,
+          input: { action: "operationRead", input: readInput, beforeSend: () => polling },
+        }),
+        { startImmediately: true },
+      );
       pending.push(read);
-      const stopped = updates.stop.run(registry, {
-        environmentId,
-        input: { action: "operationStop", input: stopInput },
-      });
+      const stopped = yield* Effect.forkChild(
+        updates.stop.run(registry, {
+          environmentId,
+          input: { action: "operationStop", input: stopInput },
+        }),
+        { startImmediately: true },
+      );
       pending.push(stopped);
-      expect(yield* Effect.promise(() => stopped)).toMatchObject({
+      expect(yield* Fiber.await(stopped)).toMatchObject({
         _tag: "Success",
         value: stopReceipt,
       });
@@ -1400,27 +1450,38 @@ it.effect(
         "/api/jones-updates/operations/start",
         "/api/jones-updates/operations/stop",
       ]);
-      const checked = updates.action.run(registry, { environmentId, input: { action: "check" } });
+      const checked = yield* Effect.forkChild(
+        updates.action.run(registry, { environmentId, input: { action: "check" } }),
+        { startImmediately: true },
+      );
       pending.push(checked);
-      expect(yield* Effect.promise(() => checked)).toMatchObject({
+      expect(yield* Fiber.await(checked)).toMatchObject({
         _tag: "Success",
         value: staged,
       });
+      polling = poll === "active";
       release();
-      expect(yield* Effect.promise(() => started)).toMatchObject({
+      expect(yield* Fiber.await(started)).toMatchObject({
         _tag: "Success",
         value: receipt,
       });
-      expect(yield* Effect.promise(() => read)).toMatchObject({
-        _tag: "Success",
-        value: { receipts: [{ operationId, receipt }] },
-      });
+      const readResult = yield* Fiber.await(read);
+      if (polling) {
+        expect(readResult).toMatchObject({
+          _tag: "Success",
+          value: { receipts: [{ operationId, receipt }] },
+        });
+      } else {
+        expect(readResult._tag).toBe("Failure");
+        if (readResult._tag === "Failure")
+          expect(isJonesOperationNotSentError(Cause.squash(readResult.cause))).toBe(true);
+      }
       expect(calls).toEqual([
         "/api/jones-updates/operations/start",
         "/api/jones-updates/operations/stop",
         "/api/jones-updates/check",
-        "/api/jones-updates/operations/read",
+        ...(polling ? ["/api/jones-updates/operations/read"] : []),
       ]);
-      expect(payloads).toEqual([input, stopInput, readInput]);
+      expect(payloads).toEqual([input, stopInput, ...(polling ? [readInput] : [])]);
     }).pipe(Effect.scoped),
 );

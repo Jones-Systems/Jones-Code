@@ -1,0 +1,49 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "superwhisper-capture",
+  "jonesOwnedPaths": ["apps/desktop/src/jones/superwhisper/", "apps/web/src/jones/superwhisper/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/app/DesktopApp.test.ts",
+      "to": "apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.ts"
+    },
+    {
+      "from": "apps/desktop/src/ipc/DesktopIpcHandlers.ts",
+      "to": "apps/desktop/src/jones/superwhisper/index.ts"
+    },
+    {
+      "from": "apps/desktop/src/main.ts",
+      "to": "apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.ts"
+    },
+    {
+      "from": "apps/desktop/src/preload.ts",
+      "to": "apps/desktop/src/jones/superwhisper/preloadBridge.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ChatComposer.tsx",
+      "to": "apps/web/src/jones/superwhisper/ComposerSuperwhisperButton.tsx"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarDraftBlock.tsx",
+      "to": "apps/web/src/jones/superwhisper/superwhisperPresentation.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarDraftBlock.tsx",
+      "to": "apps/web/src/jones/superwhisper/superwhisperStore.ts"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/superwhisper/SuperwhisperCoordinator.tsx"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/superwhisper.ts"
+    },
+    {
+      "from": "packages/contracts/src/ipc.ts",
+      "to": "packages/contracts/src/jones/superwhisper.ts"
+    }
+  ]
+}

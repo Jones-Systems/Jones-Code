@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Each native protocol fixture owns its exact root and drains its startup before cleanup.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -42,6 +43,7 @@ vi.mock("../../../package.json", () => ({
   },
 }));
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class FixtureIoError extends Data.TaggedError("FixtureIoError")<{
   readonly cause: unknown;
 }> {}

@@ -1,0 +1,424 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage, wasBootstrapThreadDeleted } from "@t3tools/client-runtime/errors";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { planThreadPullRequestMutation } from "@t3tools/client-runtime/thread-pull-request-compatibility";
+import type { AnyRouter } from "@tanstack/react-router";
+import {
+  CommandId,
+  MessageId,
+  type DesktopSuperwhisperBridge,
+  type ScopedThreadRef,
+  type SuperwhisperDeliveryPayload,
+} from "@t3tools/contracts";
+import { msg } from "gt-react";
+import {
+  checkoutPullRequestUrlToLink,
+  composerDraftHasUserContent,
+  flushComposerDraftStorage,
+  resolveComposerDraftKey,
+  resolveLiveComposerDraftTarget,
+  restoreFailedDraftThread,
+  useComposerDraftStore,
+  type ComposerThreadDraftState,
+  type ComposerThreadTarget,
+} from "../../composerDraftStore";
+import { restoreComposerDraft } from "../../components/chat/chatViewSend";
+import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { m } from "../../i18n/messages";
+import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
+import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
+import { newThreadId } from "../../lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
+import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
+import { pendingSends } from "../pendingSends/store";
+import type { usePendingTurn } from "../pendingSends/usePendingTurn";
+import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
+import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
+import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
+import { useSuperwhisperStore } from "./superwhisperStore";
+import { composerTargetForSuperwhisper } from "./superwhisperPresentation";
+import { openSuperwhisperTarget, superwhisperTargetToast } from "./SuperwhisperToastLink";
+
+const handledDeliveries = new Set<string>();
+const acknowledgedDeliveries = new Set<string>();
+const inFlightDeliveries = new Set<string>();
+const sendingTargets = new Set<string>();
+// Base UI Toast.Provider defaults to 5,000 ms; halve unattended auto-dismiss for sent toasts only.
+const SUPERWHISPER_SENT_TOAST_TIMEOUT_MS = 2_500;
+
+type SendTurn = ReturnType<typeof usePendingTurn>;
+type DispatchOptions = {
+  bridge: DesktopSuperwhisperBridge;
+  router: AnyRouter;
+  sendTurn: SendTurn;
+};
+
+function resolveTarget(target: ComposerThreadTarget) {
+  const live = resolveLiveComposerDraftTarget(target);
+  return typeof live === "string"
+    ? (useComposerDraftStore.getState().getDraftSession(live)?.promotedTo ?? live)
+    : live;
+}
+
+async function linkCheckoutPullRequest(ref: ScopedThreadRef, url: string) {
+  const reference = sourceControlClients.parseChangeRequestUrl(url)?.link;
+  if (!reference) return;
+  const mutation = planThreadPullRequestMutation({
+    capabilities: appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId)
+      ?.environment.capabilities,
+    threadId: ref.threadId,
+    reference: { ...reference, url },
+    linked: true,
+  });
+  if (mutation?.type !== "thread.pull-request.link") return;
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.linkPullRequest,
+    {
+      environmentId: ref.environmentId,
+      input: mutation.input,
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    console.warn(
+      "Failed to link the checked-out pull request to its thread.",
+      squashAtomCommandFailure(result),
+    );
+  }
+}
+
+function restoreClearedComposer(
+  target: ComposerThreadTarget,
+  submitted: ComposerThreadDraftState,
+  snapshot: Awaited<ReturnType<typeof prepareSuperwhisperTurn>>["snapshot"],
+) {
+  const state = useComposerDraftStore.getState();
+  const current = state.getComposerDraft(target);
+  if (composerDraftHasUserContent(current)) {
+    restoreComposerDraft(target, {
+      ...snapshot,
+      draftText: submitted.prompt,
+      terminalContexts: [...submitted.terminalContexts],
+    });
+    if (!current?.replyTo && submitted.replyTo) state.setReplyTo(target, submitted.replyTo);
+    return;
+  }
+  const key = resolveComposerDraftKey(state, target);
+  if (key === null) return;
+  // Preserve the exact stashed uploads, references and text. A new picker change can
+  // coexist with the restored content.
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {
+      ...state.draftsByThreadKey,
+      [key]: current
+        ? {
+            ...current,
+            prompt: submitted.prompt,
+            images: submitted.images,
+            files: submitted.files,
+            nonPersistedImageIds: submitted.nonPersistedImageIds,
+            persistedAttachments: submitted.persistedAttachments,
+            terminalContexts: submitted.terminalContexts,
+            previewAnnotations: submitted.previewAnnotations,
+            reviewComments: submitted.reviewComments,
+            threadContexts: submitted.threadContexts,
+            workstreamContexts: submitted.workstreamContexts,
+            environmentContexts: submitted.environmentContexts,
+            replyTo: submitted.replyTo,
+          }
+        : submitted,
+    },
+  });
+}
+
+function assertDraftUnchanged(
+  draft: ComposerThreadDraftState,
+  current: ComposerThreadDraftState | null,
+) {
+  if (
+    !current ||
+    composerDraftContentChanged(draft, current) ||
+    draft.activeProvider !== current.activeProvider ||
+    draft.modelSelectionByProvider !== current.modelSelectionByProvider ||
+    draft.modelSelectionExplicit !== current.modelSelectionExplicit ||
+    draft.accountRouting !== current.accountRouting ||
+    draft.runtimeMode !== current.runtimeMode ||
+    draft.interactionMode !== current.interactionMode
+  ) {
+    throw new Error(
+      m(msg("The draft changed while preparing this message. Review it and send again.")),
+    );
+  }
+  return current;
+}
+
+async function sendTranscript(
+  delivery: SuperwhisperDeliveryPayload,
+  { router, sendTurn }: DispatchOptions,
+) {
+  const originalTarget = composerTargetForSuperwhisper(delivery.target);
+  const initialTarget = resolveTarget(originalTarget);
+  if (initialTarget === null) {
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: m(msg("Superwhisper draft was discarded")),
+        description: m(
+          msg("No message was sent. The recording is still available in Superwhisper."),
+        ),
+      }),
+    );
+    return;
+  }
+  let target = initialTarget;
+  if (!delivery.text.trim()) {
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "warning",
+        title: m(msg("Superwhisper returned an empty transcript")),
+        router,
+        target,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+    return;
+  }
+  const store = useComposerDraftStore.getState();
+  const blocked = () => useSuperwhisperStore.getState().isDeliveryBlocked(delivery);
+  if (blocked()) return;
+  if (
+    useSuperwhisperStore
+      .getState()
+      .isDuplicateAutoSentFolder(delivery.folderId, delivery.deliveryId)
+  ) {
+    console.warn("Skipped duplicate Superwhisper recording delivery.", {
+      folderId: delivery.folderId,
+      deliveryId: delivery.deliveryId,
+    });
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "warning",
+        title: m(msg("Couldn't send Superwhisper recording")),
+        description: m(
+          msg("No message was sent. The recording is still available in Superwhisper."),
+        ),
+        router,
+        target,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+    return;
+  }
+  if (typeof target === "string") store.retainDraftThread(target);
+  const existing = store.getComposerDraft(target)?.prompt ?? "";
+  const prompt = existing.trim() ? `${existing.trimEnd()}\n\n${delivery.text}` : delivery.text;
+  store.setPrompt(target, prompt);
+  const draft = store.getComposerDraft(target);
+  flushComposerDraftStorage();
+  if (!draft) return;
+
+  let recoveryTarget: ComposerThreadTarget = target;
+  let recover: ((error: unknown) => void) | undefined;
+  let submitted: ComposerThreadDraftState | undefined;
+  try {
+    if (typeof target === "string") {
+      const settled = await readPendingWorkspaceDefault(target);
+      if (blocked()) return;
+      if (settled === false || settled === "moved") {
+        throw new Error(m(msg("The draft's checkout did not finish.")));
+      }
+      const live = resolveTarget(target);
+      if (live === null) return;
+      target = live;
+      recoveryTarget = live;
+      assertDraftUnchanged(draft, store.getComposerDraft(target));
+    }
+    const session = typeof target === "string" ? store.getDraftSession(target) : null;
+    if (typeof target === "string" && session === null) return;
+    const ref =
+      typeof target === "string" && session !== null
+        ? scopeThreadRef(session.environmentId, session.threadId)
+        : target;
+    if (typeof ref === "string") return;
+    if (session?.pendingAutoLaunch) throw new Error(m(msg("The draft is already being sent.")));
+
+    const owner = JSON.stringify([ref.environmentId, ref.threadId]);
+    if (sendingTargets.has(owner)) {
+      throw new Error(m(msg("A Superwhisper recording is already being sent here.")));
+    }
+    sendingTargets.add(owner);
+    try {
+      const { input, snapshot } = await prepareSuperwhisperTurn({ ref, session, target, draft });
+      if (blocked()) return;
+      const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+      const commandId = CommandId.make(messageId);
+      const createdAt = new Date().toISOString();
+      const draftId = typeof target === "string" ? target : null;
+      if (session === null) {
+        await persistSuperwhisperThreadModes(
+          ref,
+          input.runtimeMode,
+          input.interactionMode,
+          createdAt,
+        );
+      }
+      const checkoutUrl = checkoutPullRequestUrlToLink(session);
+      let restored: ComposerThreadDraftState | null = null;
+      let accepted = false;
+      const accept = () => {
+        if (accepted) return;
+        accepted = true;
+        useSuperwhisperStore
+          .getState()
+          .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
+        const live = resolveTarget(target) ?? ref;
+        if (restored && !composerDraftContentChanged(restored, store.getComposerDraft(live))) {
+          store.clearComposerContent(live);
+        }
+        const selectionTarget = draftId && store.getDraftSession(draftId) ? draftId : ref;
+        if (submitted?.accountRouting) acknowledgeAccountRouting(selectionTarget, submitted);
+        else acknowledgeComposerSelection(selectionTarget, submitted);
+        if (draftId && store.getDraftSession(draftId)) {
+          store.markDraftThreadPromoting(draftId, ref);
+          store.finalizePromotedDraftThread(draftId);
+        }
+        releaseDraftAttachments(snapshot.attachments);
+        if (session?.newThreadWorkstreamId) {
+          void assignNewThreadWorkstream(
+            { environmentId: ref.environmentId, id: ref.threadId },
+            session.newThreadWorkstreamId,
+            () => openSuperwhisperTarget(router, ref),
+          );
+        }
+        if (checkoutUrl) void linkCheckoutPullRequest(ref, checkoutUrl);
+        toastManager.add(
+          superwhisperTargetToast({
+            type: "success",
+            title: m(msg("Sent Superwhisper recording")),
+            timeout: SUPERWHISPER_SENT_TOAST_TIMEOUT_MS,
+            router,
+            target: ref,
+            fallbackLabel: input.titleSeed ?? delivery.target.label,
+          }),
+        );
+      };
+      recover = (error) => {
+        if (accepted || !submitted) return;
+        const evidence = pendingSends.get(
+          ref.environmentId,
+          ref.threadId,
+          messageId,
+        )?.deliveryEvidence;
+        if (draftId && session && store.getDraftSession(draftId)) {
+          if (evidence?.kind === "launch" && evidence.creation.status === "accepted") {
+            store.finalizePromotedDraftThread(draftId);
+            recoveryTarget = ref;
+          } else {
+            restoreFailedDraftThread(
+              draftId,
+              session,
+              wasBootstrapThreadDeleted(error) ? newThreadId() : ref.threadId,
+            );
+          }
+        }
+        if (resolveLiveComposerDraftTarget(recoveryTarget) === null) return;
+        restoreClearedComposer(recoveryTarget, submitted, snapshot);
+        restored = store.getComposerDraft(recoveryTarget);
+      };
+      if (blocked()) return;
+      const result = await sendTurn({
+        environmentId: ref.environmentId,
+        input: { ...input, commandId, createdAt, message: { ...input.message, messageId } },
+        beforeDispatch: async () => {
+          if (blocked()) throw new Error("Superwhisper delivery ended before dispatch.");
+          const stillCurrent =
+            resolveTarget(target) !== null &&
+            (!draftId || store.getDraftSession(draftId) === session);
+          submitted = assertDraftUnchanged(
+            draft,
+            stillCurrent ? store.getComposerDraft(target) : null,
+          );
+          if (draftId) store.markDraftThreadPromoting(draftId, ref);
+          useSuperwhisperStore
+            .getState()
+            .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
+          store.clearComposerContent(target);
+          pendingSends.whenAccepted(ref.environmentId, ref.threadId, messageId, accept);
+        },
+      });
+      if (result._tag === "Failure" && !accepted) throw squashAtomCommandFailure(result);
+      accept();
+    } finally {
+      sendingTargets.delete(owner);
+    }
+  } catch (error) {
+    if (!submitted && blocked()) return;
+    recover?.(error);
+    const live = resolveLiveComposerDraftTarget(recoveryTarget);
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "error",
+        title:
+          live === null
+            ? m(msg("Couldn't send Superwhisper recording"))
+            : m(msg("Couldn't send Superwhisper recording. Kept in draft.")),
+        description: thrownErrorMessage(error, m) ?? undefined,
+        router,
+        target: live,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+  } finally {
+    // Undo only our own append if cancellation arrived during asynchronous preparation.
+    if (!submitted && blocked()) {
+      const live = resolveTarget(originalTarget);
+      if (live !== null && store.getComposerDraft(live)?.prompt === prompt) {
+        store.setPrompt(live, existing);
+        flushComposerDraftStorage();
+      }
+    }
+  }
+}
+
+export async function dispatchSuperwhisperTranscript(
+  delivery: SuperwhisperDeliveryPayload,
+  options: DispatchOptions,
+) {
+  const { deliveryId, armId } = delivery;
+  const store = useSuperwhisperStore.getState();
+  if (acknowledgedDeliveries.has(deliveryId) || inFlightDeliveries.has(deliveryId)) return;
+  if (store.isDeliveryBlocked(delivery)) return;
+  inFlightDeliveries.add(deliveryId);
+  try {
+    if (!handledDeliveries.has(deliveryId)) {
+      await sendTranscript(delivery, options);
+      if (store.isDeliveryBlocked(delivery)) return;
+      handledDeliveries.add(deliveryId);
+    }
+    flushComposerDraftStorage();
+    for (const delay of [0, 50, 150]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (store.isDeliveryBlocked(delivery)) return;
+      const result = await options.bridge
+        .acknowledgeDelivery({ armId, deliveryId })
+        .catch((error) => {
+          console.warn("Could not acknowledge Superwhisper delivery.", error);
+        });
+      if (result?.acknowledged) {
+        acknowledgedDeliveries.add(deliveryId);
+        store.removeArm(armId, "acknowledged");
+        return;
+      }
+    }
+    await store.refreshStatus(options.bridge);
+  } catch (error) {
+    console.warn("Could not finish Superwhisper delivery.", error);
+  } finally {
+    inFlightDeliveries.delete(deliveryId);
+  }
+}

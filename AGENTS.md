@@ -25,13 +25,23 @@ Source changes do not update an installed application, adopt a runtime, publish
 a release, or authorize deployment. Report source and operational results
 separately.
 
+## Engineering craft here
+
+- Keep Jones logic and tests in Jones-owned modules to ease T3 imports. Use
+  small, recorded hooks in T3-owned files. Explain shared-file edits.
+- Preserve upstream tests. Record boundary changes and run
+  `node scripts/jones/check-boundary.ts --strict`. Use `jones_` for new Jones
+  tables, indexes and triggers. Preserve released names.
+- Clients and servers upgrade independently. Keep wire compatibility and
+  capability negotiation in `packages/contracts`. Preserve stored event decoding
+  and replay, legacy projection decoders, and `t3-*` compatibility names.
+- Test affected replay and hydration failures. Exercise changed renderer flows
+  in the Browser panel.
+
 ## Jones-owned changes
 
 Before adding or changing Jones-specific behavior, follow the
 [extraction rules](docs/operations/contributor-guidance.md#keep-jones-changes-separate-from-upstream).
-Keep Jones logic and tests in Jones-owned modules, with small recorded hooks
-into T3-owned files. This reduces recurring conflicts when importing T3 Code;
-it does not eliminate compatibility work. Explain necessary shared-file edits.
 Database changes follow the [Jones database boundary](docs/operations/contributor-guidance.md#jones-database-boundary):
 never change upstream schema, ledgers or rows; keep Jones metadata in sparse
 Jones-owned tables keyed by upstream IDs, without references to upstream tables.
@@ -42,9 +52,6 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
   its filesystem, provider credentials, processes, and state. A remote client
   must not substitute its own machine's resources. The desktop renderer follows
   this boundary even when the desktop app also hosts a server.
-- Clients and servers upgrade independently. Preserve wire compatibility and
-  capability negotiation in `packages/contracts`, and preserve decoding and
-  replay of persisted events.
 - For an affected behavior, check applicable clients, provider adapters, MCP
   and scheduled-task access, entry points, reverse states, and connection modes.
   Use the contribution checklist before calling the change complete.
@@ -74,6 +81,11 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
 - Use focused checks. Do not run repository-wide checks unless the owner asks.
   Do not invoke automated PR review services or reviewer bots for Jones-Systems
   pull requests.
+- On a MacBook, do not run automated tests, Vitest browser suites
+  (`chrome-headless-shell`), or heavy builds locally: call `t3_environment_links`
+  and delegate the execution lane with an explicit `target.environmentId`
+  (Mac mini first, then VPS or Test Server), or push focused changes and let
+  GitHub CI verify.
 - These instructions do not authorize credential access, shared route changes,
   process termination outside the task, privileged operations, release, or
   deployment. Ordinary PR publication and merge follow the contract below.
@@ -131,6 +143,26 @@ still apply; the policy does not authorize bypasses or ruleset changes.
 
 Follow [test data](docs/operations/development.md#test-data) for synthetic
 fixtures and explicitly authorized, isolated snapshots.
+
+## UI variations for owner preview
+
+When M Jones asks to try Jones Code UI changes or compare UI variations in his
+running app, publish built `apps/web` outputs into `~/.t3/ui-variations/<slug>/`
+with `node scripts/jones/publish-ui-variation.ts` instead of asking him to paste
+folder paths or URLs into **View → Use Custom Frontend…**. Follow
+[publishing UI variations](docs/operations/development.md#publishing-ui-variations)
+for metadata conventions (`--id`, `--name`, `--description`, `--branch`,
+`--commit`, `--source-label`), reusing the same `--id` when pushing updates
+(which preserves `createdAt` ordering and lights the unseen-update dot), and
+removing the variation (`--remove <slug>`) after its PR merges or is abandoned.
+
+## Requests panel on the installed laptop build
+
+M Jones reports that the Requests panel is currently nonfunctional on his
+laptop running Jones Code `0.1.9-preview.20261118.44414757277.1`. Use direct
+`t3_thread_send` for ordinary messages to known threads. Remove this note
+after Requests review and notification routing are verified on the shipped
+replacement build on that setup.
 
 ## Documentation
 

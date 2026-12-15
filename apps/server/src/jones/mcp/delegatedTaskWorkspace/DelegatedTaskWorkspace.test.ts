@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../../orchestration/threadMetadataReads.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it, vi } from "@effect/vitest";
@@ -49,10 +50,14 @@ import * as TerminalManager from "../../../terminal/Manager.ts";
 import * as CheckpointStore from "../../../checkpointing/CheckpointStore.ts";
 import * as TextGeneration from "../../../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import {
   resolveDelegatedTaskProject,
   resolveExplicitDelegatedTaskWorkspace,
 } from "./DelegatedTaskWorkspace.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const projectId = ProjectId.make("project:delegated-workspace");
 const project = { id: projectId, workspaceRoot: "/repo" };
@@ -316,6 +321,8 @@ const projectRecord = {
   deletedAt: null,
 } as const;
 
+const laneBranch = "work/lane";
+
 // A second registered repository, as in the HQ lanes delegated from another project.
 const hqProjectId = ProjectId.make("project:delegated-workspace-hq");
 const hqProjectRecord = {
@@ -405,6 +412,11 @@ function makeHarness(
       Deferred.succeed(terminalClosed, undefined).pipe(Effect.asVoid),
   );
   const externalServices = Layer.mergeAll(
+    Layer.mock(TaskFolders.TaskFolders)({
+      plan: () => Effect.succeed(null),
+      find: () => Effect.succeed(null),
+      removeForProjectFolder: (input) => removeWorktree(input),
+    }),
     WorktreeSetupTracker.layer,
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
     Layer.mock(TerminalManager.TerminalManager)({ close: closeTerminal }),
@@ -412,6 +424,8 @@ function makeHarness(
     Layer.mock(CheckpointStore.CheckpointStore)({ isGitRepository: () => Effect.succeed(true) }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
+      finishClone: () => Effect.die("unused"),
+      topologyRevision: Effect.succeed(0),
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
       delete: () => Effect.die("unused"),
@@ -435,6 +449,10 @@ function makeHarness(
       removeWorktree,
       hasCommit,
       repositoryRoot: (cwd) => Effect.succeed(cwd),
+      currentBranch: (cwd) =>
+        cwd === "/repo-worktrees/lane"
+          ? Effect.succeed(laneBranch)
+          : Effect.die(`Unexpected branch lookup for ${cwd}`),
       listLocalBranchNames: () => Effect.succeed([]),
       deleteLocalBranch: () => Effect.void,
       renameBranch,
@@ -505,7 +523,7 @@ function makeHarness(
         externalServices,
         threadManagement,
         receipts,
-        IdAllocator.layer,
+        layerIdAllocator,
         outbox,
         orchestrator,
         events,
@@ -1158,6 +1176,7 @@ describe("delegated existing-worktree setup", () => {
       const harness = makeHarness(hqWorktrees);
       return Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
         if (seedHq) yield* seedProject(hqProjectRecord, 1);
         const { scope } = yield* startParent;
         const delegated = yield* service.delegateTask(scope, {
@@ -1170,6 +1189,8 @@ describe("delegated existing-worktree setup", () => {
           return yield* Effect.die("Local delegation must return a child thread");
         yield* Deferred.await(harness.setupEntered);
         yield* assertHeldInSetup(harness, delegated.childThreadId);
+        const child = yield* threads.getThreadProjection(delegated.childThreadId);
+        assert.equal(child.thread.branch, request.workspaceStrategy.branch ?? laneBranch);
 
         yield* Deferred.succeed(harness.allowSetup, undefined);
         yield* awaitReleased(delegated.childThreadId);

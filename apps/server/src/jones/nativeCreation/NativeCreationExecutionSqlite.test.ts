@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -95,7 +96,7 @@ import {
 const now = "2026-10-02T12:34:56Z";
 const deadline = "2099-01-01T00:00:00.000Z";
 const actor = AuthSessionId.make("sql-fixture-actor");
-const database = Layer.effectDiscard(runMigrations().pipe(Effect.map(() => undefined))).pipe(
+const database = Layer.effectDiscard(runMigrations().pipe(Effect.asVoid)).pipe(
   Layer.provideMerge(memory),
 );
 const realRepository = RepositorySqlite.layer.pipe(Layer.provideMerge(database));
@@ -333,6 +334,7 @@ const fixture = Effect.gen(function* () {
           revoke: () => Effect.succeed(false),
           revokeAllExcept: () => Effect.succeed([]),
           setLastConnectedAt: () => Effect.void,
+          extend: () => Effect.succeed(false),
           // The fixture session is not bound to a proof key.
           getProofKeyThumbprint: () => Effect.succeedNone,
           revokeByProofKey: () => Effect.succeed([]),

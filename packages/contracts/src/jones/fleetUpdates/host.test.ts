@@ -10,6 +10,7 @@ import {
   FleetHostError,
   FleetHostOperation,
   FleetHostStatus,
+  FleetLeaderInput,
   FleetOperationId,
   FleetPlanDirective,
   FleetPlanDirectiveInput,
@@ -120,7 +121,11 @@ describe("fleet manual-review plan directives", () => {
     const modern = {
       ...old,
       planDirectiveProtocol: 1,
-      follower: { ...follower, planDirective: directive },
+      follower: {
+        ...follower,
+        planDirective: directive,
+        leaderReport: { revision: "7".repeat(64), ordered: true },
+      },
     };
     expect(compiledDecodeUnknownSync3(old)).toEqual(old);
     expect(compiledDecodeUnknownSync3(modern)).toEqual(modern);
@@ -143,6 +148,23 @@ describe("fleet manual-review plan directives", () => {
     }
     expect(() => compiledDecodeUnknownSync3({ ...modern, planDirectiveProtocol: 2 })).toThrow();
     expect(() => compiledDecodeUnknownSync6({ ...follower, state: "manual-review" })).toThrow();
+  });
+
+  it("allows published provenance from older laptops and validates a modern revision", () => {
+    const decode = Schema.decodeUnknownSync(FleetLeaderInput);
+    const legacy = {
+      enrollmentId,
+      environmentId,
+      repository: "Jones-Systems/Jones-Code",
+      committedSource: directive.targetSource,
+      committedTree: directive.targetTree,
+    };
+    expect(decode(legacy)).toEqual(legacy);
+    for (const expectedLeaderRevision of [null, "7".repeat(64)]) {
+      const input = { ...legacy, expectedLeaderRevision };
+      expect(decode(input)).toEqual(input);
+    }
+    expect(() => decode({ ...legacy, expectedLeaderRevision: "invalid" })).toThrow();
   });
 
   it("decodes existing host error reasons into tagged instances and rejects new reasons", () => {

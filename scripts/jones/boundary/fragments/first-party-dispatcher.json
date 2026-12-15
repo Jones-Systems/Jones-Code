@@ -1,0 +1,103 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "first-party-dispatcher",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/dispatcher/",
+    "apps/web/src/jones/dispatcher/",
+    "packages/client-runtime/src/jones/dispatcher/",
+    "packages/shared/src/dispatcherFailoverOrder.ts",
+    "packages/shared/src/dispatcherFailoverOrder.test.ts"
+  ],
+  "hookPaths": [
+    "apps/web/src/components/chat/ChatBannerLane.tsx",
+    "apps/web/src/components/settings/NotificationSettings.tsx",
+    "packages/shared/src/toolOutput.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/chat/ChatBannerLane.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherFailureRecoveryBanner.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ThreadRouteView.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherFailureRecoveryBanner.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ThreadRouteView.tsx",
+      "to": "apps/web/src/jones/dispatcher/useDispatcherHosts.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/NotificationSettings.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherNotificationSettings.tsx"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
+    },
+    {
+      "from": "apps/server/src/serverRuntimeStartup.ts",
+      "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/dispatcher/ws.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/dispatcher/tools.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/dispatcher/slotStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/dispatcher/slotStore.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.test.ts",
+      "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/dispatcherRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/contracts/src/environment.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/contracts/src/relay.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "packages/shared/src/dispatcherFailoverOrder.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "packages/shared/src/dispatcherFailoverOrder.ts"
+    }
+  ]
+}

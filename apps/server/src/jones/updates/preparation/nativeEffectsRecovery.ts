@@ -1,21 +1,27 @@
 /* oxlint-disable t3code/no-global-process-runtime -- Standalone maintenance uses captured native host and process identity. */
-// @effect-diagnostics nodeBuiltinImport:off - Standalone native maintenance boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone native maintenance boundary.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { readJonesBuildSource } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import {
   jonesCandidateHandle,
   requireJonesStageDirectory,
   validateJonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
+import packageJson from "../../../../package.json" with { type: "json" };
 
 const HASH = /^[a-f0-9]{64}$/;
 const LIMIT = 1024 * 1024;
 const COMMAND = "__jones-reconcile-preparation";
-// These revisions use the same fixed, read-only, whole-image attachment contract.
+const ALLOW_MOUNTED_DETACH = "--allow-mounted-detach";
+const INVENTORY_BUDGET_MS = 25_000;
+// Earlier builds whose producers used the fixed, read-only, whole-image attachment contract below.
+// The running build qualifies its own stamped source separately; see `qualifiedProducer`.
 const QUALIFIED_PRODUCER_SOURCES = new Set([
   "317c4df82c77d06922a6723e318e09b0de20ff99",
   "8dd90ff9e3d41e7ba9ac1c81bceb4f973734314b",
@@ -25,7 +31,58 @@ const QUALIFIED_PRODUCER_SOURCES = new Set([
   "db27743d342b3b25c1e64bb5d2f85ca084d26a62",
   "24a8fddb1adcc0eac2785394218253621bc26727",
   "02f2dc63e2b216dbf5f9033afec52de380b02585",
+  "7c92ecf0944474e96e823dcc357b4188be82b47c",
+  "16d685c4c81f6b90aa098659e369eb0fa1a89e09",
+  "48c7f1f408a1aa61aca33f4deed55162486ed9c9",
 ]);
+/** The build-job stamp, inlined at bundle time. Unstamped development builds have none. */
+const BUILD_SOURCE = readJonesBuildSource(packageJson)?.sha;
+// The six original stage-request fields, plus the optional storage mode added by later
+// producers. Storage reservations are released by the sweep only after this job is released.
+const STAGE_REQUEST_KEYS = ["activeVersion", "cacheRoot", "candidate", "dbPath", "host", "kind"];
+const STAGE_REQUEST_KEYS_WITH_STORAGE = [...STAGE_REQUEST_KEYS, "storage"].sort();
+const HELD_MOUNT_PREFIX = "DMG mount ownership needs reconciliation at ";
+const reportsHeldMount = (message: string) => message.startsWith(HELD_MOUNT_PREFIX);
+
+/**
+ * The held geometry this recovery proves disjoint. The running build shares one commit with
+ * its producer, `extractQualifiedDarwinRuntime`, so it can recover holds from its own source.
+ * A parity test drives that producer into this held state; it must fail if they diverge.
+ */
+export const NATIVE_EFFECTS_PRODUCER_CONTRACT = {
+  command: "/usr/bin/hdiutil",
+  attachArguments: (mountPath: string, payload: string) => [
+    "attach",
+    "-readonly",
+    "-nobrowse",
+    "-noautoopen",
+    "-mountpoint",
+    mountPath,
+    payload,
+  ],
+  /** `<baseDir>/runtime/.jones-dmg-mount-<suffix>/volume`, the retained mount point. */
+  ownsMountPath: (runtime: string, mountPath: string) => {
+    const owner = NodePath.dirname(mountPath);
+    return (
+      NodePath.dirname(owner) === runtime &&
+      /^\.jones-dmg-mount-[a-zA-Z0-9]+$/.test(NodePath.basename(owner)) &&
+      NodePath.basename(mountPath) === "volume"
+    );
+  },
+  // A bounded worker message can report the hold but truncate the path needed for recovery.
+  reportsHeldMount,
+  /** The mount path named by the producer's `busy` refusal, if that refusal is the held one. */
+  heldMountPath: (message: string) =>
+    reportsHeldMount(message)
+      ? /^(.+); its directory was retained\.(?: |$)/.exec(
+          message.slice(HELD_MOUNT_PREFIX.length),
+        )?.[1]
+      : undefined,
+} as const;
+
+/** A listed earlier producer, or this exact build when it carries a valid source stamp. */
+const qualifiedProducer = (source: string, buildSource: string | undefined) =>
+  QUALIFIED_PRODUCER_SOURCES.has(source) || (buildSource !== undefined && source === buildSource);
 const digest = (value: string | Buffer) =>
   NodeCrypto.createHash("sha256").update(value).digest("hex");
 const fail = (): never => {
@@ -87,17 +144,21 @@ function decode(
 
 async function directory(
   path: string,
-  kind: "private" | "shared-ancestor" = "private",
-): Promise<void> {
+  kind: "private" | "shared-ancestor" | { readonly mountedOver: number } = "private",
+): Promise<NodeFS.Stats> {
   const stat = await NodeFSP.lstat(path);
+  // An inventoried volume exposes its filesystem root through the private parent.
+  const mountedRoot = typeof kind === "object" && stat.dev !== kind.mountedOver;
   if (
     !stat.isDirectory() ||
     stat.isSymbolicLink() ||
-    (stat.mode & (kind === "shared-ancestor" ? 0o022 : 0o077)) !== 0 ||
-    stat.uid !== process.getuid?.() ||
+    (!mountedRoot &&
+      ((stat.mode & (kind === "shared-ancestor" ? 0o022 : 0o077)) !== 0 ||
+        stat.uid !== process.getuid?.())) ||
     (await NodeFSP.realpath(path)) !== path
   )
     return fail();
+  return stat;
 }
 
 const recordIdentity = (stat: NodeFS.Stats) => [
@@ -111,7 +172,10 @@ const recordIdentity = (stat: NodeFS.Stats) => [
 
 async function read(file: string, limit = LIMIT, maxLinks = 1) {
   await directory(NodePath.dirname(file));
-  const fd = await NodeFSP.open(file, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
+  const fd = await NodeFSP.open(
+    file,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+  );
   try {
     const before = await fd.stat();
     if (
@@ -140,6 +204,34 @@ async function read(file: string, limit = LIMIT, maxLinks = 1) {
   } finally {
     await fd.close();
   }
+}
+
+/** Recovery deliberately leaves the original native journal. Bind it and the release to the same durable proof. */
+export async function verifiedNativeRelease(baseDir: string, jobId: string, pid: number) {
+  const { isPreparationJobId } = await import("./protocol.ts");
+  const runtime = NodePath.join(baseDir, "runtime");
+  const prefix = NodePath.join(runtime, "jones-preparation", "lifecycle", jobId);
+  const proof = NodePath.join(runtime, "jones-preparation-recovery", jobId + ".json");
+  const { proofSha256, ...evidence } = record((await read(proof)).value);
+  const input = decode(evidence.input, isPreparationJobId);
+  const effects = await read(prefix + ".effects.json", 4096);
+  const journal = record(effects.value);
+  return (
+    evidence.schema === 1 &&
+    evidence.disposition === "native-effects-disjoint" &&
+    input.baseDir === baseDir &&
+    input.jobId === jobId &&
+    input.worker.pid === pid &&
+    NATIVE_EFFECTS_PRODUCER_CONTRACT.ownsMountPath(runtime, input.mountPath) &&
+    evidence.planSha256 === digest(JSON.stringify(input)) &&
+    proofSha256 === digest(JSON.stringify(evidence)) &&
+    evidence.releasedSha256 === (await read(prefix + ".json", 4096)).sha256 &&
+    input.expected.effects === effects.sha256 &&
+    journal.schema === 1 &&
+    journal.jobId === jobId &&
+    journal.pid === pid &&
+    journal.phase === "native-effects"
+  );
 }
 
 const absent = (pid: number): boolean => {
@@ -195,14 +287,29 @@ async function plist(
   ) as unknown;
 }
 
+async function detachImage(device: string, timeoutMs: number): Promise<void> {
+  await command("/usr/bin/hdiutil", ["detach", device], undefined, timeoutMs);
+}
+
+async function unmountImage(mountPath: string, timeoutMs: number): Promise<void> {
+  await command("/usr/bin/hdiutil", ["unmount", mountPath], undefined, timeoutMs);
+}
+
 export interface NativeEffectsRecoveryDependencies {
   readonly platform?: string;
   readonly architecture?: string;
   readonly absent?: (pid: number) => boolean;
   readonly plist?: typeof plist;
+  /** Ordinary unmount of the exact retained mount path. */
+  readonly unmount?: typeof unmountImage;
+  /** Ordinary (never forced) detach of one exact whole device. */
+  readonly detach?: (device: string, timeoutMs: number) => Promise<void>;
   readonly validateArtifact?: typeof validateJonesStagedArtifact;
+  /** Overrides this build's stamped source; `null` models an unstamped build. */
+  readonly buildSource?: string | null;
   readonly syncFile?: (file: string, descriptor: NodeFSP.FileHandle) => Promise<void>;
-  readonly beforeApply?: () => void;
+  readonly syncLifecycleDirectory?: (directory: string) => Promise<void>;
+  readonly beforeApply?: (attachmentState: HeldPreparationCleanup["attachmentState"]) => void;
   readonly checkpoint?: (
     phase: "proof-durable" | "release-prepared" | "release-durable",
   ) => Promise<void>;
@@ -293,6 +400,8 @@ export async function recoverNativeEffects(
   return withQualifiedRuntimeLock(input.baseDir, PREPARATION_LOCK, () =>
     withQualifiedRuntimeLock(input.baseDir, preparationJobLock(input.jobId), async () => {
       const lifecyclePath = NodePath.join(root, "lifecycle", `${input.jobId}.json`);
+      const syncLifecycle = () =>
+        (dependencies.syncLifecycleDirectory ?? syncDirectory)(NodePath.dirname(lifecyclePath));
       const effectsPath = NodePath.join(root, "lifecycle", `${input.jobId}.effects.json`);
       const proofRoot = NodePath.join(runtime, "jones-preparation-recovery");
       const proofPath = NodePath.join(proofRoot, `${input.jobId}.json`);
@@ -324,6 +433,8 @@ export async function recoverNativeEffects(
           return fail();
         const { proofSha256, ...evidence } = saved;
         if (digest(JSON.stringify(evidence)) !== proofSha256) return fail();
+        await syncLifecycle();
+        if ((await read(lifecyclePath, 4096)).sha256 !== lifecycle.sha256) return fail();
         return { schema: 1, state: "released", proofSha256, proofPath };
       }
       if (
@@ -341,6 +452,13 @@ export async function recoverNativeEffects(
       const job = decodePreparationRequest(request.value, jobDir);
       const outcome = decodePreparationResult(result.value, input.jobId, "stage");
       const native = record(effects.value);
+      // The producer journals the whole device it attached when it could identify it.
+      const journaledDevice = native.device;
+      if (
+        journaledDevice !== undefined &&
+        (typeof journaledDevice !== "string" || !/^\/dev\/disk[0-9]+$/.test(journaledDevice))
+      )
+        return fail();
       if (
         request.sha256 !== input.expected.request ||
         result.sha256 !== input.expected.result ||
@@ -353,18 +471,23 @@ export async function recoverNativeEffects(
         outcome?.ok !== false ||
         outcome.error.name !== "QualifiedRuntimeBlockedError" ||
         outcome.error.reason !== "busy" ||
+        NATIVE_EFFECTS_PRODUCER_CONTRACT.heldMountPath(outcome.error.message) !== input.mountPath ||
         native.schema !== 1 ||
         native.jobId !== input.jobId ||
         native.pid !== input.worker.pid ||
         native.phase !== "native-effects"
       )
         return fail();
-      const requestKeys = Object.keys(record(record(request.value).job)).sort();
+      const requestKeys = JSON.stringify(Object.keys(record(record(request.value).job)).sort());
+      const buildSource =
+        dependencies.buildSource === undefined
+          ? BUILD_SOURCE
+          : (dependencies.buildSource ?? undefined);
       if (
         job.job.cacheRoot !== NodePath.join(runtime, "jones-actions") ||
-        !QUALIFIED_PRODUCER_SOURCES.has(job.job.candidate.installedSource) ||
-        JSON.stringify(requestKeys) !==
-          JSON.stringify(["activeVersion", "cacheRoot", "candidate", "dbPath", "host", "kind"])
+        !qualifiedProducer(job.job.candidate.installedSource, buildSource) ||
+        (requestKeys !== JSON.stringify(STAGE_REQUEST_KEYS) &&
+          requestKeys !== JSON.stringify(STAGE_REQUEST_KEYS_WITH_STORAGE))
       )
         return fail();
       const handle = jonesCandidateHandle(job.job.candidate);
@@ -426,14 +549,8 @@ export async function recoverNativeEffects(
       )
         return fail();
       const mountOwner = NodePath.dirname(input.mountPath);
-      if (
-        NodePath.dirname(mountOwner) !== runtime ||
-        !/^\.jones-dmg-mount-[a-zA-Z0-9]+$/.test(NodePath.basename(mountOwner)) ||
-        NodePath.basename(input.mountPath) !== "volume"
-      )
-        return fail();
+      if (!NATIVE_EFFECTS_PRODUCER_CONTRACT.ownsMountPath(runtime, input.mountPath)) return fail();
       await directory(mountOwner);
-      await directory(input.mountPath);
       const nativePlist = dependencies.plist ?? plist;
       const image = record(await nativePlist("/usr/bin/hdiutil", ["imageinfo", "-plist", payload]));
       const properties = record(image.Properties);
@@ -449,10 +566,51 @@ export async function recoverNativeEffects(
       )
         return fail();
       const virtualBytes = size["Total Bytes"];
-      const inventory = async () => {
+      const ownedAttachment = (devices: unknown[], mountedAt: unknown) => {
+        const wholeDevice = /^\/dev\/disk[0-9]+$/;
+        if (
+          !devices.every(
+            (device): device is string =>
+              typeof device === "string" && /^\/dev\/disk[0-9]+(?:s[0-9]+)*$/.test(device),
+          ) ||
+          new Set(devices).size !== devices.length ||
+          (mountedAt !== undefined &&
+            (mountedAt !== input.mountPath || mountedAt.startsWith("/Volumes/")))
+        )
+          return fail();
+        const whole = devices.filter((device) => wholeDevice.test(device));
+        const device = whole[0];
+        if (
+          device === undefined ||
+          whole.length !== 1 ||
+          devices.some((entity) => entity !== device && !entity.startsWith(`${device}s`)) ||
+          (journaledDevice !== undefined && journaledDevice !== device)
+        )
+          return fail();
+        return {
+          device,
+          entities: [...devices].sort(),
+          ...(mountedAt === undefined ? {} : { mountedAt }),
+        };
+      };
+      const requireDisjointDevice = (
+        { device }: ReturnType<typeof ownedAttachment>,
+        images: ReadonlyArray<{ readonly entities: ReadonlyArray<{ readonly device: string }> }>,
+      ) => {
+        if (
+          images.some((image) =>
+            image.entities.some(
+              (entity) => entity.device === device || entity.device.startsWith(`${device}s`),
+            ),
+          )
+        )
+          return fail();
+      };
+      const attachments = async () => {
         const raw = record(await nativePlist("/usr/bin/hdiutil", ["info", "-plist"]));
         if (!Array.isArray(raw.images) || raw.images.length > 1024) return fail();
         const images = [];
+        let orphan: ReturnType<typeof ownedAttachment> | undefined;
         let entitiesCount = 0;
         for (const item of raw.images) {
           const attached = record(item);
@@ -460,7 +618,6 @@ export async function recoverNativeEffects(
           const entities = attached["system-entities"];
           if (
             !absolute(path) ||
-            path === payload ||
             !Array.isArray(entities) ||
             entities.length === 0 ||
             (entitiesCount += entities.length) > 8192
@@ -468,12 +625,25 @@ export async function recoverNativeEffects(
             return fail();
           // Existing image paths must resolve; missing aliases cannot prove disjoint identity.
           const attachedStat = await NodeFSP.stat(path);
-          if (
-            (await NodeFSP.realpath(path)) === payload ||
-            (attachedStat.dev === payloadStat.dev && attachedStat.ino === payloadStat.ino)
-          )
-            return fail();
-          const roots = new Set<string>();
+          const realPath = await NodeFSP.realpath(path);
+          const sameInode =
+            attachedStat.dev === payloadStat.dev && attachedStat.ino === payloadStat.ino;
+          if (path === payload || realPath === payload || sameInode) {
+            if (path !== payload || realPath !== payload || !sameInode) return fail();
+            if (orphan !== undefined) return fail();
+            let mountedAt: unknown;
+            const devices = entities.map((entry) => {
+              const entity = record(entry);
+              const mount = entity["mount-point"];
+              if (mount !== undefined) {
+                if (mountedAt !== undefined) return fail();
+                mountedAt = mount;
+              }
+              return entity["dev-entry"];
+            });
+            orphan = ownedAttachment(devices, mountedAt);
+            continue;
+          }
           const projected = entities.map((entry) => {
             const entity = record(entry);
             const device = entity["dev-entry"];
@@ -488,9 +658,24 @@ export async function recoverNativeEffects(
                   mount.startsWith(`${mountOwner}/`)))
             )
               return fail();
-            roots.add(device.replace(/s[0-9].*$/, ""));
             return { device, ...(mount === undefined ? {} : { mount }) };
           });
+          images.push({
+            path,
+            identity: [attachedStat.dev, attachedStat.ino],
+            entities: projected.sort((a, b) => a.device.localeCompare(b.device)),
+          });
+        }
+        if (orphan !== undefined) requireDisjointDevice(orphan, images);
+        return { images: images.sort((a, b) => a.path.localeCompare(b.path)), orphan };
+      };
+      const inventory = async () => {
+        const { images, orphan } = await attachments();
+        const qualified = [];
+        for (const image of images) {
+          const roots = new Set(
+            image.entities.map(({ device }) => device.replace(/s[0-9].*$/, "")),
+          );
           const capacities = [];
           for (const device of [...roots].sort()) {
             const disk = record(
@@ -507,18 +692,32 @@ export async function recoverNativeEffects(
               return fail();
             capacities.push({ device, bytes: disk.TotalSize });
           }
-          images.push({
-            path,
-            identity: [attachedStat.dev, attachedStat.ino],
-            entities: projected.sort((a, b) => a.device.localeCompare(b.device)),
-            capacities,
-          });
+          qualified.push({ ...image, capacities });
         }
-        return images.sort((a, b) => a.path.localeCompare(b.path));
+        return { images: qualified, orphan };
       };
-      const first = await inventory();
-      const second = await inventory();
-      if (JSON.stringify(first) !== JSON.stringify(second)) return fail();
+      const retained = await read(proofPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      const saved = retained === undefined ? undefined : record(retained.value);
+      const firstObservation = await inventory();
+      if (saved === undefined) {
+        const second = await inventory();
+        if (JSON.stringify(firstObservation) !== JSON.stringify(second)) return fail();
+      } else if (firstObservation.orphan !== undefined || !Array.isArray(saved.inventory)) {
+        return fail();
+      }
+      const first = firstObservation.images;
+      const orphan = firstObservation.orphan;
+      const otherAttachments = JSON.stringify(first.map(({ capacities: _, ...image }) => image));
+      const verifyAttachment = async (expected?: typeof orphan) => {
+        const current = await attachments();
+        if (
+          JSON.stringify(current.images) !== otherAttachments ||
+          JSON.stringify(current.orphan) !== JSON.stringify(expected)
+        )
+          return fail();
+      };
       await validate(stage, job.job.candidate);
       const snapshots = [
         [requestFile, request],
@@ -528,7 +727,7 @@ export async function recoverNativeEffects(
         [indexPath, index],
         [receiptPath, receipt],
       ] as const;
-      const fresh = async () => {
+      const fresh = async (mounted = false) => {
         gone();
         for (const [path, original] of snapshots) {
           const current = await read(path, LIMIT, path === indexPath ? 2 : 1);
@@ -544,10 +743,24 @@ export async function recoverNativeEffects(
           )
             return fail();
         }
-        await directory(mountOwner);
-        await directory(input.mountPath);
+        const owner = await directory(mountOwner);
+        const mount = await directory(
+          input.mountPath,
+          mounted ? { mountedOver: owner.dev } : "private",
+        );
+        if (
+          !mounted &&
+          (mount.dev !== owner.dev || (await NodeFSP.readdir(input.mountPath)).length !== 0)
+        )
+          return fail();
       };
-      await fresh();
+      await fresh(orphan?.mountedAt !== undefined);
+      let provedOrphan = orphan;
+      if (saved?.orphanedAttachment !== undefined) {
+        const historical = record(saved.orphanedAttachment);
+        if (!Array.isArray(historical.entities)) return fail();
+        provedOrphan = ownedAttachment(historical.entities, historical.mountedAt);
+      }
       const released = { ...launch, state: "released" };
       const releasedBytes = `${JSON.stringify(released)}\n`;
       const evidence = {
@@ -555,19 +768,15 @@ export async function recoverNativeEffects(
         planSha256,
         input,
         virtualBytes,
-        inventory: first,
+        // The saved inventory records the original detach proof. Live inventory proves absence.
+        inventory: saved === undefined ? first : saved.inventory,
         producerContract: {
           source: job.job.candidate.installedSource,
-          command: "/usr/bin/hdiutil",
-          attachArguments: [
-            "attach",
-            "-readonly",
-            "-nobrowse",
-            "-noautoopen",
-            "-mountpoint",
+          command: NATIVE_EFFECTS_PRODUCER_CONTRACT.command,
+          attachArguments: NATIVE_EFFECTS_PRODUCER_CONTRACT.attachArguments(
             input.mountPath,
             payload,
-          ],
+          ),
         },
         original: { request: job, result: outcome, lifecycle: launch, effects: native },
         files: snapshots.map(([path, snapshot]) => ({
@@ -584,34 +793,86 @@ export async function recoverNativeEffects(
         },
         releasedSha256: digest(releasedBytes),
         disposition: "native-effects-disjoint",
+        // Apply detaches this exact whole device before it writes the proof.
+        ...(provedOrphan === undefined ? {} : { orphanedAttachment: provedOrphan }),
       };
       const proofSha256 = digest(JSON.stringify(evidence));
-      if (mode === "inspect")
-        return { schema: 1, state: "eligible", proofSha256, proofPath, evidence };
+      const proof = { ...evidence, proofSha256 };
+      if (retained !== undefined && retained.sha256 !== digest(`${JSON.stringify(proof)}\n`))
+        return fail();
+      const attachmentState =
+        orphan === undefined ? "absent" : orphan.mountedAt === undefined ? "attached" : "mounted";
+      if (mode === "inspect") {
+        return {
+          schema: 1,
+          state: "eligible",
+          proofSha256,
+          proofPath,
+          evidence,
+          attachmentState,
+        } as const;
+      }
       if (expectedProof !== proofSha256) return fail();
-      dependencies.beforeApply?.();
-      await NodeFSP.mkdir(proofRoot, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (orphan !== undefined) {
+        const { resolveDarwinDetachTimeoutMs } =
+          await import("../../cloud/qualifiedDarwinRuntime.ts");
+        await fresh(orphan.mountedAt !== undefined);
+        await verifyAttachment(orphan);
+        dependencies.beforeApply?.(attachmentState);
+        const timeoutMs = resolveDarwinDetachTimeoutMs();
+        const { mountedAt, ...unmounted } = orphan;
+        if (mountedAt !== undefined) {
+          await (dependencies.unmount ?? unmountImage)(mountedAt, timeoutMs);
+          await fresh();
+          // Check for an exact unmounted attachment immediately before ejecting.
+          await verifyAttachment(unmounted);
+        }
+        const detach = dependencies.detach ?? detachImage;
+        // An exit status never proves absence; a fresh inventory must.
+        await detach(orphan.device, timeoutMs).catch(() => undefined);
+        const after = await inventory();
+        if (after.orphan !== undefined || JSON.stringify(after.images) !== JSON.stringify(first))
+          return fail();
+        await fresh();
+      } else dependencies.beforeApply?.(attachmentState);
+      await makePrivateDirectory(proofRoot).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "EEXIST") throw error;
       });
       await directory(proofRoot);
       await syncDirectory(runtime);
       const syncFile: NonNullable<NativeEffectsRecoveryDependencies["syncFile"]> =
         dependencies.syncFile ?? ((_file, descriptor) => descriptor.sync());
-      await createProof(proofPath, { ...evidence, proofSha256 }, syncFile);
+      await createProof(proofPath, proof, syncFile);
       await dependencies.checkpoint?.("proof-durable");
       await fresh();
       const temporary = `${lifecyclePath}.recovery-${proofSha256}.partial`;
+      // Both locks are held. Unlink only this proof's temporary name, without following it.
+      await NodeFSP.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
       await createProof(temporary, released, syncFile);
       await fresh();
       await dependencies.checkpoint?.("release-prepared");
+      if (saved !== undefined && (await inventory()).orphan !== undefined) return fail();
       await fresh();
+      if (saved === undefined) {
+        await verifyAttachment();
+      } else if ((await attachments()).orphan !== undefined) {
+        // An unmounted reattachment leaves the mount directory empty.
+        return fail();
+      }
       await NodeFSP.rename(temporary, lifecyclePath);
-      await syncDirectory(NodePath.dirname(lifecyclePath));
+      await syncLifecycle();
       await dependencies.checkpoint?.("release-durable");
       if ((await read(lifecyclePath)).sha256 !== digest(releasedBytes)) return fail();
       return { schema: 1, state: "released", proofSha256, proofPath };
     }),
   );
+}
+
+export interface HeldPreparationCleanup {
+  readonly attachmentState: "absent" | "attached" | "mounted";
+  readonly apply: (authorize: () => void) => Promise<boolean>;
 }
 
 /** Bind proof to the host ledger's held stage job. No proof is persisted by inspection. */
@@ -622,7 +883,7 @@ export async function inspectHeldPreparationCleanup(
     "phase" | "code" | "jobId" | "action" | "expectedInstalledSource"
   >,
   dependencies: NativeEffectsRecoveryDependencies = {},
-): Promise<((authorize: () => void) => Promise<boolean>) | undefined> {
+): Promise<HeldPreparationCleanup | undefined> {
   const { phase, code, jobId, action, expectedInstalledSource } = receipt;
   if (
     (dependencies.platform ?? process.platform) !== "darwin" ||
@@ -634,14 +895,26 @@ export async function inspectHeldPreparationCleanup(
   )
     return undefined;
   const bounded = (): NativeEffectsRecoveryDependencies => {
-    const deadline = performance.now() + 25_000;
+    let deadline = performance.now() + INVENTORY_BUDGET_MS;
     const remaining = () => {
       const ms = Math.floor(deadline - performance.now());
       return ms > 0 ? ms : fail();
     };
+    const withEffectBudget =
+      (effect: typeof detachImage) => async (target: string, timeoutMs: number) => {
+        remaining();
+        try {
+          await effect(target, timeoutMs);
+        } finally {
+          // Checking native state after a command gets a fresh inventory budget.
+          deadline = performance.now() + INVENTORY_BUDGET_MS;
+        }
+      };
     return {
       ...dependencies,
-      plist: dependencies.plist ?? ((executable, args) => plist(executable, args, remaining)),
+      plist: (executable, args) => (dependencies.plist ?? plist)(executable, args, remaining),
+      unmount: withEffectBudget(dependencies.unmount ?? unmountImage),
+      detach: withEffectBudget(dependencies.detach ?? detachImage),
       beforeApply: () => void remaining(),
     };
   };
@@ -681,10 +954,7 @@ export async function inspectHeldPreparationCleanup(
       (action.kind === "download" && candidate.artifactId !== action.artifactId)
     )
       return undefined;
-    const mountPath =
-      /^DMG mount ownership needs reconciliation at (.+); its directory was retained\.(?: |$)/.exec(
-        outcome.error.message,
-      )?.[1];
+    const mountPath = NATIVE_EFFECTS_PRODUCER_CONTRACT.heldMountPath(outcome.error.message);
     if (mountPath === undefined) return undefined;
     const handle = jonesCandidateHandle(candidate);
     await directory(cacheRoot);
@@ -715,16 +985,21 @@ export async function inspectHeldPreparationCleanup(
       },
     };
     const proof = await recoverNativeEffects(input, "inspect", undefined, inspection);
-    inspection.beforeApply?.();
-    if (proof.state !== "eligible" || typeof proof.proofSha256 !== "string") return undefined;
+    if (
+      proof.state !== "eligible" ||
+      proof.attachmentState === undefined ||
+      typeof proof.proofSha256 !== "string"
+    )
+      return undefined;
+    inspection.beforeApply?.(proof.attachmentState);
     const expectedProof = proof.proofSha256;
-    return async (authorize) => {
+    const apply = async (authorize: () => void) => {
       const application = bounded();
       try {
         const outcome = await recoverNativeEffects(input, "apply", expectedProof, {
           ...application,
-          beforeApply: () => {
-            application.beforeApply?.();
+          beforeApply: (attachmentState) => {
+            application.beforeApply?.(attachmentState);
             authorize();
           },
         });
@@ -740,12 +1015,16 @@ export async function inspectHeldPreparationCleanup(
         return outcome?.state === "released";
       }
     };
+    return { attachmentState: proof.attachmentState, apply };
   } catch {
     return undefined;
   }
 }
 
-export async function runNativeEffectsRecoveryCommand(args: readonly string[]): Promise<void> {
+export async function runNativeEffectsRecoveryCommand(
+  args: readonly string[],
+  dependencies: NativeEffectsRecoveryDependencies = {},
+): Promise<void> {
   try {
     if (args.length === 1 && args[0] === "--probe") {
       process.stdout.write(
@@ -753,17 +1032,26 @@ export async function runNativeEffectsRecoveryCommand(args: readonly string[]): 
       );
       return;
     }
+    const allowMountedDetach = args.length === 6 && args[5] === ALLOW_MOUNTED_DETACH;
     if (
       (args[0] !== "inspect" && args[0] !== "apply") ||
       args[1] !== "--request" ||
       !absolute(args[2]) ||
       (args[0] === "inspect"
         ? args.length !== 3
-        : args.length !== 5 || args[3] !== "--expect-proof" || !HASH.test(args[4] ?? ""))
+        : (args.length !== 5 && !allowMountedDetach) ||
+          args[3] !== "--expect-proof" ||
+          !HASH.test(args[4] ?? ""))
     )
       return fail();
     const request = await read(args[2], 64 * 1024);
-    const result = await recoverNativeEffects(request.value, args[0], args[4]);
+    const result = await recoverNativeEffects(request.value, args[0], args[4], {
+      ...dependencies,
+      beforeApply: (attachmentState) => {
+        if (attachmentState === "mounted" && !allowMountedDetach) return fail();
+        dependencies.beforeApply?.(attachmentState);
+      },
+    });
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch {
     process.stdout.write(`${JSON.stringify({ schema: 1, state: "held" })}\n`);

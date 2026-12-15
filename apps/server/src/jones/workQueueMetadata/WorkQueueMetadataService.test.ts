@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Synthetic native JSON fixtures exercise malformed shapes, exact digest bytes, descriptor permissions, symlink rejection, and scoped cleanup at the reader boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native JSON fixtures exercise malformed shapes, exact digest bytes, descriptor permissions, symlink rejection, and scoped cleanup at the reader boundary.
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
@@ -10,7 +10,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { WorkQueueMetadata, WORK_QUEUE_METADATA_MAX_BYTES } from "@t3tools/contracts";
+import {
+  WorkQueueMetadata,
+  WORK_QUEUE_METADATA_MAX_BYTES,
+} from "@t3tools/contracts/jones/workQueueMetadata";
 import * as Service from "./WorkQueueMetadataService.ts";
 import { workQueueMetadataConfig, type WorkQueueMetadataConfig } from "./config.ts";
 
@@ -231,6 +234,18 @@ describe("configured queue metadata service", () => {
         const corrupt = { ...value, snapshot_token: "0".repeat(64) };
         yield* Effect.promise(() =>
           NodeFSP.writeFile(path, JSON.stringify(corrupt), { mode: 0o600 }),
+        );
+        expect(yield* read(config)).toEqual({ status: "unavailable", reason: "invalid_artifact" });
+      }),
+    ),
+  );
+  it.effect("reports a later exporter version as invalid_artifact, never passing it through", () =>
+    fixture((path, config) =>
+      Effect.gen(function* () {
+        // A correctly digested v5 artifact: only clients that opt in may receive a new version.
+        const value = artifact({ schema: "codex.t3-work-queue-metadata/v5" });
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(path, JSON.stringify(value), { mode: 0o600 }),
         );
         expect(yield* read(config)).toEqual({ status: "unavailable", reason: "invalid_artifact" });
       }),

@@ -172,15 +172,14 @@ export const makeCheckoutPermitAdapter = Effect.fn(
           ),
         );
       });
-      return permit
-        .invoke(commit)
-        .pipe(
-          Effect.onExit((exit) =>
-            Exit.isFailure(exit)
-              ? permit.revoke.pipe(Effect.andThen(permit.observe), Effect.asVoid)
-              : Effect.void,
-          ),
-        );
+      return permit.invoke(commit).pipe(
+        // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit)
+            ? permit.revoke.pipe(Effect.andThen(permit.observe), Effect.asVoid)
+            : Effect.void,
+        ),
+      );
     });
   return {
     status: "available" as const,

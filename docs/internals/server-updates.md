@@ -7,6 +7,13 @@ their service definition or select their own replacement. Local service commands
 may replace the launcher and state, optionally deferring the restart. Foreground
 CLI processes do not self-update.
 
+The [host and system adoption receipts](../operations/persistent-hosts.md) retain
+the launcher and child identity observed during adoption. A later qualified update
+can leave those versions, PIDs and capability observations historical. The system
+adoption receipt still identifies the unit it owns. To check the running build,
+compare the effective service definition and the durable active selection with a
+fresh server identity and a capability receipt bound to the current child PID.
+
 Both writers serialize state and unit writes through
 [file leases](../../apps/server/src/cloud/serviceSelectionLock.ts). The installer
 takes the state lease before the unit lease; the launcher never holds both, so a
@@ -73,6 +80,19 @@ ready to commit.
 
 A failed or timed-out trial returns to the old version. After commit, the target
 is authoritative and the service manager's ordinary restart policy applies.
+
+The retained migration plan lists the upstream and Jones migrations that were
+pending when preflight checked the selected target. Committed and rolled-back
+records can both carry nonzero counts. The counts describe the attempted build
+at preflight time. Check the live database's migration ledgers for current state.
+
+The qualified trial's startup receipt keeps `resumeHeld: true` as evidence that
+the child was parked when it reported `prepared`. The launcher records the
+committed selection before sending the bound `committed` grant over IPC. Use
+the child's matching `resume-dispatched.json` reservation as evidence that it
+accepted the grant, and the ready signal for the current runtime's readiness.
+The reservation records a dispatch claim. Individual resumptions have their own
+outcomes.
 
 The prepared deadline is long because migrations can scale with the database
 and block the trial's main thread, so it cannot report progress. A missed
@@ -187,6 +207,15 @@ evidence live beside the [operation ledger](../../apps/server/src/jones/updates/
 so older receipt readers and historical `reconciliation.state` retain their
 meaning. A rolled-back trial and an unknown handoff are not no-effect evidence.
 
+A trial child that another server's ownership refuses (`state-dir-owned`, exit 78)
+exits before it opens any state, so it is a pre-trial failure too. The launcher
+records the attempt as failed, writes an `ownership` cause, keeps the snapshot,
+and resumes the previous server once the other owner leaves; it never restores.
+Reconcile settles it by the evidence rules below, and refuses while the snapshot
+directory holds a trial, retained-state, trial-end or restore marker. The receipt
+keeps the `launcher-restarted` evidence schema, so the cause names the refusal.
+`intervening-writer` is not settleable: another writer's state stays held.
+
 For a proved pre-trial failure, launcher recovery records the failed outcome,
 removes only its owned pre-trial recovery payload, publishes settlement, then
 records native failure. Interrupted recovery repeats these steps idempotently
@@ -251,14 +280,34 @@ campaign with its committed generation before staging **or** activation, includi
 on non-followers. A prepared campaign is insufficient. Install plans additionally
 require the native health proof described below before any selected host download.
 
-Plan targets are excluded from legacy campaigns and leader publication by durable
-native dispositions, retained after Done and restart. Enrollment is unchanged.
+Laptop rollout targets are excluded from legacy campaigns and leader publication
+by durable native dispositions, retained after Done and restart. Enrollment is unchanged.
 Before a selected enrolled host downloads, a target-owned, enrollment-bound
 manual-review directive must be confirmed. Legacy leader writes preserve it;
 it suppresses ordinary following of the leader at issue and of the plan target.
 A later different published leader source restores ordinary following. An
 unselected enrolled host is not implicitly a plan member. Builds outside a plan
 retain the ordinary follower path.
+
+The retained directive's target and issue time describe the manual review that
+was requested. The last enrolled Laptop publication has its own source and
+publication time, which can advance while the directive is retained. The host's
+policy uses the leader recorded at issue. The status payload exposes the directive
+target and time alongside the last reported publication.
+
+A server-only plan for the verified running Laptop generation adds no disposition
+for that source. It holds publication and legacy campaign dispatch for its
+selected hosts and hosts with outstanding recovery. The renderer must opt into
+honoring those holds. Older renderers receive a withheld publication result
+while a hold applies. Existing Laptop rollout dispositions still govern their
+sources.
+
+A Laptop that a manual install activated publishes only with ordinary-recovery
+proof: its exact launched receipt, the live desktop owner and the same ready
+backend run. When that proof is missing, Laptop evidence carries
+`ordinaryRecoveryUnproved`, a bounded code naming the first failed check, and an
+`unproved` withheld publication message repeats it. The code is diagnostic only
+and grants no proof.
 
 Ordinary automatic activation waits for 30 minutes without client input, at least
 15 minutes since the previous automatic activation, and no work a restart would
@@ -286,9 +335,17 @@ installed-source and plan correlation. A relayed receipt must match that origina
 intent and the previous receipt's legal transition; it can establish that host's
 outcome, never Laptop health. Launcher handoff acceptance, target receipt
 completion and a fresh host observation are distinct evidence. Current capability
-and freshness govern dispatch even when an older receipt remains visible. Each
-Install reviews the exact current stage and revalidates it before dispatch;
-Download and the automatic runner never install.
+and freshness govern dispatch even when an older receipt remains visible.
+
+The review binds each auto-install choice to one plan, its selected environments
+and the exact build. The server runner still needs an open Laptop gate before
+requesting a host install. Laptop has its own capability, `laptopAutoInstall`.
+Only the native callback that completed a new plan download can initiate its
+automatic install. The coordinator requires the handle created by that operation,
+unchanged build and generation, and a fresh admissible clone-or-copy preflight.
+It consumes the choice when reserving the install, then checks the reservation
+and activation evidence before dispatch. Reopening a journal or finding an
+existing stage never starts a Laptop install. Ambiguous results stay held.
 
 An expired grant with no receipt is fenced with the full original start intent.
 If never accepted, its tombstone preserves the real action, source and correlation,
@@ -308,6 +365,24 @@ Completion covers Laptop and every chosen device with no outstanding operation;
 staging, supersession, handoff and unknown results do not settle a plan. Dismissing
 it retains a read-only last result and the dispositions that prevent legacy work
 from restarting the target.
+
+### Read-only diagnostics
+
+Install Status copies the rendered plan view with schema-1 JSON. Keep a focused
+Recovery history attempt and its cleanup inspection distinct from the latest
+stage summary. Host diagnostics use the same allowlisted receipt and plan
+projections through `updates inspect`, the diagnostics HTTP route and
+`t3_install_status`. Treat free text as untrusted. Staged handles, recovery
+tokens, credentials, signed URLs and raw request or review bodies stay outside
+the projection.
+
+Desktop diagnostics use a snapshot request that skips rollout reconciliation.
+Older servers supply basic update state over HTTP and fleet evidence from
+disk. Read persisted files without taking writer locks. A preparation PID probe
+reports process presence at capture time. Cleanup and release continue to use
+their existing proof and authorization paths. A linked read is bound to the
+exact active link and stays within one hop. Retained evidence carries an
+explicit fallback source when live or Desktop state is unavailable.
 
 ## Off-process preparation
 
@@ -350,6 +425,17 @@ removed-job list is not release proof. Unknown exit or mount cleanup retains the
 admission hold and defers shared cleanup. Once release is proved, sweep can remove
 unpublished Actions attempts and abandoned `.jones-stage-*` runtime copies, keeping
 the two newest completed downloads.
+
+A Darwin stage whose DMG detach cannot be proved stays `cleanup-unconfirmed`, and
+that hold refuses the download of any build that could recover it.
+[Native-effects recovery](../../apps/server/src/jones/updates/preparation/nativeEffectsRecovery.ts)
+therefore accepts holds from its own stamped `jonesSource` as well as from listed
+earlier sources. A build cannot list its own commit, and same-build acceptance is
+sound only because producer and recovery ship together. The
+[parity test](../../apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts)
+must keep driving the producer into the held state that recovery proves. Add a
+source to the list only after its producer is shown to meet that contract. An
+unstamped build accepts listed sources only.
 
 ### Verification cost evidence
 
@@ -419,6 +505,17 @@ record for the launcher's reported operation finishes at `confirm-restart` as
 record belongs to an exited process and fails as `interrupted`, or as
 `outcome-unavailable` after a handoff the launcher reported nothing for.
 
+A finished or replaced record is also archived to
+`runtime/jones-update-progress-history.json`, a separate file so startup
+settling of the active record and older hosts are unchanged. It keeps the
+newest four records by `operationId` within 12 KiB, dropping the oldest and
+then step lists, under the same owner-only, no-symlink, atomic-write rules; an
+unreadable entry is skipped on its own. The state serves them as optional
+`progressHistory`, excluding the active operation, and advertises
+`capability.progressHistory: 1`. Clients match an entry to a plan operation by
+`operationId`, so a stale or unrelated entry never renders, and a host without
+the capability leaves only the ledger's receipt summary for a finished stage.
+
 The record rides the authenticated read-scope long-poll. `reportedAt` is the
 host clock when the long-poll answered, so a client can compare it with
 `updatedAt` and `stepStartedAt` without trusting its own clock. Older hosts omit
@@ -452,7 +549,7 @@ source evidence or weakening native review requirements.
 
 Desktop preparation uses an admission handshake after transfer and hashing but
 before mount/copy. Main records admission durably before permitting the worker to
-continue. User Stop is limited to transfer and signals only that disposable
+continue. Download Stop is limited to transfer and signals only that disposable
 captured group, never the app, backend or installer. A result, IPC error or PID
 alone does not establish exit. On restart, a validated retained stage or positive
 captured-worker absence can reconcile transfer; admitted copy work without a
@@ -460,6 +557,43 @@ validated stage remains held even after worker exit. Recovery review is bound to
 native target-owned preflight and negotiated helper support before quiescing.
 A cold staged Laptop can obtain this bound preflight without creating a plan or
 reservation; only a later reviewed start authorizes installation.
+
+The running desktop supplies the warm activation helper. A writable plan
+advertises `migrationLimit: 1`. The [CLI and app](../user/updating.md#control-laptop-startup-time)
+can set 1–1800 whole seconds for one Laptop attempt. A pre-download CLI
+selection binds to the local environment, active generation and exact release
+artifact. Plan revision checks protect concurrent edits. Reservation consumes
+the choice and forwards `--migration-seconds` privately to `--activate`.
+Omission retains 900 seconds and the legacy `--extended-migration` selects 1800. Older installed helpers retain their original deadlines for the update
+that replaces them. The recovery journal and receipt formats stay unchanged.
+
+The helper measures elapsed time from candidate launch on a monotonic clock.
+It owns a private Unix socket keyed by UID and canonical home, separate from
+the desktop socket and recovery inventory. Live extensions and confirmed stops
+must name the environment, transaction and random trial binding. The activation
+thread deduplicates accepted increments, caps the total at 1800 seconds and
+checks for stop and expiry after receipt and writer verification, immediately
+before manifest publication. An accepted stop enters the existing guarded
+failure path. Missing writer or startup evidence can hold recovery. A queued
+request, missing reply or helper exit cannot prove rollback.
+
+Configured SQLite startup records a best-effort forecast in
+`runtime/jones-migration-timing.json` before pending migration work and records
+actual durations and signed errors as results become known. Retention is eight
+runs, up to 512 steps per run and 2 MiB total. Local medians use successful
+samples in the same database size band by owner, preview status and migration
+ID or explicitly comparable class. The large-database priors for upstream 133
+and 134 come from one observed Laptop run. Other uncalibrated estimates carry
+unknown confidence. Jones and preview batches mark provisional successes as
+rolled back on transaction failure. Interrupted records can remain planned.
+The history contains no SQL, paths, payloads or raw errors. These advisory
+measurements have no role in readiness, deadline or recovery decisions.
+
+For paired rollback the helper invokes the candidate's packaged server with
+`__jones-native-authority-transition` before normal CLI startup. The candidate
+verifies its build and the local store identity, fences the store before database
+replacement, then advances its generation only with the matching guard. A lost
+reply holds recovery for reconciliation.
 
 A helper failure proved to precede state pairing and app swap can return
 `rolled-back` with `preEffect` evidence: the original app and state are unchanged.

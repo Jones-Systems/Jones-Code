@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { userEvent } from "vite-plus/test/browser";
 import { act, render as renderTest, type Screen, fakeTimers } from "../../../test/render";
 import { readPreparedConnection } from "../../state/session";
@@ -174,7 +175,7 @@ function Harness({
           questionIndex={index}
           onSelectQuestion={setIndex}
           {...cardCallbacks}
-          onToggleOption={(id, value) =>
+          onToggleOption={(id, value) => {
             setAnswers((existing) => ({
               ...existing,
               [id]: togglePendingUserInputOptionSelection(
@@ -183,8 +184,9 @@ function Harness({
                 value,
                 { notes: capability === "message" },
               ),
-            }))
-          }
+            }));
+            return true;
+          }}
           onAdvance={() => {
             if (index < questions.length - 1) setIndex(index + 1);
             else {
@@ -730,6 +732,12 @@ it("shows legacy unavailable attachments and removes them without changing the t
   );
 });
 
+function isContentRequest([input, init]: Parameters<typeof fetch>): boolean {
+  const url = new URL(input instanceof Request ? input.url : input, location.href);
+  const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+  return method !== "GET" || url.pathname !== "/.well-known/t3/environment";
+}
+
 it.each(["question-test", "foreign-environment"])(
   "pastes a %s thread with bounded source context without exporting or uploading files",
   async (source) => {
@@ -778,7 +786,7 @@ it.each(["question-test", "foreign-environment"])(
     });
     expect(answerDraft?.files ?? []).toEqual([]);
     expect(answerField().value).toBe(formatInlineContextReference(threadContextReference(record)));
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.filter(isContentRequest)).toEqual([]);
     fetchSpy.mockRestore();
     await act(async () => button("Send").click());
     const sentAnswer = JSON.parse(output("answer")!) as { approach: string };
@@ -814,6 +822,13 @@ function WorkspaceDropHarness({ onWorkspaceFiles }: { onWorkspaceFiles: (files: 
 it("clears the workspace overlay after a stopped reply drop and attaches only to the reply", async () => {
   await using _fixture = await setupTest();
   const onWorkspaceFiles = vi.fn();
+  let finishPreparation!: (value: Awaited<ReturnType<typeof prepareImageForAttachment>>) => void;
+  vi.mocked(prepareImageForAttachment).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishPreparation = resolve;
+      }),
+  );
   await act(
     async () => await root.rerender(<WorkspaceDropHarness onWorkspaceFiles={onWorkspaceFiles} />),
   );
@@ -827,7 +842,8 @@ it("clears the workspace overlay after a stopped reply drop and attaches only to
     ),
     (character) => character.charCodeAt(0),
   );
-  dataTransfer.items.add(new File([png], "screenshot.png", { type: "image/png" }));
+  const imageFile = new File([png], "screenshot.png", { type: "image/png" });
+  dataTransfer.items.add(imageFile);
   await act(async () =>
     answerField().dispatchEvent(
       new DragEvent("dragenter", {
@@ -859,16 +875,13 @@ it("clears the workspace overlay after a stopped reply drop and attaches only to
       .getComposerDraft(key)!
       .files.map((file) => file.name),
   ).toEqual(["screenshot.txt"]);
-  await act(async () => {
-    await expect
-      .poll(() =>
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(key)
-          ?.images.map((image) => image.name),
-      )
-      .toEqual(["screenshot.png"]);
-  });
+  await act(async () => finishPreparation({ ok: true, file: imageFile, recompressed: false }));
+  expect(
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft(key)
+      ?.images.map((image) => image.name),
+  ).toEqual(["screenshot.png"]);
   expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.images ?? []).toEqual([]);
   expect(onWorkspaceFiles).not.toHaveBeenCalled();
   expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.files ?? []).toEqual([]);
@@ -933,7 +946,8 @@ it.each(["question-test", "foreign-environment"])(
     expect(answerField().value).toBe(
       formatInlineContextReference(threadContextReference(record)) + " ",
     );
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.filter(isContentRequest)).toEqual([]);
+    fetchSpy.mockRestore();
   },
 );
 

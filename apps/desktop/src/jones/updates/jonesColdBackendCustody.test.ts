@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture owns the emitted module and every child under its scratch root.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture owns the emitted module and every child under its scratch root.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fixture paths are bounded by the creating layer.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fixture paths are bounded by the creating layer.
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { observeOwnedFixture } from "./jonesColdBackendCustody.testFixtures.ts";

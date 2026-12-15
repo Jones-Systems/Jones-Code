@@ -1,4 +1,6 @@
+import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { trimMessageText } from "@t3tools/shared/model";
 import { randomHex } from "../../lib/uuid";
 import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import {
@@ -20,10 +22,11 @@ export function buildQueuedThreadCreationStartTurnInput(input: {
   readonly settings: ThreadSettingsSnapshot;
   readonly serverResolvesWorktreeBase: boolean;
   readonly serverSupportsRepoFreshness?: boolean;
+  readonly serverSupportsAccountAutoRouting?: boolean;
   readonly inlineMessageContext?: boolean;
 }) {
   const { message, creation, settings } = input;
-  return buildProjectThreadStartTurnInput({
+  const start = buildProjectThreadStartTurnInput({
     projectId: creation.projectId,
     projectCwd: input.projectCwd,
     threadId: message.threadId,
@@ -32,7 +35,7 @@ export function buildQueuedThreadCreationStartTurnInput(input: {
     createdAt: message.createdAt,
     titleText: message.text,
     ...serializeComposerMessageForServer(
-      message.text.trim(),
+      trimMessageText(message.text),
       uploadedComposerContext(message.context, message.attachments, input.attachments),
       input.inlineMessageContext === true,
     ),
@@ -47,7 +50,18 @@ export function buildQueuedThreadCreationStartTurnInput(input: {
     ...(input.serverSupportsRepoFreshness && creation.baseFreshness !== undefined
       ? { baseFreshness: creation.baseFreshness }
       : {}),
+    ...(creation.repositories === undefined ? {} : { worktreeRepositories: creation.repositories }),
+    ...(creation.startsFromRepositoryDefaults === undefined
+      ? {}
+      : { startsFromRepositoryDefaults: creation.startsFromRepositoryDefaults }),
     serverResolvesWorktreeBase: input.serverResolvesWorktreeBase,
     worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
   });
+  return message.accountRouting === undefined
+    ? start
+    : ({
+        ...start,
+        accountRouting: message.accountRouting,
+        serverSupportsAccountAutoRouting: input.serverSupportsAccountAutoRouting === true,
+      } satisfies StartThreadTurnInput);
 }

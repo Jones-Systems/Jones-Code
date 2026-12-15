@@ -17,38 +17,21 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/gnomeCaptureBundle.ts":
       "dd4957590444b6d96dd436abca1236316a4524cfd30d300cfe180b39a1a43531",
     "apps/desktop/src/snapShot/GnomeCaptureSetup.ts":
-      "6326cc5a064f263e1d11c30404bb510779307bc15421ea6b8795309a12f3fb1e",
+      "0caeccef28de406fd45d2088497d9ca38a6fa7690227dd48c9273781b72e92cf",
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
-      "2817c375b8c32820a9a7c3ea82e1d3913a9266aa21cfea842e135f59382dab50",
+      "5ca3ae0ad5560bfcc27713f35dc928d04f143d51ee63d8a10e02761606afa5cf",
     "scripts/build-desktop-artifact.ts":
-      "4ee0e9d63a28338d31f96b84f54de98e12cac195008edca938f15093470e9873",
+      "46cd51480a52f3870847a9587d2d76e81daed296ff658b0987453dd5ea5237e7",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
-      "bb700a999ff5b196c822cb164dba5980fb75c6178e9cafc6f794f32a2c50f61f",
+      "f25bc78386ed6be81f9a2a04962600b3582f53ac5b0187594a233d183b77bb22",
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
-      "6e71e9b21ef42b679f725783b24aad1275eae4255b946019af98ce8a9b1a4300",
+      "09fc98cbde1bac83f440cab3b01b9abb02783fdaba9f57589261dfde02ce87bc",
     "apps/desktop/src/app/DesktopEarlyElectronStartup.ts":
-      "b89a17714fd4dd24061f07dd395e8900a27366e0a6111a4c8c20700076343b9a",
-  },
-  compiler: {
-    "tsconfig.base.json": "68c74b9c2b2295b28221b027a457f3837da638b59d89ee8a88a745cd1c981fe3",
-    "apps/web/tsconfig.json": "87733dd7a4202fad909854cabde0a2970d2377578a10b19875d61641474cf4c0",
-    "apps/web/vite.config.ts": "4505e22976f69bfec3f580562ffa5f1ef12491540cb7b168642e2ac9a99fb673",
-    "scripts/jones/tsrs/typecheck.ts":
-      "b9035485249e0e8c48a28554ea9f250de1efadf6e9b74a9c1e99a667d91bfd77",
-    "scripts/jones/tsrs/local-mac-capacity.ts":
-      "0380c7c1472686bdf0937129c90a3c2542b5a4d35922afadbfa9fb250cbd97cd",
-    "scripts/jones/tsrs/capacity-lock.ts":
-      "6ecee4732a1ba19bf26447941e1e134625d4aef87abb580815507de51ebff692",
-    "scripts/jones/worktree-setup/local-mac-admission.ts":
-      "b7dda78d068d2c460e21eb1eff45d4481e0470fd12ad12301e0b3132fc4e3596",
-    "scripts/jones/tsrs/identity.ts":
-      "88331f048d91498f9710332b1f1e9a839cdcdf86fdbbb4ec930346a67c3f94b9",
-    "scripts/jones/tsrs/task-cache.ts":
-      "f0924c7f2a11bd5da89cf645231e10d36d597618e8916bf6054723b9eb446625",
+      "3985233587a9852aac552461b33a80a66bf1b05b1680418b7b2f39534e4d8015",
   },
 } as const;
 

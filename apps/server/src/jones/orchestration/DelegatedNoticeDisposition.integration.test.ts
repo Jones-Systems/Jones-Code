@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -8,7 +9,9 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -209,6 +212,45 @@ const fixture = (
           event("node.updated", row.threadId, node(row, row.rootNodeId!, "root_turn", status)),
         );
       });
+    const releaseNotice = Effect.fnUntraced(function* (notice: OrchestrationV2Run) {
+      const providerThreadId = ProviderThreadId.make(`provider:${notice.id}`);
+      const activeAttemptId = RunAttemptId.make(`attempt:${notice.id}`);
+      yield* put(
+        event("provider-thread.updated", notice.threadId, {
+          id: providerThreadId,
+          driver,
+          providerInstanceId: instanceId,
+          providerSessionId: null,
+          appThreadId: notice.threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "not_loaded",
+          firstRunOrdinal: null,
+          lastRunOrdinal: null,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: notice.requestedAt,
+          updatedAt: notice.requestedAt,
+        }),
+      );
+      yield* put(
+        event("run-attempt.created", notice.threadId, {
+          id: activeAttemptId,
+          runId: notice.id,
+          attemptOrdinal: 1,
+          rootNodeId: notice.rootNodeId!,
+          providerInstanceId: instanceId,
+          providerThreadId,
+          providerTurnId: null,
+          reason: "initial",
+          status: "pending",
+          startedAt: null,
+          completedAt: null,
+        }),
+      );
+      yield* putRun({ ...notice, providerThreadId, activeAttemptId, queueHeld: false });
+    });
     const task = (
       owner: OrchestrationV2Run,
       id: NodeId,
@@ -414,6 +456,7 @@ const fixture = (
       seedRun,
       putMessage,
       putTask,
+      releaseNotice,
       run,
       message,
       projection,
@@ -491,7 +534,7 @@ it.effect.each(["cancelled_before_start", "cancelled_after_start"] as const)(
         later === "cancelled_after_start" ? "cancelled" : "completed",
         later === "cancelled_after_start"
           ? "Child task ended with status cancelled."
-          : "Child task completed without an assistant result.",
+          : "Original executed result",
         later === "cancelled_after_start" ? f.later.id : second!.origin.id,
       );
     }).pipe(Effect.provide(testLayer)),
@@ -564,9 +607,8 @@ it.effect.each([-8, 0])(
       yield* f.seedRun(human);
       const message = f.message(human, "Three delegated tasks failed");
       yield* f.putMessage(message);
-      const completion = yield* f.waitForAncestor;
       yield* f.cancel(f.cohorts[0]!.delivery);
-      assert.isTrue(Option.isSome(yield* Fiber.join(completion)));
+      yield* f.assertWaiting;
       const child = yield* f.projection();
       assert.equal(child.runs.find((row) => row.id === human.id)?.status, "queued");
       assert.isTrue(child.runs.find((row) => row.id === human.id)?.queueHeld);
@@ -574,6 +616,10 @@ it.effect.each([-8, 0])(
         child.messages.find((row) => row.id === message.id),
         message,
       );
+      const completion = yield* f.waitForAncestor;
+      yield* f.cancel(human);
+      yield* f.orchestrator.finalizeDelegatedTask(f.childId);
+      assert.isTrue(Option.isSome(yield* Fiber.join(completion)));
       yield* f.assertFinalized("completed", "Original executed result", f.cohorts[0]!.origin.id);
     }).pipe(Effect.provide(testLayer)),
 );
@@ -609,23 +655,15 @@ it.effect.each([
 ] as const)("cancelling only automatic delivery preserves Waiting for %s", (duty) =>
   Effect.gen(function* () {
     const f = yield* fixture({
+      cohorts: duty === "runnable_notice" ? 2 : 1,
       initialStatus: duty === "failover" ? "failed" : "completed",
       later: duty === "failover" ? "cancelled_before_start" : "failed_before_start",
     });
     const cohort = f.cohorts[0]!;
-    if (duty === "runnable_notice") {
-      const runnable = {
-        ...f.run(f.childId, "runnable-notice", 4, "queued", false),
-        queueHeld: false,
-      };
-      yield* f.seedRun(runnable);
-      yield* f.putMessage(
-        f.message(runnable, "Three delegated tasks failed", {
-          parentRunId: f.later.id,
-          generation: 1,
-          taskIds: [],
-        }),
-      );
+    const runnable = f.cohorts[1]?.delivery;
+    if (runnable !== undefined) {
+      // Queue advancement can inspect this wake as soon as the first one is cancelled.
+      yield* f.releaseNotice(runnable);
     }
     if (duty === "live_grandchild") {
       yield* f.putTask({ ...cohort.tasks[0]!, status: "running", result: null, completedAt: null });
@@ -696,17 +734,17 @@ it.effect.each([
     yield* f.assertWaiting;
     const child = yield* f.projection();
     assert.equal(child.runs.find((row) => row.id === cohort.delivery.id)?.status, "cancelled");
-    assert.isTrue(child.subagents.every((row) => row.completionDelivery?.state === "disposed"));
-    if (duty === "live_grandchild") assert.equal(child.subagents[0]?.status, "running");
-    if (duty === "runnable_notice") {
-      assert.isTrue(
-        child.runs.some(
-          (row) =>
-            row.userMessageId === MessageId.make("message:runnable-notice") &&
-            (row.status === "queued" || row.status === "starting") &&
-            !row.queueHeld,
-        ),
+    for (const task of cohort.tasks) {
+      assert.equal(
+        child.subagents.find((row) => row.id === task.id)?.completionDelivery?.state,
+        "disposed",
       );
+    }
+    if (duty === "live_grandchild") assert.equal(child.subagents[0]?.status, "running");
+    if (runnable !== undefined) {
+      const remaining = child.runs.find((row) => row.id === runnable.id);
+      assert.oneOf(remaining?.status, ["queued", "starting"]);
+      assert.isFalse(remaining?.queueHeld);
     }
     if (duty === "restart_continuation") {
       assert.equal(

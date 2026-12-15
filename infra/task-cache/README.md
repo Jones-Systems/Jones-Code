@@ -21,6 +21,34 @@ The production database’s `scopes` and `deployment` records control repository
 
 The CI read identity is named `ci-reader`. Its raw token belongs in the GitHub repository secret `T3_TASK_CACHE_READ_TOKEN`; `readers.json` maps that name to the token’s SHA-256 hex digest. To rotate it, replace that digest, deploy, then replace the GitHub secret. Keep the optional private `ci-reader.json` file as `{ "name": "ci-reader", "token": "…" }` for the smoke test to verify read-only restoration; without it, smoke uses the operator’s saved credential. Never commit these files. The read credential cannot upload artifacts or telemetry. Release jobs lack OIDC and their telemetry is not recorded.
 
+## Jones deployment
+
+`JONES_TASK_CACHE_PROFILE=jones` deploys a separate `JonesTaskCache` stack for `Jones-Systems/Jones-Code`: the `jones-task-cache` Worker, D1 databases and R2 buckets, with state in the Cloudflare state store `jones-task-cache-state`. It never shares names, state or credentials with the `T3TaskCache` stack, and unset variables leave the upstream deployment unchanged.
+
+| Input                                           | Meaning                                                                                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Required. The account ID pins the state store and resources to one account.                                                                                                                                                    |
+| `READER_KEYS`                                   | Required. `{"ci-reader":"<sha256 hex of the read token>"}`.                                                                                                                                                                    |
+| `DEVELOPER_KEYS`                                | Required. Supply the empty JSON object `{}`.                                                                                                                                                                                   |
+| `ALLOWED_WRITER_WORKFLOW_REFS`                  | Required. Comma- or space-separated `Jones-Systems/Jones-Code/.github/workflows/<file>.yml@refs/heads/main`.                                                                                                                   |
+| `AXIOM_TOKEN` or `AXIOM_API_KEY`                | Optional. Without one, or with `TASK_CACHE_DISABLE_AXIOM=1`, the Axiom provider, observability resources, dashboard output and Worker exporter are all omitted. D1 savings, cleanup schedules and `/telemetry` are unaffected. |
+
+Jones deployments never read `~/.config/t3-task-cache`, and deployment fails before any Cloudflare call when a registry or the workflow list is missing or malformed. Jones resources are created rather than adopted, and migration `0003` drops the cache tables of whatever database it runs against. The D1 provider still treats an existing database with the same name as ours, so the first deployment must go through a plan that creates both D1 databases and both R2 buckets.
+
+```sh
+cd infra/task-cache
+export JONES_TASK_CACHE_PROFILE=jones CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=…
+export READER_KEYS='{"ci-reader":"…"}' DEVELOPER_KEYS='{}'
+export ALLOWED_WRITER_WORKFLOW_REFS='Jones-Systems/Jones-Code/.github/workflows/ci.yml@refs/heads/main'
+alchemy plan --stage prod
+alchemy deploy --stage prod
+node scripts/seed-jones-scope.mjs --database-id <index database UUID> --worker-url <deployed Worker URL>
+```
+
+The seed script registers the `t3code` scope with endpoint `https://<worker-host>/projects/t3code` (no trailing slash or credentials), repository `Jones-Systems/Jones-Code` (ID `1394424242`, owner `320115260`), branch `refs/heads/main` and `pull_requests = 0`. It checks the database name through the Cloudflare API, inserts only a missing row, leaves a matching row untouched, rejects any identity drift or foreign scope, and reads back both `scopes` and `deployment`. `--dry-run` only reads, and `--print-sql` prints the statement without a network call.
+
+Clients read with the `X-Jones-Task-Cache-Read-Token` header (`VP_REMOTE_CACHE_HEADER_X_JONES_TASK_CACHE_READ_TOKEN`) and a clean endpoint, so the token stays out of the URL and OIDC audience. Artifact uploads and telemetry require GitHub OIDC with the exact clean endpoint as the audience. The scope must have writes enabled and pull requests disabled. The token must come from a `push` to `refs/heads/main` in the pinned repository, with an allowlisted `workflow_ref`.
+
 ## Add a contributor or machine
 
 ```sh
@@ -46,19 +74,19 @@ Our repository’s CI explicitly installs the Vite+ hook. Same-repository PRs ta
 ```sh
 node infra/task-cache/scripts/smoke.ts
 vp run --filter @t3tools/task-cache test
-vp run --filter @t3tools/task-cache typecheck
+vp run check
 ```
 
 The smoke check uploads a unique fixture, restores its output into a cold second directory, changes its input, and confirms recomputation. It also checks that anonymous reads and uploads are rejected. Cacheable commands must run through `vp run`; direct `vp test` or `vp check` invocations do not use this cache.
 
 ## Native clients
 
-`/projects/t3code/native-clients/<platform>/<variant>/<expo-fingerprint>` stores simulator and emulator development clients for `scripts/mobile-native-client.ts` in a separate `-native-clients` R2 bucket with 30-day retention. Unlike Vite Task entries, the Expo fingerprint is portable, so a client built on any Mac or Linux machine serves every other one. The `Mobile Dev Client` workflow builds them on Blacksmith and uploads as the writer `ci-native-clients` (`node infra/task-cache/scripts/manage.ts add-writer ci-native-clients`, deploy, then put the token from the file it writes in the repository secret `T3_NATIVE_CLIENT_WRITE_TOKEN`); without that secret the workflow builds nothing. Readers download; writers upload through R2 multipart in 64 MB parts, because Workers cap request bodies. The uploader's bundle digest is stored as object metadata and checked by the client before it installs anything.
+`/projects/t3code/native-clients/<platform>/<variant>/<fingerprint>` stores simulator and emulator development clients for `scripts/mobile-native-client.ts` in a separate `-native-clients` R2 bucket with 30-day retention. `apps/mobile` clients are keyed by the Expo fingerprint under `development[-<abi>]`, `apps/mobile-nitro` clients by `apps/mobile-nitro/scripts/native-fingerprint.ts` under `nitro-development[-<abi>]`. Unlike Vite Task entries, both fingerprints are portable, so a client built on any Mac or Linux machine serves every other one. The `Mobile Dev Client` workflow builds them on Blacksmith and uploads as the writer `ci-native-clients` (`node infra/task-cache/scripts/manage.ts add-writer ci-native-clients`, deploy, then put the token from the file it writes in the repository secret `T3_NATIVE_CLIENT_WRITE_TOKEN`); without that secret the workflow builds nothing. Readers download; writers upload through R2 multipart in 64 MB parts, because Workers cap request bodies. The uploader's bundle digest is stored as object metadata and checked by the client before it installs anything.
 
 ## Current limits
 
 - Vite Task separates operating systems and CPU architectures. macOS results do not satisfy Linux CI; Linux developer machines can populate compatible CI results.
-- The current protocol retains one result for each execution key. Competing source versions can overwrite each other's entry. Inputs are validated before reuse, so this causes misses rather than stale hits. Merging to main does not promote or reset the cache.
+- Each execution key keeps its most recent results (eight in our deployment, the scope's `entries_per_key`), and a fetch returns them all as candidates. Older results are retired, so many competing source versions can still evict each other. Inputs are validated before reuse, so this causes misses rather than stale hits. Merging to main does not promote or reset the cache.
 - A local hit makes no remote request and is not uploaded retroactively. Clear only an isolated worktree's task cache when testing uploads of an already-cached task.
 - Production retains results for seven days within a 64 GB budget. Remote errors fall back to execution. `VP_REMOTE_CACHE=off vp run ...` disables the remote tier for one invocation.
 
@@ -66,7 +94,7 @@ The smoke check uploads a unique fixture, restores its output into a cold second
 
 Alchemy also owns the `t3-task-cache-traces` Axiom dataset, its ingest-only Worker token, a savings dashboard, and a separate retained D1 database for lifetime counters. Deployment needs an Axiom Alchemy profile or `AXIOM_TOKEN`/`AXIOM_ORG_ID` as well as Cloudflare credentials. Contributor machines never receive the Axiom token.
 
-Both `vp run` and its `vpr` shortcut invoke the hook. The hook observes Vite+'s atomic `last-summary.json` files, including nested runs. It reports package/task names, confirmed local and remote hits, avoided task runtime, developer identity, host, OS/architecture, and CI run ID. It does not send commands, arguments, source paths, environment variables, or task output. Developer identity comes from the authenticated cache writer; CI uses GitHub's verified OIDC actor. Same-repository PRs may upload artifacts as well as telemetry. Fork jobs do not install the hook or report telemetry.
+Both `vp run` and its `vpr` shortcut invoke the hook. The hook observes Vite+'s atomic `last-summary.json` files, including nested runs. It reports package/task names, confirmed local and remote hits, avoided task runtime, developer identity, host, OS/architecture, and CI run ID. For executed tasks it adds why the lookup missed as one category (cold, directory entries, file content, config/environment, remote failure by HTTP status class, or unknown) and whether the upload failed. Vite+ names only the first difference it finds. It does not send commands, arguments, source paths, environment variables, error messages, or task output. Developer identity comes from the authenticated cache writer; CI uses GitHub's verified OIDC actor. Same-repository PRs may upload artifacts as well as telemetry. Fork jobs do not install the hook or report telemetry.
 
 Reports spool locally and retry on subsequent commands. The completion hook queues the final summary, including failed runs. Local runs start a detached, short-lived Node process; CI awaits its bounded flush before the runner can terminate it. Collection or export failures never change the task exit status. No background service is installed. Queues retain at most 2,000 reports, each sent with a three-second timeout and a 15-second budget per flush. Stable report IDs and transactional D1 receipts prevent duplicate lifetime increments. Receipts expire after 31 days; accepted reports must be less than 30 days old. Lifetime totals survive raw trace expiration and are re-exported hourly, including inactive developers and hosts. Collection starts when the hook is installed; existing cache history is not backfilled.
 

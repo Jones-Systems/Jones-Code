@@ -187,6 +187,26 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "v2 acceptance echoes the exact prompt as a user message before reporting running",
+  async (t) => {
+    const p = await peer(t);
+    const prompt = [{ type: "text", text: "JE06-unit-M2-edited" }];
+    NodeAssert.deepEqual(await p.rpc("session/prompt", { sessionId: p.sessionId, prompt }), {});
+    await p.until((f) => f.params?.update?.stopReason === "end_turn");
+    const updates = p.frames
+      .filter((f) => f.method === "session/update" && f.params.sessionId === p.sessionId)
+      .map((f) => f.params.update);
+    const echo = updates.findIndex((u) => u.sessionUpdate === "user_message");
+    const running = updates.findIndex((u) => u.state === "running");
+    const idle = updates.findIndex((u) => u.state === "idle");
+    NodeAssert.ok(echo >= 0 && echo < running && running < idle);
+    NodeAssert.deepEqual(updates[echo].content, prompt);
+    NodeAssert.match(updates[echo].messageId, /^user-[a-f0-9-]{36}$/);
+    NodeAssert.equal(updates.filter((u) => u.sessionUpdate === "user_message").length, 1);
+  },
+);
+
 NodeTest.test("duplicate prompt deliveries are counted, never hidden by the stub", async (t) => {
   const p = await peer(t);
   const prompt = {

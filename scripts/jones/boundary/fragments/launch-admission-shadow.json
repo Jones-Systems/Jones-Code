@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "launch-admission-shadow",
+  "jonesOwnedPaths": ["apps/server/src/jones/launchAdmission/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
+import type { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import { overlaps } from "../ordinaryCheckout/CheckoutTarget.ts";
 import {
   assertCheckedDatabaseOwner,
@@ -40,7 +41,7 @@ import { captureRuntimeUseSession } from "./RuntimeUseSession.ts";
 import { makeRuntimeUseStore } from "./RuntimeUseStore.ts";
 import type { CodexCapturedProducerIdentity } from "../provider/codex/CodexCapturedLifetime.ts";
 import {
-  captureRuntimeUseWorkspace,
+  captureProviderOpenWorkspace,
   assertRuntimeUseDefaultWorkspace,
 } from "./RuntimeUseWorkspace.ts";
 
@@ -162,7 +163,7 @@ export const make = Effect.gen(function* () {
   const withWorkspace = Effect.fn("RuntimeUseOpenGuard.withWorkspace")(function* <A, E, R>(
     input: OpenInput,
     effect: Effect.Effect<A, E, R>,
-  ): Effect.fn.Return<A, E | RuntimeUseError, R> {
+  ): Effect.fn.Return<A, E | RuntimeUseError | ProviderWorkspaceMissingError, R> {
     if (Option.isNone(held)) return yield* effect;
     if (Option.isNone(storage))
       return yield* new RuntimeUseError({ reason: "runtime_use_owner_without_actual_database" });
@@ -172,7 +173,7 @@ export const make = Effect.gen(function* () {
       Effect.mapError(runtimeUseError),
     );
     const snapshot = yield* readScope(sql, input);
-    const workspace = yield* captureRuntimeUseWorkspace(snapshot.target.path);
+    const workspace = yield* captureProviderOpenWorkspace(snapshot.target.path, input.threadId);
     const revalidateWorkspace = workspace.revalidate.pipe(
       Effect.andThen(revalidateRuntimeUseConversation(snapshot.target.conversation)),
       Effect.andThen(

@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 // Manual source diagnostic only. No result from this entry is qualification evidence.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -605,6 +606,7 @@ async function main(args) {
       baselineWriterP95Ms: baseline.writer.p95,
       baselineWriterP99Ms: baseline.writer.p99,
       baselineLoopP99Ms: baseline.loop.p99,
+      // Deliberately the uncapped windows; see official.churnComparator in the receipt.
       baselineChurn: baseline.churnWindows,
     });
   } catch (cause) {
@@ -707,6 +709,10 @@ async function main(args) {
     official: {
       predicates: report?.predicates ?? null,
       decision: report ? qualificationDecision(report.predicates, requiredNativePredicates) : null,
+      // The pinned diagnostic workload keeps its original churn reference. It differs
+      // from qualify.mjs, which compares churn against cappedChurnWindows.
+      churnComparator:
+        "baseline.churnWindows: uncapped, run after the capped windows; not the qualification churn comparator",
     },
     meaning:
       "Permanently ineligible diagnostic. A favorable control cannot replace resource qualification, its full observation or its unchanged baseline.",

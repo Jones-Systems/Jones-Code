@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Same-build process bootstrap only; no provider launcher or inherited loader hooks.
+// oxlint-disable effecttsgo/node-builtin-import -- Same-build process bootstrap only; no provider launcher or inherited loader hooks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -68,6 +68,8 @@ export async function currentBuildIdentity(): Promise<string> {
   }
   return hash.digest("hex");
 }
+/** binMain enables the CLI compile cache for the private compute command only with this marker. */
+export const COMPILE_CACHE_ENV = "JONES_SERVER_COMPUTE_COMPILE_CACHE";
 export function minimalWorkerEnvironment(
   source: NodeJS.ProcessEnv,
   sea: boolean,
@@ -92,6 +94,14 @@ export function minimalWorkerEnvironment(
   if (electron) result.ELECTRON_RUN_AS_NODE = "1";
   // SEA treats argv flags as application arguments; NODE_OPTIONS is deliberately replaced, never inherited.
   if (sea) result.NODE_OPTIONS = "--max-old-space-size=256";
+  // Mirror enableCliCompileCache: never for SEA, AppImage, or NODE_DISABLE_COMPILE_CACHE (Node
+  // lets it override enableCompileCache). The child resolves the CLI's plain cache directory, not
+  // the desktop backend's prepared one, so its cache root travels with the marker.
+  // NODE_COMPILE_CACHE stays uninherited; V8 rejects entries whose source hash differs.
+  if (!sea && !source.APPIMAGE && !source.NODE_DISABLE_COMPILE_CACHE) {
+    result[COMPILE_CACHE_ENV] = "1";
+    if (source.XDG_CACHE_HOME) result.XDG_CACHE_HOME = source.XDG_CACHE_HOME;
+  }
   return result;
 }
 export async function resolveWorkerCommand(

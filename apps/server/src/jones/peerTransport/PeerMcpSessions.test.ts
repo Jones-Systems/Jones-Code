@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { EnvironmentId, PeerLinkError } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -16,6 +17,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import * as PeerMonitor from "../remoteDelegation/PeerMonitor.ts";
+import { layerCallingEnvironment } from "./CallingEnvironment.testkit.ts";
 
 const input = {
   environmentId: EnvironmentId.make("session-test"),
@@ -59,7 +61,30 @@ const clientLayer = (http: HttpClient.HttpClient, linkLayer = links) =>
   PeerMcpClient.layer.pipe(
     Layer.provide(linkLayer),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+    Layer.provide(layerCallingEnvironment),
   );
+
+it.effect("reports an unreachable peer before opening a session", () =>
+  Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client.call({ ...input, tool: "t3_thread_read" }).pipe(Effect.flip);
+    expect(failure).toMatchObject({
+      code: "orchestration_error",
+      deliveryDisposition: "destination_unreachable",
+    });
+  }).pipe(
+    Effect.provide(
+      clientLayer(
+        HttpClient.make(() => Effect.die("Unexpected request")),
+        Layer.mock(PeerLinks.PeerLinks)({
+          currentGeneration: () => Effect.succeedNone,
+          resolve: () =>
+            Effect.fail(new PeerLinkError({ reason: "unreachable", message: "Laptop is asleep" })),
+        }),
+      ),
+    ),
+  ),
+);
 
 it.effect("cold callers share one initialization while every call resolves its peer afresh", () =>
   Effect.gen(function* () {
@@ -348,14 +373,13 @@ it.effect(
         yield* Deferred.await(started);
         // A remote route's handshake bound, well inside the 60-second per-request deadline.
         yield* TestClock.adjust("10 seconds");
-        expect(yield* Fiber.join(stalled)).toMatchObject({
+        const failure = yield* Fiber.join(stalled);
+        expect(failure).toMatchObject({
           code: "orchestration_error",
-          message: "The linked environment stopped answering.",
+          message: expect.stringContaining("The call did not run there."),
         });
         expect(calls).toBe(0);
-        expect(outcomes).toEqual([
-          { generation: "generation-1", error: "The linked environment stopped answering." },
-        ]);
+        expect(outcomes).toEqual([{ generation: "generation-1", error: failure.message }]);
         // The failed opening is not cached: the next call opens afresh and clears the failure.
         expect(yield* client.call(input)).toEqual({ ok: true });
         expect(opens).toBe(2);
@@ -511,6 +535,7 @@ it.effect("a delayed old-session 404 cannot evict the new cached session", () =>
         PeerMcpClient.layer.pipe(
           Layer.provide(links),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          Layer.provide(layerCallingEnvironment),
         ),
       ),
     );
@@ -565,6 +590,7 @@ it.effect.each(["wrong initialize ID", "wrong protocol version", "notification r
         PeerMcpClient.layer.pipe(
           Layer.provide(links),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          Layer.provide(layerCallingEnvironment),
         ),
       ),
     );
@@ -604,6 +630,7 @@ it.effect("preserves typed refusals in JSON-RPC error.data", () => {
       PeerMcpClient.layer.pipe(
         Layer.provide(links),
         Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+        Layer.provide(layerCallingEnvironment),
       ),
     ),
   );
@@ -663,6 +690,7 @@ it.effect.each(["execute", "body"] as const)(
           expect(result.failure.code).toBe("orchestration_error");
           expect(result.failure.message).toContain("not replayed");
           expect(result.failure.message).toContain("Reconcile");
+          expect(result.failure.deliveryDisposition).toBeUndefined();
         }
         expect(cancelled).toBe(1);
         expect(calls).toBe(1);
@@ -673,6 +701,7 @@ it.effect.each(["execute", "body"] as const)(
           PeerMcpClient.layer.pipe(
             Layer.provide(links),
             Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+            Layer.provide(layerCallingEnvironment),
           ),
         ),
       );
@@ -739,6 +768,7 @@ it.effect.each(["interrupt", "deadline"] as const)(
           PeerMcpClient.layer.pipe(
             Layer.provide(links),
             Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+            Layer.provide(layerCallingEnvironment),
           ),
         ),
       );
@@ -785,6 +815,7 @@ it.effect("allows a supported 50-second remote wait plus body-read margin", () =
         PeerMcpClient.layer.pipe(
           Layer.provide(links),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          Layer.provide(layerCallingEnvironment),
         ),
       ),
     );

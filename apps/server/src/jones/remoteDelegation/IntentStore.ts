@@ -5,6 +5,7 @@ import {
   NodeId,
   OrchestratorMcpFailure,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2Subagent,
   ProviderDriverKind,
   ProviderInstanceId,
   RemoteAdmissionDigest,
@@ -17,6 +18,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,9 +27,16 @@ import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { canonicalJson, PRUNE_BATCH_SIZE } from "./shared.ts";
+import { readStopAfterRemoteReservation } from "../provider/RecoveryStartParentStop.ts";
+import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 
 type LaunchTool = typeof ProjectToolkit.tools.t3_thread_launch;
+const ConcreteRemoteLaunch = Schema.Struct({
+  ...ProjectToolkit.tools.t3_thread_launch.parametersSchema.fields,
+  modelSelection: Schema.optional(ModelSelection),
+});
 export type LaunchResult = Tool.Success<LaunchTool>;
 type Request = Extract<
   OrchestrationV2ServerCommand,
@@ -37,8 +46,9 @@ export interface IntentEnvelope {
   readonly scope: Pick<McpThreadInvocationScope, "environmentId" | "requestNamespace" | "thread">;
   readonly environmentId: EnvironmentId;
   readonly linkedAt: string;
+  readonly linkGeneration?: string;
   readonly label: string;
-  readonly launch: Tool.Parameters<LaunchTool>;
+  readonly launch: typeof ConcreteRemoteLaunch.Type;
   readonly request: Omit<Request, "remoteChild">;
 }
 export interface Intent {
@@ -48,7 +58,7 @@ export interface Intent {
   readonly launched: LaunchResult | null;
   readonly taskId: NodeId | null;
   readonly launchStarted: boolean;
-  readonly admission: OrchestratorMcpFailure["remoteAdmission"] | null;
+  readonly admission: typeof StoredAdmission.Type | null;
   readonly status: "pending" | "recorded" | "stopped" | "denied";
 }
 interface Row {
@@ -81,8 +91,9 @@ const StoredEnvelope = Schema.Struct({
   }),
   environmentId: EnvironmentId,
   linkedAt: Schema.String,
+  linkGeneration: Schema.optionalKey(Schema.NonEmptyString),
   label: Schema.String,
-  launch: ProjectToolkit.tools.t3_thread_launch.parametersSchema,
+  launch: ConcreteRemoteLaunch,
   request: Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
     commandId: CommandId,
@@ -100,6 +111,7 @@ const StoredAdmission = Schema.Struct({
   id: Schema.NonEmptyString,
   bindingDigest: RemoteAdmissionDigest,
   status: RemoteAdmissionStatus,
+  firstExactHold: Schema.optionalKey(Schema.Boolean),
 });
 const decodeEnvelope = Schema.decodeUnknownSync(StoredEnvelope);
 const decodeLaunched = Schema.decodeUnknownSync(
@@ -122,11 +134,19 @@ const decode = (row: Row): Intent => ({
   status: row.status,
 });
 
+/** The wire key a parent thread's delegate key launches under; stable across its credentials. */
+export const delegateLaunchKey = (parentThreadId: ThreadId, key: string) =>
+  `delegate:${parentThreadId}:${key}`;
+
 /** The intent commits before any remote mutation. Replays retain the original scope and payload. */
 const compiledIs1 = Schema.is(OrchestratorMcpFailure);
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const hasSubagentProjection = makeJonesTablePresence(sql)(
+    "orchestration_v2_projection_subagents",
+  );
+  const runtimeStop = makeRuntimeStopMethods(sql);
   const read = (commandId: CommandId) =>
     sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`;
   const find = Effect.fn("RemoteDelegationIntentStore.find")(function* (
@@ -142,11 +162,57 @@ export const make = Effect.gen(function* () {
       });
     return yield* Effect.try({ try: () => decode(row), catch: storageFailure });
   });
-  const prepare = (commandId: CommandId, request: unknown, envelope: IntentEnvelope) =>
+  /**
+   * Earlier command ids include the credential that first used a key.
+   * The parent thread's launch key still finds that intent.
+   */
+  const findByCallerKey = Effect.fn("RemoteDelegationIntentStore.findByCallerKey")(function* (
+    parentThreadId: ThreadId,
+    launchKey: string,
+    request: unknown,
+  ) {
+    const row = (yield* sql<Row>`SELECT * FROM jones_remote_delegation_intents
+      WHERE json_extract(envelope_json, '$.kind') IS NULL
+        AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+        AND json_extract(envelope_json, '$.launch.clientRequestId') = ${launchKey}
+      ORDER BY created_at, command_id LIMIT 1`.pipe(Effect.mapError(storageFailure)))[0];
+    if (row === undefined) return undefined;
+    return yield* find(row.command_id, request);
+  });
+  const lookupSnapshot = <A, E>(
+    parentThreadId: ThreadId,
+    launchKey: string,
+    inspect: (intents: ReadonlyArray<Intent>) => Effect.Effect<A, E>,
+  ) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
-          const previous = yield* find(commandId, request);
+          // The launch key predates the current thread-scoped command ID, so inspect
+          // every retained credential-era intent before assigning ownership.
+          const rows = yield* sql<Row>`SELECT * FROM jones_remote_delegation_intents
+          WHERE json_extract(envelope_json, '$.kind') IS NULL
+            AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+            AND json_extract(envelope_json, '$.launch.clientRequestId') = ${launchKey}`;
+          const intents = yield* Effect.try({ try: () => rows.map(decode), catch: storageFailure });
+          return yield* inspect(intents);
+        }),
+      )
+      .pipe(NodeSqliteClient.readOnly, Effect.mapError(storageFailure));
+  const prepare = (
+    commandId: CommandId,
+    request: unknown,
+    envelope: IntentEnvelope,
+    callerLaunchKey?: string,
+  ) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const previous =
+            (yield* find(commandId, request)) ??
+            // Inside the transaction, so two credentials racing on one key resolve to one row.
+            (callerLaunchKey === undefined
+              ? undefined
+              : yield* findByCallerKey(envelope.request.parentThreadId, callerLaunchKey, request));
           if (previous !== undefined) return previous;
           const now = DateTime.formatIso(yield* DateTime.now);
           yield* sql`INSERT INTO jones_remote_delegation_intents
@@ -167,6 +233,8 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError((error) => (compiledIs1(error) ? error : storageFailure())));
   return {
     find,
+    findByCallerKey,
+    lookupSnapshot,
     get: (commandId: CommandId) =>
       read(commandId).pipe(
         Effect.flatMap((rows) =>
@@ -179,7 +247,8 @@ export const make = Effect.gen(function* () {
       ),
     prepare,
     byTask: (taskId: NodeId) =>
-      sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}`.pipe(
+      sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
+        AND json_extract(envelope_json, '$.kind') IS NULL`.pipe(
         Effect.flatMap((rows) =>
           Effect.try({
             try: () => (rows[0] === undefined ? undefined : decode(rows[0])),
@@ -188,10 +257,7 @@ export const make = Effect.gen(function* () {
         ),
         Effect.mapError(storageFailure),
       ),
-    admission: (
-      commandId: CommandId,
-      admission: NonNullable<OrchestratorMcpFailure["remoteAdmission"]>,
-    ) =>
+    admission: (commandId: CommandId, admission: NonNullable<Intent["admission"]>) =>
       sql`UPDATE jones_remote_delegation_intents SET admission_json = ${encodeJson(admission)} WHERE command_id = ${commandId} AND status = 'pending'`.pipe(
         Effect.asVoid,
         Effect.mapError(storageFailure),
@@ -201,11 +267,49 @@ export const make = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(storageFailure),
       ),
-    beginLaunch: (commandId: CommandId) =>
-      sql`UPDATE jones_remote_delegation_intents SET launch_started = 1 WHERE command_id = ${commandId} AND status = 'pending'`.pipe(
-        Effect.asVoid,
+    captureUnsubmittedLink: (commandId: CommandId, generation: string) =>
+      sql`UPDATE jones_remote_delegation_intents
+          SET envelope_json = json_set(envelope_json, '$.linkGeneration', ${generation})
+          WHERE command_id = ${commandId} AND status = 'pending' AND launch_started = 0
+            AND json_extract(envelope_json, '$.linkGeneration') IS NULL
+          RETURNING command_id`.pipe(
+        Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),
         Effect.mapError(storageFailure),
       ),
+    // Claim on the writer shared by the accepted Stop and task result. The
+    // network request starts only after this transaction commits.
+    claimLaunch: (
+      intent: Intent,
+      readTask: Effect.Effect<OrchestrationV2Subagent | undefined, OrchestratorMcpFailure>,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const task = yield* readTask;
+            if (task?.result !== null || task.runId !== intent.envelope.request.parentRunId)
+              return "task_ended" as const;
+            const { parentThreadId, parentRunId } = intent.envelope.request;
+            const [reservation] = yield* readStopAfterRemoteReservation(
+              sql,
+              parentThreadId,
+              intent.commandId,
+              task.id,
+              parentRunId,
+            );
+            if (reservation === undefined) return yield* storageFailure();
+            if (
+              reservation.stopped === 1 ||
+              (yield* runtimeStop.hasRunFence(parentThreadId, parentRunId)) ||
+              (yield* runtimeStop.hasAttributedRunStop(parentThreadId, parentRunId))
+            )
+              return "parent_stopped" as const;
+            const claimed = yield* sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
+            WHERE command_id = ${intent.commandId} AND task_id = ${task.id} AND status = 'pending'
+            RETURNING command_id`;
+            return claimed.length === 1 ? ("claimed" as const) : ("task_ended" as const);
+          }),
+        )
+        .pipe(Effect.mapError(storageFailure)),
     // One undecodable row must not stop recovery of the others. It stays pending,
     // untouched, and is reported; reads of that exact row still fail as storage errors.
     pending:
@@ -238,19 +342,27 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     /**
-     * Deletes intents that have left `pending` and were created before `cutoff`, in bounded
-     * batches. A pending intent is never removed: it may still owe a launch or a stop.
+     * Prunes old finished intents in bounded batches. A retained task owns its request key,
+     * including the closure evidence that can confirm an enclosing Stop without a child binding.
      */
     pruneFinished: Effect.fn("RemoteDelegationIntentStore.pruneFinished")(function* (
       cutoff: string,
     ) {
+      const taskExists = (yield* hasSubagentProjection)
+        ? sql`EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents AS task
+            WHERE task.subagent_id = intent.task_id
+              AND task.thread_id = json_extract(intent.envelope_json, '$.request.parentThreadId')
+          )`
+        : sql`intent.task_id IS NOT NULL`;
       let removed = 0;
       while (true) {
         const batch = yield* sql<{ readonly command_id: string }>`
           DELETE FROM jones_remote_delegation_intents
           WHERE command_id IN (
-            SELECT command_id FROM jones_remote_delegation_intents
-            WHERE status != 'pending' AND created_at < ${cutoff}
+            SELECT intent.command_id FROM jones_remote_delegation_intents AS intent
+            WHERE intent.status != 'pending' AND intent.created_at < ${cutoff}
+              AND NOT CASE WHEN json_valid(intent.envelope_json) THEN ${taskExists} ELSE 0 END
             LIMIT ${PRUNE_BATCH_SIZE}
           )
           RETURNING command_id`;
@@ -294,7 +406,11 @@ export const FollowUpEnvelope = Schema.Struct({
 export type FollowUpEnvelope = typeof FollowUpEnvelope.Type;
 export interface FollowUpIntent extends Omit<Intent, "envelope" | "launched"> {
   readonly envelope: FollowUpEnvelope;
-  readonly launched: typeof OrchestratorMcpThreadSendResult.Type | null;
+  readonly launched: OrchestratorMcpThreadSendResult | null;
+}
+interface FollowUpRequest {
+  readonly environmentId: EnvironmentId;
+  readonly arguments: Readonly<Record<string, unknown>> & { readonly clientRequestId: string };
 }
 const decodeFollowUpSelectors = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -335,6 +451,27 @@ const followUpRow = (row: Row): FollowUpIntent => {
   };
 };
 
+// A destination is part of the immutable request, never part of the caller's
+// key namespace. Older envelopes used the credential-scoped key on the wire.
+export const findFollowUpOwner = (
+  sql: SqlClient.SqlClient,
+  originEnvironmentId: EnvironmentId,
+  parentThreadId: ThreadId,
+  forwardedKey: string,
+  legacyKey: string,
+) =>
+  sql<{ command_id: CommandId; local_key: string | null }>`
+    SELECT command_id, json_extract(request_json, '$.arguments.clientRequestId') AS local_key
+    FROM jones_remote_delegation_intents
+    WHERE json_extract(envelope_json, '$.kind') = 'remote-followup/v1'
+      AND json_extract(envelope_json, '$.scope.environmentId') = ${originEnvironmentId}
+      AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+      AND json_extract(envelope_json, '$.send.arguments.clientRequestId') IN (${forwardedKey}, ${legacyKey})
+    ORDER BY created_at, command_id LIMIT 1`.pipe(
+    Effect.map((rows) => rows[0]),
+    Effect.mapError(storageFailure),
+  );
+
 export const makeFollowUps = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const get = (commandId: CommandId) =>
@@ -364,6 +501,39 @@ export const makeFollowUps = Effect.gen(function* () {
   return {
     get,
     find,
+    findByCallerKey: Effect.fn("FollowUpIntent.findByCallerKey")(function* (
+      originEnvironmentId: EnvironmentId,
+      parentThreadId: ThreadId,
+      forwardedKey: string,
+      request: FollowUpRequest,
+    ) {
+      // The wire key survives credential renewal. The stored request retains its original local key.
+      const row = yield* findFollowUpOwner(
+        sql,
+        originEnvironmentId,
+        parentThreadId,
+        forwardedKey,
+        request.arguments.clientRequestId,
+      );
+      if (row === undefined) return undefined;
+      if (typeof row.local_key !== "string") return yield* storageFailure();
+      return yield* find(row.command_id, {
+        ...request,
+        arguments: { ...request.arguments, clientRequestId: row.local_key },
+      });
+    }),
+    directSendRecorded: (environmentId: EnvironmentId, forwardedKey: string) =>
+      sql`SELECT 1 FROM jones_direct_remote_child_sends
+        WHERE environment_id = ${environmentId} AND forwarded_key = ${forwardedKey}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(storageFailure),
+      ),
+    recordDirectSend: (environmentId: EnvironmentId, forwardedKey: string) =>
+      sql`INSERT INTO jones_direct_remote_child_sends (environment_id, forwarded_key)
+        VALUES (${environmentId}, ${forwardedKey}) ON CONFLICT DO NOTHING`.pipe(
+        Effect.asVoid,
+        Effect.mapError(storageFailure),
+      ),
     isRecordedTask: (taskId: NodeId) =>
       sql`SELECT 1 FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
         AND status = 'recorded' AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1' LIMIT 1`.pipe(
@@ -407,9 +577,27 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),
         Effect.mapError(storageFailure),
       ),
+    stoppedAfterReservation: (intent: FollowUpIntent) =>
+      intent.taskId === null
+        ? Effect.fail(storageFailure())
+        : readStopAfterRemoteReservation(
+            sql,
+            intent.envelope.request.parentThreadId,
+            intent.commandId,
+            intent.taskId,
+            intent.envelope.request.parentRunId,
+          ).pipe(
+            Effect.flatMap(([reservation]) =>
+              reservation === undefined
+                ? Effect.fail(storageFailure())
+                : Effect.succeed(reservation.stopped === 1),
+            ),
+            Effect.mapError(storageFailure),
+          ),
     beginSend: (id: CommandId, taskId: NodeId) =>
       sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
-      WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending' AND launch_started = 0 RETURNING command_id`.pipe(
+      WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending'
+        AND launch_started = 0 AND launched_json IS NULL RETURNING command_id`.pipe(
         Effect.map((rows) => rows.length === 1),
         Effect.mapError(storageFailure),
       ),
@@ -418,7 +606,7 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(storageFailure),
       ),
-    accepted: (id: CommandId, sent: typeof OrchestratorMcpThreadSendResult.Type) =>
+    accepted: (id: CommandId, sent: OrchestratorMcpThreadSendResult) =>
       sql`UPDATE jones_remote_delegation_intents SET launched_json = ${encodeJson(sent)}
       WHERE command_id = ${id} AND status = 'pending' AND (launched_json IS NULL OR launched_json = ${encodeJson(sent)}) RETURNING command_id`.pipe(
         Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),

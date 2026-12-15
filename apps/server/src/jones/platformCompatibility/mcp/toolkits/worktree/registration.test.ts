@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ProjectCloneTracker from "../../../../../project/ProjectCloneTracker.ts";
 import * as PeerLinks from "../../../../../peer/PeerLinks.ts";
 import * as PeerLinkRequests from "../../../../../peer/PeerLinkRequests.ts";
@@ -24,16 +25,23 @@ import * as Schema from "effect/Schema";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 
 import * as ServerEnvironment from "../../../../../environment/ServerEnvironment.ts";
+import * as FeedbackStore from "../../../../../feedback/FeedbackStore.ts";
+import * as GitManager from "../../../../../git/GitManager.ts";
 import * as GitWorkflowService from "../../../../../git/GitWorkflowService.ts";
+import * as IssueService from "../../../../../issue/IssueService.ts";
+import * as MilestoneHub from "../../../../../milestones/MilestoneHub.ts";
 import * as ProviderAdapterRegistry from "../../../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../../../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../../../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../../../project/ProjectService.ts";
+import * as WorkspaceFolders from "../../../../../workspace/WorkspaceFolders.ts";
 import * as PullRequestReviewGuideService from "../../../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../../../pullRequest/PullRequestService.ts";
 import * as EnvironmentTheme from "../../../../../environmentTheme.ts";
 import * as ProjectSetupScriptRunner from "../../../../../project/ProjectSetupScriptRunner.ts";
+import { ProviderInstanceRegistry } from "../../../../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../../../../../provider/ProviderRegistry.ts";
+import { UsageLimitSources } from "../../../../../usage/UsageLimitSources.ts";
 import * as DocumentText from "../../../../../provider/DocumentText.ts";
 import * as ScheduledTaskService from "../../../../../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../../../../../secrets/SecretRequests.ts";
@@ -48,15 +56,23 @@ import * as ServerSecretStore from "../../../../../auth/ServerSecretStore.ts";
 import * as AssetSigner from "../../../../../assets/AssetSigner.ts";
 import * as ManagedProjectFolders from "../../../../../project/ManagedProjectFolders.ts";
 import * as ThreadLaunchService from "../../../../../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadImportService from "../../../../../orchestration-v2/ThreadImportService.ts";
+import * as ThreadViewers from "../../../../../orchestration-v2/ThreadViewers.ts";
+import * as HandoffTestkit from "../../../../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HostResources from "../../../../../resourceTelemetry/HostResources.ts";
+import * as ThreadIssueService from "../../../../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../../../../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewManager from "../../../../../preview/Manager.ts";
+import * as McpSignIn from "../../../../../mcpApps/McpSignIn.ts";
 import * as SourceControlRepositoryService from "../../../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../../../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../../../../../workspace/TaskFolders.ts";
 import * as McpHttpServer from "../../../../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../../../../mcp/McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "../../../../../mcp/PreviewAutomationBroker.ts";
 import * as PreviewBrowser from "../../../../../preview/PreviewBrowser.ts";
 import * as PeerForwarding from "../../../../../peer/PeerForwarding.ts";
+import * as Workflows from "../../../../../workflows/Workflows.ts";
 
 import * as PersonalWorkstreams from "../../../../workstreams/personal/service.ts";
 import * as AgentWorkstreams from "../../../../workstreams/personal/agentService.ts";
@@ -66,6 +82,8 @@ type TurnAttachment = Parameters<
 >[0];
 const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
   Layer.mergeAll(
+    Workflows.layerDisabled,
+    MilestoneHub.layer,
     Layer.mock(ReceiverInspection.ReceiverInspection)({}),
     Layer.mock(ReceiverProtocol.ReceiverPeerProtocol)({}),
     Layer.mock(ConversationPolicy.ConversationPolicy)({
@@ -73,6 +91,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
       registerTurnAttachment: (attach) => Effect.sync(() => onAttachment(attach)),
     }),
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+    Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
     Layer.mock(PeerLinks.PeerLinks)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     McpProviderSessions.layer,
@@ -80,10 +99,17 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(CommandReceipts.CommandReceiptStoreV2)({}),
     Layer.mock(EventSink.EventSinkV2)({ supersededTerminalTrace: SupersededTerminalTrace.make() }),
     Layer.mock(Orchestrator.OrchestratorV2)({ ...unusedCorePorts() }),
-    Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+    Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThreadShell: () => Effect.succeed(null) }),
     Layer.mock(DeviceService.DeviceService)({}),
+    Layer.mock(FeedbackStore.FeedbackStore)({}),
     Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+    Layer.mock(ThreadImportService.ThreadImportService)({}),
+    ThreadViewers.layer,
+    HandoffTestkit.layerUnused,
+    Layer.mock(HostResources.HostResources)({}),
+    Layer.mock(ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources)({}),
     Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
     Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
       isMcpCallerAttached: () => Effect.succeed(false),
@@ -97,17 +123,21 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
       register: () => {},
     }),
     Layer.mock(ProjectService.ProjectService)({}),
-    Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.sync(() => undefined) }),
+    Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
     Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
     // Listing tools never invokes the pull request or theme handlers.
     Layer.mock(PullRequestService.PullRequestService)({}),
     Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
     ServerSettings.layerTest({}),
     Layer.mock(StorageCleanup.StorageCleanup)({}),
+    Layer.mock(GitManager.GitManager)({}),
     Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+    Layer.mock(IssueService.IssueService)({}),
+    Layer.mock(ThreadIssueService.ThreadIssueService)({}),
     Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
     Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
     Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+    Layer.mock(TaskFolders.TaskFolders)({}),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
     Layer.mock(PreviewManager.PreviewManager)({}),
     Layer.mock(ServerSecretStore.ServerSecretStore)({}),
@@ -117,6 +147,8 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(ThreadSearch.ThreadSearch)({}),
     Layer.mock(AgentWorkstreams.AgentWorkstreams)({}),
     Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
+    // Listing tools never starts an MCP sign-in.
+    Layer.mock(McpSignIn.McpSignIn)({}),
   );
 
 const ToolsListPayload = Schema.fromJsonString(
@@ -220,6 +252,12 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         ]),
       );
 
+      const retirement = tools.find((tool) => tool.name === "t3_worktree_retirement");
+      expect(retirement?.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: false,
+      });
       const handoff = tools.find((tool) => tool.name === "t3_worktree_handoff");
       expect(handoff?.annotations?.readOnlyHint).toBe(false);
       expect(handoff?.annotations?.destructiveHint).toBe(true);

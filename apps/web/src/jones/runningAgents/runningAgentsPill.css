@@ -1,0 +1,144 @@
+/* Running-agents pill styling and live Jarvis Focus Mode status states. */
+
+[data-running-agents-pill] {
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease,
+    opacity 180ms ease;
+}
+
+/* Default (Jarvis Off) presets — light mode defaults */
+[data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d3"] {
+  color: #1d4ed8;
+  background: rgba(59, 130, 246, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35);
+}
+
+[data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d1"] {
+  color: #2563eb;
+  background: rgba(24, 24, 27, 0.08);
+}
+
+[data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d2"] {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(14, 165, 233, 0.28);
+}
+
+[data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d4"] {
+  color: #18181b;
+  background: rgba(24, 24, 27, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.16);
+}
+
+/* Default (Jarvis Off) presets — dark / Nightly header */
+.dark [data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d3"] {
+  color: #93c5fd;
+  background:
+    linear-gradient(rgba(56, 189, 248, 0.2), rgba(56, 189, 248, 0.2)),
+    rgba(8, 7, 15, calc(var(--running-agents-dark-backing, 0.15) * 0.75));
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.48);
+}
+
+.dark [data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d1"] {
+  color: #60a5fa;
+  background: rgba(8, 7, 15, var(--running-agents-dark-backing, 0.15));
+}
+
+.dark [data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d2"] {
+  color: #7dd3fc;
+  background: rgba(8, 7, 15, var(--running-agents-dark-backing, 0.15));
+  box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.18);
+}
+
+.dark [data-running-agents-pill][data-jarvis-state="off"][data-running-agents-default-style="d4"] {
+  color: #f4f4f5;
+  background: rgba(8, 7, 15, var(--running-agents-dark-backing, 0.15));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+[data-running-agents-pill][data-jarvis-state="off"][data-running-agents-idle="true"] {
+  opacity: 0.72;
+}
+
+/* Jarvis Ready — Variation B (Vivid Green tinted pill + ring) */
+[data-running-agents-pill][data-jarvis-state="ready"] {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(22, 163, 74, 0.38);
+}
+
+.dark [data-running-agents-pill][data-jarvis-state="ready"] {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(74, 222, 128, 0.5);
+}
+
+/* Jarvis Recording — C (Solid Red pill) */
+[data-running-agents-pill][data-jarvis-state="recording"][data-jarvis-recording-style="solid-red"] {
+  color: #ffffff;
+  background: #dc2626;
+  box-shadow:
+    inset 0 0 0 1px rgba(254, 202, 202, 0.38),
+    0 0 12px rgba(239, 68, 68, 0.48);
+  animation: jones-jarvis-rec-glow 1.3s ease-in-out infinite;
+}
+
+/* Jarvis Recording — D (Red tinted pill + mic morph + live dot) */
+[data-running-agents-pill][data-jarvis-state="recording"][data-jarvis-recording-style="mic-morph"] {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.48);
+}
+
+.dark
+  [data-running-agents-pill][data-jarvis-state="recording"][data-jarvis-recording-style="mic-morph"] {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.6);
+}
+
+[data-jarvis-rec-dot] {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.9);
+  animation: jones-jarvis-rec-dot 1.1s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes jones-jarvis-rec-glow {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px rgba(254, 202, 202, 0.4),
+      0 0 13px rgba(239, 68, 68, 0.5);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px rgba(254, 202, 202, 0.2),
+      0 0 4px rgba(239, 68, 68, 0.18);
+  }
+}
+
+@keyframes jones-jarvis-rec-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-running-agents-pill],
+  [data-jarvis-rec-dot] {
+    animation: none;
+    transition: none;
+  }
+}

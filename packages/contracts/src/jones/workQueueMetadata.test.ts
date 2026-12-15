@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pin the producer fixture bytes with SHA-256.
+// oxlint-disable effecttsgo/node-builtin-import -- Pin the producer fixture bytes with SHA-256.
 import * as NodeCrypto from "node:crypto";
 import producerV4Raw from "./fixtures/work_queue_metadata_v4.json.fixture?raw";
 import { describe, expect, it } from "vite-plus/test";
@@ -88,13 +88,13 @@ describe("work queue metadata contract", () => {
       },
     ];
     for (const value of variants) expect(() => decode(value)).toThrow();
-    expect(() =>
+    expect(
       decodeResult({
         status: "unavailable",
         reason: "source_unavailable",
         error: "private",
       }),
-    ).toThrow();
+    ).toEqual({ status: "unavailable", reason: "invalid_artifact" });
   });
   it("rejects unsafe times, excessive items, duplicate requests and invalid discriminants", () => {
     for (const value of [

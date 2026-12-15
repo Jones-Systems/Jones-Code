@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { useSyncExternalStore } from "react";
 import { act, render, stubGlobal } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
@@ -38,7 +39,7 @@ vi.mock("../../hooks/useSettings", async (original) => ({
       notificationMode: string;
       timestampFormat: string;
     }) => unknown,
-  ) => select({ inAppNotificationsEnabled: true, notificationMode, timestampFormat: "12-hour" }),
+  ) => select({ inAppNotificationsEnabled: false, notificationMode, timestampFormat: "12-hour" }),
 }));
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),

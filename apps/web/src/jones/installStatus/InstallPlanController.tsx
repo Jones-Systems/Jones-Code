@@ -1,14 +1,27 @@
 import { useEffect, useRef } from "react";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts";
 import {
   advanceInstallPlan,
   type InstallPlanDriver,
 } from "@t3tools/client-runtime/jones/install-plan";
 import { useEnvironments } from "../../state/environments";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { environmentSession } from "../../state/session";
+import { environmentSession, readEnvironmentScopeAccess } from "../../state/session";
 import { jonesUpdates } from "../updates/jonesUpdates";
-import { installStatusStore, type InstallStatusStore, type InstallStatusDevice } from "./panelUi";
-import { bindInstallPlanServices, requestInstallPlan, type InstallPlanServices } from "./services";
+import {
+  installStatusStore,
+  isOlderNativeState,
+  type InstallStatusStore,
+  type InstallStatusDevice,
+} from "./panelUi";
+import {
+  bindInstallPlanServices,
+  currentPlanHostAuthority,
+  installPlanServices,
+  requestInstallPlan,
+  requireWritablePlan,
+  type InstallPlanServices,
+} from "./services";
 import { claimantId, openInstallStatus } from "./entrypoints";
 import { productionInstallPlanServices } from "./production";
 import { startInstallStatusPoller } from "./InstallStatusPoller";
@@ -17,16 +30,19 @@ import { webJonesJournal, reconcileNativeJonesDuty } from "./executionJournal";
 
 /** One pass per wakeup. Native leases arbitrate windows; this loop never retries a mutation. */
 export function startInstallPlanController(
-  services: InstallPlanServices,
+  source: InstallPlanServices,
   store: InstallStatusStore = installStatusStore,
 ) {
-  if (services.bridge.installPlan === undefined) return { wake: () => {}, close: () => {} };
-  const binding = { services, store };
-  const unbind = bindInstallPlanServices(services, store);
+  if (source.bridge.installPlan === undefined) return { wake: () => {}, close: () => {} };
+  const unbind = bindInstallPlanServices(source, store);
+  const binding = installPlanServices()!;
+  const { services } = binding;
   let cancelled = false;
   let running = false;
   let dirty = false;
   let eventRevision = 0;
+  let lastSeenPlanId: string | undefined;
+  let lastSeenRevision: number | undefined;
   let observedThisPass = new Map<InstallStatusDevice["environmentId"], InstallStatusDevice>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const driver: InstallPlanDriver = {
@@ -36,7 +52,20 @@ export function startInstallPlanController(
     desktop: async (request) => {
       const firstRead = store.get().native === null;
       const result = await requestInstallPlan(request, binding);
-      if (!cancelled && firstRead && result.state.current !== null) openInstallStatus();
+      if (!cancelled && firstRead && store.get().native?.current != null) openInstallStatus();
+      if (
+        request.type === "read" &&
+        result.refused === undefined &&
+        result.state.readOnly === undefined
+      ) {
+        const accepted = store.get().native;
+        const read =
+          accepted !== null && isOlderNativeState(accepted, result.state)
+            ? { state: accepted }
+            : result;
+        requireWritablePlan(binding, read);
+        return read;
+      }
       return result;
     },
     observe: async (id) => {
@@ -47,6 +76,7 @@ export function startInstallPlanController(
         });
       return observed;
     },
+    authority: (device) => currentPlanHostAuthority(binding, device),
     operation: async (id, request) => {
       const result = await services.operation(id, request);
       if ("binding" in result || "recoveredCleanup" in result || "receipt" in result)
@@ -54,6 +84,41 @@ export function startInstallPlanController(
       return result;
     },
     host: services.host,
+    preflight: async (id, input) => {
+      const result = await services.operation(id, { action: "recoveryPreflight", input });
+      if (!("binding" in result)) throw new Error("Recovery preflight is unavailable.");
+      return result;
+    },
+    autoInstallHeld: (id, stagedHandle) => {
+      const planId = store.get().native?.current?.planId;
+      const held = store.get().autoInstallHolds[id];
+      return planId !== undefined && held?.planId === planId && held.stagedHandle === stagedHandle;
+    },
+    onAutoInstallHold: (id, hold) => {
+      if (cancelled) return;
+      const planId = store.get().native?.current?.planId;
+      const current = store.get().autoInstallHolds;
+      if (hold === null || planId === undefined) {
+        if (current[id] === undefined) return;
+        const next = { ...current };
+        delete next[id];
+        store.update({ autoInstallHolds: next });
+        return;
+      }
+      const existing = current[id];
+      if (
+        existing?.planId === planId &&
+        existing.stagedHandle === hold.stagedHandle &&
+        existing.reason === hold.reason
+      )
+        return;
+      store.update({
+        autoInstallHolds: {
+          ...current,
+          [id]: { planId, stagedHandle: hold.stagedHandle, reason: hold.reason },
+        },
+      });
+    },
   };
   const wake = () => {
     if (cancelled) return;
@@ -113,16 +178,49 @@ export function startInstallPlanController(
         }
       });
   };
+  const checkPlanChange = () => {
+    if (cancelled) return;
+    const accepted = store.get().native;
+    const currentHolds = store.get().autoInstallHolds;
+    const holdEntries = Object.entries(currentHolds);
+    if (holdEntries.length > 0) {
+      const plan = accepted?.current;
+      const nextHolds: Record<
+        string,
+        { readonly planId: string; readonly stagedHandle: string; readonly reason: string }
+      > = {};
+      let pruned = false;
+      for (const [envId, entry] of holdEntries) {
+        if (entry === undefined) continue;
+        const device = plan?.devices.find((d) => d.environmentId === envId);
+        if (
+          plan !== null &&
+          plan !== undefined &&
+          entry.planId === plan.planId &&
+          device?.membership === "selected" &&
+          device.autoInstall === true
+        ) {
+          nextHolds[envId] = entry;
+        } else {
+          pruned = true;
+        }
+      }
+      if (pruned) store.update({ autoInstallHolds: nextHolds });
+    }
+    const planId = accepted?.current?.planId;
+    const revision = accepted?.current?.revision;
+    if (planId === lastSeenPlanId && revision === lastSeenRevision) return;
+    lastSeenPlanId = planId;
+    lastSeenRevision = revision;
+    if (running) dirty = true;
+    // A repeated read broadcast must not turn the bounded runner into a spin loop.
+    else wake();
+  };
+  const stopStore = store.subscribe(checkPlanChange);
   const stopPlan = services.bridge.onInstallPlan?.((native) => {
     if (!cancelled) {
-      const previous = store.get().native;
-      const changed =
-        previous?.current?.planId !== native.current?.planId ||
-        previous?.current?.revision !== native.current?.revision;
-      store.update({ native });
-      if (running && changed) dirty = true;
-      // A repeated read broadcast must not turn the bounded runner into a spin loop.
-      if (!running && changed) wake();
+      if (!store.update({ native })) return;
+      checkPlanChange();
     }
   });
   const stopUpdate = services.bridge.onUpdateState((desktop) => {
@@ -138,6 +236,7 @@ export function startInstallPlanController(
     close: () => {
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
+      stopStore();
       stopPlan?.();
       stopUpdate();
       unbind();
@@ -157,10 +256,13 @@ export function InstallPlanController() {
   useEffect(() => {
     const bridge = window.desktopBridge;
     if (bridge?.installPlan === undefined) return;
-    const services = productionInstallPlanServices(bridge, () => current.current);
-    const controller = startInstallPlanController(services);
+    const controller = startInstallPlanController({
+      ...productionInstallPlanServices(bridge, () => current.current),
+      canReadReceipts: (id) =>
+        readEnvironmentScopeAccess(id, AuthOrchestrationReadScope).status === "granted",
+    });
     // Status refresh is separate from the plan runner's pass: it only reads hosts.
-    const poller = startInstallStatusPoller(services);
+    const poller = startInstallStatusPoller(installPlanServices()!.services);
     const subscribedIds: readonly string[] = JSON.parse(ids);
     const stops = current.current
       .filter(({ environmentId }) => subscribedIds.includes(environmentId))

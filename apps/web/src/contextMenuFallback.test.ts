@@ -304,40 +304,52 @@ describe("showContextMenuFallback", () => {
     await expect(selectionPromise).resolves.toBe("rename");
   });
 
-  it.each([
-    // Flips left of the parent menu instead of being clamped over it.
-    { innerWidth: 400, triggerLeft: 200, submenuLeft: 16 },
-    // Neither side fits; the right has more room, so it stays there, clamped.
-    { innerWidth: 300, triggerLeft: 4, submenuLeft: 116 },
-  ])(
-    "places an overflowing submenu on the side with more room ($innerWidth)",
-    ({ innerWidth, triggerLeft, submenuLeft }) => {
-      vi.stubGlobal("window", { ...window, innerWidth });
+  it("renders iconImage alongside the checked indicator for radio menu items", () => {
+    const iconImage = "data:image/png;base64,iVBORw0KGgo=";
+    void showContextMenuFallback([
+      { id: "ws:alpha", label: "Alpha", checked: true, iconImage },
+      { id: "ws:beta", label: "Beta", checked: false, iconImage },
+    ]);
 
-      void showContextMenuFallback(
-        [
-          {
-            id: "group",
-            label: "Group with",
-            children: [{ id: "terminal-1", label: "Terminal 1" }],
-          },
-        ],
-        { x: triggerLeft, y: 0 },
-      );
-      const trigger = findButton("Group with")!;
-      trigger.style.left = `${triggerLeft}px`;
-      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const alpha = findButton("Alpha");
+    const beta = findButton("Beta");
+    const hasIconImage = (button: FakeElement | undefined) =>
+      button?.children.some(
+        (child) =>
+          child.tagName.toLowerCase() === "img" &&
+          (child as FakeElement & { src?: string }).src === iconImage,
+      ) ?? false;
+    expect(alpha?.attributes.get("aria-checked")).toBe("true");
+    expect(hasIconImage(alpha)).toBe(true);
+    expect(beta?.attributes.get("aria-checked")).toBe("false");
+    expect(hasIconImage(beta)).toBe(true);
+  });
 
-      const submenu = findButton("Terminal 1")!.parent!.parent!;
-      expect(submenu.getBoundingClientRect().left).toBe(submenuLeft);
-    },
-  );
+  it("renders shortcut items right-aligned and dimmed as kbd elements", async () => {
+    const selectionPromise = showContextMenuFallback([
+      { id: "pin", label: "Pin thread", detail: "⇧⌘P", accelerator: "Shift+Command+P" },
+      { id: "snooze:hour", label: "In 1 hour", detail: "3:00 PM" },
+    ]);
 
-  it("shows an item's detail beside its label and reads both to screen readers", () => {
-    void showContextMenuFallback([{ id: "snooze:hour", label: "In 1 hour", detail: "3:00 PM" }]);
-    const button = findButton("In 1 hour");
+    const pinButton = findButton("Pin thread");
+    const pinShortcut = pinButton?.children.find((child) => child.tagName.toLowerCase() === "kbd");
+    expect(pinButton?.attributes.get("aria-keyshortcuts")).toBe("Shift+Command+P");
+    expect(pinButton?.attributes.get("aria-label")).toBe("Pin thread, ⇧⌘P");
+    expect(pinShortcut?.textContent).toBe("⇧⌘P");
+    expect(pinShortcut?.dataset.slot).toBe("menu-shortcut");
+    expect(pinShortcut?.className).toContain("ms-auto");
+    expect(pinShortcut?.className).toContain("text-secondary-label");
+    expect(pinShortcut?.style.cssText).toContain("margin-inline-start:auto");
 
-    expect(button?.textContent).toBe("In 1 hour3:00 PM");
-    expect(button?.attributes.get("aria-label")).toBe("In 1 hour, 3:00 PM");
+    const snoozeButton = findButton("In 1 hour");
+    const snoozeDetail = snoozeButton?.children.find(
+      (child) => child.dataset.slot === "menu-item-detail",
+    );
+    expect(snoozeButton?.attributes.get("aria-keyshortcuts")).toBeUndefined();
+    expect(snoozeDetail?.tagName.toLowerCase()).toBe("span");
+    expect(snoozeDetail?.textContent).toBe("3:00 PM");
+
+    dismissContextMenu();
+    await expect(selectionPromise).resolves.toBeNull();
   });
 });

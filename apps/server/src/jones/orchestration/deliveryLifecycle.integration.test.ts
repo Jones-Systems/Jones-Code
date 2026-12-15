@@ -1,6 +1,7 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Digest from "effect/crypto/Digest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { describe, assert, it } from "@effect/vitest";
 import {
   CodexSettings,
   CommandId,
@@ -11,6 +12,10 @@ import {
   ThreadId,
   type ModelSelection,
   type RunId,
+  EventId,
+  NodeId,
+  OrchestrationV2StoredEvent,
+  ProviderDriverKind,
 } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -38,6 +43,7 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
@@ -57,7 +63,25 @@ import * as Terminals from "../../terminal/Manager.ts";
 import * as Text from "../../textGeneration/TextGeneration.ts";
 import * as ControlAdmission from "./ControlAdmission.ts";
 import * as Metadata from "./threadMetadataReads.ts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { dispatchDeliveryEvidence } from "./deliveryEvidence.ts";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
+// A receipt replay reads its events back from storage, where decoding fills schema
+// defaults that the accepted in-memory events can omit; compare their stored form.
+const StoredEvents = Schema.Array(OrchestrationV2StoredEvent);
+const encodeStoredEvents = Schema.encodeSync(StoredEvents);
+const decodeStoredEvents = Schema.decodeSync(StoredEvents);
+const storedForm = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+  decodeStoredEvents(encodeStoredEvents(events));
 const projectId = ProjectId.make("project:delivery-lifecycle");
 const instanceA = ProviderInstanceId.make("codex-delivery-a");
 const instanceB = ProviderInstanceId.make("codex-delivery-b");
@@ -72,6 +96,11 @@ const switched: ModelSelection = {
   options: [{ id: "reasoningEffort", value: "high" }],
 };
 const nativeId = "native-delivery-lifecycle";
+const owner = { managesProviders: true };
+const nativeThreadConfig = {
+  ...Codex.CODEX_THREAD_CONFIG,
+  "shell_environment_policy.set.T3CODE_THREAD_ID": "thread:spine",
+};
 
 function initialize(home: string): Array<Replay.CodexAppServerReplayEntry> {
   return [
@@ -156,6 +185,30 @@ function turn(id: string, status: "inProgress" | "completed" | "interrupted") {
   };
 }
 
+function readCodexConfig(id: number, cwd: string): Array<Replay.CodexAppServerReplayEntry> {
+  return [
+    {
+      type: "expect_outbound",
+      frame: { id, method: "config/read", params: { cwd, includeLayers: false } },
+    },
+    { type: "emit_inbound", frame: { id, result: { config: {}, origins: {} } } },
+  ];
+}
+
+function setCodexThreadName(id: number): Array<Replay.CodexAppServerReplayEntry> {
+  return [
+    {
+      type: "expect_outbound",
+      frame: {
+        id,
+        method: "thread/name/set",
+        params: { threadId: nativeId, name: "Synthetic delivery" },
+      },
+    },
+    { type: "emit_inbound", frame: { id, result: {} } },
+  ];
+}
+
 function startTurn(
   id: number,
   ordinal: number,
@@ -166,11 +219,7 @@ function startTurn(
   const effort = target.options?.find((option) => option.id === "reasoningEffort")?.value;
   const started = turn(`delivery-turn-${ordinal}`, "inProgress");
   return [
-    {
-      type: "expect_outbound",
-      frame: { id: id - 1, method: "config/read", params: { cwd, includeLayers: false } },
-    },
-    { type: "emit_inbound", frame: { id: id - 1, result: { config: {}, origins: {} } } },
+    ...readCodexConfig(id - 1, cwd),
     {
       type: "expect_outbound",
       frame: {
@@ -242,27 +291,34 @@ const fixture = (runEffectWorker: boolean) =>
       scenario: "delivery-a",
       entries: [
         ...initialize(home),
+        ...readCodexConfig(2, cwd),
         {
           type: "expect_outbound",
           frame: {
-            id: 2,
+            id: 3,
             method: "thread/start",
-            params: { cwd, model: selection.model, config: Codex.CODEX_THREAD_CONFIG },
+            params: {
+              cwd,
+              model: selection.model,
+              config: { ...nativeThreadConfig, model_reasoning_effort: "low" },
+              threadSource: "user",
+            },
           },
         },
         {
           type: "emit_inbound",
-          frame: { id: 2, result: nativeThread(cwd, home, selection.model) },
+          frame: { id: 3, result: nativeThread(cwd, home, selection.model) },
         },
-        ...startTurn(4, 1, cwd, selection, "First"),
+        ...setCodexThreadName(4),
+        ...startTurn(6, 1, cwd, selection, "First"),
         terminal(1, "completed", "complete-first"),
-        ...startTurn(6, 2, cwd, selection, "Second"),
+        ...startTurn(8, 2, cwd, selection, "Second"),
         terminal(2, "completed", "complete-second"),
         {
           type: "expect_outbound",
-          frame: { id: 7, method: "thread/unsubscribe", params: { threadId: nativeId } },
+          frame: { id: 9, method: "thread/unsubscribe", params: { threadId: nativeId } },
         },
-        { type: "emit_inbound", frame: { id: 7, result: { status: "unsubscribed" } } },
+        { type: "emit_inbound", frame: { id: 9, result: { status: "unsubscribed" } } },
         {
           type: "emit_inbound",
           frame: { method: "thread/closed", params: { threadId: nativeId } },
@@ -276,31 +332,34 @@ const fixture = (runEffectWorker: boolean) =>
       scenario: "delivery-b",
       entries: [
         ...initialize(home),
+        ...readCodexConfig(2, cwd),
         {
           type: "expect_outbound",
           frame: {
-            id: 2,
+            id: 3,
             method: "thread/resume",
             params: {
               threadId: nativeId,
               excludeTurns: true,
               cwd,
               model: switched.model,
-              config: Codex.CODEX_THREAD_CONFIG,
+              // A resume carries the thread's reasoning effort, as the switched selection set it.
+              config: { ...nativeThreadConfig, model_reasoning_effort: "high" },
             },
           },
         },
-        { type: "emit_inbound", frame: { id: 2, result: nativeThread(cwd, home, switched.model) } },
-        ...startTurn(4, 3, cwd, switched, "Third"),
+        { type: "emit_inbound", frame: { id: 3, result: nativeThread(cwd, home, switched.model) } },
+        ...setCodexThreadName(4),
+        ...startTurn(6, 3, cwd, switched, "Third"),
         {
           type: "expect_outbound",
           frame: {
-            id: 5,
+            id: 7,
             method: "turn/interrupt",
             params: { threadId: nativeId, turnId: "delivery-turn-3" },
           },
         },
-        { type: "emit_inbound", frame: { id: 5, result: {} } },
+        { type: "emit_inbound", frame: { id: 7, result: {} } },
         terminal(3, "interrupted"),
       ],
     });
@@ -318,8 +377,8 @@ const fixture = (runEffectWorker: boolean) =>
         ? Effect.gen(function* () {
             yield* Effect.logError("Delivery lifecycle failed", {
               requests,
-              replayA: yield* Ref.get(replayA.state),
-              replayB: yield* Ref.get(replayB.state),
+              replayA: (yield* Ref.get(replayA.state)).failure?.message,
+              replayB: (yield* Ref.get(replayB.state)).failure?.message,
             });
           })
         : Effect.void,
@@ -370,7 +429,7 @@ const fixture = (runEffectWorker: boolean) =>
         );
       }),
     ).pipe(
-      Layer.provide(IdAllocator.layer),
+      Layer.provide(layerIdAllocatorWithRandom),
       Layer.provide(ControlAdmission.layer),
       Layer.provide(NodeServices.layer),
     );
@@ -485,6 +544,7 @@ const fixture = (runEffectWorker: boolean) =>
       deletedAt: null,
     };
     const external = Layer.mergeAll(
+      layerNoTaskFolders,
       NodeServices.layer,
       Layer.succeed(ServerConfig.ServerConfig, config),
       settings,
@@ -529,7 +589,7 @@ const fixture = (runEffectWorker: boolean) =>
           external,
           receipts,
           threads,
-          IdAllocator.layer,
+          layerIdAllocatorWithRandom,
           Metadata.layer.pipe(Layer.provide(database)),
         ),
       ),
@@ -696,7 +756,7 @@ it.effect(
             creationSource: "web" as const,
           };
           assert.isFalse("modelSelection" in second);
-          yield* Intake.dispatchCommand(second);
+          yield* Intake.dispatchCommand(second, owner);
           const secondRun = (yield* threads.getThreadProjection(threadId)).runs.find(
             (run) => run.userMessageId === second.messageId,
           )!;
@@ -704,12 +764,15 @@ it.effect(
           yield* finishStart(threadId, secondRun.id);
           yield* Deferred.succeed(f.secondComplete, undefined);
           yield* waitRun(threadId, secondRun.id, "completed");
-          yield* Intake.dispatchCommand({
-            type: "provider.switch",
-            commandId: CommandId.make("spine:switch"),
-            threadId,
-            modelSelection: switched,
-          });
+          yield* Intake.dispatchCommand(
+            {
+              type: "provider.switch",
+              commandId: CommandId.make("spine:switch"),
+              threadId,
+              modelSelection: switched,
+            },
+            owner,
+          );
           assert.deepEqual(
             (yield* threads.getThreadProjection(threadId)).thread.modelSelection,
             switched,
@@ -723,7 +786,7 @@ it.effect(
           };
           const lostSend = new Error("Synthetic lost public send response");
           assert.strictEqual(
-            yield* Intake.dispatchCommand(third).pipe(
+            yield* Intake.dispatchCommand(third, owner).pipe(
               Effect.andThen(Effect.fail(lostSend)),
               Effect.flip,
             ),
@@ -748,7 +811,7 @@ it.effect(
               [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
             },
           });
-          assert.isTrue((yield* Intake.dispatchCommand(third)).replayed);
+          assert.isTrue((yield* Intake.dispatchCommand(third, owner)).replayed);
           assert.deepEqual(
             Option.getOrThrow(yield* receipts.getByCommandId(third.commandId)),
             acceptedReceipt,
@@ -762,8 +825,8 @@ it.effect(
             commandId: CommandId.make("spine:stop"),
             threadId,
           };
-          yield* Intake.dispatchCommand(stop);
-          assert.isTrue((yield* Intake.dispatchCommand(stop)).replayed);
+          yield* Intake.dispatchCommand(stop, owner);
+          assert.isTrue((yield* Intake.dispatchCommand(stop, owner)).replayed);
           yield* waitRun(threadId, thirdRun.id, "interrupted");
           const stopEffects = yield* outbox.listByCommandId(stop.commandId);
           const interrupts = stopEffects.filter(
@@ -1016,7 +1079,7 @@ it.effect(
             "ThreadLaunchError",
           );
           assert.deepEqual(yield* outbox.listByThreadId(rejected.threadId!), effectsBeforeRetry);
-          yield* Intake.dispatchCommand(recovery);
+          yield* Intake.dispatchCommand(recovery, owner);
           const recovered = yield* threads.getThreadProjection(rejected.threadId!);
           assert.lengthOf(
             recovered.messages.filter((message) => message.role === "user"),
@@ -1047,3 +1110,220 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+describe("plan creation replay", () => {
+  it.effect.each([false, true])(
+    "replays committed plan create/message receipts before changed defaults and catalog; explicit %s",
+    (explicit) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-plan-receipt-" });
+          const configContext = yield* Layer.build(
+            ServerConfig.layerTest(cwd, { prefix: "jones-plan-receipt-state-" }),
+          );
+          const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(configContext));
+          const instanceId = ProviderInstanceId.make("codex-plan-receipt");
+          const selection = { instanceId, model: "gpt-6.1-sol" };
+          let catalogAvailable = true;
+          let catalogReads = 0;
+          const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+            instanceId,
+            driver: ProviderDriverKind.make("codex"),
+            getCapabilities: () =>
+              Effect.sync(() => {
+                catalogReads++;
+                if (!catalogAvailable)
+                  throw new Error("Receipt replay must precede catalog validation");
+                return CodexProviderCapabilitiesV2;
+              }),
+            planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+            openSession: () => Effect.die("This receipt fixture never starts a native provider"),
+          };
+          const database = Database.layerMemory;
+          const runtime = Harness.layerWithRegistryAndServices(
+            { name: "plan-create-receipts", runtimePolicyOverride: { cwd } },
+            Registry.layerFromAdapters([adapter]),
+            {
+              databaseLayer: database,
+              runEffectWorker: false,
+              serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, config),
+            },
+          );
+          const layer = Layer.merge(runtime, Receipts.layer.pipe(Layer.provide(database)));
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const receipts = yield* Receipts.CommandReceiptStoreV2;
+            const projections = yield* ProjectionStore.ProjectionStoreV2;
+            const sink = yield* EventSink.EventSinkV2;
+            const outbox = yield* Outbox.EffectOutboxV2;
+            const projectId = ProjectId.make("project:plan-receipt");
+            const sourceId = ThreadId.make("thread:source-plan");
+            const planId = PlanId.make("plan:receipt");
+            const targetId = ThreadId.make("thread:implementation");
+            const create = {
+              type: "thread.create",
+              commandId: CommandId.make("plan:create"),
+              threadId: targetId,
+              projectId,
+              title: "Implement plan",
+              modelSelection: selection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: cwd,
+              createdBy: "user",
+              creationSource: "web",
+            } as const;
+            yield* orchestrator.dispatch({
+              ...create,
+              threadId: sourceId,
+              commandId: CommandId.make("plan:source"),
+            });
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("fixture:active-source-plan"),
+                  type: "plan.updated",
+                  threadId: sourceId,
+                  nodeId: NodeId.make("fixture:plan-node"),
+                  occurredAt: yield* DateTime.now,
+                  payload: {
+                    id: planId,
+                    threadId: sourceId,
+                    runId: null,
+                    nodeId: NodeId.make("fixture:plan-node"),
+                    kind: "proposed_plan",
+                    markdown: "# Captured plan",
+                    status: "active",
+                  },
+                },
+              ],
+            });
+            // Discard the transport reply after the real event/receipt transaction committed.
+            const committedCreate = yield* orchestrator.dispatch(create);
+            assert.equal((yield* dispatchDeliveryEvidence(receipts, create)).status, "accepted");
+            const createReads = catalogReads;
+            catalogAvailable = false;
+            const replayedCreate = yield* orchestrator.dispatch(create);
+            assert.isTrue(replayedCreate.replayed);
+            assert.equal(replayedCreate.sequence, committedCreate.sequence);
+            assert.deepEqual(
+              storedForm(replayedCreate.storedEvents),
+              storedForm(committedCreate.storedEvents),
+            );
+            assert.equal(catalogReads, createReads);
+            assert.lengthOf(
+              replayedCreate.storedEvents.filter(
+                ({ event }) => event.type === "thread.created" && event.threadId === targetId,
+              ),
+              1,
+            );
+            catalogAvailable = true;
+            const message = {
+              type: "message.dispatch",
+              commandId: CommandId.make("plan:first-message"),
+              threadId: targetId,
+              messageId: MessageId.make("plan:message"),
+              text: "Implement the captured plan",
+              attachments: [],
+              modelSelection: selection,
+              modelSelectionExplicit: explicit,
+              sourcePlanRef: { threadId: sourceId, planId },
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            } as const;
+            const committedMessage = yield* orchestrator.dispatch(message);
+            const before = yield* projections.getThreadProjection(targetId);
+            assert.lengthOf(
+              before.messages.filter((row) => row.id === message.messageId),
+              1,
+            );
+            assert.lengthOf(before.runs, 1);
+            assert.deepEqual(before.runs[0]!.sourcePlanRef, message.sourcePlanRef);
+            assert.deepEqual(before.runs[0]!.modelSelection, selection);
+            assert.equal((yield* projections.getPlan(sourceId, planId))?.status, "completed");
+            yield* orchestrator.dispatch({
+              type: "thread.model-selection.set",
+              commandId: CommandId.make("plan:new-default"),
+              threadId: targetId,
+              modelSelection: { ...selection, model: "newer-default-model" },
+            });
+            const effects = yield* outbox.listByThreadId(targetId);
+            const messageReads = catalogReads;
+            catalogAvailable = false;
+            const replayedMessage = yield* orchestrator.dispatch(message);
+            assert.isTrue(replayedMessage.replayed);
+            assert.equal(replayedMessage.sequence, committedMessage.sequence);
+            assert.deepEqual(
+              storedForm(replayedMessage.storedEvents),
+              storedForm(committedMessage.storedEvents),
+            );
+            assert.equal(catalogReads, messageReads);
+            const after = yield* projections.getThreadProjection(targetId);
+            assert.lengthOf(after.runs, 1);
+            assert.equal(after.runs[0]!.id, before.runs[0]!.id);
+            assert.lengthOf(
+              after.messages.filter((row) => row.id === message.messageId),
+              1,
+            );
+            assert.deepEqual(yield* outbox.listByThreadId(targetId), effects);
+            const receipt = yield* receipts.getByCommandId(message.commandId);
+            assert.isTrue(Option.isSome(receipt));
+            assert.deepEqual(yield* dispatchDeliveryEvidence(receipts, message), {
+              kind: "dispatch",
+              commandId: message.commandId,
+              commandType: "message.dispatch",
+              threadId: targetId,
+              status: "accepted",
+            });
+            catalogAvailable = true;
+            const rejectedCreate = { ...create, commandId: CommandId.make("plan:rejected-create") };
+            yield* orchestrator.dispatch(rejectedCreate).pipe(Effect.flip);
+            assert.equal(
+              (yield* dispatchDeliveryEvidence(receipts, rejectedCreate)).status,
+              "rejected",
+            );
+            const afterRejection = yield* outbox.listByThreadId(targetId);
+            catalogAvailable = false;
+            const repeated = yield* orchestrator.dispatch(rejectedCreate).pipe(Effect.flip);
+            assert.equal(repeated._tag, "OrchestratorCommandPreviouslyRejectedError");
+            assert.deepEqual(yield* outbox.listByThreadId(targetId), afterRejection);
+            catalogAvailable = true;
+            const rejectedMessageTarget = ThreadId.make("thread:rejected-plan-message");
+            const createdForRejection = {
+              ...create,
+              threadId: rejectedMessageTarget,
+              commandId: CommandId.make("plan:create-before-message-rejection"),
+            };
+            yield* orchestrator.dispatch(createdForRejection);
+            const rejectedMessage = {
+              ...message,
+              threadId: rejectedMessageTarget,
+              commandId: CommandId.make("plan:rejected-message"),
+              messageId: MessageId.make("plan:rejected-message"),
+              sourcePlanRef: { threadId: sourceId, planId: PlanId.make("missing-plan") },
+            };
+            yield* orchestrator.dispatch(rejectedMessage).pipe(Effect.flip);
+            assert.equal(
+              (yield* dispatchDeliveryEvidence(receipts, createdForRejection)).status,
+              "accepted",
+            );
+            assert.equal(
+              (yield* dispatchDeliveryEvidence(receipts, rejectedMessage)).status,
+              "rejected",
+            );
+            catalogAvailable = false;
+            assert.equal(
+              (yield* orchestrator.dispatch(rejectedMessage).pipe(Effect.flip))._tag,
+              "OrchestratorCommandPreviouslyRejectedError",
+            );
+            const retainedTarget = yield* projections.getThreadProjection(rejectedMessageTarget);
+            assert.equal(retainedTarget.thread.id, rejectedMessageTarget);
+            assert.lengthOf(retainedTarget.runs, 0);
+          }).pipe(Effect.provide(layer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

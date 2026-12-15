@@ -1,11 +1,16 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic snapshot codec qualification at an explicit runtime boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic snapshot codec qualification at an explicit runtime boundary.
 import * as NodeZlib from "node:zlib";
 import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeTimers from "node:timers";
 import * as NodeTimersPromises from "node:timers/promises";
+import * as NodeUtil from "node:util";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ThreadId, OrchestrationV2ShellSnapshotJson } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Fixture from "../threadResultDependencies/testkit.ts";
 
@@ -13,16 +18,26 @@ import * as Fixture from "../threadResultDependencies/testkit.ts";
  * and existing wire schema before root decides whether to activate that slice.
  */
 const compiledEncodeEffect1 = Schema.encodeEffect(OrchestrationV2ShellSnapshotJson);
+const deflateSnapshot = NodeUtil.promisify(NodeZlib.deflateRaw);
+const deflateFlushTrailerBytes = 4;
 const loopResolutionMs = 10;
 const maxPhaseLoopTicks = 4_096;
 const waitForLoopSamples = Effect.promise(() =>
   NodeTimersPromises.setTimeout(3 * loopResolutionMs),
 );
+const snapshotFixture = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-sp-snapshot-" });
+    return Fixture.layerFromPath(path.join(directory, "state.sqlite"));
+  }),
+).pipe(Layer.provide(NodeServices.layer));
 
 function startPhaseLoopTrace() {
   // Observe Node's timer turns directly, independently of the measured Effect scheduler.
   const trace = { ticksMs: [] as number[], overflow: false };
-  // @effect-diagnostics-next-line globalTimers:off -- Measure the native event loop independently of Effect scheduling.
+  // oxlint-disable-next-line effecttsgo/global-timers -- Measure the native event loop independently of Effect scheduling.
   const timer = NodeTimers.setInterval(() => {
     if (trace.ticksMs.length < maxPhaseLoopTicks) trace.ticksMs.push(performance.now());
     else trace.overflow = true;
@@ -64,7 +79,9 @@ export async function measureSnapshotPipeline(threadCount = 2_000) {
           // Resetting the histogram also loses the timer's preceding timestamp on Node.
           const loopWarmupSampleCount = loop.count;
           const capturedAt = performance.now();
-          const decode = yield* fixture.sql.withTransaction(fixture.projection.readShellSnapshot());
+          const decode = yield* fixture.sql
+            .withTransaction(fixture.projection.readShellSnapshot())
+            .pipe(NodeSqliteClient.readOnly);
           const captureFinishedAt = performance.now();
           const decodedAt = performance.now(),
             shell = yield* decode;
@@ -76,13 +93,16 @@ export async function measureSnapshotPipeline(threadCount = 2_000) {
           });
           const projectionFinishedAt = performance.now();
           const encodedAt = performance.now();
-          // @effect-diagnostics-next-line preferSchemaOverJson:off -- Measure the actual synchronous wire stringify separately from schema projection.
+          // oxlint-disable-next-line effecttsgo/global-json-in-effect -- legacy Jones code serializes plain JSON values
           const bytes = JSON.stringify(projected);
           const encodeMs = performance.now() - encodedAt;
-          const compressedAt = performance.now(),
-            compressed = NodeZlib.gzipSync(bytes);
+          // Match the WebSocket permessage-deflate path for the first frame of a connection.
+          const compressedAt = performance.now();
+          const compressed = yield* Effect.promise(() =>
+            deflateSnapshot(bytes, { finishFlush: NodeZlib.constants.Z_SYNC_FLUSH }),
+          );
           const compressionMs = performance.now() - compressedAt;
-          // A later tick must close the interval that includes the final synchronous phase.
+          // Require a tick after encoding and compression finish.
           const loopWorkEndSampleCount = loop.count;
           yield* waitForLoopSamples;
           const loopFinalSampleCount = loop.count;
@@ -100,7 +120,8 @@ export async function measureSnapshotPipeline(threadCount = 2_000) {
             encodeMs,
             compressionMs,
             bytes: Buffer.byteLength(bytes),
-            compressedBytes: compressed.byteLength,
+            // The WebSocket sender omits the final Z_SYNC_FLUSH marker.
+            compressedBytes: compressed.byteLength - deflateFlushTrailerBytes,
             loopWarmupSampleCount,
             loopWorkEndSampleCount,
             loopFinalSampleCount,
@@ -117,6 +138,8 @@ export async function measureSnapshotPipeline(threadCount = 2_000) {
       }
       return {
         samples,
+        captureRoute: "file-backed-sqlite-reader",
+        compressionRoute: "websocket-deflate-first-frame",
         snapshotOffloadActivated: false,
         // JSON.stringify is synchronous, so this is a demonstrated contiguous block.
         contiguousEncodeTrigger: samples.some((sample) => sample.encodeMs >= 50),
@@ -127,6 +150,6 @@ export async function measureSnapshotPipeline(threadCount = 2_000) {
         scope:
           "Synthetic shell pipeline; representative host/workload and combined-load attribution remain root qualification",
       };
-    }).pipe(Effect.provide(Layer.fresh(Fixture.layer))),
+    }).pipe(Effect.provide(Layer.fresh(snapshotFixture))),
   );
 }

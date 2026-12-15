@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic Git repositories and exact fixture teardown; no provider executable or installed state.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Git repositories and exact fixture teardown; no provider executable or installed state.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -14,6 +15,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -32,7 +34,9 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Setup from "../../project/ProjectSetupScriptRunner.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import { OrchestratorCommandPreviouslyRejectedError } from "../../orchestration-v2/Orchestrator.ts";
 import * as VcsStatus from "../../vcs/VcsStatusBroadcaster.ts";
 import * as Worktree from "../../mcp/WorktreeMcpService.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
@@ -70,6 +74,9 @@ it.effect.each([
   { driver: "codex", scenario: "registered-callback" },
   { driver: "claudeAgent", scenario: "registered-callback" },
   { driver: "codex", scenario: "checkout-interruption" },
+  { driver: "codex", scenario: "legacy-busy" },
+  { driver: "codex", scenario: "other-rejection" },
+  { driver: "codex", scenario: "checkout-drift" },
   { driver: "claudeAgent", scenario: "setup-unknown" },
   { driver: "codex", scenario: "terminal" },
   { driver: "claudeAgent", scenario: "nonempty" },
@@ -107,6 +114,12 @@ it.effect.each([
         archivedAt: null,
       };
       const members = new Map([[threadId, thread]]);
+      const legacy =
+        scenario === "legacy-busy" ||
+        scenario === "other-rejection" ||
+        scenario === "checkout-drift";
+      const original = `conversation-handoff:${encodeURIComponent(threadId)}:proof%3Aattach:bind:${encodeURIComponent(threadId)}`;
+      const binds: string[] = [];
       let created = 0;
       let setupCount = 0;
       const sent = new Map<string, string>();
@@ -143,9 +156,30 @@ it.effect.each([
       const external = Layer.mergeAll(
         Layer.mock(Threads.ThreadManagementService)({
           getThreadRecords: (id) => Effect.succeed({ thread: members.get(id)! } as never),
+          getCommandReceipt: (commandId) =>
+            Effect.succeedSome({
+              commandId,
+              threadId,
+              commandType: "thread.metadata.update",
+              acceptedAt: DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+              resultSequence: 0,
+              status: "rejected",
+              error:
+                scenario === "other-rejection" ? "unrelated refusal" : Policy.backgroundWorkRefusal,
+            }),
           dispatch: (command) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               if (command.type === "thread.metadata.update") {
+                binds.push(command.commandId);
+                if (legacy && command.commandId === original)
+                  return yield* new OrchestratorCommandPreviouslyRejectedError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                    detail:
+                      scenario === "other-rejection"
+                        ? "unrelated refusal"
+                        : Policy.backgroundWorkRefusal,
+                  });
                 const target = members.get(command.threadId)!;
                 target.worktreePath = command.worktreePath ?? target.worktreePath;
                 target.branch = command.branch ?? target.branch;
@@ -196,6 +230,7 @@ it.effect.each([
             } as never),
         }),
         setupLayer,
+        Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
         Layer.mock(VcsStatus.VcsStatusBroadcaster)({ refreshStatus: () => Effect.void as never }),
         ServerSettings.layerTest({ newWorktreesStartFromOrigin: true }),
       );
@@ -310,6 +345,39 @@ it.effect.each([
           yield* Effect.promise(() =>
             NodeFSP.writeFile(NodePath.join(binding.path, "owner-note"), "retain"),
           );
+        if (legacy) {
+          assert.equal(
+            (yield* worktree.handoff(scope, input).pipe(Effect.flip)).code,
+            "operation_failed",
+          );
+          assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_created");
+          assert.deepEqual(binds, [original]);
+          const conflict = yield* worktree
+            .handoff(scope, { ...input, clientRequestId: "changed" })
+            .pipe(Effect.flip);
+          assert.equal(conflict.code, "invalid_request");
+          assert.equal(created, 1);
+          if (scenario === "checkout-drift") {
+            git(checkout, "commit", "--allow-empty", "-qm", "unexpected");
+            const drift = yield* worktree.handoff(scope, input).pipe(Effect.flip);
+            assert.include(drift.message, "handoff_unknown");
+            assert.deepEqual(binds, [original]);
+            assert.equal(setupCount, 0);
+            assert.equal(sent.size, 0);
+            return;
+          }
+          if (scenario === "other-rejection") {
+            assert.include(
+              (yield* worktree.handoff(scope, input).pipe(Effect.flip)).message,
+              "unrelated refusal",
+            );
+            assert.deepEqual(binds, [original, original]);
+            assert.equal(setupCount, 0);
+            return;
+          }
+          // Moving the primary branch must not affect the linked checkout's HEAD.
+          git(repo, "commit", "--allow-empty", "-qm", "advance main");
+        }
         if (scenario === "checkout-interruption") {
           assert.equal((yield* worktree.handoff(scope, input).pipe(Effect.result))._tag, "Failure");
           assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_issued");
@@ -340,6 +408,7 @@ it.effect.each([
           );
           return;
         }
+        // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
           if (scenario !== "registered-callback") return yield* worktree.handoff(scope, input);
           yield* policy.attachForTurn(threadId, "run:registered", input.continuationPrompt, []);
@@ -366,6 +435,7 @@ it.effect.each([
         assert.equal(created, 1);
         assert.equal(setupCount, 1);
         assert.equal(sent.size, 1);
+        if (scenario === "legacy-busy") assert.deepEqual(binds, [original, `${original}:resume`]);
         assert.equal(result.continuation.status, "scheduled");
         assert.deepEqual(
           yield* sql`SELECT claim_id FROM jones_workspace_duty_claims WHERE released_at IS NULL`,

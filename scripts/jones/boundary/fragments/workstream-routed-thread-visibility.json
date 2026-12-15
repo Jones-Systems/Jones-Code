@@ -1,0 +1,37 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "workstream-routed-thread-visibility",
+  "jonesOwnedPaths": [
+    "apps/mobile/src/features/workstreams/usePersonalMobileBinding.ts",
+    "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
+    "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.tsx",
+    "apps/mobile/src/jones/threadVisits/routedThreadRowSurface.ts",
+    "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx",
+    "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.ts",
+    "packages/client-runtime/src/jones/routedArrivalDwell.test.ts",
+    "packages/client-runtime/src/jones/routedArrivalDwell.ts"
+  ],
+  "hookPaths": [
+    "apps/mobile/src/features/threads/thread-list-v2-row-appearance.android.ts",
+    "apps/mobile/src/features/threads/thread-list-v2-row-appearance.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+      "to": "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/thread-list-v2-row-appearance.android.ts",
+      "to": "apps/mobile/src/jones/threadVisits/routedThreadRowSurface.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/thread-list-v2-row-appearance.ts",
+      "to": "apps/mobile/src/jones/threadVisits/routedThreadRowSurface.ts"
+    }
+  ]
+}

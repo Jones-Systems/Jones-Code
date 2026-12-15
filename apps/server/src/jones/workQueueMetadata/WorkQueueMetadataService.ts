@@ -1,9 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - The native descriptor boundary requires O_NOFOLLOW, descriptor ownership and identity checks, and bounded reads from that same descriptor.
+// oxlint-disable effecttsgo/node-builtin-import -- The native descriptor boundary requires O_NOFOLLOW, descriptor ownership and identity checks, and bounded reads from that same descriptor.
 import {
   WorkQueueMetadata,
   WORK_QUEUE_METADATA_MAX_BYTES,
   type WorkQueueMetadataResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/workQueueMetadata";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import type { ContextMenuItem } from "@t3tools/contracts";
+
+import {
+  buildSidebarThreadMenuItems,
+  buildThreadActionMenuItems,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
   branch: null,
-  projectFilter: null,
   isPinned: false,
   isSettled: false,
   autoSettleEnabled: true,
@@ -13,6 +18,7 @@ const baseState: ThreadActionMenuState = {
   canSnoozeNow: true,
   isRegeneratingTitle: false,
   isRunning: false,
+  hasCompletedRun: true,
   supports: {
     settlement: true,
     autoSettleOptOut: true,
@@ -104,6 +110,7 @@ describe("buildThreadActionMenuItems", () => {
       const items = buildThreadActionMenuItems({
         ...baseState,
         canOperate: false,
+        canTriage: false,
         isPinned: reversed,
         isSettled: reversed,
         isSnoozed: reversed,
@@ -139,13 +146,154 @@ describe("buildThreadActionMenuItems", () => {
     },
   );
 
+  it.each([false, true])(
+    "allows offline triage without a live operate grant (reversed: %s)",
+    (reversed) => {
+      const items = buildThreadActionMenuItems({
+        ...baseState,
+        canOperate: false,
+        canTriage: true,
+        isPinned: reversed,
+        isSettled: reversed,
+        isSnoozed: reversed,
+      });
+      const enabled = items.filter((item) => !item.disabled).map((item) => item.id);
+      expect(enabled).toEqual(
+        expect.arrayContaining(reversed ? ["unsettle", "unsnooze"] : ["settle", "snooze"]),
+      );
+      expect(enabled).not.toContain(reversed ? "unpin" : "pin");
+      expect(enabled).not.toContain("delete");
+      if (!reversed) {
+        const snooze = items.find((item) => item.id === "snooze");
+        expect(snooze?.children?.filter((item) => !item.disabled).map((item) => item.id)).toEqual([
+          "snooze:hour",
+          "snooze:custom",
+        ]);
+      }
+    },
+  );
+
   it("disables archive and turning into a project while the thread is running", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
       isRunning: true,
       canTurnIntoProject: true,
+      canContinueElsewhere: true,
     });
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
+    expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+  });
+
+  it("attaches shortcut accelerators without marking snooze presets as shortcuts", () => {
+    const labels: Record<string, string> = {
+      "thread.pin": "⇧⌘P",
+      "thread.settle": "⇧⌘S",
+    };
+    const accelerators: Record<string, string> = {
+      "thread.pin": "Shift+Command+P",
+      "thread.settle": "Shift+Command+S",
+    };
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      shortcutLabel: (command) => labels[command] ?? null,
+      shortcutAccelerator: (command) => accelerators[command] ?? null,
+    });
+    expect(items.find((item) => item.id === "pin")).toMatchObject({
+      label: "Pin thread",
+      detail: "⇧⌘P",
+      accelerator: "Shift+Command+P",
+    });
+    expect(items.find((item) => item.id === "settle")).toMatchObject({
+      label: "Settle thread",
+      detail: "⇧⌘S",
+      accelerator: "Shift+Command+S",
+    });
+    const snoozePreset = items.find((item) => item.id === "snooze")?.children?.[0];
+    expect(snoozePreset).toMatchObject({
+      id: "snooze:hour",
+      label: "In 1 hour",
+      detail: "3:00 PM",
+    });
+    expect(snoozePreset?.accelerator).toBeUndefined();
+  });
+});
+
+describe("buildSidebarThreadMenuItems", () => {
+  it("keeps guest sharing, copying and triage open to read-only clients", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      grouped: false,
+      branch: "main",
+      canShareWithGuest: true,
+      canContinueElsewhere: true,
+      canMoveWorkspace: true,
+      confirmsDelete: true,
+    });
+    const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
+      list.flatMap((item) => [
+        ...(item.disabled ? [item.id] : []),
+        ...disabled(item.children ?? []),
+      ]);
+    expect(disabled(items)).toEqual([
+      "pin",
+      "regenerate-title",
+      "rename",
+      "organize",
+      "group",
+      "move-workspace",
+      "stop-thread",
+      "continue-elsewhere",
+      "archive",
+      "delete",
+    ]);
+  });
+
+  it("orders sidebar sections as Pin/Always show/Mark unread/Snooze/Settle, Assign/Regenerate/Rename/Filter/Move, Stop, Copy, Archive/Delete", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      isAlwaysShow: false,
+      supports: { ...baseState.supports, alwaysShow: true },
+      assignmentItems: [{ id: "assign-workstream:group:alpha", label: "Alpha" }],
+      projectFilter: { label: "Codex-V3", isActive: false },
+      canMoveWorkspace: true,
+      confirmsDelete: true,
+    });
+    expect(items.map((item) => [item.id, Boolean(item.separatorBefore)])).toEqual([
+      ["pin", false],
+      ["always-show", false],
+      ["mark-unread", false],
+      ["snooze", false],
+      ["settle", false],
+      ["assign-thread", true],
+      ["regenerate-title", false],
+      ["rename", false],
+      ["filter-by-project", false],
+      ["move-workspace", false],
+      ["stop-thread", true],
+      ["copy-thread", true],
+      ["copy", false],
+      ["archive", true],
+      ["delete", false],
+    ]);
+
+    const activeItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      isPinned: true,
+      isAlwaysShow: true,
+      isSnoozed: true,
+      isSettled: true,
+      supports: { ...baseState.supports, alwaysShow: true },
+      confirmsDelete: false,
+    });
+    expect(activeItems.slice(0, 5).map((item) => [item.id, item.label])).toEqual([
+      ["unpin", "Unpin"],
+      ["stop-always-show", "Stop always showing"],
+      ["mark-unread", "Mark unread"],
+      ["unsnooze", "Wake"],
+      ["unsettle", "Un-settle"],
+    ]);
   });
 });

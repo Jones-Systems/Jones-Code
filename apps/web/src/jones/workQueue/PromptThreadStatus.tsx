@@ -7,6 +7,8 @@ export {
   RequestThreadTitle as PromptThreadTitle,
 } from "../remoteAdmission/RequestThreadStatus";
 
-export function usePromptThreadShell(environmentId: EnvironmentId, threadId: string | null) {
-  return useThreadShell(threadId ? scopeThreadRef(environmentId, ThreadId.make(threadId)) : null);
+export function usePromptThreadShell(environmentId: EnvironmentId | null, threadId: string | null) {
+  return useThreadShell(
+    environmentId && threadId ? scopeThreadRef(environmentId, ThreadId.make(threadId)) : null,
+  );
 }

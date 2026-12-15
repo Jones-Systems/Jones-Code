@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";
@@ -22,14 +23,13 @@ import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRu
 const decodeLegacyOwnedTerminalControl = Schema.decodeSync(LegacyOwnedTerminalControl);
 
 it.effect("resolves setup scripts through the standalone project service", () => {
+  // A ready POSIX line editor receives the command as one bracketed paste.
   const assertObservedCommand = (data: string | undefined, command: string) => {
     assert.ok(data);
     const token = /__T3_SETUP_DONE___([a-f0-9]{32}):/.exec(data)?.[1];
     assert.ok(token);
-    assert.equal(
-      data,
-      ` ( __t3_command=$(printf '%b_' '${command}'); eval "\${__t3_command%_}" ); printf '\\n__T3_SETUP_DONE___${token}:%s\\n' "$?"\r`,
-    );
+    const line = `( __t3_command=$(printf '%b_' '${command}'); eval "\${__t3_command%_}" ); printf '\\n__T3_SETUP_DONE___${token}:%s\\n' "$?"`;
+    assert.equal(data, `\x1b[200~ ${line}\x1b[201~\r`);
   };
   const listeners = new Set<
     Parameters<TerminalManager.TerminalManager["Service"]["subscribe"]>[0]
@@ -65,6 +65,9 @@ it.effect("resolves setup scripts through the standalone project service", () =>
   );
   const closeIdle = vi.fn(
     (_input: Parameters<TerminalManager.TerminalManager["Service"]["closeIdle"]>[0]) => Effect.void,
+  );
+  const close = vi.fn(
+    (_input: Parameters<TerminalManager.TerminalManager["Service"]["close"]>[0]) => Effect.void,
   );
   const subscribe: TerminalManager.TerminalManager["Service"]["subscribe"] = (listener) =>
     Effect.sync(() => {
@@ -114,6 +117,7 @@ it.effect("resolves setup scripts through the standalone project service", () =>
           write,
           subscribe,
           closeIdle,
+          close,
           getShell: () => Effect.succeed("/bin/bash"),
         }),
         // `thread-linked` was started from a linked environment, `thread-trusted`
@@ -154,8 +158,9 @@ it.effect("resolves setup scripts through the standalone project service", () =>
       worktreePath: "/repo-worktree",
     });
     if (result.status !== "started") return yield* Effect.die("Expected started setup.");
-    const { writeCompletion, completion: automaticCompletion, ...started } = result;
+    const { writeCompletion, completion: automaticCompletion, commandWritten, ...started } = result;
     assert.ok(Effect.isEffect(automaticCompletion));
+    assert.ok(Effect.isEffect(commandWritten));
     assert.deepEqual(started, {
       status: "started",
       async: true,
@@ -170,6 +175,7 @@ it.effect("resolves setup scripts through the standalone project service", () =>
       T3CODE_PROJECT_ROOT: "/repo",
       T3CODE_WORKTREE_PATH: "/repo-worktree",
       COLORTERM: "",
+      T3CODE_TERMINAL_SHELL: "",
       NO_COLOR: "1",
       FORCE_COLOR: "0",
     });
@@ -244,7 +250,7 @@ it.effect("resolves setup scripts through the standalone project service", () =>
       data: "$ ",
     });
     assert.deepEqual((yield* Fiber.join(completion)).exitCode, 0);
-    assert.deepEqual(closeIdle.mock.calls[0]?.[0], {
+    assert.deepEqual(close.mock.calls[0]?.[0], {
       threadId: "thread-1",
       terminalId: observedTerminalId,
     });
@@ -391,6 +397,7 @@ it.effect(
       }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new TerminalManager.LegacyTerminalControlError({
               operation: "open",
               detail: "Synthetic owner refused spawn.",
@@ -419,6 +426,7 @@ it.effect(
       }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new TerminalManager.LegacyTerminalControlError({
               operation: "write",
               detail: "Synthetic owner refused write.",
@@ -629,6 +637,7 @@ it.effect(
               }).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new NativeSetup.NativeSetupControlError({
                       operation: "open",
                       message: "Synthetic native spawn owner refused",
@@ -651,6 +660,7 @@ it.effect(
               }).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new NativeSetup.NativeSetupControlError({
                       operation: "write",
                       message: "Synthetic native write owner refused",

@@ -35,6 +35,7 @@ const emptyCatalog = {
   credentials: [],
   remoteDpopTokens: [],
   disabledEnvironmentIds: [],
+  pinnedEnvironmentIds: [],
 } as const;
 const decodeCatalog = Schema.decodeUnknownSync(Schema.fromJsonString(ConnectionCatalogDocument));
 const encodeCatalog = Schema.encodeSync(Schema.fromJsonString(ConnectionCatalogDocument));
@@ -76,14 +77,55 @@ describe("ConnectionStorage.makeCatalogStore", () => {
       expect(yield* Effect.flip(store.read)).toBe(failure);
     }),
   );
-});
 
+  it.effect("a write keeps what another tab stored after this tab last read", () =>
+    Effect.gen(function* () {
+      let stored = encodeCatalog(emptyCatalog);
+      const backend = {
+        read: Effect.sync(() => stored),
+        write: (raw: string) => Effect.sync(() => void (stored = raw)),
+      };
+      const first = yield* ConnectionStorage.makeCatalogStore(backend);
+      const second = yield* ConnectionStorage.makeCatalogStore(backend);
+      yield* second.read;
+      const removed = EnvironmentId.make("removed");
+
+      yield* first.update((document) => ({ ...document, removedEnvironmentIds: [removed] }));
+      yield* second.update((document) => ({ ...document, disabledEnvironmentIds: [removed] }));
+
+      expect(decodeCatalog(stored)).toMatchObject({
+        disabledEnvironmentIds: [removed],
+        removedEnvironmentIds: [removed],
+      });
+      expect((yield* first.read).disabledEnvironmentIds).toEqual([]);
+      expect((yield* first.readStored).disabledEnvironmentIds).toEqual([removed]);
+    }),
+  );
+});
 const fixedHandle = (database: IDBDatabase) => ({
   get: Effect.succeed(database),
   invalidate: () => Effect.void,
 });
 
 describe("ConnectionStorage.makeCatalogBackend", () => {
+  it.effect("reports a desktop snapshot read failure as a connection error", () =>
+    Effect.gen(function* () {
+      vi.stubGlobal("window", {
+        desktopBridge: {
+          getConnectionCatalogSnapshot: async () => {
+            throw new Error("Snapshot unavailable");
+          },
+        },
+      });
+      const backend = ConnectionStorage.makeCatalogBackend(fixedHandle({} as IDBDatabase));
+
+      const error = yield* backend.snapshot!.pipe(Effect.flip);
+
+      expect(error).toBeInstanceOf(ConnectionTransientError);
+      expect(error.detail).toContain("Snapshot unavailable");
+    }),
+  );
+
   it.effect("fails IndexedDB writes whose commit aborts", () =>
     Effect.gen(function* () {
       vi.stubGlobal("window", {});
@@ -271,51 +313,6 @@ describe("IndexedDB connection recovery", () => {
 
       expect(first.close).not.toHaveBeenCalled();
       expect(second.close).toHaveBeenCalledOnce();
-    }),
-  );
-});
-
-describe("IndexedDB connection closed without a close event", () => {
-  it.effect("reopens and retries the failing operation once", () =>
-    Effect.gen(function* () {
-      vi.stubGlobal("window", {});
-      const closing = Object.assign(new EventTarget(), {
-        close: vi.fn(),
-        transaction: () => {
-          // Chromium force-closed this connection; this tab never saw "close".
-          throw new DOMException("The database connection is closing.", "InvalidStateError");
-        },
-      }) as unknown as IDBDatabase;
-      const fresh = Object.assign(new EventTarget(), {
-        close: vi.fn(),
-        transaction: () => ({
-          objectStore: () => ({
-            get: () => {
-              const request = Object.assign(new EventTarget(), { result: undefined, error: null });
-              queueMicrotask(() => request.dispatchEvent(new Event("success")));
-              return request;
-            },
-          }),
-        }),
-      }) as unknown as IDBDatabase;
-      const databases = [closing, fresh];
-      let openCount = 0;
-      const open = vi.fn(() => {
-        const request = Object.assign(new EventTarget(), {
-          result: databases[openCount++],
-          error: null,
-        });
-        queueMicrotask(() => request.dispatchEvent(new Event("success")));
-        return request;
-      });
-      vi.stubGlobal("indexedDB", { open });
-
-      yield* Effect.gen(function* () {
-        const cache = yield* Persistence.EnvironmentCacheStore;
-        const loaded = yield* cache.loadThread(EnvironmentId.make("env"), ThreadId.make("thread"));
-        expect(Option.isNone(loaded)).toBe(true);
-        expect(open).toHaveBeenCalledTimes(2);
-      }).pipe(Effect.provide(ConnectionStorage.layer));
     }),
   );
 });
@@ -539,7 +536,9 @@ describe("durable compatibility hints", () => {
           expect(yield* targets.listCompatibilityHints).toEqual([]);
           expect(yield* targets.listDisabled).toEqual([environmentId]);
         }).pipe(Effect.provide(ConnectionStorage.layer));
-        expect(getConnectionCatalog).toHaveBeenCalledTimes(3);
+        // One cold read per layer, plus one per catalog update, which rereads the stored copy
+        // so it keeps other tabs' writes (setEnabled and the profile edit).
+        expect(getConnectionCatalog).toHaveBeenCalledTimes(5);
         expect(open).not.toHaveBeenCalled();
         expect(decodeCatalog(raw!).credentials[0]?.credential).toEqual(credential);
       }),
@@ -726,6 +725,26 @@ describe("durable compatibility hints", () => {
       }),
   );
 
+  it.effect("persists an SSH registration with its claim on the catalog write", () =>
+    Effect.gen(function* () {
+      const write = vi.fn(async (_raw: string, _claim?: string) => true);
+      vi.stubGlobal("window", {
+        desktopBridge: {
+          getConnectionCatalog: async () => encodeCatalog(emptyCatalog),
+          setConnectionCatalog: write,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const registrations = yield* Persistence.ConnectionRegistrationStore;
+        yield* registrations.register(registration, [target], "ssh-tunnel-claim");
+        expect(write).toHaveBeenCalledTimes(1);
+        const [raw, claim] = write.mock.calls[0]!;
+        expect(decodeCatalog(raw).targets).toEqual([target]);
+        expect(claim).toBe("ssh-tunnel-claim");
+      }).pipe(Effect.provide(ConnectionStorage.layer));
+    }),
+  );
+
   it.effect("does not publish a hint in memory when its durable write fails", () =>
     Effect.gen(function* () {
       const raw = encodeCatalog({
@@ -837,9 +856,9 @@ describe("IndexedDB compatibility hint transactions", () => {
         { environmentId, routeBinding: "binding", kind: "outdated-update" },
       ]);
       failCommit = true;
-      expect(yield* backend.set(environmentId, "binding", null).pipe(Effect.flip)).toBeInstanceOf(
-        ConnectionTransientError,
-      );
+      const commitFailure = yield* backend.set(environmentId, "binding", null).pipe(Effect.flip);
+      expect(commitFailure).toBeInstanceOf(ConnectionTransientError);
+      expect(commitFailure.detail).toContain("Commit failed");
       failCommit = false;
       expect(yield* backend.read).toHaveLength(1);
       yield* backend.set(environmentId, "binding", null);

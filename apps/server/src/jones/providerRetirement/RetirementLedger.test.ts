@@ -204,3 +204,31 @@ it.effect(
       assert.deepEqual(ledger.pendingConversation(threadId, "K"), []);
     }),
 );
+
+it.effect(
+  "an unfinished retirement keeps its session and its thread from being proved writer-free",
+  () =>
+    Effect.gen(function* () {
+      const ledger = makeRetirementLedger();
+      const scope = yield* Scope.make();
+      const sibling = ThreadId.make("sibling");
+      const elsewhere = ProviderSessionId.make("replacement-session");
+      assert.isFalse(ledger.pendingFor({ providerSessionId: sessionId, threadId }));
+      // A closing session runtime has no bindings, only the threads attached when it left.
+      const closing = ledger.retain({
+        source: {},
+        scope,
+        providerSessionId: sessionId,
+        threadIds: new Set([threadId]),
+        kind: "session",
+        sessionWide: true,
+        bindings: [],
+      });
+      assert.isTrue(ledger.pendingFor({ providerSessionId: sessionId, threadId: sibling }));
+      assert.isTrue(ledger.pendingFor({ providerSessionId: elsewhere, threadId }));
+      assert.isFalse(ledger.pendingFor({ providerSessionId: elsewhere, threadId: sibling }));
+      yield* ledger.completeScope(scope);
+      assert.isTrue(yield* Deferred.isDone(closing.completion));
+      assert.isFalse(ledger.pendingFor({ providerSessionId: sessionId, threadId }));
+    }),
+);

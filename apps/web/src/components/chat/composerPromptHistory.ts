@@ -3,20 +3,26 @@ import {
   EnvironmentContextRecord,
   type OrchestrationMessageContext,
   ThreadContextRecord,
+  WorkstreamContextRecord,
 } from "@t3tools/contracts";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   collectComposerContextReferences,
+  replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { legacyReviewCommentSpans } from "@t3tools/shared/composerContextLegacy";
+import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
+import { trimMessageText } from "@t3tools/shared/model";
 import { Schema } from "effect";
+import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
 import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "../../proposedPlan";
 
 const CLAUDE_ULTRATHINK_PREFIX = "Ultrathink:\n";
-const REVIEW_COMMENT_BLOCK_PATTERN = /<review_comment\b[^>]*>[\s\S]*?<\/review_comment>/g;
 const TRAILING_LEGACY_CONTEXT =
   /\n*<(terminal_context|element_context|preview_annotation)>\n([\s\S]*?)\n<\/\1>\s*$/;
 
 const isThreadContextRecord = Schema.is(ThreadContextRecord);
+const isWorkstreamContextRecord = Schema.is(WorkstreamContextRecord);
 const isEnvironmentContextRecord = Schema.is(EnvironmentContextRecord);
 
 type ComposerPromptHistoryMessage = Parameters<typeof resolveUserMessagePresentation>[0] & {
@@ -27,6 +33,7 @@ type ComposerPromptHistoryMessage = Parameters<typeof resolveUserMessagePresenta
 /** Thread and machine mentions; the draft holds these records, so recall can restore their chips. */
 export interface ComposerPromptHistoryMentions {
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
+  readonly workstreamContexts?: ReadonlyArray<WorkstreamContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
 }
 
@@ -36,6 +43,14 @@ interface ComposerPromptHistoryEntry {
   readonly id: string;
   readonly prompt: string;
   readonly mentions: ComposerPromptHistoryMentions;
+}
+
+export interface ComposerPromptHistory {
+  readonly entries: ReadonlyArray<ComposerPromptHistoryEntry>;
+  readonly earlier: {
+    readonly cursor: string;
+    readonly load: () => Promise<void>;
+  } | null;
 }
 
 export interface ComposerPromptHistoryPosition {
@@ -60,10 +75,9 @@ interface ComposerPromptHistoryStep {
 
 function stripTrailingReviewComments(prompt: string): string {
   let cut = prompt.length;
-  for (const match of [...prompt.matchAll(REVIEW_COMMENT_BLOCK_PATTERN)].toReversed()) {
-    const blockEnd = match.index + match[0].length;
-    if (prompt.slice(blockEnd, cut).trim().length > 0) break;
-    cut = match.index;
+  for (const { start, end } of legacyReviewCommentSpans(prompt).toReversed()) {
+    if (prompt.slice(end, cut).trim().length > 0) break;
+    cut = start;
   }
   return cut === prompt.length ? prompt : prompt.slice(0, cut).trimEnd();
 }
@@ -94,7 +108,7 @@ export function recallableComposerPrompt(
   messageText: string,
   keptContextIds: ReadonlySet<string> = new Set(),
 ): string {
-  let prompt = messageText.trim();
+  let prompt = trimMessageText(messageText);
   if (prompt.startsWith(CLAUDE_ULTRATHINK_PREFIX)) {
     prompt = prompt.slice(CLAUDE_ULTRATHINK_PREFIX.length);
   }
@@ -131,7 +145,7 @@ export function recallableComposerPrompt(
     prompt = prompt.slice(0, start) + prompt.slice(end);
   }
 
-  const trimmed = prompt.trim();
+  const trimmed = trimMessageText(prompt);
   if (
     trimmed === ATTACHMENT_ONLY_BOOTSTRAP_PROMPT ||
     trimmed.startsWith(PLAN_IMPLEMENTATION_PROMPT_PREFIX)
@@ -141,25 +155,43 @@ export function recallableComposerPrompt(
   return trimmed;
 }
 
-/** A sent message's text as the composer can hold it, with the mention records its chips need. */
+/**
+ * A sent message's text as the composer can hold it, with the mention records its chips need.
+ * `attachmentChips` maps the context ids of attachments put back in the draft to their new chips.
+ */
 export function recallComposerMessage(
   message: Pick<ComposerPromptHistoryMessage, "text" | "context">,
+  attachmentChips: ReadonlyMap<string, string> = new Map(),
 ): Pick<ComposerPromptHistoryEntry, "prompt" | "mentions"> {
   const records = message.context?.records ?? [];
   const threadRecords = records.filter(isThreadContextRecord);
+  const workstreamRecords = records.filter(isWorkstreamContextRecord);
   const environmentRecords = records.filter(isEnvironmentContextRecord);
-  const prompt = recallableComposerPrompt(
-    message.text,
-    new Set([...threadRecords, ...environmentRecords].map((record) => record.contextId)),
+  const prompt = restoreTrailingTokenSpace(
+    replaceComposerContextReferences(
+      recallableComposerPrompt(
+        message.text,
+        new Set([
+          ...[...threadRecords, ...workstreamRecords, ...environmentRecords].map(
+            (record) => record.contextId,
+          ),
+          ...attachmentChips.keys(),
+        ]),
+      ),
+      (occurrence) => attachmentChips.get(occurrence.contextId) ?? occurrence.source,
+    ),
+    collectComposerPromptInlineTokens,
   );
   // A record whose chip is gone from the text would put the chip back when written to the draft.
   const referenced = new Set<string>(
     collectComposerContextReferences(prompt).map((reference) => reference.contextId),
   );
+  const matchedWorkstreams = workstreamRecords.filter((record) => referenced.has(record.contextId));
   return {
     prompt,
     mentions: {
       threadContexts: threadRecords.filter((record) => referenced.has(record.contextId)),
+      ...(matchedWorkstreams.length > 0 ? { workstreamContexts: matchedWorkstreams } : {}),
       environmentContexts: environmentRecords.filter((record) => referenced.has(record.contextId)),
     },
   };

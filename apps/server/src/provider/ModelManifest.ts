@@ -16,10 +16,14 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { ServerConfig } from "../config.ts";
+import { JONES_REMOTE_MODEL_MANIFEST_ENABLED } from "../jones/modelManifestSource.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { hasValidClaudeManifestAdapters } from "./ClaudeModelManifest.ts";
 import bundledManifestJson from "./model-manifest.json" with { type: "json" };
-import { ProviderCompatibilityPolicy } from "./providerCompatibility.ts";
+import {
+  ProviderCompatibilityPolicy,
+  resolveProviderCompatibility,
+} from "./providerCompatibility.ts";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 
 const MODEL_MANIFEST_URL =
@@ -106,6 +110,15 @@ const decodeManifest = Schema.decodeUnknownEffect(ModelManifestSchema);
 
 export const BUNDLED_MODEL_MANIFEST: ModelManifestData =
   Schema.decodeUnknownSync(ModelManifestSchema)(bundledManifestJson);
+
+/** A manifest with no policy for this driver and release falls back to the bundled one. */
+export const providerCompatibility = (
+  manifest: ModelManifestData,
+  driver: ProviderDriverKind,
+  version: string | null,
+) =>
+  resolveProviderCompatibility(manifest.compatibility, driver, version) ??
+  resolveProviderCompatibility(BUNDLED_MODEL_MANIFEST.compatibility, driver, version);
 
 function manifestUpdatedAtMs(manifest: ModelManifestData): number {
   if (manifest.updatedAt === undefined) return 0;
@@ -276,7 +289,10 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ModelManifest, make);
+// Jones: bundled manifest only; see jones/modelManifestSource.ts.
+export const layer = JONES_REMOTE_MODEL_MANIFEST_ENABLED
+  ? Layer.effect(ModelManifest, make)
+  : layerBundledOnly;
 
 export const layerTest = Layer.suspend(() =>
   layerModelCatalog.pipe(Layer.provideMerge(layerBundledOnly)),

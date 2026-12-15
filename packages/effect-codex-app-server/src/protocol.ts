@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,6 +21,7 @@ const isCodexAppServerError = Schema.is(CodexError.CodexAppServerError);
 const MAX_BUFFERED_RAW_MESSAGES = 32;
 // Bound JSONL lines before joining and parsing; the LF delimiter is excluded.
 const MAX_INCOMING_MESSAGE_BYTES = 128 * 1024 * 1024;
+export const MAX_CONSECUTIVE_STRAY_LINES = 100;
 const EXIT_STATUS_GRACE = "250 millis";
 
 export interface CodexAppServerProtocolLogEvent {
@@ -38,6 +40,45 @@ export interface CodexAppServerIncomingRequest {
   readonly method: string;
   readonly params?: unknown;
 }
+
+interface CodexAppServerRequestAdmission {
+  /** Runs synchronously at the outgoing queue, after logging and encoding. */
+  readonly canEnqueue: () => boolean;
+  /** Runs in the same step, only after the queue accepts the frame. */
+  readonly onEnqueued?: () => void;
+}
+
+const RequestAdmission = Context.Reference<CodexAppServerRequestAdmission | undefined>(
+  "effect-codex-app-server/protocol/RequestAdmission",
+  { defaultValue: () => undefined },
+);
+
+/** Scope the admission to one request effect, including through client decorators. */
+export const withRequestAdmission = <A, E, R>(
+  request: Effect.Effect<A, E, R>,
+  admission: CodexAppServerRequestAdmission,
+) => Effect.provideService(request, RequestAdmission, admission);
+
+/**
+ * Apply the scoped admission where a client hands a request to Codex. The stdio protocol does
+ * this at its outgoing queue; in-memory clients that bypass that queue call this instead. As
+ * once a frame is queued, the reply runs without the admission, so work it starts cannot
+ * inherit it.
+ */
+export const admitRequest = Effect.fn("CodexAppServerProtocol.admitRequest")(function* <A, E, R>(
+  method: string,
+  reply: Effect.Effect<A, E, R>,
+) {
+  const admission = yield* RequestAdmission;
+  if (admission?.canEnqueue() === false)
+    return yield* CodexError.CodexAppServerRequestError.internalError(
+      "The Codex App Server request was not admitted to the outgoing queue.",
+      undefined,
+      { method, operation: "enqueue-request" },
+    );
+  admission?.onEnqueued?.();
+  return yield* Effect.provideService(reply, RequestAdmission, undefined);
+});
 
 export interface CodexAppServerPatchedProtocolOptions {
   readonly stdio: Stdio.Stdio;
@@ -174,6 +215,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const maxIncomingMessageBytes = options.maxIncomingMessageBytes ?? MAX_INCOMING_MESSAGE_BYTES;
     const remainder: Array<string> = [];
     let remainderBytes = 0;
+    let consecutiveStrayLines = 0;
     const terminationHandled = yield* Ref.make(false);
     const terminationFailure = yield* Ref.make(Option.none<CodexError.CodexAppServerError>());
     const terminationSignal = yield* Deferred.make<void>();
@@ -251,7 +293,10 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
 
     const offerOutgoing =
       /* Every protocol write reaches this helper; request spans cover the operation. */
-      Effect.fnUntraced(function* (message: Record<string, unknown>) {
+      Effect.fnUntraced(function* (
+        message: Record<string, unknown>,
+        admission?: CodexAppServerRequestAdmission,
+      ) {
         const failure = yield* Ref.get(terminationFailure);
         if (Option.isSome(failure)) return yield* failure.value;
 
@@ -266,14 +311,28 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
           stage: "raw",
           payload: encoded,
         });
-        const accepted = yield* Queue.offer(outgoing, encoded);
-        if (!accepted) {
-          const closed = yield* Ref.get(terminationFailure);
-          return yield* Option.getOrElse(
-            closed,
-            () => new CodexError.CodexAppServerInputStreamEndedError({}),
-          );
-        }
+        yield* Effect.suspend(() => {
+          const closed = Ref.getUnsafe(terminationFailure);
+          if (Option.isSome(closed)) return Effect.fail(closed.value);
+          if (admission?.canEnqueue() === false)
+            return Effect.fail(
+              CodexError.CodexAppServerRequestError.internalError(
+                "The Codex App Server request was not admitted to the outgoing queue.",
+                undefined,
+                {
+                  method: String(message.method),
+                  requestId: String(message.id),
+                  operation: "enqueue-request",
+                },
+              ),
+            );
+          // The unbounded queue never waits for capacity. Keep the decision,
+          // offer and caller bookkeeping in the same synchronous step.
+          if (!Queue.offerUnsafe(outgoing, encoded))
+            return Effect.fail(new CodexError.CodexAppServerInputStreamEndedError({}));
+          admission?.onEnqueued?.();
+          return Effect.void;
+        });
       });
 
     const removePending = (requestId: string) =>
@@ -406,12 +465,35 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         Effect.asVoid,
       );
 
+    // The transport is shared by every thread; a stray stdout line (a wrapper's
+    // warning, say) costs only that line. A stdout that is only noise still ends it.
+    const skipStrayLine = (error: CodexError.CodexAppServerProtocolParseError) => {
+      consecutiveStrayLines += 1;
+      if (consecutiveStrayLines > MAX_CONSECUTIVE_STRAY_LINES) return Effect.fail(error);
+      return Effect.logWarning("Skipped a Codex App Server stdout line that is not JSON-RPC").pipe(
+        Effect.annotateLogs({
+          operation: error.operation,
+          ...(error.payloadKind === undefined ? {} : { payloadKind: error.payloadKind }),
+          ...(error.presentFields === undefined ? {} : { presentFields: error.presentFields }),
+        }),
+      );
+    };
+
     const routeMessage = Effect.fnUntraced(function* (message: unknown) {
       if (Option.isSome(yield* Ref.get(terminationFailure))) return;
+      if (
+        !isIncomingRequest(message) &&
+        !isIncomingNotification(message) &&
+        !isIncomingResponse(message)
+      ) {
+        return yield* skipStrayLine(
+          CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(message),
+        );
+      }
+      consecutiveStrayLines = 0;
       if (isIncomingRequest(message)) return yield* handleRequest(message);
       if (isIncomingNotification(message)) return yield* handleNotification(message);
-      if (isIncomingResponse(message)) return yield* handleResponse(message);
-      return yield* CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(message);
+      return yield* handleResponse(message);
     });
 
     const handleLine = (line: string): Effect.Effect<void, CodexError.CodexAppServerError> => {
@@ -447,7 +529,10 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             },
           }),
         ),
-        Effect.flatMap(routeMessage),
+        Effect.matchEffect({
+          onFailure: skipStrayLine,
+          onSuccess: routeMessage,
+        }),
       );
     };
 
@@ -537,6 +622,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       method: string,
       payload?: unknown,
     ) {
+      const admission = yield* RequestAdmission;
       const requestId = yield* Ref.modify(
         nextRequestId,
         (current) => [current, current + 1] as const,
@@ -554,11 +640,17 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         ),
         () =>
           Effect.gen(function* () {
-            yield* offerOutgoing({
-              id: requestId,
-              method,
-              ...(payload !== undefined ? { params: payload } : {}),
-            }).pipe(Effect.withSpan("CodexAppServerProtocol.request.enqueue", { attributes }));
+            yield* offerOutgoing(
+              {
+                id: requestId,
+                method,
+                ...(payload !== undefined ? { params: payload } : {}),
+              },
+              admission,
+            ).pipe(
+              Effect.provideService(RequestAdmission, undefined),
+              Effect.withSpan("CodexAppServerProtocol.request.enqueue", { attributes }),
+            );
             // Includes queue/stdin delivery, Codex work and response routing, not just T3 CPU.
             return yield* Deferred.await(deferred).pipe(
               Effect.withSpan("CodexAppServerProtocol.request.awaitResponse", { attributes }),

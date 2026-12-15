@@ -9,6 +9,7 @@ import {
   NodeId,
   ModelSelection,
   NonNegativeInt,
+  OrchestrationV2ProviderThread,
   ProviderSessionId,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -31,6 +32,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("provider-runtime.continue"),
     sourceRunId: RunId,
     processLossCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    cause: Schema.optional(Schema.Literal("provider_exit")),
     preparedForRestart: Schema.optional(Schema.Boolean),
     continueWithoutPreference: Schema.optional(Schema.Boolean),
   }),
@@ -43,6 +45,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     detail: Schema.optional(Schema.String),
     /** Set on terminal detaches (thread archive/delete): revoke the thread's MCP credentials. */
     revokeMcpCredential: Schema.optional(Schema.Boolean),
+    handoffProviderThread: Schema.optional(Schema.toCodecJson(OrchestrationV2ProviderThread)),
+    handoffRunId: Schema.optional(RunId),
   }),
   Schema.Struct({
     request: Schema.optional(Schema.Never),
@@ -76,6 +80,17 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     request: Schema.optional(Schema.Never),
     nativeCreationExecutionReference: Schema.optional(Schema.Never),
+    type: Schema.Literal("provider-turn.interrupt-owned"),
+    providerSessionId: ProviderSessionId,
+    providerThreadId: ProviderThreadId,
+    providerTurnId: ProviderTurnId,
+    attemptId: RunAttemptId,
+    runId: RunId,
+    backgroundTaskId: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+  Schema.Struct({
+    request: Schema.optional(Schema.Never),
+    nativeCreationExecutionReference: Schema.optional(Schema.Never),
     type: Schema.Literal("provider-turn.steer"),
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
@@ -83,6 +98,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     messageId: MessageId,
     modelSelection: Schema.optional(ModelSelection),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
+    steerFollowUpQueuePosition: Schema.optional(NonNegativeInt),
+    steerFollowUpQueuePredecessors: Schema.optional(Schema.Array(MessageId)),
   }),
   // A distinct tag makes older workers fail closed instead of dropping batch members.
   // Drain these effects with a capable worker before downgrading.
@@ -95,6 +112,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerTurnId: ProviderTurnId,
     messageId: MessageId,
     messageIds: Schema.Array(MessageId).check(Schema.isMinLength(1)),
+    steerFollowUpQueuePredecessors: Schema.optional(Schema.Array(Schema.Array(MessageId))),
     modelSelection: Schema.optional(ModelSelection),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
   }),
@@ -170,6 +188,11 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     request: Schema.optional(Schema.Never),
     nativeCreationExecutionReference: Schema.optional(Schema.Never),
+    type: Schema.Literal("thread-content.purge"),
+  }),
+  Schema.Struct({
+    request: Schema.optional(Schema.Never),
+    nativeCreationExecutionReference: Schema.optional(Schema.Never),
     type: Schema.Literal("thread-title.generate"),
     kind: Schema.Union([
       Schema.Struct({ type: Schema.Literal("initial"), messageId: MessageId }),
@@ -182,6 +205,13 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     nativeCreationExecutionReference: Schema.optional(Schema.Never),
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    request: Schema.optional(Schema.Never),
+    nativeCreationExecutionReference: Schema.optional(Schema.Never),
+    type: Schema.Literal("delegated-tasks.stop-owned"),
+    taskIds: Schema.Array(NodeId).check(Schema.isMinLength(1)),
+    rootStop: Schema.Struct({ threadId: ThreadId, commandId: CommandId }),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;

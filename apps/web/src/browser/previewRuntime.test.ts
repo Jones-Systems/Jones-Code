@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, type DesktopCompanionState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -17,7 +18,10 @@ vi.mock("~/state/entities", () => ({
   readEnvironmentSupportsServerBrowser: () => true,
   useEnvironmentSupportsServerBrowser: () => true,
 }));
-vi.mock("~/state/primaryEnvironment", () => ({ primaryEnvironmentIdAtom: "primary" }));
+vi.mock("~/state/primaryEnvironment", () => ({
+  primaryEnvironmentIdAtom: "primary",
+  localEnvironmentIdAtom: "local",
+}));
 vi.mock("../jones/previewCompanion/state", () => ({
   bindingsQuery: () => "binding",
   companionStateAtom: "companion",

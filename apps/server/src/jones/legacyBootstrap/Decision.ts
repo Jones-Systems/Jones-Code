@@ -272,6 +272,8 @@ export const withRetainedRecords = (
     Effect.mapError((cause: unknown) =>
       isProjectionStoreError(cause) ? cause : new ProjectionStoreReadError({ threadId, cause }),
     );
+  // Retained rows reread public thread and run data while validating private metadata.
+  // Use the same snapshot as the projection so one read cannot mix generations.
   const readThreadRecords = Effect.fn("LegacyDecision.readThreadRecords")(function* <
     K extends Projections.ProjectionRecordField,
   >(
@@ -295,7 +297,7 @@ export const withRetainedRecords = (
       thread: retainedThread,
       ...(runs === undefined ? {} : { runs }),
     } as Pick<RecordedThreadProjection, "thread" | K>;
-  });
+  }, storage.readSnapshot);
   return {
     ...publicStore,
     getThread: (threadId: ThreadId) => thread(threadId).pipe(mapError(threadId)),
@@ -320,7 +322,7 @@ export const withRetainedRecords = (
           runs: yield* Effect.forEach(projection.runs, run),
         };
       },
-      (effect, threadId) => effect.pipe(mapError(threadId)),
+      (effect, threadId) => storage.readSnapshot(effect).pipe(mapError(threadId)),
     ),
   };
 };

@@ -111,5 +111,10 @@ export function useKnownTerminalSessions(input: {
         }),
       );
   }, [input.environmentId, input.threadId, metadata.data, metadata.error]);
-  return { sessions, isPending: metadata.isPending, error: metadata.error };
+  // The metadata stream stays open, so its values stay `waiting`; only a missing list is pending.
+  return {
+    sessions,
+    isPending: metadata.isPending && metadata.data === null,
+    error: metadata.error,
+  };
 }

@@ -30,13 +30,18 @@ import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../../orchestration-v2/EventStore.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { layerNoTaskFolders } from "../../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -64,7 +69,7 @@ const otherProject = {
   title: "Other",
 } as const;
 
-const adapter = {
+export const clientLaunchTestAdapter = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
   getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
@@ -99,7 +104,9 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
   const project = options.projectRecord ?? defaultProject;
   const projectId = project.id;
   const database = SqlitePersistence.layerMemory;
-  const registry = ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [adapter]);
+  const registry = ProviderAdapterRegistry.layerFromAdapters(
+    options.adapters ?? [clientLaunchTestAdapter],
+  );
   const orchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     registry,
@@ -161,6 +168,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" })),
   );
   const externalServices = Layer.mergeAll(
+    layerNoTaskFolders,
     WorktreeSetupTracker.layer,
     NodeServices.layer,
     options.gitDriver === undefined
@@ -173,6 +181,8 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
+      finishClone: () => Effect.die("unused"),
+      topologyRevision: Effect.succeed(0),
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
       delete: () => Effect.die("unused"),
@@ -188,7 +198,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
                 : Option.none(),
           )),
       getByWorkspaceRoot: () => Effect.succeedSome(project),
-      workspaceScanDirectory: () => Effect.die("unused"),
+      workspaceScanDirectory: Effect.succeed,
       snapshot: Effect.die("unused"),
       getShell: () => Effect.die("unused"),
       listShells: () => Effect.die("unused"),
@@ -247,7 +257,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
         externalServices,
         threadManagement,
         receipts,
-        IdAllocator.layer,
+        layerIdAllocator,
         outbox,
         orchestrator,
         EventStore.layer.pipe(Layer.provide(database)),
@@ -271,6 +281,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
               faviconPath: null,
               projectIcon: null,
               scripts: project.scripts,
+              trackedFolders: [],
               createdAt: project.createdAt,
               updatedAt: project.updatedAt,
               deletedAt: project.deletedAt,

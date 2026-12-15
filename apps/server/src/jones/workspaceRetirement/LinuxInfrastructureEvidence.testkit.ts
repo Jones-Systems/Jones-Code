@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic Python kernel/bus/filesystem projections; no host process or manager queries.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Python kernel/bus/filesystem projections; no host process or manager queries.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import { linuxInfrastructureHelper } from "./LinuxInfrastructureHelper.ts";
@@ -247,7 +247,7 @@ function decision(
     probe.observedAt,
   );
 }
-export const infrastructureCases: Record<string, () => Promise<void>> = {
+export const linuxHelperCases: Record<string, () => Promise<void>> = {
   "fixed helper proves exact main-process metadata and rejects incomplete, spoofed or changed evidence":
     async () => {
       const source =
@@ -263,6 +263,9 @@ export const infrastructureCases: Record<string, () => Promise<void>> = {
       );
       NodeAssert.match(stdout, /synthetic proof scenarios 40/);
     },
+};
+
+export const infrastructureCases: Record<string, () => Promise<void>> = {
   "only fresh accounted process gaps can qualify; raw observations, independent holds and paths survive":
     async () => {
       const probe = await policyProbe();

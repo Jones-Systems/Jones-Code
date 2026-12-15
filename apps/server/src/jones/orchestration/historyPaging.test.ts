@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { describe, assert, it } from "@effect/vitest";
 import {
   EventId,
   ProjectId,
@@ -6,6 +6,7 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2AppThread,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -24,9 +25,18 @@ import {
   encodeThreadHistoryCursor,
   projectedRowEncodedBytes,
   isThreadHistoryUserTurn,
+  OLDER_THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_PAGE_POLICY,
 } from "../../orchestration-v2/threadHistoryPaging.ts";
 import { projectTurnItemForWire } from "../../orchestration-v2/WireProjection.ts";
+import {
+  historyExperimentLayer,
+  historyMessageId,
+  historyStatements,
+  historyThreadId,
+  mapHistoryRows,
+  seedHistory as seedExperimentHistory,
+} from "./historyExperiment.ts";
 
 const layer = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
@@ -81,6 +91,22 @@ const observeMetadata = () => {
     );
   return { queries, observe };
 };
+
+/** Rows one metadata chunk reads. */
+const METADATA_CHUNK_ROWS = THREAD_HISTORY_PAGE_POLICY.maxItems + 2;
+/** Chunks needed to read `rows` older rows and see the one that ends the page. */
+const metadataChunks = (rows: number) => Math.ceil((rows + 1) / METADATA_CHUNK_ROWS);
+/** The most rows an older page holds, with or without a user turn. */
+const olderPageRows = (
+  items: ReadonlyArray<{ readonly item: Parameters<typeof isThreadHistoryUserTurn>[0] }>,
+) =>
+  items.some((row) => isThreadHistoryUserTurn(row.item))
+    ? OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems
+    : OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems;
+
+/** Long enough that an older page ends at its row limit before it reaches the first turn. */
+const RAW_TURN_THREAD_TURNS = 400;
+const RAW_TURN_THREAD_ROWS = RAW_TURN_THREAD_TURNS * 4;
 
 const selectionMetadata = (queries: ReadonlyArray<ObservedQuery>) =>
   queries.filter(({ query }) => query.includes("AS input_intent"));
@@ -256,15 +282,12 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
             .pipe(observation.observe);
           const fallback = yield* store.getThreadHistoryPage(threadId, cursor, "entry:absent");
           assert.strictEqual(JSON.stringify(page), JSON.stringify(fallback));
-          assert.isAtMost(
-            page.items.length,
-            page.items.some((row) => isThreadHistoryUserTurn(row.item)) ? 500 : 75,
-          );
+          assert.isAtMost(page.items.length, olderPageRows(page.items));
           assert.isAtMost(
             selectionMetadata(observation.queries).filter(({ query }) =>
               query.includes("ORDER BY ordinal DESC"),
             ).length,
-            7,
+            metadataChunks(OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems),
           );
           idPages.push(page.items.map((row) => String(row.sourceItemId)));
           cursor = page.nextCursor;
@@ -284,7 +307,9 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
       Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
         const sql = yield* SqlClient.SqlClient;
-        const { threadId, itemId } = yield* seedHistory("raw-turns", "notification");
+        const { threadId, itemId } = yield* seedHistory("raw-turns", "notification", {
+          turns: RAW_TURN_THREAD_TURNS,
+        });
         const snapshot = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 76 });
         const initial = buildBoundedThreadProjection(snapshot);
         assert.isNotNull(initial.historyCursor);
@@ -295,13 +320,13 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         // An absent through-entry keeps selection unchanged and forces the original full-index path.
         const fallback = yield* store.getThreadHistoryPage(threadId, cursor, "entry:absent");
         assert.strictEqual(JSON.stringify(page), JSON.stringify(fallback));
-        assert.lengthOf(page.items, 75);
+        assert.lengthOf(page.items, OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems);
         assert.isAbove(decodeThreadHistoryCursor(page.nextCursor!).p, 0);
         const metadata = selectionMetadata(observation.queries);
         // Count materialized rows before inspecting SQL shape so the unchanged full-index path fails here.
         assert.isAtMost(
           metadata.reduce((sum, query) => sum + (query.rows ?? 0), 0),
-          1 + 7 * 77,
+          1 + metadataChunks(OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems) * METADATA_CHUNK_ROWS,
         );
         const chunks = metadata.filter(({ query }) => query.includes("ORDER BY ordinal DESC"));
         assert.isNotEmpty(chunks);
@@ -327,7 +352,11 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         yield* Effect.logInfo(
           "history-page SQL work",
           JSON.stringify({
-            domain: { items: 1040, runs: 260, attempts: 260 },
+            domain: {
+              items: RAW_TURN_THREAD_ROWS,
+              runs: RAW_TURN_THREAD_TURNS,
+              attempts: RAW_TURN_THREAD_TURNS,
+            },
             queries: plans,
           }),
         ).pipe(
@@ -361,7 +390,9 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
               detail.includes("(ordinal,turn_item_id)<(?,?)"),
           ),
         );
-        const correction = plans.filter(({ query }) => query.includes("WITH hidden AS"));
+        const correction = plans.filter(
+          ({ query }) => query.includes("WITH hidden AS") && query.includes("hidden_count"),
+        );
         assert.lengthOf(correction, 1);
         assert.isTrue(
           correction[0]!.plan.some(
@@ -395,10 +426,7 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           const older = yield* store.getThreadHistoryPage(threadId, next);
           const olderFallback = yield* store.getThreadHistoryPage(threadId, next, "entry:absent");
           assert.strictEqual(JSON.stringify(older), JSON.stringify(olderFallback));
-          assert.isAtMost(
-            older.items.length,
-            older.items.some((row) => isThreadHistoryUserTurn(row.item)) ? 500 : 75,
-          );
+          assert.isAtMost(older.items.length, olderPageRows(older.items));
           olderIdPages.push(older.items.map((row) => String(row.sourceItemId)));
           next = older.nextCursor;
         }
@@ -408,15 +436,15 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
             ...page.items.map((row) => String(row.sourceItemId)),
             ...initial.projection.visibleTurnItems.map((row) => String(row.sourceItemId)),
           ],
-          Array.from({ length: 1040 }, (_, index) => itemId(index + 1)),
+          Array.from({ length: RAW_TURN_THREAD_ROWS }, (_, index) => itemId(index + 1)),
         );
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items
         (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
           parent_item_id, ordinal, type, status, updated_at, payload_json)
-        SELECT ${itemId(1041)}, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
-          parent_item_id, 1041, type, status, updated_at,
-          json_set(payload_json, '$.id', ${itemId(1041)}, '$.ordinal', 1041)
-        FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId(1040)}`;
+        SELECT ${itemId(RAW_TURN_THREAD_ROWS + 1)}, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+          parent_item_id, ${RAW_TURN_THREAD_ROWS + 1}, type, status, updated_at,
+          json_set(payload_json, '$.id', ${itemId(RAW_TURN_THREAD_ROWS + 1)}, '$.ordinal', ${RAW_TURN_THREAD_ROWS + 1})
+        FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId(RAW_TURN_THREAD_ROWS)}`;
         assert.strictEqual(
           JSON.stringify(yield* store.getThreadHistoryPage(threadId, cursor)),
           JSON.stringify(page),
@@ -463,11 +491,17 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         SET status = 'cancelled', payload_json = json_set(payload_json, '$.status', 'cancelled')
         WHERE run_id = ${runId(245)}`;
         yield* sql`UPDATE orchestration_v2_projection_runs
+        SET status = 'cancelled', payload_json = json_set(payload_json, '$.status', 'cancelled', '$.startedAt', NULL)
+        WHERE run_id = ${runId(246)}`;
+        yield* sql`UPDATE orchestration_v2_projection_runs
+        SET status = 'queued', payload_json = json_set(payload_json, '$.status', 'queued', '$.startedAt', NULL)
+        WHERE run_id = ${runId(247)}`;
+        yield* sql`UPDATE orchestration_v2_projection_runs
         SET status = 'failed', payload_json = json_set(payload_json, '$.status', 'failed')
         WHERE run_id = ${runId(239)}`;
         yield* sql`UPDATE orchestration_v2_projection_turn_items
         SET payload_json = json_set(payload_json, '$.inputIntent', 'queued_turn')
-        WHERE turn_item_id = ${itemId(982)}`;
+        WHERE turn_item_id IN (${itemId(982)}, ${itemId(986)}, ${itemId(990)})`;
         for (const run of [230, 232]) {
           const nodeId = `node:history-page:visibility:${run}`;
           const attemptId = `attempt:history-page:visibility:${run}`;
@@ -549,7 +583,9 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
             page.items.some((row) => [runId(244), runId(2)].includes(String(row.item.runId))),
           );
           assert.isFalse(page.items.some((row) => row.sourceItemId === itemId(12)));
-          assert.isFalse(page.items.some((row) => row.sourceItemId === itemId(982)));
+          assert.isTrue(page.items.some((row) => row.sourceItemId === itemId(982)));
+          assert.isFalse(page.items.some((row) => row.sourceItemId === itemId(986)));
+          assert.isFalse(page.items.some((row) => row.sourceItemId === itemId(990)));
           assert.isFalse(page.items.some((row) => row.sourceItemId === itemId(931)));
           assert.isTrue(page.items.some((row) => row.sourceItemId === itemId(923)));
           assert.isTrue(page.items.some((row) => row.item.runId === runId(239)));
@@ -558,13 +594,15 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         const page = yield* store.getThreadHistoryPage(threadId, cursor).pipe(observation.observe);
         assert.isAtMost(
           selectionMetadata(observation.queries).reduce((sum, query) => sum + (query.rows ?? 0), 0),
-          1 + 2 * 77,
+          1 +
+            metadataChunks(OLDER_THREAD_HISTORY_PAGE_POLICY.maxUserTurns * 4) * METADATA_CHUNK_ROWS,
         );
         assert.isAtMost(
           observation.queries.filter(
             ({ query }) =>
               query.includes("type = 'run_interrupt_request'") &&
               query.includes("run_id IN (SELECT value FROM json_each") &&
+              !query.includes("WITH hidden AS") &&
               !query.includes("wanted.value AS run_id"),
           ).length,
           1,
@@ -630,7 +668,7 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         const fallback = yield* store.getThreadHistoryPage(threadId, cursor, "entry:absent");
         assert.strictEqual(JSON.stringify(page), JSON.stringify(fallback));
         assert.isAbove(page.items.length, 0);
-        assert.isBelow(page.items.length, THREAD_HISTORY_PAGE_POLICY.maxItems);
+        assert.isBelow(page.items.length, OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems);
         const count = page.items.length;
         assert.deepEqual(
           page.items.map((row) => row.sourceItemId),
@@ -642,7 +680,7 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           position: 999 - count + index,
         }));
         const bytes = canonicalRows.reduce((sum, row) => sum + projectedRowEncodedBytes(row), 0);
-        assert.isAtMost(bytes, THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes);
+        assert.isAtMost(bytes, OLDER_THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes);
         const projection = yield* store.getThreadProjection(threadId);
         const preceding = projection.visibleTurnItems.find(
           (row) => row.sourceItemId === itemId(999 - count),
@@ -654,10 +692,13 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
               ...preceding!,
               item: projectTurnItemForWire(preceding!.item),
             }),
-          THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes,
+          OLDER_THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes,
         );
         assert.isTrue(page.hasMoreHistory);
-        assert.isAbove(decodeThreadHistoryCursor(page.nextCursor!).p, 900);
+        assert.isAbove(
+          decodeThreadHistoryCursor(page.nextCursor!).p,
+          999 - OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems,
+        );
         yield* sql`UPDATE orchestration_v2_projection_runs
         SET status = 'rolled_back', payload_json = json_set(payload_json, '$.status', 'rolled_back')
         WHERE run_id = ${runId(249)}`;
@@ -734,5 +775,73 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           .pipe(Effect.flip);
         assert.strictEqual(missing._tag, "ProjectionStoreThreadNotFoundError");
       }),
+  );
+});
+
+describe("history experiment", () => {
+  it.effect(
+    "V2 full/window reads and disjoint message SQL retain ordered decoded equivalence",
+    () =>
+      Effect.gen(function* () {
+        yield* seedExperimentHistory(120);
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const full = yield* store.getThreadSnapshot(historyThreadId);
+        assert.lengthOf(full.projection.messages, 120);
+        assert.lengthOf(full.projection.visibleTurnItems, 120);
+        for (const options of [
+          { rowLimit: 25 },
+          { rowLimit: 25, userTurnLimit: 10 },
+          { rowLimit: 25, anchorItemId: TurnItemId.make("item-000059") },
+          { rowLimit: 25, userTurnLimit: 10, anchorItemId: TurnItemId.make("item-000059") },
+        ]) {
+          const observed: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+          const capture: Statement.Transformer = (statement) => {
+            const [text, values] = statement.compile();
+            if (text.includes("CROSS JOIN orchestration_v2_projection_messages AS message"))
+              observed.push([text.replace(/^\s*--[^\n]*$/gm, "").trim(), values]);
+            return Effect.succeed(statement);
+          };
+          const window = yield* store
+            .getThreadSnapshotWindow(historyThreadId, options)
+            .pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+          const cohort = window.projection.visibleTurnItems.flatMap(({ item }) =>
+            item.type === "user_message" ? [item.messageId] : [],
+          );
+          const expected = full.projection.messages.filter(
+            (message) => cohort.includes(message.id) || message.runId === "active-run",
+          );
+          const positions = new Map(cohort.map((id, index) => [id, index]));
+          const windowExpected = expected.toSorted(
+            (a, b) =>
+              (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity) ||
+              a.id.localeCompare(b.id),
+          );
+          assert.deepEqual(window.projection.messages, windowExpected);
+          const variants = historyStatements(cohort);
+          assert.deepEqual(observed, [[variants[0].text, variants[0].values]]);
+          const results = yield* Effect.forEach(variants, (statement) =>
+            sql.unsafe<{ payload_json: string }>(statement.text, statement.values),
+          );
+          assert.deepEqual(results[0], results[1]);
+          assert.deepEqual(mapHistoryRows(results[0]!), expected);
+          assert.deepEqual(mapHistoryRows(results[1]!), expected);
+        }
+        // Empty, overlapping, duplicate and missing IDs cannot duplicate active rows.
+        for (const cohort of [
+          [],
+          [historyMessageId(0), historyMessageId(1), historyMessageId(0), "missing"],
+        ]) {
+          const results = yield* Effect.forEach(historyStatements(cohort), (statement) =>
+            sql.unsafe<{ payload_json: string }>(statement.text, statement.values),
+          );
+          const expected = full.projection.messages.filter(
+            (message) => cohort.includes(message.id) || message.runId === "active-run",
+          );
+          assert.deepEqual(results[0], results[1]);
+          assert.deepEqual(mapHistoryRows(results[0]!), expected);
+          assert.deepEqual(mapHistoryRows(results[1]!), expected);
+        }
+      }).pipe(Effect.provide(historyExperimentLayer)),
   );
 });

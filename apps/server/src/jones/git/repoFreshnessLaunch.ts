@@ -71,6 +71,32 @@ export function chooseFreshWorktreeBase(
   };
 }
 
+export const makeIndependent = Effect.fn("RepoFreshnessLaunch.makeIndependent")(function* () {
+  const service = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
+  return Effect.fn("RepoFreshnessLaunch.resolveIndependent")(function* (
+    projectId: ProjectId,
+    strategy: Pick<Worktree, "baseRef" | "startFromOrigin">,
+  ): Effect.fn.Return<FreshWorktreeBase | undefined> {
+    // Explicit refs and parent-commit isolation keep the caller's base semantics.
+    if (
+      strategy.baseRef !== undefined ||
+      strategy.startFromOrigin === false ||
+      Option.isNone(service)
+    )
+      return undefined;
+    const status = yield* service.value.checkForLaunch(projectId);
+    if (status.target.status === "unavailable" && status.target.reason === "remote-unresolved")
+      return undefined;
+    return chooseFreshWorktreeBase("fetch-now", undefined, status);
+  });
+});
+
+export const makeProjectUse = Effect.fn("RepoFreshnessLaunch.makeProjectUse")(function* () {
+  const service = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
+  return (cwd: string) =>
+    Option.isSome(service) ? service.value.activateWorkspace(cwd) : Effect.void;
+});
+
 export const make = Effect.fn("RepoFreshnessLaunch.make")(function* () {
   const service = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
   return Effect.fn("RepoFreshnessLaunch.resolve")(function* (

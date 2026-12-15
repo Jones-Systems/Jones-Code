@@ -17,6 +17,9 @@ import {
 import { admit, launchVerified } from "./typecheck.ts";
 
 const repository = NodePath.resolve(import.meta.dirname, "../../..");
+// The repository base keeps Effect diagnostics off for `vp run check`; these contracts use
+// the diagnostics-on reference configuration.
+const EFFECT_REFERENCE_CONFIG = "tsconfig.jones-effect-reference.json";
 const scratch = NodePath.join(repository, "node_modules/.cache/jones/tsrs-tests");
 const roots = new Set();
 const jobs = new Set();
@@ -36,6 +39,19 @@ process.once("SIGTERM", () => {
   void stop("SIGTERM");
 });
 
+// Resolve and hash the checkout's compiler once. Each case still gets its own
+// copies for mutations, classification, launch and lock checks.
+async function compilerSources() {
+  const target = Identity.hostTarget();
+  NodeAssert.ok(target, "Lifecycle fixture requires an official Effect TSRS supported host");
+  const installed = await Identity.resolveInstalled(repository, target);
+  const bundled = await Identity.resolveBundled(installed);
+  const state = await Identity.classify(installed);
+  const stock = state.name === "S0" ? installed.executable : `${installed.executable}.original`;
+  return { installed, stock, patched: bundled.artifact };
+}
+
+let sources;
 async function fixture(t) {
   if (stopping.signal.aborted) throw new Error("Test run cancelled.");
   await NodeFSP.mkdir(scratch, { recursive: true });
@@ -45,18 +61,12 @@ async function fixture(t) {
     await NodeFSP.rm(root, { recursive: true, force: true });
     roots.delete(root);
   });
-  const target = Identity.hostTarget();
-  NodeAssert.ok(target, "Lifecycle fixture requires an official Effect TSRS supported host");
-  const installed = await Identity.resolveInstalled(repository, target);
-  const bundled = await Identity.resolveBundled(installed);
+  const { installed, stock, patched } = await (sources ??= compilerSources());
   const executable = NodePath.join(root, "node_modules/.pnpm/native/node_modules/native/tsrs");
   await NodeFSP.mkdir(NodePath.dirname(executable), { recursive: true });
-  // Resolve the stock bytes whether the repository is pristine or patched.
-  const state = await Identity.classify(installed);
-  const stock = state.name === "S0" ? installed.executable : `${installed.executable}.original`;
   await NodeFSP.copyFile(stock, executable);
   await NodeFSP.chmod(executable, 0o755);
-  return { installed: { ...installed, root, executable }, patched: bundled.artifact };
+  return { installed: { ...installed, root, executable }, patched };
 }
 
 async function patchedFixture(t) {
@@ -218,52 +228,80 @@ NodeTest.test(
   { timeout: 20000 },
   async (t) => {
     const { installed } = await patchedFixture(t);
-    const marker = NodePath.join(installed.root, "ready");
+    const ready = NodePath.join(installed.root, "ready");
+    const termReceived = NodePath.join(installed.root, "term-received");
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, stopping.signal]);
+    const realDelay = NodeTimersPromises.setTimeout;
+    const waitForMarker = async (marker) => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        try {
+          await NodeFSP.stat(marker);
+          return;
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+        await realDelay(10, undefined, { signal: stopping.signal });
+      }
+      throw new Error(`Owned child did not write ${NodePath.basename(marker)}.`);
+    };
     let pid;
-    const job = launchVerified(
-      installed,
-      AbortSignal.any([controller.signal, stopping.signal]),
-      (_compiler, spawned) =>
-        runChild({
-          executable: process.execPath,
-          args: [
-            "-e",
-            `process.on('SIGTERM',()=>{}); require('node:fs').writeFileSync(${JSON.stringify(marker)},'ready'); setInterval(()=>{},1000)`,
-          ],
-          cwd: repository,
-          signal: AbortSignal.any([controller.signal, stopping.signal]),
-          spawned: async (value) => {
-            await spawned();
-            pid = value;
-            for (let attempt = 0; attempt < 200; attempt++) {
-              if (
-                await NodeFSP.stat(marker).then(
-                  () => true,
-                  (error) => {
-                    if (error.code === "ENOENT") return false;
-                    throw error;
-                  },
-                )
-              ) {
-                controller.abort("SIGTERM");
-                return;
-              }
-              await NodeTimersPromises.setTimeout(10, undefined, { signal: stopping.signal });
-            }
-            throw new Error("Owned child never became ready.");
-          },
-        }),
+    const job = launchVerified(installed, signal, (_compiler, spawned) =>
+      runChild({
+        executable: process.execPath,
+        args: [
+          "-e",
+          // The child owns a real watchdog in case an assertion prevents escalation.
+          `const fs = require('node:fs');
+          process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(termReceived)}, 'received'));
+          setInterval(() => {}, 1000);
+          setTimeout(() => process.exit(99), 5000).unref();
+          fs.writeFileSync(${JSON.stringify(ready)}, 'ready');`,
+        ],
+        cwd: repository,
+        signal,
+        spawned: async (value) => {
+          await spawned();
+          pid = value;
+          await waitForMarker(ready);
+          signal.throwIfAborted();
+
+          t.mock.timers.enable({ apis: ["setTimeout"] });
+          const schedule = t.mock.method(globalThis, "setTimeout");
+          const kill = t.mock.method(process, "kill");
+          const killCalls = () => kill.mock.calls.map((call) => call.arguments);
+          controller.abort("SIGTERM");
+          // runFork installs Effect's sleep during abort dispatch, before either tick.
+          NodeAssert.deepEqual(
+            schedule.mock.calls.map((call) => call.arguments[1]),
+            [10_000],
+          );
+
+          await waitForMarker(termReceived);
+          t.mock.timers.tick(9_999);
+          NodeAssert.deepEqual(killCalls(), [[pid, "SIGTERM"]]);
+          NodeAssert.equal(process.kill(pid, 0), true);
+
+          t.mock.timers.tick(1);
+          NodeAssert.deepEqual(killCalls(), [
+            [pid, "SIGTERM"],
+            [pid, 0],
+            [pid, "SIGKILL"],
+          ]);
+          NodeAssert.equal(kill.mock.calls.at(-1).result, true);
+        },
+      }),
     );
     jobs.add(job);
     try {
       NodeAssert.equal(await job, 143);
-      NodeAssert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-      const mutation = await acquireLock(installed);
-      await mutation.release();
     } finally {
+      t.mock.reset();
       jobs.delete(job);
     }
+    NodeAssert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    const mutation = await acquireLock(installed);
+    await mutation.release();
   },
 );
 
@@ -420,7 +458,26 @@ NodeTest.test("root admission remains uncached and CI uses the root typecheck ch
     NodePath.join(repository, ".github/workflows/ci.yml"),
     "utf8",
   );
-  NodeAssert.match(workflow, /run: vpr typecheck/);
+  for (const job of ["typecheck", "typecheck_writer"]) {
+    const jobBlock = workflow.match(
+      new RegExp(`^  ${job}:\\r?\\n(?:^ {4}.*\\r?\\n|^\\r?\\n)*`, "m"),
+    );
+    NodeAssert.match(
+      jobBlock?.[0] ?? "",
+      /^ {8}uses: \.\/\.github\/actions\/jones-setup-task-cache$/m,
+      `${job} must use the Typecheck task cache action`,
+    );
+  }
+  const action = await NodeFSP.readFile(
+    NodePath.join(repository, ".github/actions/jones-setup-task-cache/action.yml"),
+    "utf8",
+  );
+  NodeAssert.match(action, /^ {6}run: node scripts\/jones\/ci\/typecheck-task-cache\.mjs$/m);
+  const runner = await NodeFSP.readFile(
+    NodePath.join(repository, "scripts/jones/ci/typecheck-task-cache.mjs"),
+    "utf8",
+  );
+  NodeAssert.match(runner, /NodeChildProcess\.spawnSync\(\s*"vpr",\s*\["typecheck"\],/);
   const workspace = await NodeFSP.readFile(
     NodePath.join(repository, "pnpm-workspace.yaml"),
     "utf8",
@@ -449,7 +506,7 @@ NodeTest.test(
     await NodeFSP.writeFile(
       NodePath.join(root, "tsconfig.json"),
       JSON.stringify({
-        extends: NodePath.join(repository, "tsconfig.base.json"),
+        extends: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         files: ["probe.ts"],
       }),
     );
@@ -516,31 +573,31 @@ NodeTest.test(
       {
         name: "root",
         parent: repository,
-        config: NodePath.join(repository, "tsconfig.base.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "scripts",
         parent: NodePath.join(repository, "scripts"),
-        config: NodePath.join(repository, "scripts/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "oxlint",
         parent: NodePath.join(repository, "oxlint-plugin-t3code"),
-        config: NodePath.join(repository, "oxlint-plugin-t3code/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
       {
         name: "provider-testing",
         parent: NodePath.join(repository, "packages/provider-testing"),
-        config: NodePath.join(repository, "packages/provider-testing/tsconfig.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: true,
       },
       {
         name: "provider-sibling",
         parent: NodePath.join(repository, "packages"),
-        config: NodePath.join(repository, "tsconfig.base.json"),
+        config: NodePath.join(repository, EFFECT_REFERENCE_CONFIG),
         provider: false,
       },
     ];

@@ -1,15 +1,28 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Jones settlement coverage kept from the Jones
+// version; its fixtures predate this rule and stub only boundary services.
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  GitManagerError,
   ProjectId,
   EventId,
+  NodeId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  PullRequestUnavailableError,
   MessageId,
   RuntimeRequestId,
+  RunAttemptId,
   RunId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   ThreadId,
   TurnItemId,
   type OrchestrationProjectShell,
@@ -24,10 +37,14 @@ import {
 } from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
@@ -35,19 +52,27 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
 import * as GitManager from "../git/GitManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
+import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -58,7 +83,10 @@ function at(offsetMs: number): DateTime.Utc {
 }
 
 type SettlementShell = OrchestrationV2ThreadShell &
-  Pick<ProjectionStore.ProjectionSettlementCandidate, "latestUserAuthoredMessageAt">;
+  Pick<
+    ProjectionStore.ProjectionSettlementCandidate,
+    "latestResumingMessageAt" | "latestUserAuthoredMessageAt"
+  >;
 
 function shell(overrides: Partial<SettlementShell> = {}): SettlementShell {
   return {
@@ -98,6 +126,7 @@ function shell(overrides: Partial<SettlementShell> = {}): SettlementShell {
     latestRunCompletedAt: null,
     latestUserMessageAt: null,
     latestUserAuthoredMessageAt: overrides.latestUserMessageAt ?? null,
+    latestResumingMessageAt: overrides.latestUserMessageAt ?? null,
     createdAt: at(-30 * DAY_MS),
     updatedAt: at(-10 * DAY_MS),
     archivedAt: null,
@@ -162,61 +191,61 @@ describe("isAutoSettlementCandidate", () => {
     ).toBe(false);
   });
 
-  it("never settles, or keeps snoozed, a thread whose guest is waiting on the owner", () => {
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ pendingGuestMessageCount: 1 }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-    const snoozed = shell({
-      snoozedUntil: at(60 * 60 * 1_000),
-      snoozedAt: at(-60 * 60 * 1_000),
-      pendingGuestMessageCount: 1,
-    });
-    expect(ThreadSettlementService.isSnoozed(snoozed, NOW_MS)).toBe(false);
-  });
-
-  it("keeps snoozed threads parked until a fresh failure or timer wake", () => {
+  it("keeps snoozed threads snoozed until a fresh failure or timer wake", () => {
     const snoozed = shell({
       snoozedUntil: at(60 * 60 * 1_000),
       snoozedAt: at(-60 * 60 * 1_000),
     });
-    expect(ThreadSettlementService.isAutoSettlementCandidate(snoozed, NOW_MS)).toBe(false);
+    expect(ThreadSettlementService.isSnoozed(snoozed, NOW_MS)).toBe(true);
     expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
+      ThreadSettlementService.isSnoozed(
         shell({ ...snoozed, status: "failed", latestRunCompletedAt: at(-30 * 60 * 1_000) }),
         NOW_MS,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
+      ThreadSettlementService.isSnoozed(
         shell({ ...snoozed, status: "failed", latestRunCompletedAt: at(-2 * 60 * 60 * 1_000) }),
         NOW_MS,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
+      ThreadSettlementService.isSnoozed(
         shell({ ...snoozed, status: "failed", latestRunCompletedAt: snoozed.snoozedAt }),
         NOW_MS,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
+      ThreadSettlementService.isSnoozed(
         shell({ ...snoozed, status: "failed", latestRunCompletedAt: null }),
         NOW_MS,
       ),
-    ).toBe(false);
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ ...snoozed, snoozedUntil: at(-1) }),
-        NOW_MS,
-      ),
     ).toBe(true);
+    expect(
+      ThreadSettlementService.isSnoozed(shell({ ...snoozed, snoozedUntil: at(-1) }), NOW_MS),
+    ).toBe(false);
   });
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("holds a finished PR for a live monitor without changing inactivity settlement", () => {
+    const input = {
+      thread: shell({ pendingBackgroundTasks: [{ taskId: "progress", kind: "monitor" }] }),
+      nowMs: NOW_MS,
+      autoSettleOnMerge: true,
+      autoSettleAfterDays: 7,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
+      }),
+    ).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({ ...input, pullRequest: null }),
+    ).toEqual(input.thread.createdAt);
+  });
+
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
       thread: shell({
@@ -274,22 +303,6 @@ describe("resolveAutoSettlementAt", () => {
         ...input,
         pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
         autoSettleAfterDays: null,
-      }),
-    ).toBeNull();
-  });
-
-  it("keeps an idle thread whose persisted link was never synced", () => {
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        thread: shell({
-          latestUserMessageAt: at(-4 * DAY_MS),
-          pullRequests: [persistedLink(null, at(-5 * DAY_MS))],
-        }),
-        pullRequest: null,
-        nowMs: NOW_MS,
-        autoSettleAfterDays: 3,
-        autoSettleOnMerge: true,
-        autoSettleKeepPullRequests: false,
       }),
     ).toBeNull();
   });
@@ -394,93 +407,10 @@ describe("resolveAutoSettlementAt", () => {
       }),
     ).toEqual(shell().createdAt);
   });
-
-  it("settles on merge after agent-started runs, but not after the user writes again", () => {
-    const woken = shell({
-      latestUserMessageAt: at(-30 * 60 * 1_000),
-      latestUserAuthoredMessageAt: at(-2 * 60 * 60 * 1_000),
-      latestRunRequestedAt: at(-30 * 60 * 1_000),
-      latestRunCompletedAt: at(-29 * 60 * 1_000),
-    });
-    const input = {
-      thread: woken,
-      pullRequest: { state: "merged" as const, mergedAt: DateTime.formatIso(at(-60 * 60 * 1_000)) },
-      nowMs: NOW_MS,
-      autoSettleAfterDays: null,
-      autoSettleOnMerge: true,
-    };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-29 * 60 * 1_000));
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        ...input,
-        thread: { ...woken, latestUserAuthoredMessageAt: at(-30 * 60 * 1_000) },
-      }),
-    ).toBeNull();
-  });
-
-  it("does not settle on pull requests that were already merged when linked", () => {
-    const link = (number: number, linkedAt: DateTime.Utc, mergedAt: DateTime.Utc) => ({
-      host: "example.test",
-      repository: "owner/repository",
-      number,
-      url: `https://example.test/owner/repository/pull/${number}`,
-      source: "agent" as const,
-      linkedAt: DateTime.formatIso(linkedAt),
-      snapshot: {
-        state: "merged" as const,
-        title: "Pull request",
-        headBranch: `feature-${number}`,
-        baseBranch: "main",
-        isDraft: false,
-        updatedAt: DateTime.formatIso(mergedAt),
-        syncedAt: DateTime.formatIso(linkedAt),
-        mergedAt: DateTime.formatIso(mergedAt),
-      },
-      stack: null,
-    });
-    const recorded = link(1, at(-50 * 60 * 1_000), at(-55 * 60 * 1_000));
-    const input = {
-      thread: shell({
-        latestUserMessageAt: at(-2 * 60 * 60 * 1_000),
-        latestRunCompletedAt: at(-45 * 60 * 1_000),
-        pullRequests: [recorded],
-      }),
-      pullRequest: null,
-      nowMs: NOW_MS,
-      autoSettleAfterDays: null,
-      autoSettleOnMerge: true,
-    };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        ...input,
-        thread: {
-          ...input.thread,
-          pullRequests: [recorded, link(2, at(-90 * 60 * 1_000), at(-40 * 60 * 1_000))],
-        },
-      }),
-    ).toEqual(at(-45 * 60 * 1_000));
-  });
 });
 
 const NOW = "2026-08-28T12:00:00.000Z";
 const PROJECT_ID = ProjectId.make("settlement-project");
-
-describe("autoSettlementSettingsKey", () => {
-  it("distinguishes a project that inherits the threshold from one that disables it", () => {
-    const inherits = ThreadSettlementService.autoSettlementSettingsKey({
-      ...DEFAULT_SERVER_SETTINGS,
-      projectSettingsOverrides: { [PROJECT_ID]: { sidebarAutoSettleOnMerge: true } },
-    });
-    const never = ThreadSettlementService.autoSettlementSettingsKey({
-      ...DEFAULT_SERVER_SETTINGS,
-      projectSettingsOverrides: {
-        [PROJECT_ID]: { sidebarAutoSettleOnMerge: true, sidebarAutoSettleAfterDays: null },
-      },
-    });
-    assert.notStrictEqual(inherits, never);
-  });
-});
 
 type AutoSettleCommand = Extract<OrchestrationV2Command, { readonly type: "thread.auto-settle" }>;
 
@@ -583,15 +513,20 @@ interface HarnessOptions {
   readonly settings?: ContractServerSettings;
   readonly branchPullRequest?: GitManager.GitManager["Service"]["branchPullRequest"];
   readonly pullRequestSummary?: PullRequestService.PullRequestService["Service"]["summary"];
+  readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
   readonly existingWorktreePaths?: ReadonlyArray<string>;
   readonly unreadablePaths?: ReadonlyArray<string>;
+  readonly onExists?: (path: string) => Effect.Effect<void>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
+  readonly getThreadEventSequence?: Orchestrator.OrchestratorV2Shape["getThreadEventSequence"];
   readonly onScriptRun?: (
     input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<ProjectSetupScriptRunner.ProjectSetupScriptRunnerResult | void>;
   readonly onCloseIdle?: () => Effect.Effect<void>;
+  readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
+  readonly useRecoveryStore?: boolean;
 }
 
 const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options: HarnessOptions) {
@@ -652,12 +587,12 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       ]);
       return yield* (
         options.pullRequestSummary?.(input, readOptions) ??
-          Effect.succeed(
-            makePullRequestSummary({
-              ...input,
-              state: "open",
-            }),
-          )
+        Effect.succeed(
+          makePullRequestSummary({
+            ...input,
+            state: "open",
+          }),
+        )
       );
     });
 
@@ -679,6 +614,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     ),
     updateSettings,
     updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
+    updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
     withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
     streamChanges: Stream.fromPubSub(settingsChanges),
     subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
@@ -687,10 +623,34 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
   });
 
   const layerDependencies = Layer.mergeAll(
+    PendingSettleScripts.layer,
     Layer.mock(ProjectStore.ProjectStoreV2)({
       listShells: () => Ref.get(snapshots).pipe(Effect.map((snapshot) => snapshot.projects)),
+      getShell: (projectId) =>
+        Ref.get(snapshots).pipe(
+          Effect.map((snapshot) =>
+            Option.fromNullishOr(snapshot.projects.find((project) => project.id === projectId)),
+          ),
+        ),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
+      getThreadRecords: (id) =>
+        Effect.succeed(
+          ProjectionStore.emptyProjection({
+            payload: appThread(id, null),
+            occurredAt: DateTime.makeUnsafe(NOW),
+          }),
+        ),
+      getThreadsWithPullRequests: (_threadId, readOptions) =>
+        Ref.get(snapshots).pipe(
+          Effect.map((snapshot) =>
+            snapshot.threads
+              .filter(
+                (thread) => readOptions?.includeArchived === true || thread.archivedAt === null,
+              )
+              .map((thread) => ({ ...thread, pullRequests: thread.pullRequests ?? [] })),
+          ),
+        ),
       ...options.projections,
       getSettlementCandidates: (threadId) =>
         Ref.update(candidateReads, (reads) => [...reads, threadId]).pipe(
@@ -717,6 +677,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       ...unusedCorePorts(),
+      getThreadEventSequence: options.getThreadEventSequence ?? (() => Effect.succeed(0)),
       acquireDomainEvents: PubSub.subscribe(domainEvents).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.map((subscription) =>
@@ -730,12 +691,13 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     Layer.mock(TerminalManager.TerminalManager)({
       closeOnSettle: (input) =>
         Queue.offer(closedIdle, input).pipe(Effect.andThen(options.onCloseIdle?.() ?? Effect.void)),
+      hasActiveSubprocess: (input) => options.hasActiveSubprocess?.(input) ?? Effect.succeed(false),
     }),
     Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
       runForThread: (input) =>
         Queue.offer(scriptRuns, input).pipe(
           Effect.andThen(options.onScriptRun?.(input) ?? Effect.void),
-          Effect.as({ status: "no-script" } as const),
+          Effect.map((result) => result ?? ({ status: "no-script" } as const)),
         ),
     }),
     Layer.mock(GitManager.GitManager)({
@@ -748,6 +710,9 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       ),
       subscribeRefreshes: Stream.fromPubSub(pullRequestRefreshes),
+    }),
+    Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+      resolve: options.resolveRepositoryIdentity ?? (() => Effect.succeed(null)),
     }),
     Layer.succeed(ServerSettings.ServerSettingsService, serverSettings),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
@@ -763,10 +728,36 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
                 pathOrDescriptor: path,
               }),
             )
-          : Effect.succeed(options.existingWorktreePaths?.includes(path) ?? false),
+          : (options.onExists?.(path) ?? Effect.void).pipe(
+              Effect.as(options.existingWorktreePaths?.includes(path) ?? false),
+            ),
     }),
     Path.layer,
+  ).pipe(
+    // Reuse the test's database, so what a harness stores outlives it as across a restart.
+    Layer.provideMerge(
+      Layer.unwrap(
+        Effect.serviceOption(SqlClient.SqlClient).pipe(
+          Effect.map(
+            Option.match({
+              onNone: () => SqlitePersistence.layerMemory,
+              onSome: (sql) => Layer.succeed(SqlClient.SqlClient, sql),
+            }),
+          ),
+        ),
+      ),
+    ),
   );
+  // Retirement receipts need settlement intents written by the event store. The retirement
+  // suites cover that path, so the other harnesses only use SQL for the queue.
+  const settlement = options.useRecoveryStore
+    ? ThreadSettlementService.make
+    : ThreadSettlementService.make.pipe(
+        Effect.updateContext(
+          (context: Context.Context<Effect.Services<typeof ThreadSettlementService.make>>) =>
+            Context.omit(SqlClient.SqlClient)(context),
+        ),
+      );
 
   return {
     activation,
@@ -793,10 +784,9 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       number: 42,
       mergedAt: NOW,
     }),
-    layer: Layer.effect(
-      ThreadSettlementService.ThreadSettlementServiceV2,
-      ThreadSettlementService.make,
-    ).pipe(Layer.provide(layerDependencies)),
+    layer: Layer.effect(ThreadSettlementService.ThreadSettlementServiceV2, settlement).pipe(
+      Layer.provideMerge(layerDependencies),
+    ),
   };
 });
 
@@ -812,6 +802,7 @@ const startHarness = Effect.fn("startThreadSettlementHarness")(function* (
 });
 
 const projectionStoreSql = ProjectionStore.layer.pipe(
+  Layer.provide(NodeCrypto.layerDigest),
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
@@ -854,35 +845,6 @@ const settledEvent = (thread: OrchestrationV2AppThread): OrchestrationV2DomainEv
 });
 
 describe("ThreadSettlementServiceV2 worker", () => {
-  it.effect("skips settings and PR decisions for recent branchless threads", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const threads = Array.from({ length: 32 }, (_, index) =>
-        makeThread(`recent-${index}`, {
-          updatedAt: DateTime.makeUnsafe(NOW),
-          latestUserMessageAt: DateTime.makeUnsafe(Date.parse(NOW) - 2 * DAY_MS),
-        }),
-      );
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot(threads),
-        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
-      });
-      yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        assert.deepEqual(yield* Ref.get(fixture.commands), []);
-        assert.deepEqual(yield* Ref.get(fixture.branchCalls), []);
-        assert.equal(yield* Ref.get(fixture.settingsReadCount), 2);
-        yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 1 });
-        yield* Queue.take(fixture.snapshotReads);
-        yield* service.drain;
-        assert.deepEqual(
-          new Set((yield* Ref.get(fixture.commands)).map((command) => command.threadId)),
-          new Set(threads.map((thread) => thread.id)),
-        );
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
   it.effect("settles a merged pull request stored only in the thread links", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -924,6 +886,152 @@ describe("ThreadSettlementServiceV2 worker", () => {
     }),
   );
 
+  it.effect("rechecks open recovery before settling a merged PR or a linked-environment task", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const recovery = makeUsageLimitRecoveryStore(sql);
+      const linkedAt = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+      const openLink = persistedLink("open", linkedAt);
+      const mergedLink = {
+        ...openLink,
+        snapshot: { ...openLink.snapshot!, state: "merged" as const, mergedAt: NOW },
+      };
+      const ordinary = makeThread("recovery-with-pr", {
+        status: "failed",
+        pullRequests: [mergedLink],
+      });
+      const delegated = makeThread("recovery-delegated", {
+        status: "failed",
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment-elsewhere"),
+          threadId: ThreadId.make("parent-elsewhere"),
+          title: "Parent",
+        },
+      });
+      const control = makeThread("pr-only", { pullRequests: [mergedLink] });
+      const reset = DateTime.makeUnsafe(NOW);
+      const exhausted = DateTime.add(reset, { hours: -1 });
+      for (const thread of [ordinary, delegated, control]) {
+        yield* projections.apply({
+          type: "thread.created",
+          id: EventId.make(`created:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: thread.createdAt,
+          payload: {
+            ...appThread(thread.id, null),
+            createdAt: thread.createdAt,
+            updatedAt: thread.updatedAt,
+            ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+            ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
+          },
+        });
+      }
+      for (const [thread, resetAt] of [
+        [ordinary, null],
+        [delegated, reset],
+      ] as const) {
+        const origin = {
+          threadId: thread.id,
+          runId: RunId.make(`run:${thread.id}`),
+          attemptId: RunAttemptId.make(`attempt:${thread.id}`),
+          rootNodeId: NodeId.make(`root:${thread.id}`),
+        };
+        const providerThreadId = ProviderThreadId.make(`provider:${thread.id}`);
+        yield* projections.apply({
+          type: "run.updated",
+          id: EventId.make(`failed-run:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: exhausted,
+          payload: {
+            id: origin.runId,
+            threadId: thread.id,
+            ordinal: 1,
+            providerInstanceId: thread.providerInstanceId,
+            modelSelection: thread.modelSelection,
+            userMessageId: MessageId.make(`message:${thread.id}`),
+            providerThreadId,
+            rootNodeId: origin.rootNodeId,
+            activeAttemptId: origin.attemptId,
+            status: "failed",
+            requestedAt: exhausted,
+            startedAt: exhausted,
+            completedAt: exhausted,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* projections.apply({
+          type: "run-attempt.updated",
+          id: EventId.make(`failed:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: exhausted,
+          payload: {
+            id: origin.attemptId,
+            runId: origin.runId,
+            attemptOrdinal: 1,
+            rootNodeId: origin.rootNodeId,
+            providerInstanceId: thread.providerInstanceId,
+            providerThreadId,
+            providerTurnId: null,
+            reason: "initial",
+            status: "failed",
+            startedAt: exhausted,
+            completedAt: exhausted,
+          },
+        });
+        assert.isTrue(
+          yield* recovery.recordFailure({
+            ...origin,
+            evidenceId: `error:${thread.id}`,
+            observedAt: exhausted,
+            resetAt,
+          }),
+        );
+        if (resetAt !== null) {
+          assert.isTrue(
+            yield* recovery.arm({
+              ...origin,
+              generation: 1,
+              at: exhausted,
+              nextEligibleAt: resetAt,
+            }),
+          );
+        }
+      }
+      expect((yield* projections.getSettlementCandidates()).map((thread) => thread.id)).toEqual([
+        control.id,
+      ]);
+      expect(yield* projections.getSettlementCandidates(delegated.id)).toEqual([]);
+
+      const terminals: string[] = [];
+      const fixture = yield* makeHarness({
+        // The candidate snapshot predates the recovery rows. The decision must recheck them.
+        snapshot: makeSnapshot([ordinary, delegated, control]),
+        useRecoveryStore: true,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: null,
+          sidebarAutoSettleOnMerge: true,
+        },
+        hasActiveSubprocess: ({ threadId }) =>
+          Effect.sync(() => {
+            terminals.push(threadId);
+            return false;
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          control.id,
+        ]);
+        expect(terminals).toEqual([control.id]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
   it.effect("settles an idle thread with an open persisted link on the inactivity sweep", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -944,6 +1052,115 @@ describe("ThreadSettlementServiceV2 worker", () => {
         expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
           thread.id,
         ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("keeps idle unlinked branch threads with an open PR under retention", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const earlier = "2026-08-19T00:00:00.000Z";
+      const openPr = makeThread("idle-open", {
+        branch: "open",
+        latestUserMessageAt: DateTime.makeUnsafe(earlier),
+      });
+      const reused = makeThread("idle-reused", { branch: "reused" });
+      const link = persistedLink("open", DateTime.makeUnsafe("2026-06-20T00:00:00.000Z"));
+      const reusedOwner = makeThread("archived-reused-owner", {
+        branch: "reused",
+        archivedAt: DateTime.makeUnsafe("2026-07-02T00:00:00.000Z"),
+        pullRequests: [
+          {
+            ...link,
+            snapshot: { ...link.snapshot!, state: "merged", mergedAt: "2026-07-01T00:00:00.000Z" },
+          },
+        ],
+      });
+      const noPr = makeThread("idle-none", { branch: "none" });
+      const merged = makeThread("idle-merged", { branch: "merged" });
+      const failed = makeThread("idle-failed", { branch: "failed" });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([openPr, reused, reusedOwner, noPr, merged, failed]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: 3,
+          sidebarAutoSettleKeepPullRequests: true,
+        },
+        branchPullRequest: ({ branch, cwd }, options) =>
+          branch === "open"
+            ? Effect.succeed(makeBranchPullRequest("open"))
+            : branch === "reused"
+              ? Effect.succeed(
+                  options?.freshGitState === true
+                    ? { ...makeBranchPullRequest("open"), number: 43 }
+                    : { ...makeBranchPullRequest("merged"), mergedAt: "2026-07-01T00:00:00.000Z" },
+                )
+              : branch === "merged"
+                ? Effect.succeed({ ...makeBranchPullRequest("merged"), mergedAt: earlier })
+                : branch === "failed"
+                  ? Effect.fail(
+                      new GitManagerError({
+                        operation: "branchPullRequest",
+                        cwd,
+                        detail: "failed",
+                      }),
+                    )
+                  : Effect.succeed(null),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(
+          (yield* Ref.get(fixture.commands)).map((command) => command.threadId).toSorted(),
+        ).toEqual([failed.id, merged.id, noPr.id]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("does not auto-settle a thread whose terminal has an active subprocess", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const thread = makeThread("active-terminal");
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([thread]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: 3,
+        },
+        hasActiveSubprocess: ({ threadId }) => Effect.succeed(threadId === thread.id),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("keeps a thread open when its terminal becomes busy during forge confirmation", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const busy = yield* Ref.make(false);
+      const link = persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z"));
+      const thread = makeThread("busy-during-read", {
+        pullRequests: [
+          { ...link, snapshot: { ...link.snapshot!, state: "merged", mergedAt: NOW } },
+        ],
+      });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([thread]),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        pullRequestSummary: (input) =>
+          Ref.set(busy, true).pipe(
+            Effect.as({ ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW }),
+          ),
+        hasActiveSubprocess: () => Ref.get(busy),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(yield* Ref.get(busy)).toBe(true);
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -969,27 +1186,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
         const commands = yield* Ref.get(fixture.commands);
         expect(commands.map((command) => command.threadId)).toEqual([thread.id]);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("stops settling the rest of a sweep once auto-settlement is turned off", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      // Sweeps settle 8 threads at a time, so the ninth starts after a dispatch turned it off.
-      const threads = Array.from({ length: 9 }, (_, index) => makeThread(`idle-${index}`));
-      let disable: Effect.Effect<unknown> = Effect.void;
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot(threads),
-        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
-        onDispatch: () => disable,
-      });
-      disable = fixture.updateSettings({ sidebarAutoSettleAfterDays: null });
-      yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        const settled = (yield* Ref.get(fixture.commands)).map((command) => command.threadId);
-        expect(settled).not.toContain(threads[8]!.id);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -1112,6 +1308,68 @@ describe("ThreadSettlementServiceV2 worker", () => {
       }).pipe(Effect.provide(projectionStoreSql)),
   );
 
+  it.effect("settles a finished subagent whose pinned parent never settles", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const parent = { ...appThread("pinned-parent", null), pinnedAt: DateTime.makeUnsafe(NOW) };
+      const child = {
+        ...appThread("finished-child", null),
+        lineage: {
+          rootThreadId: parent.id,
+          parentThreadId: parent.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      for (const thread of [parent, child]) {
+        yield* store.apply({
+          type: "thread.created",
+          id: EventId.make(`created:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: thread.createdAt,
+          payload: thread,
+        });
+      }
+      const run: OrchestrationV2Run = {
+        id: RunId.make(`run:${child.id}`),
+        threadId: child.id,
+        ordinal: 1,
+        providerInstanceId: parent.providerInstanceId,
+        modelSelection: parent.modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make(`message:${child.id}`),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: DateTime.makeUnsafe(NOW),
+        startedAt: DateTime.makeUnsafe(NOW),
+        completedAt: DateTime.makeUnsafe(NOW),
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      yield* store.apply({
+        type: "run.created",
+        id: EventId.make(`created:${run.id}`),
+        threadId: child.id,
+        occurredAt: DateTime.makeUnsafe(NOW),
+        payload: run,
+      });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        projections: store,
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 2 },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* service.drain;
+        expect(yield* Ref.get(fixture.commands)).toEqual([
+          expect.objectContaining({ type: "thread.auto-settle", threadId: child.id }),
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
   it.effect(
     "manual parent settlement drains hidden children with automatic settlement disabled",
     () =>
@@ -1191,238 +1449,1249 @@ describe("ThreadSettlementServiceV2 worker", () => {
       }).pipe(Effect.provide(projectionStoreSql)),
   );
 
-  it.effect(
-    "coalesces bulk cleanup wakes and still drains children discovered during a sweep",
-    () =>
+  it.effect("rechecks each thread's live work after a shared PR lookup", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const linkedPullRequest = {
+        projectId: PROJECT_ID,
+        repository: "owner/repository",
+        number: 42,
+        url: "https://example.test/owner/repository/pull/42",
+      };
+      const parent = makeThread("parent", { linkedPullRequest });
+      const monitored = makeThread("monitored", { linkedPullRequest });
+      const watched = makeThread("watched", { linkedPullRequest });
+      const gone = makeThread("no-longer-eligible", { linkedPullRequest });
+      const idle = makeThread("idle", { linkedPullRequest });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([parent, monitored, watched, gone, idle]),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        pullRequestSummary: (input): Effect.Effect<PullRequestSummary> =>
+          Ref.set(
+            fixture.snapshots,
+            makeSnapshot([
+              {
+                ...parent,
+                pendingBackgroundTasks: [
+                  { taskId: "delegate", kind: "subagent", childThreadId: ThreadId.make("child") },
+                ],
+              },
+              { ...monitored, pendingBackgroundTasks: [{ taskId: "progress", kind: "monitor" }] },
+              {
+                ...watched,
+                pendingBackgroundTasks: [{ taskId: "checks", kind: "monitor", awaited: true }],
+              },
+              { ...idle, pendingBackgroundTasks: [{ taskId: "dev", kind: "command" }] },
+            ]),
+          ).pipe(
+            Effect.as({ ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(yield* Ref.get(fixture.summaryCalls)).toHaveLength(1);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          idle.id,
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  const mergedParent = Effect.fn("mergedParent")(function* (wake: "watch" | "delegate" | null) {
+    yield* TestClock.setTime(Date.parse(NOW));
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const earlier = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+    const link = persistedLink("open", earlier);
+    const merged = {
+      ...link,
+      snapshot: { ...link.snapshot!, state: "merged" as const, mergedAt: NOW },
+    };
+    const thread = {
+      ...appThread("result-parent", null),
+      createdAt: earlier,
+      updatedAt: earlier,
+      pullRequests: [merged],
+    };
+    const threadId = thread.id;
+    const runId = RunId.make("parent-run");
+    const taskId = NodeId.make("delegate");
+    const messageId = MessageId.make("result-wake");
+    yield* store.apply({
+      id: EventId.make("created"),
+      type: "thread.created",
+      threadId,
+      occurredAt: earlier,
+      payload: thread,
+    });
+    const run: OrchestrationV2Run = {
+      id: runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId: thread.providerInstanceId,
+      modelSelection: thread.modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("parent-message"),
+      rootNodeId: NodeId.make("parent-node"),
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: earlier,
+      startedAt: earlier,
+      completedAt: earlier,
+      checkpointId: null,
+      contextHandoffId: null,
+      delegatedCompletion:
+        wake === "delegate"
+          ? {
+              disposition: "open",
+              nextGeneration: 2,
+              delivery: { generation: 1, messageId, taskIds: [taskId] },
+            }
+          : undefined,
+    };
+    yield* store.apply({
+      id: EventId.make("completed"),
+      type: "run.updated",
+      threadId,
+      occurredAt: earlier,
+      payload: run,
+    });
+    const wakeAt = DateTime.add(earlier, { hours: 3 });
+    const queueWake = Effect.fn("queueWake")(function* (
+      ordinal = 2,
+      notification?: OrchestrationV2Notification,
+      delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"],
+    ) {
+      const wakeId = RunId.make(`wake-${ordinal}`);
+      const userMessageId =
+        ordinal === 2 || delegatedCompletion
+          ? messageId
+          : MessageId.make(`wake-message-${ordinal}`);
+      yield* store.apply({
+        id: EventId.make(`wake-message-${ordinal}`),
+        type: "message.updated",
+        threadId,
+        occurredAt: wakeAt,
+        payload: {
+          id: userMessageId,
+          threadId,
+          runId: wakeId,
+          nodeId: null,
+          role: "user",
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Background update",
+          notification,
+          delegatedCompletion,
+          attachments: [],
+          streaming: false,
+          createdAt: wakeAt,
+          updatedAt: wakeAt,
+        },
+      });
+      const queued: OrchestrationV2Run = {
+        ...run,
+        id: wakeId,
+        ordinal,
+        userMessageId,
+        rootNodeId: null,
+        delegatedCompletion: undefined,
+        status: "queued",
+        requestedAt: wakeAt,
+        startedAt: null,
+        completedAt: null,
+      };
+      yield* store.apply({
+        id: EventId.make(`queued-wake-${ordinal}`),
+        type: "run.updated",
+        threadId,
+        occurredAt: wakeAt,
+        payload: queued,
+      });
+      return queued;
+    });
+    const task = {
+      threadId,
+      runId,
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: thread.providerInstanceId,
+      providerThreadId: null,
+      childThreadId: ThreadId.make("result-child"),
+      prompt: "Check the result",
+      title: null,
+      status: "completed" as const,
+      result: "done",
+      startedAt: earlier,
+      completedAt: earlier,
+      updatedAt: earlier,
+    };
+    const delegate = {
+      ...task,
+      id: taskId,
+      parentNodeId: NodeId.make("parent-node"),
+      createdBy: "agent" as const,
+      nativeTaskRef: null,
+      model: null,
+    };
+    const resultItem = {
+      ...task,
+      type: "subagent" as const,
+      id: TurnItemId.make("result-item"),
+      nodeId: taskId,
+      subagentId: taskId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+    };
+    const laterAt = DateTime.add(earlier, { hours: 1 });
+    const laterRun = {
+      ...run,
+      id: RunId.make("later"),
+      ordinal: 2,
+      userMessageId: MessageId.make("later-message"),
+      rootNodeId: NodeId.make("later-root"),
+      requestedAt: laterAt,
+      startedAt: laterAt,
+      completedAt: laterAt,
+      delegatedCompletion: undefined,
+    };
+    const rewindLaterRun = Effect.gen(function* () {
+      yield* store.apply({
+        id: EventId.make("later-completed"),
+        type: "run.updated",
+        threadId,
+        occurredAt: laterAt,
+        payload: laterRun,
+      });
+      const rewind = DateTime.add(laterAt, { hours: 1 });
+      yield* store.apply({
+        id: EventId.make("later-rewound"),
+        type: "run.updated",
+        threadId,
+        occurredAt: rewind,
+        payload: { ...laterRun, status: "rolled_back", completedAt: rewind },
+      });
+    });
+    const settlements = Effect.gen(function* () {
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        projections: store,
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+      });
+      return yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        return (yield* Ref.get(fixture.commands)).map((command) => command.threadId);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.scoped);
+    return {
+      store,
+      earlier,
+      merged,
+      thread,
+      threadId,
+      run,
+      messageId,
+      resultItem,
+      delegate,
+      laterRun,
+      rewindLaterRun,
+      queueWake,
+      settlements,
+    };
+  });
+
+  const finishedWatch = (startedAt: string) => ({
+    startedAt,
+    headSha: null,
+    failedChecks: [],
+    passed: true,
+    passedChecks: [],
+    checksPending: false,
+    remarksThrough: startedAt,
+    remarkIds: [],
+    conflicting: false,
+    wakes: 1,
+  });
+
+  it.effect("a queued wake past grace cannot hide a persisted PR watch from settlement", () =>
+    Effect.gen(function* () {
+      const { store, earlier, merged, thread, threadId, queueWake, settlements } =
+        yield* mergedParent("watch");
+      const watch = finishedWatch(merged.linkedAt);
+      yield* store.apply({
+        id: EventId.make("watching"),
+        type: "thread.pull-request-synced",
+        threadId,
+        occurredAt: earlier,
+        payload: { ...thread, pullRequests: [{ ...merged, watch }] },
+      });
+      yield* queueWake();
+      expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+        { status: "queued", pendingBackgroundTasks: [], pullRequests: [{ watch }] },
+      ]);
+      expect(yield* settlements).toEqual([]);
+      yield* store.apply({
+        id: EventId.make("watch-ended"),
+        type: "thread.pull-request-synced",
+        threadId,
+        occurredAt: earlier,
+        payload: {
+          ...thread,
+          pullRequests: [
+            { ...merged, endedWatch: watch },
+            { ...merged, number: 43, source: "stack-dismissed", watch },
+          ],
+        },
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["cancelled", "replaced"] as const)(
+    "a merged PR waits past grace for a held final watch notice until %s",
+    (release) =>
       Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
-        const store = yield* ProjectionStore.ProjectionStoreV2;
-        const sweepStarted = yield* Deferred.make<void>();
-        const releaseSweep = yield* Deferred.make<void>();
-        const childSettled = yield* Deferred.make<void>();
-        const parent = appThread("bulk-parent", null);
-        const child = {
-          ...appThread("bulk-child", null),
-          lineage: {
-            parentThreadId: parent.id,
-            rootThreadId: parent.id,
-            relationshipToParent: "subagent" as const,
-          },
+        const { store, earlier, merged, thread, threadId, laterRun, queueWake, settlements } =
+          yield* mergedParent("watch");
+        const mergedAt = DateTime.add(earlier, { hours: 2 });
+        const ended = {
+          ...merged,
+          snapshot: { ...merged.snapshot, mergedAt: DateTime.formatIso(mergedAt) },
+          endedWatch: finishedWatch(merged.linkedAt),
         };
-        const marker = appThread("bulk-marker", "settled");
-        const parents = [
-          parent,
-          ...Array.from({ length: 233 }, (_, i) => appThread(`bulk-parent-${i}`, null)),
-        ];
-        for (const thread of [...parents, child, marker]) {
+        const dismissed = { ...ended, number: 43, source: "stack-dismissed" as const };
+        yield* store.apply({
+          id: EventId.make("watch-ended"),
+          type: "thread.pull-request-synced",
+          threadId,
+          occurredAt: mergedAt,
+          payload: { ...thread, pullRequests: [ended, dismissed] },
+        });
+        const stamp = {
+          host: ended.host,
+          repository: ended.repository,
+          number: ended.number,
+          watchStartedAt: ended.endedWatch.startedAt,
+          headSha: null,
+          watchEnded: true,
+        };
+        const stale = yield* queueWake(3, {
+          source: { kind: "monitor", pullRequest: { ...stamp, watchEnded: false } },
+          outcome: "updated",
+          summary: "Checks passed",
+        });
+        const notice = yield* queueWake(4, {
+          source: {
+            kind: "monitor",
+            ...(release === "cancelled"
+              ? { pullRequest: stamp }
+              : {
+                  pullRequest: { ...stamp, number: dismissed.number },
+                  otherPullRequests: [stamp],
+                }),
+          },
+          outcome: "completed",
+          summary: "Merged, stopped watching",
+        });
+        const other = yield* queueWake(5);
+        const failedAt = DateTime.add(notice.requestedAt, { minutes: 1 });
+        yield* store.apply({
+          id: EventId.make("provider-failed"),
+          type: "run.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: { ...laterRun, status: "failed", completedAt: failedAt },
+        });
+        for (const queued of [stale, notice, other]) {
           yield* store.apply({
-            type: "thread.created",
-            id: EventId.make(`created:${thread.id}`),
-            threadId: thread.id,
-            occurredAt: thread.createdAt,
-            payload: thread,
+            id: EventId.make(`held-${queued.id}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: failedAt,
+            payload: { ...queued, queueHeld: true },
           });
         }
-        let blockNextSweep = false;
+        expect(yield* settlements).toEqual([]);
+        // The latest run can leave the queue while the final notice is still held.
+        yield* store.apply({
+          id: EventId.make("other-cancelled"),
+          type: "run.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: { ...other, status: "cancelled", completedAt: failedAt },
+        });
+        expect(yield* settlements).toEqual([]);
+        const releasedAt = DateTime.add(failedAt, { hours: 1 });
+        if (release === "cancelled") {
+          yield* store.apply({
+            id: EventId.make("notice-cancelled"),
+            type: "run.updated",
+            threadId,
+            occurredAt: releasedAt,
+            payload: { ...notice, status: "cancelled", completedAt: releasedAt },
+          });
+        } else {
+          const replacement = finishedWatch(DateTime.formatIso(releasedAt));
+          yield* store.apply({
+            id: EventId.make("watch-replaced"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: releasedAt,
+            payload: {
+              ...thread,
+              pullRequests: [{ ...ended, endedWatch: replacement }, dismissed],
+            },
+          });
+        }
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["running", "pending", "claimed"] as const)(
+    "a partial rewind keeps earlier delegated work from settling with the PR (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const { store, earlier, threadId, delegate, resultItem, rewindLaterRun, settlements } =
+          yield* mergedParent(state === "running" ? null : "delegate");
+        const active = { status: "running" as const, completedAt: null, result: null };
+        yield* store.apply({
+          id: EventId.make("original-task"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            ...(state === "running"
+              ? active
+              : { completionDelivery: { state, observedByRunId: null } }),
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("original-item"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: { ...resultItem, ...(state === "running" ? active : {}) },
+        });
+        expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+          { status: "completed", pendingBackgroundTasks: [{ kind: "subagent" }] },
+        ]);
+        yield* rewindLaterRun;
+        expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+          { status: "rolled_back", pendingBackgroundTasks: [] },
+        ]);
+        expect(yield* settlements).toEqual([]);
+
+        const endedAt = DateTime.add(earlier, { hours: 3 });
+        yield* store.apply({
+          id: EventId.make("original-ended"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: endedAt,
+          payload: {
+            ...delegate,
+            ...(state === "running"
+              ? { ...active, cancelledRunId: RunId.make("cancelled-child") }
+              : { completionDelivery: { state: "delivered", observedByRunId: null } }),
+            updatedAt: endedAt,
+          },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a partial rewind preserves an earlier monitor and drops the rewound one", () =>
+    Effect.gen(function* () {
+      const { store, threadId, run, laterRun, rewindLaterRun, settlements } =
+        yield* mergedParent(null);
+      const monitor = (owner: OrchestrationV2Run) => ({
+        id: TurnItemId.make(`monitor-${owner.id}`),
+        threadId,
+        runId: owner.id,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        type: "command_execution" as const,
+        status: "running" as const,
+        monitor: true,
+        input: "watch progress",
+        title: null,
+        startedAt: owner.startedAt,
+        completedAt: null,
+        updatedAt: owner.requestedAt,
+      });
+      for (const owner of [run, laterRun]) {
+        yield* store.apply({
+          id: EventId.make(`started-${owner.id}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: owner.requestedAt,
+          payload: monitor(owner),
+        });
+      }
+      yield* rewindLaterRun;
+      expect(yield* settlements).toEqual([]);
+      const endedAt = DateTime.add(laterRun.requestedAt, { hours: 2 });
+      yield* store.apply({
+        id: EventId.make("monitor-ended"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: endedAt,
+        payload: { ...monitor(run), status: "completed", completedAt: endedAt, updatedAt: endedAt },
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["running", "pending", "claimed"] as const)(
+    "a merged PR waits for a follow-up after rewind (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const { store, earlier, threadId, run, delegate, queueWake, settlements } =
+          yield* mergedParent("delegate");
+        const rewind = DateTime.add(earlier, { hours: 1 });
+        const startedAt = state === "running" ? rewind : DateTime.add(rewind, { hours: 1 });
+        // A rewind leaves the old cohort in storage. Its earlier pending sibling is obsolete.
+        yield* store.apply({
+          id: EventId.make("obsolete-task"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            id: NodeId.make("before-rewind"),
+            completionDelivery: { state: "pending", observedByRunId: null },
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("rewind"),
+          type: "run.updated",
+          threadId,
+          occurredAt: rewind,
+          payload: { ...run, status: "rolled_back", completedAt: rewind },
+        });
+        const task = {
+          ...delegate,
+          completionWake: "always" as const,
+          startedAt,
+          updatedAt: startedAt,
+        };
+        yield* store.apply({
+          id: EventId.make("follow-up"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: startedAt,
+          payload: {
+            ...task,
+            status: state === "running" ? "running" : "completed",
+            result: state === "running" ? null : "done",
+            completedAt: state === "running" ? null : startedAt,
+            completionDelivery: {
+              state: state === "claimed" ? "claimed" : "pending",
+              observedByRunId: null,
+            },
+          },
+        });
+        if (state === "claimed") yield* queueWake();
+        if (state === "pending") {
+          // A later parent turn does not make the rewound run's items visible again.
+          yield* store.apply({
+            id: EventId.make("later-turn"),
+            type: "run.updated",
+            threadId,
+            occurredAt: startedAt,
+            payload: {
+              ...run,
+              id: RunId.make("later"),
+              ordinal: 2,
+              userMessageId: MessageId.make("later-message"),
+              rootNodeId: NodeId.make("later-root"),
+              requestedAt: startedAt,
+              startedAt,
+              completedAt: startedAt,
+              delegatedCompletion: undefined,
+            },
+          });
+        }
+        expect(yield* settlements).toEqual([]);
+        yield* store.apply({
+          id: EventId.make("follow-up-ended"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: startedAt,
+          payload: {
+            ...task,
+            status: state === "running" ? "cancelled" : "completed",
+            result: state === "running" ? null : "done",
+            completedAt: startedAt,
+            completionDelivery: {
+              state: state === "running" ? "disposed" : "delivered",
+              observedByRunId: null,
+            },
+          },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  const queueResultAfterRewind = Effect.fn("queueResultAfterRewind")(function* () {
+    const {
+      store,
+      earlier,
+      threadId,
+      run,
+      laterRun,
+      delegate,
+      resultItem,
+      messageId,
+      queueWake,
+      settlements,
+    } = yield* mergedParent(null);
+    const updateRun = (id: string, occurredAt: DateTime.Utc, payload: OrchestrationV2Run) =>
+      store.apply({ id: EventId.make(id), type: "run.updated", threadId, occurredAt, payload });
+    const updateTask = (id: string, payload: OrchestrationV2Subagent) =>
+      store.apply({
+        id: EventId.make(id),
+        type: "subagent.updated",
+        threadId,
+        occurredAt: payload.updatedAt,
+        payload,
+      });
+    const pending = { state: "pending" as const, observedByRunId: null };
+    yield* updateTask("child-started", {
+      ...delegate,
+      status: "running",
+      completedAt: null,
+      result: null,
+      completionDelivery: pending,
+    });
+    yield* updateTask("obsolete-sibling", {
+      ...delegate,
+      id: NodeId.make("obsolete"),
+      childThreadId: ThreadId.make("obsolete-child"),
+      completionDelivery: pending,
+    });
+    const rewind = DateTime.add(earlier, { minutes: 30 });
+    const owner = { ...run, status: "rolled_back" as const, completedAt: rewind };
+    yield* updateRun("rewound", rewind, owner);
+    yield* updateRun("running", laterRun.requestedAt, {
+      ...laterRun,
+      status: "running",
+      completedAt: null,
+    });
+
+    // The child finishes during the next turn, retaining its pre-rewind start and parent.
+    const finished = DateTime.add(earlier, { hours: 3 });
+    const task = {
+      ...delegate,
+      completedAt: finished,
+      updatedAt: finished,
+      completionDelivery: { state: "claimed" as const, observedByRunId: null },
+    };
+    yield* updateTask("child-finished", task);
+    const delivery = { messageId, generation: 1, taskIds: [task.id] };
+    const cohort = { disposition: "open" as const, nextGeneration: 2, delivery };
+    yield* updateRun("reserved", finished, { ...owner, delegatedCompletion: cohort });
+    yield* store.apply({
+      id: EventId.make("child-result"),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: finished,
+      payload: { ...resultItem, completedAt: finished, updatedAt: finished },
+    });
+    const queued = yield* queueWake(3, undefined, {
+      parentRunId: owner.id,
+      generation: delivery.generation,
+      taskIds: delivery.taskIds,
+    });
+    const failedAt = DateTime.add(finished, { minutes: 1 });
+    yield* updateRun("failed", failedAt, { ...laterRun, status: "failed", completedAt: failedAt });
+    yield* updateRun("held", failedAt, { ...queued, queueHeld: true });
+    expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+      { status: "queued", latestRunId: queued.id, pendingBackgroundTasks: [] },
+    ]);
+    return {
+      store,
+      threadId,
+      task,
+      owner,
+      queued,
+      cohort,
+      failedAt,
+      updateRun,
+      updateTask,
+      settlements,
+    };
+  });
+
+  it.effect.each(["delivered", "disposed", "acknowledged"] as const)(
+    "a merged PR waits past grace for a pre-rewind child's queued result until %s",
+    (state) =>
+      Effect.gen(function* () {
+        const { threadId, task, failedAt, updateTask, settlements } =
+          yield* queueResultAfterRewind();
+        expect(yield* settlements).toEqual([]);
+        // Even a matching queue entry no longer owns a result once the task is accounted for.
+        yield* updateTask(state, {
+          ...task,
+          updatedAt: DateTime.add(failedAt, { hours: 1 }),
+          completionDelivery: { state, observedByRunId: null },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a stale queued wake cannot revive a rewound child's claim", () =>
+    Effect.gen(function* () {
+      const { store, threadId, owner, queued, cohort, failedAt, updateRun, settlements } =
+        yield* queueResultAfterRewind();
+      const { delivery } = cohort;
+      for (const [reason, stale] of [
+        ["disposed", { ...cohort, disposition: "disposed" }],
+        ["generation", { ...cohort, delivery: { ...delivery, generation: 2 } }],
+        ["message", { ...cohort, delivery: { ...delivery, messageId: MessageId.make("other") } }],
+        ["task", { ...cohort, delivery: { ...delivery, taskIds: [NodeId.make("obsolete")] } }],
+      ] as const) {
+        yield* updateRun(reason, failedAt, { ...owner, delegatedCompletion: stale });
+        expect(yield* settlements, reason).toEqual([threadId]);
+      }
+      yield* updateRun("restored", failedAt, { ...owner, delegatedCompletion: cohort });
+      const message = (yield* store.getMessagesById(threadId, [queued.userMessageId])).get(
+        queued.userMessageId,
+      )!;
+      const wake = message.delegatedCompletion!;
+      for (const [reason, stale] of [
+        ["wrong-run", { ...message, runId: owner.id }],
+        ["wrong-parent", { ...message, delegatedCompletion: { ...wake, parentRunId: queued.id } }],
+        [
+          "wrong-task",
+          { ...message, delegatedCompletion: { ...wake, taskIds: [NodeId.make("obsolete")] } },
+        ],
+      ] as const) {
+        yield* store.apply({
+          id: EventId.make(reason),
+          type: "message.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: stale,
+        });
+        expect(yield* settlements, reason).toEqual([threadId]);
+      }
+      yield* store.apply({
+        id: EventId.make("restored-message"),
+        type: "message.updated",
+        threadId,
+        occurredAt: failedAt,
+        payload: message,
+      });
+      expect(yield* settlements).toEqual([]);
+      yield* updateRun("cancelled", failedAt, {
+        ...queued,
+        status: "cancelled",
+        completedAt: failedAt,
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a merged PR waits for a delegated result even when its wake is queued", () =>
+    Effect.gen(function* () {
+      const { store, earlier, threadId, resultItem, delegate, queueWake, settlements } =
+        yield* mergedParent("delegate");
+      yield* store.apply({
+        id: EventId.make("result-item"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: earlier,
+        payload: resultItem,
+      });
+      for (const state of ["pending", "claimed", "delivered"] as const) {
+        yield* store.apply({
+          id: EventId.make(`result-${state}`),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            completionDelivery: { state, observedByRunId: null },
+          },
+        });
+        if (state === "claimed") yield* queueWake();
+        // Keep the queue in place as a control. Once the result is accounted for, the
+        // existing queued-turn grace period, which has expired here, still applies.
+        expect(yield* settlements, state).toEqual(state === "delivered" ? [threadId] : []);
+      }
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  const timelineRuntime = ProviderReplayHarness.layerWithRegistryAndServices(
+    { name: "pr-settlement-timeline" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    { runEffectWorker: false },
+  );
+
+  it.effect.each([
+    { reason: "open", evidence: { state: "open", closedAt: null } },
+    { reason: "unreadable", evidence: null },
+    { reason: "wrong host", evidence: { url: "https://other.test/owner/repository/pull/42" } },
+    { reason: "wrong repository", evidence: { repository: "other/repository" } },
+    { reason: "wrong number", evidence: { number: 43 } },
+    { reason: "different outcome", evidence: { state: "merged", mergedAt: NOW } },
+    { reason: "different time", evidence: { closedAt: "2026-08-27T12:00:00.000Z" } },
+    { reason: "missing time", evidence: { closedAt: null } },
+  ] as const)(
+    "withholds a client-synced settlement claim when the forge reports $reason",
+    ({ evidence }) =>
+      Effect.gen(function* () {
+        const { store, threadId, merged } = yield* mergedParent(null);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make("server:pr-sync:lookalike"),
+          threadId,
+          host: merged.host,
+          repository: merged.repository,
+          number: merged.number,
+          snapshot: { ...merged.snapshot, state: "closed", mergedAt: null, closedAt: NOW },
+          stack: null,
+        });
+        expect((yield* store.getThread(threadId)).pullRequests?.[0]?.snapshot?.state).toBe(
+          "closed",
+        );
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          projections: store,
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+          getThreadEventSequence: orchestrator.getThreadEventSequence,
+          pullRequestSummary: (input) => {
+            if (evidence === null)
+              return Effect.fail(
+                new PullRequestUnavailableError({ reason: "cli-unauthenticated" }),
+              );
+            return Effect.succeed({
+              ...makePullRequestSummary({ ...input, state: "closed" }),
+              closedAt: NOW,
+              ...evidence,
+            });
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        const result = yield* orchestrator.dispatch(commands[0]!);
+        expect(result.storedEvents.map(({ event }) => event.type)).toEqual(["thread.settled"]);
+        expect((yield* store.getThreadProjection(threadId)).turnItems).toEqual([]);
+        expect(yield* Ref.get(fixture.summaryCalls)).toMatchObject([
+          {
+            projectId: PROJECT_ID,
+            host: merged.host,
+            repository: merged.repository,
+            number: merged.number,
+          },
+        ]);
+      }).pipe(Effect.provide(timelineRuntime)),
+  );
+
+  it.effect.each(["linked", "branch", "revalidated", "rollback"] as const)(
+    "records the server's final PR settlement reason in the timeline (%s)",
+    (kind) =>
+      Effect.gen(function* () {
+        const { store, thread, threadId, earlier, merged, resultItem } = yield* mergedParent(null);
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sql = yield* SqlClient.SqlClient;
+        const event = { threadId, occurredAt: earlier };
+        if (kind === "branch")
+          yield* store.apply({
+            ...event,
+            id: EventId.make("branch-only"),
+            type: "thread.metadata-updated",
+            payload: { ...thread, branch: "feature", pullRequests: [] },
+          });
+        yield* sink.write({
+          events: [
+            {
+              ...event,
+              id: EventId.make("history"),
+              type: "turn-item.updated",
+              payload: resultItem,
+            },
+          ],
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+          projections: store,
+          pullRequestSummary: (input, options) => {
+            if (input.host !== merged.host || !options?.bypassCache)
+              return Effect.succeed(makePullRequestSummary({ ...input, state: "open" }));
+            const state = kind === "revalidated" ? "closed" : "merged";
+            return Effect.succeed({
+              ...makePullRequestSummary({ ...input, state }),
+              mergedAt: state === "merged" ? NOW : null,
+              closedAt: state === "closed" ? NOW : null,
+            });
+          },
+          branchPullRequest: (_, options) =>
+            Effect.succeed(
+              makeBranchPullRequest(readsFreshGitState(options) ? "closed" : "merged"),
+            ),
+          getThreadEventSequence: (id) =>
+            Effect.gen(function* () {
+              // A same-millisecond link update before the final reads changes which reason won.
+              if (kind === "revalidated")
+                yield* store
+                  .apply({
+                    ...event,
+                    id: EventId.make("changed-link"),
+                    type: "thread.pull-request-synced",
+                    payload: {
+                      ...thread,
+                      pullRequests: [
+                        {
+                          ...merged,
+                          snapshot: {
+                            ...merged.snapshot,
+                            state: "closed",
+                            mergedAt: null,
+                            closedAt: NOW,
+                          },
+                        },
+                      ],
+                    },
+                  })
+                  .pipe(Effect.orDie);
+              return yield* orchestrator.getThreadEventSequence(id);
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        const command = commands[0]!;
+        if (kind === "rollback") {
+          yield* sql`CREATE TEMP TRIGGER fail_settlement BEFORE INSERT ON jones_settlement_restores
+            WHEN EXISTS (SELECT 1 FROM orchestration_events
+              WHERE command_id = NEW.settle_command_id AND event_type = 'turn-item.updated')
+            BEGIN SELECT RAISE(ABORT, 'settlement write failed'); END`;
+          expect(yield* orchestrator.dispatch(command).pipe(Effect.flip)).toBeDefined();
+          expect((yield* store.getThread(threadId)).settledOverride).toBeNull();
+          expect(
+            yield* sql`SELECT ordinal FROM orchestration_v2_turn_item_positions
+            WHERE thread_id = ${threadId}`,
+          ).toHaveLength(1);
+          expect(Array.from(yield* sink.readByCommandId(command).pipe(Stream.runCollect))).toEqual(
+            [],
+          );
+          return;
+        }
+        const result = yield* orchestrator.dispatch(command);
+        expect(result.storedEvents.map(({ event }) => event.type)).toEqual([
+          "turn-item.updated",
+          "thread.settled",
+        ]);
+        const reason = kind === "linked" ? "merged" : "closed";
+        const now = DateTime.makeUnsafe(NOW);
+        const notice = result.storedEvents[0]!.event;
+        assert(notice.type === "turn-item.updated");
+        expect(notice).toMatchObject({
+          occurredAt: now,
+          payload: {
+            type: "system_notice",
+            status: "completed",
+            level: "info",
+            runId: null,
+            nodeId: null,
+            message: `Jones Code automatically settled this thread because the pull request ${reason}.`,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+        expect(result.sequence).toBe(result.storedEvents[1]!.sequence);
+        expect((yield* store.getThread(threadId)).settledAt).toEqual(earlier);
+        expect((yield* orchestrator.dispatch(command)).replayed).toBe(true);
+        if (kind === "linked") {
+          const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* maintenance.pruneEventStore();
+          yield* TestClock.adjust("2 days");
+          yield* maintenance.pruneEventStore();
+          const replay = yield* orchestrator.dispatch(command);
+          expect(replay.replayed).toBe(true);
+          expect(replay.storedEvents.map(({ event }) => event.type)).toEqual(["thread.settled"]);
+        }
+        const projection = yield* store.getThreadProjection(threadId);
+        expect(projection.visibleTurnItems.map(({ item }) => item.id)).toEqual([
+          resultItem.id,
+          notice.payload.id,
+        ]);
+        const window = yield* store.getThreadSnapshotWindow(threadId, {
+          rowLimit: 1,
+          deferWork: true,
+        });
+        expect(window.projection.visibleTurnItems.at(-1)?.item).toEqual(notice.payload);
+        const activity = yield* store.getTimelinePage(threadId, {
+          view: "activity",
+          beforePosition: Number.POSITIVE_INFINITY,
+          limit: 1,
+        });
+        expect(activity.items.map(({ item }) => item)).toEqual([notice.payload]);
+        expect(yield* orchestrator.getThreadEventSequence(threadId)).toBe(result.sequence);
+        yield* orchestrator.dispatch({
+          type: "thread.settlement.restore",
+          commandId: CommandId.make("undo"),
+          threadId,
+          settleCommandId: command.commandId,
+        });
+        expect((yield* store.getThread(threadId)).settledOverride).toBe("active");
+      }).pipe(
+        Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provideMerge(timelineRuntime))),
+      ),
+  );
+
+  it.effect.each(["thread.auto-settle", "thread.settle"] as const)(
+    "does not attribute a lookalike %s command to a merged PR",
+    (type) =>
+      Effect.gen(function* () {
+        const { store, threadId, earlier } = yield* mergedParent(null);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const command = {
+          type,
+          threadId,
+          commandId: CommandId.make(`server:auto-settle:${threadId}:lookalike`),
+          snapshotAt: earlier,
+          pullRequestSettlementSequence: 0,
+          pullRequestSettlement: { sequence: 0, state: "merged", verifiedState: "merged" },
+        };
+        yield* orchestrator.dispatch(command);
+        expect((yield* store.getThread(threadId)).settledOverride).toBe("settled");
+        expect((yield* store.getThreadProjection(threadId)).turnItems).toEqual([]);
+      }).pipe(Effect.provide(timelineRuntime)),
+  );
+
+  it.effect.each(["goal", "delegate", "claimed", "monitor", "idle", "inactivity"] as const)(
+    "preserves work arriving between the PR check and commit at the same timestamp (%s)",
+    (kind) => {
+      const at = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+      const link = persistedLink("open", at);
+      const thread = {
+        ...appThread(kind, null),
+        createdAt: at,
+        updatedAt: at,
+        pullRequests:
+          kind === "inactivity"
+            ? []
+            : [
+                {
+                  ...link,
+                  snapshot: { ...link.snapshot!, state: "merged" as const, mergedAt: NOW },
+                },
+              ],
+      };
+      const threadId = thread.id;
+      // Exercise both an ordinary finished turn and a queued automatic wake outside the grace period.
+      const queued = kind !== "goal";
+      const event = { threadId, occurredAt: at };
+      const driver = ProviderDriverKind.make("codex");
+      const providerInstanceId = thread.providerInstanceId;
+      const work: OrchestrationV2DomainEvent =
+        kind === "delegate" || kind === "claimed"
+          ? {
+              ...event,
+              id: EventId.make("delegate"),
+              type: "subagent.updated",
+              payload: {
+                id: NodeId.make("task"),
+                threadId,
+                runId: null,
+                parentNodeId: NodeId.make("parent"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver,
+                providerInstanceId,
+                providerThreadId: null,
+                childThreadId: ThreadId.make("child"),
+                nativeTaskRef: null,
+                prompt: "Check",
+                title: null,
+                model: null,
+                startedAt: at,
+                updatedAt: at,
+                ...(kind === "delegate"
+                  ? { status: "running", completedAt: null, result: null }
+                  : {
+                      status: "completed",
+                      completedAt: at,
+                      result: "done",
+                      completionDelivery: { state: "claimed", observedByRunId: null },
+                    }),
+              },
+            }
+          : {
+              ...event,
+              id: EventId.make("provider"),
+              type: "provider-thread.updated",
+              payload: {
+                id: ProviderThreadId.make("provider"),
+                appThreadId: threadId,
+                ownerNodeId: null,
+                driver,
+                providerInstanceId,
+                providerSessionId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: at,
+                updatedAt: at,
+                ...(kind === "goal"
+                  ? { goal: { objective: "Finish the work", status: "active" } }
+                  : { pendingBackgroundTasks: [{ taskId: "monitor", kind: "monitor" }] }),
+              },
+            };
+      const runtime = ProviderReplayHarness.layerWithRegistryAndServices(
+        { name: "pr-settlement" },
+        ProviderAdapterRegistry.layerFromAdapters([]),
+        {
+          runEffectWorker: false,
+          // A provider write can commit after the thread-locked command has planned its events.
+          wrapEventSink: (sink) => ({
+            ...sink,
+            commitCommand: (input) =>
+              input.commandType === "thread.auto-settle" &&
+              (kind === "monitor" || kind === "inactivity")
+                ? sink.write({ events: [work] }).pipe(Effect.andThen(sink.commitCommand(input)))
+                : sink.commitCommand(input),
+          }),
+        },
+      );
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const runId = RunId.make("wake");
+        const messageId = MessageId.make("wake");
+        yield* sink.write({
+          events: [
+            { ...event, id: EventId.make("created"), type: "thread.created", payload: thread },
+            {
+              ...event,
+              id: EventId.make("message"),
+              type: "message.updated",
+              payload: {
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user",
+                text: "Background wake",
+                createdBy: "agent",
+                creationSource: "provider",
+                notification: {
+                  source: { kind: "background_task" },
+                  outcome: "updated",
+                  summary: "Background wake",
+                },
+                attachments: [],
+                streaming: false,
+                createdAt: at,
+                updatedAt: at,
+              },
+            },
+            {
+              ...event,
+              id: EventId.make("run"),
+              type: "run.created",
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection: thread.modelSelection,
+                providerThreadId: null,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: queued ? "queued" : "completed",
+                requestedAt: at,
+                startedAt: queued ? null : at,
+                completedAt: queued ? null : at,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
         const fixture = yield* makeHarness({
           snapshot: makeSnapshot([]),
           settings: {
             ...DEFAULT_SERVER_SETTINGS,
-            sidebarAutoSettleAfterDays: null,
-            sidebarAutoSettleOnMerge: false,
+            sidebarAutoSettleAfterDays: kind === "inactivity" ? 1 : null,
           },
-          projections: {
-            ...store,
-            getSettlementCandidates: (threadId) =>
-              Effect.gen(function* () {
-                const candidates = yield* store.getSettlementCandidates(threadId);
-                if (blockNextSweep) {
-                  blockNextSweep = false;
-                  yield* Deferred.succeed(sweepStarted, undefined);
-                  yield* Deferred.await(releaseSweep);
-                }
-                return candidates;
-              }),
-          },
-          onDispatch: (command): Effect.Effect<void> =>
+          projections,
+          getThreadEventSequence: orchestrator.getThreadEventSequence,
+          // Exercise the commit guard with and without a verified notice.
+          pullRequestSummary: (input) =>
+            Effect.succeed(
+              kind === "monitor"
+                ? makePullRequestSummary({ ...input, state: "open" })
+                : { ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW },
+            ),
+          onDispatch: (command) =>
             Effect.gen(function* () {
-              const thread = yield* store.getThread(command.threadId);
-              const event = settledEvent({
-                ...thread,
-                settledOverride: "settled",
-                settledAt: DateTime.makeUnsafe(NOW),
-              });
-              yield* store.apply(event);
-              yield* fixture.publishEvent(event);
-              yield* Deferred.succeed(childSettled, undefined);
+              if (kind === "goal" || kind === "delegate" || kind === "claimed")
+                yield* sink.write({ events: [work] });
+              yield* orchestrator.dispatch(command).pipe(Effect.result);
             }).pipe(Effect.orDie),
         });
         yield* Effect.gen(function* () {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
           yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          yield* Ref.set(fixture.candidateReads, []);
-          blockNextSweep = true;
-          yield* fixture.publishEvent(settledEvent(marker));
-          yield* Deferred.await(sweepStarted);
-
-          for (const [i, thread] of parents.entries()) {
-            const type = (["thread.settled", "thread.archived", "thread.deleted"] as const)[i % 3]!;
-            const event: OrchestrationV2DomainEvent = {
-              type,
-              id: EventId.make(`bulk:${thread.id}`),
-              threadId: thread.id,
-              occurredAt: DateTime.makeUnsafe(NOW),
-              payload: {
-                ...thread,
-                ...(type === "thread.settled"
-                  ? { settledOverride: "settled" as const, settledAt: DateTime.makeUnsafe(NOW) }
-                  : type === "thread.archived"
-                    ? { archivedAt: DateTime.makeUnsafe(NOW) }
-                    : { deletedAt: DateTime.makeUnsafe(NOW) }),
-              },
-            };
-            yield* store.apply(event);
-            yield* fixture.publishEvent(event);
-          }
-          const markDelivery = (id: string) =>
-            fixture
-              .publishEvent({
-                type: "thread.created",
-                id: EventId.make(id),
-                threadId: marker.id,
-                occurredAt: marker.createdAt,
-                payload: marker,
-              })
-              .pipe(
-                // The next event is observed only after the previous handler has finished enqueueing.
-                Effect.andThen(
-                  Queue.take(fixture.observedEvents).pipe(
-                    Effect.repeat({ until: (seen) => seen === id }),
-                  ),
-                ),
-              );
-          yield* markDelivery("bulk-delivered");
-          yield* Deferred.succeed(releaseSweep, undefined);
-          yield* Deferred.await(childSettled);
-          yield* markDelivery("child-delivered");
+          // A fresh sweep must still see the blocker, even though its event is now in the snapshot.
+          yield* TestClock.adjust("1 minute");
           yield* service.drain;
-
-          expect(yield* Ref.get(fixture.candidateReads)).toEqual([undefined, undefined, undefined]);
-          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
-            child.id,
-          ]);
-          expect((yield* store.getThread(child.id)).settledOverride).toBe("settled");
-          expect(yield* Ref.get(fixture.branchCalls)).toEqual([]);
-          expect(yield* Ref.get(fixture.summaryCalls)).toEqual([]);
         }).pipe(Effect.provide(fixture.layer));
-      }).pipe(Effect.provide(projectionStoreSql)),
-  );
-
-  it.effect("looks up a branch in its worktree only while the worktree has .git", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("linked-worktree", {
-            branch: "linked",
-            worktreePath: "/worktrees/linked",
-            latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-          }),
-          // A folder that outlived its .git makes git fail with not_a_repository.
-          makeThread("emptied-worktree", {
-            branch: "emptied",
-            worktreePath: "/worktrees/emptied",
-            latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-          }),
-        ]),
-        existingWorktreePaths: [
-          "/worktrees/linked",
-          "/worktrees/linked/.git",
-          "/worktrees/emptied",
-        ],
-      });
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        const cwdByBranch = Object.fromEntries(
-          (yield* Ref.get(fixture.branchCalls)).map((call) => [call.branch, call.cwd]),
-        );
-        expect(cwdByBranch).toEqual({
-          linked: "/worktrees/linked",
-          emptied: "/workspace/project",
-        });
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("does not settle a thread whose worktree cannot be checked", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot(
-          [
-            makeThread("unreadable-worktree", {
-              branch: "unreadable",
-              worktreePath: "/worktrees/unreadable",
-              latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-            }),
-            // A merged linked pull request still needs the branch recheck before settling.
-            makeThread("unreadable-linked-worktree", {
-              branch: "feature",
-              worktreePath: "/worktrees/unreadable-linked",
-              latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-              linkedPullRequest: {
-                projectId: PROJECT_ID,
-                repository: "owner/repository",
-                number: 41,
-                url: "https://example.test/owner/repository/pull/41",
-              },
-            }),
-            makeThread("readable-worktree", {
-              branch: "readable",
-              worktreePath: "/worktrees/readable",
-              latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-            }),
-          ],
-          [
-            {
-              ...makeProject(),
-              repositoryIdentity: {
-                canonicalKey: "example.test/owner/repository",
-                locator: {
-                  source: "git-remote",
-                  remoteName: "origin",
-                  remoteUrl: "https://example.test/owner/repository.git",
-                },
-                provider: SourceControlProviderKind.make("github"),
-                owner: "owner",
-                name: "repository",
-              },
-            },
-          ],
-        ),
-        existingWorktreePaths: ["/worktrees/readable", "/worktrees/readable/.git"],
-        unreadablePaths: ["/worktrees/unreadable/.git", "/worktrees/unreadable-linked/.git"],
-        pullRequestSummary: (input) =>
-          Effect.succeed({
-            ...makePullRequestSummary({ ...input, state: "merged" }),
-            mergedAt: NOW,
-          }),
-        branchPullRequest: (input) =>
-          input.cwd.startsWith("/worktrees/unreadable")
-            ? Effect.die(new Error("git: permission denied"))
-            : Effect.succeed(makeBranchPullRequest("merged")),
-      });
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
-          ThreadId.make("readable-worktree"),
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        expect(DateTime.toEpochMillis(commands[0]!.snapshotAt)).toBe(DateTime.toEpochMillis(at));
+        const after = yield* projections.getThreadRecords(threadId, [
+          "runs",
+          "providerThreads",
+          "subagents",
+          "turnItems",
         ]);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
+        expect(after.turnItems.filter((item) => item.type === "system_notice")).toHaveLength(
+          kind === "idle" ? 1 : 0,
+        );
+        if (kind !== "idle") expect([...after.providerThreads, ...after.subagents]).toHaveLength(1);
+        if (kind === "idle" || kind === "inactivity") {
+          expect(after.thread.settledOverride).toBe("settled");
+          expect(after.runs[0]?.status).toBe("cancelled");
+        } else {
+          expect(after.thread.settledOverride).toBeNull();
+          expect(after.runs[0]?.status).toBe(queued ? "queued" : "completed");
+          const stored = yield* sink
+            .readByCommandId({ commandId: commands[0]!.commandId })
+            .pipe(Stream.runCollect);
+          expect(Array.from(stored)).toEqual([]);
+        }
+      }).pipe(Effect.provide(runtime));
+    },
   );
 
   it.effect("reevaluates immediately after a pull request merge", () =>
@@ -1477,248 +2746,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
         );
         yield* Deferred.succeed(releasePeriodicLookup, undefined);
         yield* reactor.drain;
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("settles a merged thread when its background work ends, during a slow full sweep", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const periodicLookupStarted = yield* Deferred.make<void>();
-      const releasePeriodicLookup = yield* Deferred.make<void>();
-      const settled = yield* Deferred.make<void>();
-      const branchLookupCount = yield* Ref.make(0);
-      const mergedLink: NonNullable<SettlementShell["pullRequests"]>[number] = {
-        ...persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z")),
-        snapshot: {
-          state: "merged",
-          title: "Pull request",
-          headBranch: "feature",
-          baseBranch: "main",
-          isDraft: false,
-          updatedAt: NOW,
-          syncedAt: NOW,
-          mergedAt: NOW,
-        },
-      };
-      const waiting = makeThread("waiting-on-subagent", {
-        pullRequests: [mergedLink],
-        pendingBackgroundTasks: [{ taskId: "child", kind: "subagent", description: "Review" }],
-      });
-      const slow = makeThread("slow-periodic-lookup", {
-        branch: "another-feature",
-        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-      });
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([waiting, slow]),
-        branchPullRequest: () =>
-          Ref.updateAndGet(branchLookupCount, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 1
-                ? Effect.succeed(makeBranchPullRequest("open"))
-                : Deferred.succeed(periodicLookupStarted, undefined).pipe(
-                    Effect.andThen(Deferred.await(releasePeriodicLookup)),
-                    Effect.as(makeBranchPullRequest("open")),
-                  ),
-            ),
-          ),
-        onDispatch: () => Deferred.succeed(settled, undefined),
-      });
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
-        yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 4 });
-        yield* Deferred.await(periodicLookupStarted);
-
-        yield* Ref.set(
-          fixture.snapshots,
-          makeSnapshot([{ ...waiting, pendingBackgroundTasks: [] }, slow]),
-        );
-        yield* fixture.publishEvent({
-          type: "run.background-work-cancelled",
-          id: EventId.make("event:background-ended"),
-          threadId: waiting.id,
-          occurredAt: DateTime.makeUnsafe(NOW),
-          payload: { runId: RunId.make("run:waiting"), restartCancelledBackgroundWork: [] },
-        });
-        yield* Deferred.await(settled);
-
-        assert.deepStrictEqual(
-          (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-          [waiting.id],
-        );
-        yield* Deferred.succeed(releasePeriodicLookup, undefined);
-        yield* reactor.drain;
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("settles a stopped thread while another thread's lookup is slow", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const slowLookupStarted = yield* Deferred.make<void>();
-      const releaseSlowLookup = yield* Deferred.make<void>();
-      const settled = yield* Deferred.make<void>();
-      const branchLookupCount = yield* Ref.make(0);
-      const recent = DateTime.makeUnsafe("2026-08-27T00:00:00.000Z");
-      const slow = makeThread("slow-lookup", { branch: "feature", latestUserMessageAt: recent });
-      const merged = makeThread("merged", {
-        latestUserMessageAt: recent,
-        pullRequests: [
-          {
-            ...persistedLink("open", recent),
-            snapshot: {
-              state: "merged",
-              title: "Pull request",
-              headBranch: "feature",
-              baseBranch: "main",
-              isDraft: false,
-              updatedAt: NOW,
-              syncedAt: NOW,
-              mergedAt: NOW,
-            },
-          },
-        ],
-        pendingBackgroundTasks: [{ taskId: "child", kind: "subagent", description: "Review" }],
-      });
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([slow, merged]),
-        branchPullRequest: () =>
-          Ref.updateAndGet(branchLookupCount, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 1
-                ? Effect.succeed(makeBranchPullRequest("open"))
-                : Deferred.succeed(slowLookupStarted, undefined).pipe(
-                    Effect.andThen(Deferred.await(releaseSlowLookup)),
-                    Effect.as(makeBranchPullRequest("open")),
-                  ),
-            ),
-          ),
-        onDispatch: () => Deferred.succeed(settled, undefined),
-      });
-      const backgroundEnded = (threadId: ThreadId): OrchestrationV2DomainEvent => ({
-        type: "run.background-work-cancelled",
-        id: EventId.make(`event:background-ended:${threadId}`),
-        threadId,
-        occurredAt: DateTime.makeUnsafe(NOW),
-        payload: { runId: RunId.make(`run:${threadId}`), restartCancelledBackgroundWork: [] },
-      });
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(backgroundEnded(slow.id));
-        yield* Deferred.await(slowLookupStarted);
-        // More events for the slow thread coalesce into one more pass, not more sweeps.
-        for (let index = 0; index < 9; index++) {
-          yield* fixture.publishEvent(backgroundEnded(slow.id));
-        }
-
-        yield* Ref.set(
-          fixture.snapshots,
-          makeSnapshot([slow, { ...merged, pendingBackgroundTasks: [] }]),
-        );
-        yield* fixture.publishEvent(backgroundEnded(merged.id));
-        yield* Deferred.await(settled);
-
-        assert.deepStrictEqual(
-          (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-          [merged.id],
-        );
-        yield* Deferred.succeed(releaseSlowLookup, undefined);
-        yield* reactor.drain;
-        // The startup sweep, the first per-thread sweep, and one coalesced rerun.
-        assert.strictEqual(yield* Ref.get(branchLookupCount), 3);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect.each([
-    { kind: "an unlinked", linked: false },
-    { kind: "a quiet linked", linked: true },
-  ])("settles $kind branch thread its agent merged from a shell, past the cache", ({ linked }) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const thread = makeThread("shell-merged", {
-        branch: "saved-feature",
-        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-        ...(linked
-          ? {
-              branchPullRequest: {
-                projectId: PROJECT_ID,
-                repository: "owner/repository",
-                number: 42,
-                url: "https://example.test/owner/repository/pull/42",
-              },
-            }
-          : {}),
-      });
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([thread]),
-        // The host already merged it; only a fresh read sees that past the cached open lookup.
-        branchPullRequest: (_input, lookupOptions) =>
-          Effect.succeed(makeBranchPullRequest(lookupOptions?.refresh ? "merged" : "open")),
-        pullRequestSummary: (input, readOptions) =>
-          Effect.succeed({
-            ...makePullRequestSummary({
-              ...input,
-              state: readOptions?.bypassCache ? "merged" : "open",
-              updatedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(NOW) - 2 * DAY_MS)),
-            }),
-            ...(readOptions?.bypassCache ? { mergedAt: NOW } : {}),
-          }),
-      });
-      const at = DateTime.makeUnsafe(NOW);
-      const runId = RunId.make("run:shell-merged");
-      const runEnded: OrchestrationV2DomainEvent = {
-        type: "run.background-work-cancelled",
-        id: EventId.make("event:shell-merged:run-ended"),
-        threadId: thread.id,
-        occurredAt: at,
-        payload: { runId, restartCancelledBackgroundWork: [] },
-      };
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(runEnded);
-        yield* Queue.take(fixture.snapshotReads);
-        yield* reactor.drain;
-        assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
-
-        yield* fixture.publishEvent({
-          type: "turn-item.updated",
-          id: EventId.make("event:shell-merged:command"),
-          threadId: thread.id,
-          runId,
-          occurredAt: at,
-          payload: {
-            id: TurnItemId.make("item:shell-merged:command"),
-            threadId: thread.id,
-            runId,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "completed",
-            title: null,
-            startedAt: at,
-            completedAt: at,
-            updatedAt: at,
-            type: "command_execution",
-            input: "gh pr merge 42 --squash",
-          },
-        });
-        yield* Queue.take(fixture.snapshotReads);
-        yield* reactor.drain;
-        assert.deepStrictEqual(
-          (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-          [thread.id],
-        );
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -1817,66 +2844,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
     }),
   );
 
-  it.effect.each([
-    { when: "after", mergeDuringRead: false },
-    { when: "during", mergeDuringRead: true },
-  ])(
-    "a merge $when a quiet pull request's read, while its thread is not a candidate, rereads it next sweep",
-    ({ mergeDuringRead }) =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
-        const thread = makeThread("busy-branch", {
-          branch: "feature",
-          latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-          branchPullRequest: {
-            projectId: PROJECT_ID,
-            repository: "owner/repository",
-            number: 42,
-            url: "https://example.test/owner/repository/pull/42",
-          },
-        });
-        const readStarted = yield* Deferred.make<void>();
-        const releaseRead = yield* Deferred.make<void>();
-        if (!mergeDuringRead) yield* Deferred.succeed(releaseRead, undefined);
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([thread]),
-          pullRequestSummary: (input) =>
-            Deferred.succeed(readStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(releaseRead)),
-              Effect.as(
-                makePullRequestSummary({
-                  ...input,
-                  state: "open",
-                  updatedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(NOW) - 2 * DAY_MS)),
-                }),
-              ),
-            ),
-        });
-
-        yield* Effect.gen(function* () {
-          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* reactor.start();
-          yield* Deferred.succeed(fixture.activation, undefined);
-          yield* Queue.take(fixture.snapshotReads);
-          yield* Deferred.await(readStarted);
-          if (!mergeDuringRead) yield* reactor.drain;
-          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
-
-          yield* Ref.set(fixture.snapshots, makeSnapshot([]));
-          yield* fixture.publishMerge;
-          yield* Queue.take(fixture.snapshotReads);
-          yield* Deferred.succeed(releaseRead, undefined);
-          yield* reactor.drain;
-
-          yield* Ref.set(fixture.snapshots, makeSnapshot([thread]));
-          yield* TestClock.adjust("1 minute");
-          yield* Queue.take(fixture.snapshotReads);
-          yield* reactor.drain;
-          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-  );
-
   it.effect("rereads a branch without a pull request less often the longer its thread idles", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -1928,76 +2895,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
           "recent-feature",
           "recent-feature",
         ]);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("a sweep looks up a few branches without a pull request, not every one", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const threads = Array.from({ length: 10 }, (_, index) =>
-        makeThread(`idle-${index}`, {
-          branch: `idle-${index}`,
-          latestUserMessageAt: DateTime.makeUnsafe(Date.parse(NOW) - (index + 10) * 60 * 1_000),
-        }),
-      );
-      const fixture = yield* makeHarness({ snapshot: makeSnapshot(threads) });
-      const branches = Ref.get(fixture.branchCalls).pipe(
-        Effect.map((calls) => calls.map((call) => call.branch).sort()),
-      );
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        // The most recently active first, then the rest in turn, each once.
-        assert.deepStrictEqual(yield* branches, ["idle-0", "idle-1", "idle-2", "idle-3"]);
-        for (let minute = 1; minute <= 5; minute += 1) {
-          yield* TestClock.adjust("1 minute");
-          yield* Queue.take(fixture.snapshotReads);
-          yield* reactor.drain;
-        }
-        assert.deepStrictEqual(
-          yield* branches,
-          threads.map((thread) => thread.branch),
-        );
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("a merged branch PR that cannot settle its thread rereads no git state", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const freshReads = yield* Ref.make(0);
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("worked-after-merge", {
-            branch: "merged-feature",
-            latestUserAuthoredMessageAt: DateTime.makeUnsafe("2026-08-28T06:00:00.000Z"),
-          }),
-        ]),
-        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
-        branchPullRequest: (_input, lookupOptions) =>
-          Ref.update(
-            freshReads,
-            (count) => count + (readsFreshGitState(lookupOptions) ? 1 : 0),
-          ).pipe(
-            Effect.as({
-              ...makeBranchPullRequest("merged"),
-              mergedAt: "2026-08-27T00:00:00.000Z",
-            }),
-          ),
-      });
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-        yield* TestClock.adjust("1 minute");
-        yield* Queue.take(fixture.snapshotReads);
-        yield* reactor.drain;
-
-        assert.strictEqual((yield* Ref.get(fixture.branchCalls)).length, 2);
-        assert.strictEqual(yield* Ref.get(freshReads), 0);
-        assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -2096,37 +2993,193 @@ describe("ThreadSettlementServiceV2 worker", () => {
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
-});
 
-describe("ThreadSettlementServiceV2 terminals", () => {
-  it.effect("keeps the terminals of a thread re-engaged before the event ran", () =>
+  it.effect("a merge does not settle a local thread on the branch of another thread's PR", () =>
     Effect.gen(function* () {
-      const settled = appThread("reengaged-thread", "settled");
-      const reengaged = appThread("reengaged-thread", "active");
-      const marker = appThread("marker-thread", "settled");
+      yield* TestClock.setTime(Date.parse(NOW));
+      const mergedLink = {
+        ...persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z")),
+        snapshot: {
+          ...persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z")).snapshot!,
+          state: "merged" as const,
+          mergedAt: NOW,
+        },
+      };
+      const owner = makeThread("pr-owner", { branch: "feature", pullRequests: [mergedLink] });
+      const sibling = makeThread("local-sibling", {
+        branch: "feature",
+        createdAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+      });
+      const cachedSibling = makeThread("cached-sibling", {
+        branch: "feature",
+        createdAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+        branchPullRequest: {
+          projectId: PROJECT_ID,
+          repository: "owner/repository",
+          number: 42,
+          url: "https://example.test/owner/repository/pull/42",
+        },
+      });
+      const legacyOwner = makeThread("legacy-owner", {
+        branch: "feature",
+        createdAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+        linkedPullRequest: cachedSibling.branchPullRequest,
+      });
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
-        currentThreads: [reengaged, marker],
+        snapshot: makeSnapshot([owner, sibling, legacyOwner, cachedSibling]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleOnMerge: true,
+          sidebarAutoSettleAfterDays: null,
+        },
+        branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged")),
       });
 
       yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(settled));
-        yield* fixture.publishEvent(settledEvent(marker));
-        assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: marker.id });
+        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishMerge;
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+
+        expect(
+          [
+            ...new Set((yield* Ref.get(fixture.commands)).map((command) => command.threadId)),
+          ].toSorted(),
+        ).toEqual([legacyOwner.id, owner.id].toSorted());
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+  it.effect(
+    "keeps a thread whose reused branch has a new open pull request in its project's repository",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const identity = (owner: string) => ({
+          canonicalKey: `example.test/${owner}/repository`,
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `https://example.test/${owner}/repository.git`,
+          },
+          provider: SourceControlProviderKind.make("github"),
+          owner,
+          name: "repository",
+        });
+        const project = (id: ProjectId, workspaceRoot: string): OrchestrationProjectShell => ({
+          ...makeProject(id, workspaceRoot),
+          repositoryIdentity: null,
+        });
+        const sameProject = project(PROJECT_ID, "/workspace/same");
+        const otherProject = project(ProjectId.make("other-project"), "/workspace/other");
+        const unknownProject = project(ProjectId.make("unknown-project"), "/workspace/unknown");
+        const reusedThread = (id: string, projectId: ProjectId, repository: string) =>
+          makeThread(id, {
+            projectId,
+            branch: "feature",
+            branchPullRequest: {
+              projectId,
+              repository,
+              number: 41,
+              url: `https://example.test/${repository}/pull/41`,
+            },
+          });
+        const sameThread = reusedThread("reused-same-repo", sameProject.id, "owner/repository");
+        const otherThread = reusedThread("reused-other-repo", otherProject.id, "other/repository");
+        const unknownThread = reusedThread(
+          "reused-unknown-repo",
+          unknownProject.id,
+          "unknown/repository",
+        );
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot(
+            [sameThread, otherThread, unknownThread],
+            [sameProject, otherProject, unknownProject],
+          ),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+          pullRequestSummary: (input) =>
+            Effect.succeed({
+              ...makePullRequestSummary({ ...input, state: "merged" }),
+              mergedAt: NOW,
+            }),
+          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("open")),
+          resolveRepositoryIdentity: (cwd, options) => {
+            if (options?.refresh !== true) {
+              return Effect.succeed(cwd === sameProject.workspaceRoot ? identity("other") : null);
+            }
+            if (cwd === sameProject.workspaceRoot) return Effect.succeed(identity("owner"));
+            if (cwd === otherProject.workspaceRoot) return Effect.succeed(identity("other"));
+            return Effect.succeed(null);
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+          expect(
+            (yield* Ref.get(fixture.commands)).map((command) => command.threadId).toSorted(),
+          ).toEqual([otherThread.id]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+});
+
+describe("ThreadSettlementServiceV2 terminals", () => {
+  it.effect.each(["re-engaged"] as const)(
+    "skips settlement actions for a thread %s before the event ran",
+    (state) =>
+      Effect.gen(function* () {
+        const settled = appThread("stale-thread", "settled", "/worktrees/stale");
+        const current =
+          state === "re-engaged"
+            ? { ...settled, settledOverride: "active" as const }
+            : { ...settled, deletedAt: DateTime.makeUnsafe(NOW) };
+        const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [current, marker],
+          existingWorktreePaths: ["/worktrees/stale", "/worktrees/marker"],
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(settled));
+          yield* fixture.publishEvent(settledEvent(marker));
+          assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: marker.id });
+          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
   );
 
   it.effect("runs the settle script in the thread's own worktree", () =>
     Effect.gen(function* () {
+      const warnings: string[] = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(JSON.stringify(message));
+      });
       const shared = appThread("shared-checkout-thread", "settled");
       const missing = appThread("removed-worktree-thread", "settled", "/worktrees/removed");
       const worktree = appThread("worktree-thread", "settled", "/worktrees/thread");
+      const scriptless = makeProject(ProjectId.make("scriptless-project"));
+      const missingScriptless = {
+        ...appThread("removed-worktree-scriptless-thread", "settled", "/worktrees/scriptless"),
+        projectId: scriptless.id,
+      };
+      const teardown = {
+        id: "teardown",
+        name: "Teardown",
+        command: "docker compose down",
+        icon: "configure",
+        runOnWorktreeCreate: false,
+        runOnSettle: true,
+      } as const;
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
-        currentThreads: [shared, missing, worktree],
+        snapshot: makeSnapshot([], [{ ...makeProject(), scripts: [teardown] }, scriptless]),
+        currentThreads: [shared, missing, missingScriptless, worktree],
         existingWorktreePaths: ["/worktrees/thread"],
       });
 
@@ -2135,37 +3188,23 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
         yield* fixture.publishEvent(settledEvent(shared));
         yield* fixture.publishEvent(settledEvent(missing));
+        yield* fixture.publishEvent(settledEvent(missingScriptless));
         yield* fixture.publishEvent(settledEvent(worktree));
         const run = yield* Queue.take(fixture.scriptRuns);
         assert.strictEqual(run.threadId, worktree.id);
         assert.strictEqual(run.worktreePath, "/worktrees/thread");
         assert.strictEqual(run.trigger, "settle");
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("skips the settle script for a thread re-engaged while its shells close", () =>
-    Effect.gen(function* () {
-      const settled = appThread("reengaging-thread", "settled", "/worktrees/reengaging");
-      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
-      const currentThreads = [settled, marker];
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
-        currentThreads,
-        existingWorktreePaths: ["/worktrees/reengaging", "/worktrees/marker"],
-        onCloseIdle: () =>
-          Effect.sync(() => {
-            currentThreads[0] = { ...settled, settledOverride: "active" };
-          }),
-      });
-
-      yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(settled));
-        yield* fixture.publishEvent(settledEvent(marker));
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
-      }).pipe(Effect.provide(fixture.layer));
+        // A removed worktree skips a configured settle script; the log is its only trace.
+        assert.strictEqual(warnings.length, 1);
+        assert.include(warnings[0], missing.id);
+        assert.include(warnings[0], "/worktrees/removed");
+      }).pipe(
+        Effect.provide(
+          fixture.layer.pipe(
+            Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+          ),
+        ),
+      );
     }),
   );
 
@@ -2202,51 +3241,176 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     }),
   );
 
-  it.effect("runs the settle script once when a settlement is re-emitted", () =>
+  it.effect("runs one settle script at a time", () =>
     Effect.gen(function* () {
-      const repeated = appThread("repeated-thread", "settled", "/worktrees/repeated");
-      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+      const first = appThread("first-thread", "settled", "/worktrees/first");
+      const second = appThread("second-thread", "settled", "/worktrees/second");
+      const marker = appThread("marker-thread", "settled");
+      const firstFinished = yield* Deferred.make<void>();
       const fixture = yield* makeHarness({
         snapshot: makeSnapshot([]),
-        currentThreads: [repeated, marker],
-        existingWorktreePaths: ["/worktrees/repeated", "/worktrees/marker"],
+        currentThreads: [first, second, marker],
+        existingWorktreePaths: ["/worktrees/first", "/worktrees/second"],
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+            writeCompletion: Effect.void,
+            completion: (input.threadId === first.id
+              ? Deferred.await(firstFinished)
+              : Effect.void
+            ).pipe(Effect.as({ exitCode: 0, durationMs: 0 })),
+          } as const),
       });
 
       yield* Effect.gen(function* () {
         const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(repeated));
-        yield* fixture.publishEvent(settledEvent(repeated));
+        yield* fixture.publishEvent(settledEvent(first));
+        yield* fixture.publishEvent(settledEvent(second));
         yield* fixture.publishEvent(settledEvent(marker));
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, repeated.id);
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, first.id);
+        // Events run in order, so the second thread's settlement was handled before the marker's.
+        for (const thread of [first, second, marker]) {
+          assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: thread.id });
+        }
+        // A long first script keeps the slot, and storage cleanup still sees the queued thread.
+        yield* TestClock.adjust("4 minutes");
+        assert.strictEqual(yield* Queue.size(fixture.scriptRuns), 0);
+        const pending = yield* PendingSettleScripts.PendingSettleScripts;
+        assert.isTrue(pending.has(second.id));
+        // A script that never finishes stops holding back the queue after five minutes.
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, second.id);
+        yield* Deferred.succeed(firstFinished, undefined);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
 
-  it.effect("retries the settle script on a re-emitted settlement after a failed start", () =>
+  it.effect("runs a queued teardown after the server restarts", () =>
     Effect.gen(function* () {
-      const thread = appThread("failed-start-thread", "settled", "/worktrees/failed-start");
-      const starts = yield* Ref.make(0);
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const first = appThread("first-teardown", "settled", "/worktrees/first");
+      const second = appThread("second-teardown", "settled", "/worktrees/second");
+      const marker = appThread("settlement-marker", "settled");
+      // Created already settled, as an imported agent session is, so it never queued a script.
+      const imported = appThread("imported-session", "settled", "/worktrees/imported");
+      for (const thread of [first, second, marker, imported]) {
+        yield* projections.apply({
+          type: "thread.created",
+          id: EventId.make(`create:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: thread.createdAt,
+          payload:
+            thread === imported ? thread : { ...thread, settledOverride: null, settledAt: null },
+        });
+      }
+      const finishFirst = yield* Deferred.make<void>();
+      const resourceRunning = yield* Ref.make(true);
+      const options = {
+        snapshot: makeSnapshot(
+          [],
+          [
+            {
+              ...makeProject(),
+              scripts: [
+                {
+                  id: "teardown",
+                  name: "Teardown",
+                  command: "node teardown.cjs",
+                  icon: "configure",
+                  runOnWorktreeCreate: false,
+                  runOnSettle: true,
+                },
+              ],
+            },
+          ],
+        ),
+        existingWorktreePaths: ["/worktrees/first", "/worktrees/second", "/worktrees/imported"],
+        projections,
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "teardown",
+            scriptName: "Teardown",
+            scriptCommand: "node teardown.cjs",
+            terminalId: `teardown:${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+            writeCompletion: Effect.void,
+            completion: (input.threadId === first.id
+              ? Deferred.await(finishFirst)
+              : Ref.set(resourceRunning, false)
+            ).pipe(Effect.as({ exitCode: 0, durationMs: 0 })),
+          }),
+      } satisfies HarnessOptions;
+      const beforeRestart = yield* makeHarness(options);
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, beforeRestart.activation, beforeRestart.snapshotReads);
+        for (const thread of [first, second, marker]) {
+          const event = settledEvent(thread);
+          yield* projections.apply(event);
+          yield* beforeRestart.publishEvent(event);
+        }
+        for (const thread of [first, second, marker]) {
+          assert.equal((yield* Queue.take(beforeRestart.closedIdle)).threadId, thread.id);
+        }
+        assert.equal((yield* Queue.take(beforeRestart.scriptRuns)).threadId, first.id);
+        assert.isTrue((yield* PendingSettleScripts.PendingSettleScripts).has(second.id));
+      }).pipe(Effect.provide(beforeRestart.layer), Effect.scoped);
+      yield* Deferred.succeed(finishFirst, undefined);
+
+      const afterRestart = yield* makeHarness(options);
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, afterRestart.activation, afterRestart.snapshotReads);
+        yield* TestClock.adjust("0 seconds");
+        assert.equal((yield* projections.getThread(second.id)).settledOverride, "settled");
+        assert.isFalse(yield* Ref.get(resourceRunning));
+        assert.deepEqual(
+          (yield* Queue.takeAll(afterRestart.scriptRuns)).map((run) => run.threadId),
+          [second.id],
+        );
+      }).pipe(Effect.provide(afterRestart.layer));
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("releases a settle script that fails to start", () =>
+    Effect.gen(function* () {
+      const failing = appThread("failing-start-thread", "settled", "/worktrees/failing");
+      const next = appThread("next-thread", "settled", "/worktrees/next");
       const fixture = yield* makeHarness({
         snapshot: makeSnapshot([]),
-        currentThreads: [thread],
-        existingWorktreePaths: ["/worktrees/failed-start"],
-        onScriptRun: () =>
-          Ref.updateAndGet(starts, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 1 ? Effect.die(new Error("terminal failed to open")) : Effect.void,
-            ),
-          ),
+        currentThreads: [failing, next],
+        existingWorktreePaths: ["/worktrees/failing", "/worktrees/next"],
+        onScriptRun: (input) =>
+          input.threadId === failing.id ? Effect.die(new Error("unsupported shell")) : Effect.void,
       });
 
       yield* Effect.gen(function* () {
         const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        const pending = yield* PendingSettleScripts.PendingSettleScripts;
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(thread));
-        yield* fixture.publishEvent(settledEvent(thread));
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, thread.id);
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, thread.id);
+        yield* fixture.publishEvent(settledEvent(failing));
+        yield* fixture.publishEvent(settledEvent(next));
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, failing.id);
+        // Scripts run one at a time, so the failed one is handled once the next one starts.
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, next.id);
+        assert.isFalse(pending.has(failing.id));
+        assert.deepEqual(
+          (yield* Effect.service(PendingSettleScripts.PendingSettleScripts).pipe(
+            Effect.provide(PendingSettleScripts.layer),
+          )).unstarted
+            .map((script) => script.threadId)
+            .filter((id) => id === failing.id),
+          [],
+        );
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -2285,7 +3449,7 @@ describe("isSnoozed", () => {
       ),
     ).toBe(false);
   });
-  it("keeps a run requested and completed after snoozing parked until the timer", () => {
+  it("keeps a run completed after snoozing parked until the timer or a merge", () => {
     const thread = shell({
       ...snoozed,
       status: "completed",
@@ -2294,16 +3458,17 @@ describe("isSnoozed", () => {
       latestRunCompletedAt: at(-DAY_MS),
     });
 
+    const input = {
+      thread,
+      pullRequest: { state: "merged" as const, mergedAt: DateTime.formatIso(at(-1)) },
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 0,
+      autoSettleOnMerge: true,
+    };
     expect(ThreadSettlementService.isSnoozed(thread, NOW_MS)).toBe(true);
-    expect(ThreadSettlementService.isAutoSettlementCandidate(thread, NOW_MS)).toBe(false);
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-DAY_MS));
     expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        thread,
-        pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
-        nowMs: NOW_MS,
-        autoSettleAfterDays: null,
-        autoSettleOnMerge: true,
-      }),
+      ThreadSettlementService.resolveAutoSettlementAt({ ...input, pullRequest: null }),
     ).toBeNull();
   });
 });

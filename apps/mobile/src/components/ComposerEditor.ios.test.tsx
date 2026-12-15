@@ -8,6 +8,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { MessageId } from "@t3tools/contracts";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -24,8 +25,9 @@ interface NativeProps {
   readonly onComposerChange: (event: { readonly nativeEvent: NativeEvent }) => void;
 }
 
-// Mirrors the iOS editor's revision and reset bookkeeping (T3ComposerEditorView.setControlledDocumentJson).
+// Mirrors native editor revision and reset bookkeeping.
 const native = vi.hoisted(() => ({
+  platform: "ios" as "ios" | "android",
   text: "",
   eventCount: 0,
   resetGeneration: 0,
@@ -100,9 +102,34 @@ function emit(value: string, resetGeneration = native.resetGeneration) {
 }
 
 vi.mock("expo", () => ({ requireNativeView: () => NativeView }));
-// Vite resolves the platform-neutral module; the race lives in the iOS editor.
-vi.mock("../native/T3ComposerEditor", () => import("../native/T3ComposerEditor.ios"));
-vi.mock("react-native", () => ({ StyleSheet: { flatten: (style: unknown) => style } }));
+// Exercise the platform wrappers that actually receive native events.
+vi.mock("../native/T3ComposerEditor", async () => {
+  const ios = await import("../native/T3ComposerEditor.ios");
+  const android = await import("../native/T3ComposerEditor.native");
+  return {
+    ComposerEditor: (props: import("../native/T3ComposerEditor.types").ComposerEditorProps) =>
+      native.platform === "android" ? (
+        <android.ComposerEditor {...props} />
+      ) : (
+        <ios.ComposerEditor {...props} />
+      ),
+  };
+});
+vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return native.platform;
+    },
+  },
+  StyleSheet: { flatten: (style: unknown) => style },
+}));
+vi.mock("expo-paste-input", () => ({
+  TextInputWrapper: ({ children }: { children?: ReactNode }) => children,
+}));
+vi.mock("../features/settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ systemColorsActive: false }),
+}));
+vi.mock("../lib/useNativePaste", () => ({ useNativePaste: () => vi.fn() }));
 vi.mock("expo-file-system", () => ({
   Directory: class {
     create() {}
@@ -116,7 +143,8 @@ vi.mock("expo-file-system", () => ({
 vi.mock("./ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("./ui/AppText", () => ({ AppText: ({ children }: { children?: ReactNode }) => children }));
 vi.mock("./ComposerContextSheet", () => ({ ComposerContextSheet: () => null }));
-vi.mock("../features/threads/useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
+vi.mock("./AssistantCitationSheet", () => ({ AssistantCitationSheet: () => null }));
+vi.mock("../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
 vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => [] }));
 vi.mock("../state/model-mentions", () => ({ useModelMentions: () => [] }));
 vi.mock("../state/preferences", async () => {
@@ -124,9 +152,19 @@ vi.mock("../state/preferences", async () => {
   return { mobilePreferencesAtom: Atom.make({ _tag: "Initial" }) };
 });
 vi.mock("../lib/composerContextClipboard", () => ({ importComposerContextClipboard: vi.fn() }));
-vi.mock("../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
+vi.mock("../lib/useUniwindTheme", () => ({
+  useUniwindTheme: () => ({
+    "--color-screen": "#ffffff",
+    "--color-user-bubble": "#ffffff",
+    "--color-thread-canvas": "#ffffff",
+    "--color-composer-surface": "#ffffff",
+  }),
+}));
 vi.mock("../lib/nativeComposerTheme", () => ({ createNativeComposerTheme: () => ({}) }));
 vi.mock("../lib/contextChipIconSource", () => ({ contextChipIconUri: () => "" }));
+vi.mock("../features/settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ fontFamilies: { regular: "System" } }),
+}));
 vi.mock("../features/settings/appearance/useScaledTextRole", () => ({
   useComposerTextRole: () => ({ fontSize: 16, lineHeight: 22 }),
 }));
@@ -139,11 +177,13 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   settlePromise: vi.fn(),
   squashAtomCommandFailure: vi.fn(),
 }));
-
 import { appAtomRegistry } from "../state/atom-registry";
 import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
+  recoverOrchestratorSubmission,
+  finishOrchestratorSubmission,
+  stageOrchestratorSubmission,
   setComposerDraftText,
   useComposerDraft,
 } from "../state/use-composer-drafts";
@@ -231,7 +271,8 @@ it("keeps a pending event from the previous native editor out of the selected dr
   expect(native.text).toBe("Draft B");
 });
 
-async function renderFlushableComposer() {
+async function renderFlushableComposer(platform: "ios" | "android" = "ios") {
+  native.platform = platform;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const editor = createRef<ComposerEditorHandle>();
   const root = createRoot(document.createElement("div"));
@@ -277,4 +318,45 @@ it("does not flush past a paste whose event has not reached JS", async () => {
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before pasted");
   await act(async () => native.deliver!(caretMove));
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before pasted");
+});
+
+it.each(["ios", "android"] as const)(
+  "preserves a recovered Orchestrator prompt from a delayed %s edit",
+  async (platform) => {
+    await using _screen = await renderFlushableComposer(platform);
+    await act(async () => emit("next"));
+    const stale = pend("next!");
+
+    await act(async () => {
+      recoverOrchestratorSubmission(DRAFT_KEY, MessageId.make(`first-prompt-${platform}`), "first");
+      native.deliver!(stale);
+    });
+    expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("first\n\nnext");
+    expect(native.text).toBe("first\n\nnext");
+  },
+);
+
+it("keeps the staged text until commit and drops stale Android events", async () => {
+  await using screen = await renderFlushableComposer("android");
+  await act(async () => emit("first"));
+  const correction = pend("first!");
+  const id = MessageId.make("android-dispatch");
+  await act(async () => {
+    await screen.editor.current!.flushPendingInput();
+    expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe(correction.value);
+    expect(stageOrchestratorSubmission(DRAFT_KEY, id, correction.value)).toBe(true);
+    // Another editor event can still be waiting when the staged draft is committed.
+    const stale = pend("first!!");
+    native.deliver!(stale);
+  });
+
+  expect(getComposerDraftSnapshot(DRAFT_KEY)).toMatchObject({
+    text: "first!",
+    orchestratorSubmission: { messageId: id, text: "first!" },
+  });
+  expect(native.text).toBe("first!");
+  await act(async () => finishOrchestratorSubmission(DRAFT_KEY, id, true));
+  expect(native.text).toBe("");
+  await act(async () => emit("next"));
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("next");
 });

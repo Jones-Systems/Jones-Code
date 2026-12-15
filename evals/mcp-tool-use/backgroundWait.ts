@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 /**
  * T3's real `t3_background_wait` handler and ThreadManagementService over a Claude session.
  * Only the adapter is the eval's: like Claude's, it matches task IDs against the session's
@@ -116,7 +115,7 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
     requestNamespace: "mcp-tool-use-eval",
     thread: { threadId, providerSessionId: "mcp-tool-use-eval", providerInstanceId },
     client: undefined,
-    capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+    capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration", "background-wait"]),
     issuedAt: 0,
   };
   const request = McpSchema.McpRequestContext.of({

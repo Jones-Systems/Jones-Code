@@ -8,12 +8,18 @@
     "apps/server/src/jones/provider/authFleetClaudeMaintenance.test.ts",
     "apps/server/src/jones/provider/providerUpdateVerification.ts",
     "apps/server/src/jones/provider/providerUpdateVerification.test.ts",
+    "apps/web/src/jones/updates/JonesSidebarProviderUpdatePill.tsx",
     "apps/web/src/jones/updates/ProviderUpdateEnvironmentRows.test.tsx",
     "apps/web/src/jones/updates/ProviderUpdateNotice.browser.test.tsx",
     "apps/web/src/jones/updates/ProviderUpdateNotice.tsx",
     "apps/web/src/jones/updates/providerUpdateController.test.ts",
     "apps/web/src/jones/updates/providerUpdateController.ts",
-    "apps/web/src/jones/updates/useProviderUpdates.tsx"
+    "apps/web/src/jones/updates/providerUpdateNoticeStore.ts",
+    "apps/web/src/jones/updates/providerUpdatePillView.ts",
+    "apps/web/src/jones/updates/useProviderUpdates.tsx",
+    "apps/server/src/jones/provider/providerAutoUpdater.test.ts",
+    "apps/server/src/jones/provider/providerAutoUpdater.ts",
+    "apps/web/src/jones/updates/providerUpdateObservation.ts"
   ],
   "hookPaths": [
     "packages/provider-core/src/server/maintenanceResolver.ts",
@@ -23,15 +29,17 @@
     "apps/server/src/provider/CodexInstallation.test.ts",
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts",
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts",
-    "apps/web/src/components/ProviderUpdateLaunchNotification.tsx",
-    "apps/web/src/components/ProviderUpdatePrimaryNotification.tsx",
-    "apps/web/src/components/ProviderUpdateLaunchNotification.environments.ts",
-    "apps/web/src/components/ProviderUpdateEnvironmentRows.tsx",
     "apps/server/src/provider/providerMaintenanceRunner.ts",
     "apps/server/src/provider/providerMaintenanceRunner.test.ts",
     "apps/web/src/components/sidebar/useUpdateEverything.ts"
   ],
-  "tombstones": ["apps/web/src/components/ProviderUpdateEnvironmentRows.test.tsx"],
+  "tombstones": [
+    "apps/web/src/components/ProviderUpdateEnvironmentRows.test.tsx",
+    "apps/web/src/components/ProviderUpdateLaunchNotification.tsx",
+    "apps/web/src/components/ProviderUpdatePrimaryNotification.tsx",
+    "apps/web/src/components/ProviderUpdateLaunchNotification.environments.ts",
+    "apps/web/src/components/ProviderUpdateEnvironmentRows.tsx"
+  ],
   "allowedImports": [
     {
       "from": "apps/server/src/provider/Drivers/ClaudeMaintenance.ts",
@@ -50,8 +58,28 @@
       "to": "apps/web/src/jones/updates/useProviderUpdates.tsx"
     },
     {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "apps/web/src/jones/updates/JonesSidebarProviderUpdatePill.tsx"
+    },
+    {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/updates/ProviderUpdateNotice.tsx"
+    },
+    {
+      "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/provider/providerMaintenanceRunner.test.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/provider/providerAutoUpdater.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/providerAutoUpdate.ts"
     }
   ]
 }

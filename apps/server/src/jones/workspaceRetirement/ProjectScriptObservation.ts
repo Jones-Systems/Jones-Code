@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A bounded optional terminal observer; command issuance remains the native terminal owner's effect.
+// oxlint-disable effecttsgo/node-builtin-import -- A bounded optional terminal observer; command issuance remains the native terminal owner's effect.
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeCrypto from "node:crypto";
 import type { TerminalWriteInput } from "@t3tools/contracts";

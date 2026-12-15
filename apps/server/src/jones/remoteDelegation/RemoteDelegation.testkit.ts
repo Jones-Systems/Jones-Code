@@ -33,6 +33,7 @@ export const envelope: Store.IntentEnvelope = {
   },
   environmentId: EnvironmentId.make("destination"),
   linkedAt: "2026-10-21T00:00:00.000Z",
+  linkGeneration: "original-fixture-generation",
   label: "Destination",
   launch: {
     title: "Remote fixture",
@@ -57,6 +58,24 @@ export const layer = Layer.effectDiscard(migration).pipe(
   Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
 );
 
+export const recordAcceptedAncestorStop = (sql: SqlClient.SqlClient, child: ThreadId) =>
+  Effect.gen(function* () {
+    const ancestor = ThreadId.make("parent:ancestor");
+    const stop = CommandId.make("command:ancestor-stop");
+    const at = "2026-10-21T00:00:00Z";
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      VALUES (${child}, 'project:parent', 'Local child', 'codex', 'full-access', 'default', ${at}, ${at},
+        json_object('lineage', json_object('parentThreadId', ${ancestor}, 'relationshipToParent', 'subagent')))`;
+    yield* sql`INSERT INTO orchestration_command_receipts
+      (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+      VALUES (${stop}, 'thread', ${ancestor}, 'thread.stop', ${at}, 1, 'accepted', NULL)`;
+    yield* sql`INSERT INTO orchestration_v2_effect_outbox
+      (effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
+      VALUES (${`effect:${stop}:delegated-tasks.stop`}, ${stop}, ${ancestor},
+        'delegated-tasks.stop', '{}', 'pending', ${at}, ${at}, ${at})`;
+  });
+
 /** The delivery a receiving stand-in reports for a send it accepts. */
 export interface AcceptedSend {
   readonly runId: RunId;
@@ -70,6 +89,7 @@ export const acceptingSendReceipts = (sql: SqlClient.SqlClient) => {
   const remoteSendReceipts: RemoteSendReceipts.RemoteSendReceiptPorts = {
     available: store.available,
     lookup: store.lookup,
+    linked: store.linked,
     withSendCommit: store.withSendCommit,
     pruneBefore: store.pruneBefore,
     // Stand-in threads prepare no workspace, so there is no target lock to take.
@@ -83,20 +103,22 @@ export const acceptingSendReceipts = (sql: SqlClient.SqlClient) => {
         return yield* preparation;
       }),
   };
-  const accept = <A, R>(
+  const accept = <R>(
     targetCreatedAt: DateTime.Utc,
     accepted: AcceptedSend,
-    send: Effect.Effect<A, never, R>,
+    send: Effect.Effect<void, never, R>,
   ) =>
     Effect.gen(function* () {
       const capture = yield* RemoteSendReceipts.SendCommit;
       // A send made here, not through a link, records no receipt.
-      if (capture === undefined) return yield* send;
+      if (capture === undefined) return yield* send.pipe(Effect.as(accepted));
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* RemoteSendReceipts.assertTargetBirth(capture, targetCreatedAt);
-            const result = yield* send;
+            const replay = yield* store.forCommit(capture);
+            if (replay !== undefined) return replay;
+            yield* send;
             yield* store.record(capture, {
               threadId: capture.threadId,
               messageId: capture.messageId,
@@ -105,7 +127,7 @@ export const acceptingSendReceipts = (sql: SqlClient.SqlClient) => {
               delivery: accepted.delivery,
               ...(capture.link === undefined ? {} : { link: capture.link }),
             });
-            return result;
+            return accepted;
           }),
         )
         .pipe(

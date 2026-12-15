@@ -1,3 +1,6 @@
+import { T, useGT, useMessages } from "gt-react";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isTerminalSubagentStatus,
@@ -18,9 +21,8 @@ import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import ChatMarkdown from "../ChatMarkdown";
-import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipTrigger } from "../ui/tooltip";
+import { SubagentHoverTooltip } from "../../jones/remoteAgentLineage/SubagentHoverTooltip";
 import { AgentElapsed } from "./AgentElapsed";
 import { findRevealRef } from "./markdownFindContext";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
@@ -38,11 +40,13 @@ function scriptMarkdown(script: string) {
 export function WorkflowOpeningBlock(props: {
   readonly opening: WorkflowOpening;
   readonly environmentId: EnvironmentId;
-  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenThread: (threadId: string, intent?: SideThreadOpenIntent) => void;
 }) {
+  const gt = useGT();
   const { opening } = props;
+  const m = useMessages();
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(props.environmentId));
-  const headline = workflowOpeningHeadline(opening);
+  const headline = workflowOpeningHeadline(opening, m);
   const phases = opening.group?.phases.filter((phase) => phase.members.length > 0) ?? [];
   const memberRow = (member: RuntimeSubagent) =>
     opening.providerInstanceId === null ? null : (
@@ -58,14 +62,16 @@ export function WorkflowOpeningBlock(props: {
     );
   return (
     <section
-      aria-label={`Workflow started: ${headline.title}`}
+      aria-label={gt`Workflow started: ${{ title: headline.title }}`}
       className="flex min-w-0 flex-col gap-3 px-1 py-0.5"
       data-workflow-opening
     >
       <header className="flex min-w-0 items-start gap-2">
         <WorkflowIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-2xs font-medium text-muted-foreground">Workflow started</p>
+          <p className="text-2xs font-medium text-muted-foreground">
+            <T>Workflow started</T>
+          </p>
           <h3 className="truncate text-sm font-medium text-foreground" data-thread-find-text="true">
             {headline.title}
           </h3>
@@ -82,7 +88,7 @@ export function WorkflowOpeningBlock(props: {
         ) : null}
       </header>
       {phases.map((phase) => (
-        <section key={phase.index} aria-label={`${phase.title} phase`}>
+        <section key={phase.index} aria-label={gt`${{ title: phase.title }} phase`}>
           <h4 className="flex items-baseline gap-2 px-2 pb-0.5 text-2xs font-medium text-muted-foreground">
             <span className="min-w-0 truncate" data-thread-find-text="true">
               {phase.title}
@@ -108,8 +114,10 @@ function WorkflowMemberRow(props: {
   readonly providerInstanceId: ProviderInstanceId;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly driver: ProviderDriverKind | undefined;
-  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenThread: (threadId: string, intent?: SideThreadOpenIntent) => void;
 }) {
+  const gt = useGT();
+  const trigger = useSideThreadTrigger();
   const { member } = props;
   const threadId = member.childThreadId;
   const failed = member.status === "failed";
@@ -123,85 +131,88 @@ function WorkflowMemberRow(props: {
     .trim();
   const className =
     "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
+  const content = (
+    <>
+      <EnvironmentSubagentAvatar
+        environmentId={props.environmentId}
+        providerInstanceId={props.providerInstanceId}
+        driver={props.driver}
+        status={member.status}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-medium text-foreground">{member.title}</span>
+        {detail ? (
+          <span
+            className={cn(
+              "block truncate text-2xs leading-relaxed",
+              failed ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {detail}
+          </span>
+        ) : null}
+      </span>
+      {member.startedAt ? (
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <AgentElapsed agent={member} />
+        </span>
+      ) : null}
+      {threadId !== null ? (
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
+        />
+      ) : null}
+    </>
+  );
   return (
     <li>
-      <Tooltip>
-        <TooltipTrigger
-          delay={200}
-          render={
-            threadId === null ? (
-              <div aria-description={member.status} className={className} />
-            ) : (
-              <button
-                type="button"
-                aria-label={`Open ${member.title}`}
-                aria-description={member.status}
-                onClick={() => props.onOpenThread(threadId)}
-                className={cn(
-                  className,
-                  "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-                )}
-              />
-            )
-          }
-        >
-          <EnvironmentSubagentAvatar
-            environmentId={props.environmentId}
-            providerInstanceId={props.providerInstanceId}
-            driver={props.driver}
-            status={member.status}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-medium text-foreground">
-              {member.title}
-            </span>
-            {detail ? (
-              <span
-                className={cn(
-                  "block truncate text-2xs leading-relaxed",
-                  failed ? "text-destructive" : "text-muted-foreground",
-                )}
-              >
-                {detail}
-              </span>
-            ) : null}
-          </span>
-          {member.startedAt ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              <AgentElapsed agent={member} />
-            </span>
-          ) : null}
-          {threadId !== null ? (
-            <ChevronRightIcon
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
-            />
-          ) : null}
-        </TooltipTrigger>
-        <ThreadHoverCardPopup>
-          <SubagentTooltipContent
-            title={member.title}
-            model={member.model}
-            providerInstanceId={props.providerInstanceId}
-            origin="provider_native"
-            modelSelection={workflowMemberModelSelection(member, props.providerInstanceId)}
-            provider={props.providers.find(
-              (provider) => provider.instanceId === props.providerInstanceId,
-            )}
-            providers={props.providers}
-            driver={props.driver}
-            elapsed={<AgentElapsed agent={member} />}
-            status={member.status}
-            result={member.result ?? member.error}
-            progress={member.progress}
-          />
-        </ThreadHoverCardPopup>
-      </Tooltip>
+      <SubagentHoverTooltip
+        triggerKey={threadId === null ? "static" : "interactive"}
+        trigger={
+          threadId === null ? (
+            <div aria-description={member.status} className={className}>
+              {content}
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label={gt`Open ${{ title: member.title }}`}
+              aria-description={member.status}
+              {...trigger((intent) => props.onOpenThread(threadId, intent))}
+              className={cn(
+                className,
+                "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              )}
+            >
+              {content}
+            </button>
+          )
+        }
+      >
+        <SubagentTooltipContent
+          title={member.title}
+          model={member.model}
+          providerInstanceId={props.providerInstanceId}
+          origin="provider_native"
+          modelSelection={workflowMemberModelSelection(member, props.providerInstanceId)}
+          provider={props.providers.find(
+            (provider) => provider.instanceId === props.providerInstanceId,
+          )}
+          providers={props.providers}
+          driver={props.driver}
+          elapsed={<AgentElapsed agent={member} />}
+          status={member.status}
+          result={member.result ?? member.error}
+          progress={member.progress}
+        />
+      </SubagentHoverTooltip>
     </li>
   );
 }
 
 function WorkflowScript(props: { readonly script: string }) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const { ref: contentRef, tallEnough: canFold } = useTallEnoughToFold();
@@ -233,7 +244,7 @@ function WorkflowScript(props: { readonly script: string }) {
             data-scroll-anchor-ignore
             onClick={() => setExpanded((value) => !value)}
           >
-            {expanded ? "Show less" : "Show full script"}
+            {expanded ? gt`Show less` : gt`Show full script`}
           </Button>
         </div>
       ) : null}

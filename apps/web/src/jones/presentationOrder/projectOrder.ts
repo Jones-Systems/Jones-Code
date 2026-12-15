@@ -42,15 +42,29 @@ export function orderProjectGroups(input: {
     input.sortOrder === "manual" ? "updated_at" : input.sortOrder,
     input.delegatedUnderParent,
   );
-  if (input.sortOrder !== "manual" || input.projectOrder.length === 0) return baseline;
+  if (input.projectOrder.length === 0) return baseline;
   const ranks = new Map(input.projectOrder.map((key, index) => [key, index]));
   // Exact keys distinguish root/subdirectory groups that share a repository alias.
   const rank = (group: SidebarProjectSnapshot) =>
     ranks.get(group.projectKey) ??
     Math.min(...groupPreferenceIds(group).map((key) => ranks.get(key) ?? Infinity));
-  const ordered = baseline.filter((group) => !group.isScratch).sort((a, b) => rank(a) - rank(b));
-  let index = 0;
-  return baseline.map((group) => (group.isScratch ? group : ordered[index++]!));
+
+  if (input.sortOrder === "manual") {
+    const ordered = baseline.filter((group) => !group.isScratch).sort((a, b) => rank(a) - rank(b));
+    let index = 0;
+    return baseline.map((group) => (group.isScratch ? group : ordered[index++]!));
+  }
+
+  // Outside manual mode, keep activity/creation order for unpinned projects while
+  // honoring any explicit drag-reordered positions among pinned projects.
+  const orderedPinned = baseline
+    .filter((group) => !group.isScratch && group.pinned)
+    .sort((a, b) => rank(a) - rank(b));
+  if (orderedPinned.length < 2) return baseline;
+  let pinnedIndex = 0;
+  return baseline.map((group) =>
+    !group.isScratch && group.pinned ? orderedPinned[pinnedIndex++]! : group,
+  );
 }
 
 // Keep slots for absent environments: a partial snapshot must not erase their saved order.
@@ -80,4 +94,18 @@ export function mergeVisibleOrder(
   }
   result.push(...visibleKeys.slice(index));
   return [...new Set(result)];
+}
+
+/** A pinned reorder can replace legacy aliases, but must preserve other groups' exact keys. */
+export function mergePinnedProjectOrder(
+  stored: readonly string[],
+  pinnedKeys: readonly string[],
+  groupsByKey: ReadonlyMap<string, SidebarProjectSnapshot>,
+): string[] {
+  return mergeVisibleOrder(stored, pinnedKeys, (key) => {
+    const group = groupsByKey.get(key);
+    return group
+      ? groupPreferenceIds(group).filter((id) => id === key || !groupsByKey.has(id))
+      : [key];
+  });
 }

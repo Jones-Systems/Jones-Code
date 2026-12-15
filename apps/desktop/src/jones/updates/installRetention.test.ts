@@ -1,15 +1,35 @@
-// @effect-diagnostics nodeBuiltinImport:off - Serial disposable Python/Node protocol fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Serial disposable Python/Node protocol fixtures.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import * as NodeProcess from "node:process";
+import * as NodeUtil from "node:util";
 import { describe, it } from "vite-plus/test";
 
-describe("install and runtime retention protocol", () => {
+const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
+
+// Keep subprocess groups inside the desktop test budget. Cases stay serial within a
+// group. Groups run concurrently in separate temporary roots. Vitest starts five
+// cases at a time, so start the long catch-all immediately and queue the short CLI last.
+const namedGroups = [
+  { group: "database admission", pattern: "^DBR T[134]:" },
+  { group: "database retirement and rollback retention", pattern: "^(?:DBR T1/T2|R1):" },
+  { group: "interrupted database retirement", pattern: "^DBR T5n?:" },
+  { group: "database recovery closure", pattern: "^DBR T[6-8]:" },
+  { group: "database retirement CLI", pattern: "^DBR T2/T9:" },
+];
+
+describe("install and runtime retention protocol", { concurrent: true }, () => {
   it.each([
-    { group: "database admission", filter: "--test-name-pattern=^DBR T[1-4]" },
-    { group: "remaining recovery protocols", filter: "--test-skip-pattern=^DBR T[1-4]" },
-  ])("preserves recovery closure and refuses destructive drift ($group)", ({ filter }) => {
-    NodeChildProcess.execFileSync(
+    {
+      group: "remaining install and runtime retention",
+      filter: `--test-skip-pattern=${namedGroups.map(({ pattern }) => pattern).join("|")}`,
+    },
+    ...namedGroups.map(({ group, pattern }) => ({
+      group,
+      filter: `--test-name-pattern=${pattern}`,
+    })),
+  ])("preserves recovery closure and refuses destructive drift ($group)", async ({ filter }) => {
+    await execFile(
       NodeProcess.execPath,
       [
         "--test",
@@ -22,7 +42,7 @@ describe("install and runtime retention protocol", () => {
           ),
         ),
       ],
-      { encoding: "utf8", timeout: 45000, stdio: "pipe" },
+      { encoding: "utf8", timeout: 45000 },
     );
   });
 });

@@ -29,8 +29,15 @@ original thread's state. Automatic cleanup protects registered project folders;
 manual and external cleanup must preserve the same dependencies. Missing or
 incomplete binding evidence is a reason to retain the candidate.
 
-If a project folder is missing, verify the surviving repository's origin,
-retained branch and commit before restoring a dedicated checkout. Update the
+If a project folder is missing, the next turn started in that project tries to
+recreate it at the same path from facts recorded while it existed: a worktree
+of its Git common directory on its recorded branch, or a clone of its recorded
+origin or repository identity. The thread notice says what it used or why it
+failed; recovery never writes over an existing path. Facts are recorded when a
+turn starts in the project, so a folder deleted before any such turn on a
+build with this recovery has nothing recorded. To restore by hand, verify the
+surviving repository's origin, retained branch and commit before restoring a
+dedicated checkout. Update the
 project through the native project service and read back its folder and
 repository identity; verify native worktree discovery succeeds. Preserve
 existing thread bindings and reconcile their separate checkout paths before
@@ -93,7 +100,7 @@ startup pairing URL automatically without printing it.
 covers isolated synthetic verification; agents must not consume the user's
 pairing token.
 
-Prefer a container? See [Dev container](../internals/devcontainer.md) for VS Code and Codespaces setup.
+See [Dev container](./01_devcontainer.md) for VS Code and Codespaces setup.
 
 ### Updating dependencies and verifying test scratch cleanup
 
@@ -386,6 +393,31 @@ for the security model.
 
 ## Checks
 
+On a MacBook, delegate tests to a linked environment or use GitHub CI.
+The [test guard](../../scripts/jones/laptop-test-guard.ts) checks the macOS
+product name before Vitest or Playwright starts. If that probe is unavailable,
+the guard lets the run proceed. A Mac user can also create
+`~/.config/jones-code/block-local-tests` to block runs independently of the probe.
+CI bypasses the guard. The [agent testing rules](../../AGENTS.md) still apply.
+
+For an explicitly approved single non-browser test, prefix
+`vp test run path/to/file.test.ts` with `JONES_ALLOW_LAPTOP_TESTS=1`.
+Use a literal file path and no extra flags. Vitest treats paths as substring
+filters, so the guard rejects ambiguous names. Only the owner should use
+`JONES_ALLOW_LAPTOP_TESTS=all` for a manual run. Keep overrides local to one command.
+
+For local `vp test run`, the [worker default](../../scripts/jones/ci/local-vitest-workers.ts)
+is one worker on macOS and half the available cores on other platforms, rounded
+down to at least one. It applies to named files at the root and to direct web,
+desktop, client-runtime and mobile-nitro runs. When `VITEST_POOL_ID` is set, the
+helper configures one worker before checking any opt-outs, including CI and
+`VITEST_MAX_WORKERS`.
+Other runs share one decision across configs. Root runs that load `apps/mobile`
+(including broad discovery), GitHub-hosted Actions, and CI outside macOS keep
+their existing defaults. Self-hosted macOS CI uses the serial default.
+Host wrappers can export `VITEST_MAX_WORKERS` to set their own limit, and users
+can pass `--maxWorkers=2` to choose a limit for one run.
+
 `vp run check:changed` runs CI's fast checks for your branch's changes: format and lint of the
 changed files, `knip:check` when code or a manifest changes, the generated GraphQL checks, typecheck
 of the affected packages and their dependents, and the test files beside the changed files. It maps
@@ -484,15 +516,47 @@ No baseline means writer/throughput regression acceptance remains unknown. A fai
 retirement retains its exact scratch/journal for owner reconciliation; successful
 retirement permits the invoking harness to remove its own fixture.
 
+The baseline and candidate measure the same thing: both flush the fixture
+before the first window, pace writer transactions by compute progress across
+the window, and run the same periodic process sampler. Churn is compared with
+the baseline's capped windows, a per-key LRU at the candidate's total residency
+cap. The uncapped windows run afterwards without eviction and are not a
+comparator. A churn comparison missing a reference working set stays unknown.
+
+Every profile runs a second unchanged baseline as an A/A calibration. It is
+scored as if it were the candidate and reported as ineligible evidence. Its
+writer and churn comparisons must pass for qualification. By owner decision,
+the loop p99 comparison is informational: it is reported for the candidate and
+the calibration, with per-window counts, but gates neither. When a comparison
+fails its own A/A in a run, the candidate's result for it is `inconclusive`,
+which never passes and is reported apart from failures.
+
+Reports also score alternative statistic forms at the unchanged ratios: writer
+p95 as median window or pooled over every transaction, churn duration as the
+median of its three passes, and churn latency p99 alone. These forms are report
+only. Adopting one is an owner decision.
+
+The manual `scope: calibration` dispatch runs six unchanged Linux baselines per
+profile and scores all 30 ordered pairings in `calibration-matrix-<profile>.json`.
+Each statistic's recommendation is the first form, current form first, that
+passes at least 19 of 20 pairings as a rate. An incomplete matrix is
+inconclusive. The scope is ineligible and gates nothing.
+
 The advisory `Server parallel qualification` workflow defaults to bounded
-`source-evidence`: one unchanged baseline and one real source run for each
+`source-evidence`: two unchanged baselines and one real source run for each
 profile, including churn and shutdown. It also runs matching-build and
-wrong-build dispatch checks. These reports cannot qualify the full matrix.
+wrong-build dispatch checks. Its aggregate gates on that scope, including its
+own cleanup, and reports full-matrix predicates as unknown. These reports
+cannot qualify the full matrix.
 
 Hosted macOS builds a read-only thread census from the checked-out source.
 Each qualification compares the first census with the stack sampler before
-using it. A failed comparison or a later unavailable census uses the stack
-sampler, and the report records the comparison and each read's method.
+using it. An unavailable first reference permits one new comparison when both
+census reads identify the same process and its threads stayed unchanged or
+only gained recognized watchers. The first failure stays in generation
+evidence. An unverified comparison or a later unavailable census uses the
+stack sampler. The report records the comparison, each read's method, and
+the check that rejected malformed census output.
 
 After reviewing those prerequisites, select `scope: full` on the workflow's
 manual dispatch to exercise source, bundle, Electron and SEA on both platforms.
@@ -506,8 +570,10 @@ case kills only its captured fixture parent, then proves child absence through t
 same conservative OS probe as restart admission. Source/bundle/Linux checks do not
 substitute for Electron/SEA/macOS packaging evidence.
 
-`snapshot.mjs <absolute report> [thread-count]` measures real shell capture, deferred
-decode, schema projection, synchronous JSON encoding and compression separately.
+`snapshot.mjs <absolute report> [thread-count]` measures shell capture through the
+file-backed SQLite reader, deferred decode, schema projection, synchronous JSON
+encoding and asynchronous WebSocket deflate separately. Each window measures
+compression with a fresh context. The synthetic database lives in scoped scratch.
 Only measured contiguous encoding or qualified decode/projection/loop attribution
 activates a snapshot-offload follow-up. A payload-size guess does not activate it.
 
@@ -567,6 +633,32 @@ rustup target add aarch64-apple-darwin
 
 ### Signing and passkeys
 
-Add `--signed` after configuring the platform credentials in the
-[release runbook](./release.md). macOS passkeys need a signed, provisioned app; follow the
-[Connect setup](./connect-setup.md#desktop-passkeys) for local signing and renderer HMR.
+Follow the [Jones macOS signing guide](./macos-signing.md) for signing identity and verification.
+For local signed builds and passkeys, see the [Connect setup](./02_connect-setup.md#desktop-passkeys).
+
+## Publishing UI variations
+
+When M Jones asks to try Jones Code UI changes or compare UI variations in his running app without rebuilding desktop, build `apps/web` on an eligible build host (with `VITE_HTTP_URL` and `VITE_WS_URL` unset) and publish the built `dist` output into `~/.t3/ui-variations/<slug>/` (outside `~/.t3/userdata`) instead of asking him to type paths or URLs into **View → Use Custom Frontend…**:
+
+```sh
+node scripts/jones/publish-ui-variation.ts \
+  --source apps/web/dist \
+  --id <short-kebab-slug> \
+  --name "<Clear Display Name>" \
+  --description "<One-line summary of what changed>" \
+  --branch <branch-name> \
+  --commit <short-sha> \
+  --source-label "PR #<number>"
+```
+
+Metadata and lifecycle rules:
+
+- **Fill out metadata clearly.** Always supply `--id` (short, stable kebab-case slug), `--name` (readable title shown in the switcher), `--description` (concise plain-language summary of the visible change), `--branch`, `--commit`, and `--source-label` (for example `PR #1713` or `Variation A`).
+- **Reuse the same `--id` on updates.** Republishing into an existing slug automatically preserves the original `createdAt` in `variation.json` and advances `updatedAt`. Because Jones Code sorts variations by `createdAt` (newest created first), list order stays stable while the green unseen-update dot alerts the owner that the variation has new changes to view.
+- **Clean up after merge or abandonment.** Removing a published variation once its PR has merged into `main` (or once the owner rejects/abandons that variation) is part of task closeout so `~/.t3/ui-variations/` does not accumulate stale builds:
+
+```sh
+node scripts/jones/publish-ui-variation.ts --remove <short-kebab-slug>
+```
+
+Avoid deleting a variation folder while the owner is actively testing it unless they asked to remove it or have already switched back / merged. The script omits `.map` files by default, writes `variation.json`, and swaps the destination directory atomically so the desktop app and server discover updates immediately under **Settings → Jones Code → Appearance → UI variations**, the sidebar quick switcher, and **View → UI Variations**. See [UI variations](../user/ui-variations.md).

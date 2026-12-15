@@ -2,10 +2,10 @@ import * as Clock from "effect/Clock";
 import {
   QUALIFIED_RECOVERY_PROTOCOL,
   RECOVERED_QUALIFIED_STAGE_PROTOCOL,
+  stagedRuntimeDirectory,
   type StagedQualifiedRuntime,
 } from "../jones/cloud/qualifiedRuntime.ts";
 export { withRunningThreadContinuation } from "../jones/updateContinuity/Runtime.ts";
-// @effect-diagnostics nodeBuiltinImport:off
 // Qualified Install delegates to the Node-only launcher boundary; staging runs off-process.
 import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
@@ -19,7 +19,6 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -48,10 +47,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
-  pinnedRuntimeCommand,
-  PinnedRuntimeInstallError,
   pinnedRuntimePaths,
-  PinnedRuntimePreflightBlockedError,
   prunePinnedRuntimes,
   verifyPinnedRuntimeProvenance,
 } from "./pinnedRuntime.ts";
@@ -62,6 +58,13 @@ import {
 } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { isExactServiceVersion, SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
+import * as Duration from "effect/Duration";
+import { decodeServiceUnit } from "./serviceProtocol.ts";
+import {
+  PinnedRuntimePreflightBlockedError,
+  pinnedRuntimeCommand,
+  PinnedRuntimeInstallError,
+} from "./pinnedRuntime.ts";
 
 export type QualifiedStageVerifier = (input: {
   readonly stagedHandle: string;
@@ -135,7 +138,7 @@ export const pruneRuntimesOnStart = Effect.fn("cloud.server_self_update.prune_on
     const unit =
       unitPath === undefined
         ? Option.none<string>()
-        : yield* fs.readFileString(unitPath).pipe(Effect.option);
+        : yield* fs.readFile(unitPath).pipe(Effect.map(decodeServiceUnit), Effect.option);
     const program = Option.flatMapNullishOr(unit, bootServiceProgramOf);
     // The unit may name it through another spelling of a symlinked T3 home.
     const references = Option.isNone(program)
@@ -576,6 +579,10 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
           return yield* failWith(
             "bootstrap-required: The launcher cannot activate historical enrollment receipts. Refresh it on this host first.",
           );
+        if (staged.privateStage === true && launcher.qualifiedPrivateStaging !== true)
+          return yield* failWith(
+            "bootstrap-required: The launcher cannot activate private stages. Refresh it on this host first.",
+          );
         const actualDatabase = yield* fs
           .realPath(serverConfig.dbPath)
           .pipe(
@@ -587,13 +594,20 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         yield* timedQualifiedStep(
           "preflight",
           input.operationId,
-          validateQualifiedCandidate(
-            path.join(staged.binding.baseDir, "runtime", "versions", staged.receipt.version, "t3"),
-            staged.binding.dbPath,
-            staged.receipt.version,
-            staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL
-              ? QUALIFIED_RECOVERY_PROTOCOL
-              : undefined,
+          Effect.tryPromise({
+            try: () => stagedRuntimeDirectory(staged),
+            catch: (cause) => failWith("Could not resolve the verified staged runtime.", cause),
+          }).pipe(
+            Effect.flatMap((directory) =>
+              validateQualifiedCandidate(
+                path.join(directory, "t3"),
+                staged.binding.dbPath,
+                staged.receipt.version,
+                staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL
+                  ? QUALIFIED_RECOVERY_PROTOCOL
+                  : undefined,
+              ),
+            ),
           ),
         );
         yield* reportStep("capturing");

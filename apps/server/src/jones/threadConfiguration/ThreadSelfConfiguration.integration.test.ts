@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../orchestration/threadMetadataReads.ts";
 import * as InProcessMcp from "../../mcp/McpHttpServer.ts";
 import { withOwnerSelectionIngress } from "./ownerIngress.ts";
@@ -22,11 +23,13 @@ import {
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import { useReplayWorkspaceCopies } from "../orchestration/replayWorkspace.testkit.ts";
 import * as Layer from "effect/Layer";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "../../persistence/Sqlite.ts";
+import { copyReplayDatabase } from "../orchestration/replayDatabase.testkit.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Ref from "effect/Ref";
 import * as Fiber from "effect/Fiber";
@@ -55,7 +58,7 @@ import { continueRestartedRun } from "../../orchestration-v2/RestartContinuation
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as Service from "./ThreadSelfConfiguration.ts";
-import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
 import {
   driver,
   providerInstanceId,
@@ -65,6 +68,10 @@ import {
   finishActive,
   type RestartAdapterState,
 } from "./testkit.ts";
+
+const reuseReplayWorkspace = useReplayWorkspaceCopies();
+
+const databaseLayer = copyReplayDatabase(Sqlite.layerMemory, Sqlite.layerFromPath);
 
 const replacement: ModelSelection = {
   ...replacementSelection,
@@ -196,8 +203,12 @@ function scenario<E>(
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(name);
-      const database = yield* Layer.build(Sqlite.layerMemory);
+      const cwd = yield* ReplayWorkspace.checkpointWorkspace(name);
+      yield* reuseReplayWorkspace(name, cwd);
+      // Crash scenarios use VACUUM INTO a real file, which would inherit a named memory VFS.
+      const database = yield* Layer.build(
+        afterRestart === undefined ? databaseLayer : Sqlite.layerMemory,
+      );
       const sql = Context.get(database, SqlClient.SqlClient);
       const scratch =
         afterRestart === undefined
@@ -334,29 +345,25 @@ function scenario<E>(
                 }),
               ).pipe(Layer.provide(runtime)),
             );
-      const service = Service.layer.pipe(
-        Layer.provide(selfConfigurationRuntime),
-        Layer.provide(
-          Layer.mock(Catalog.ProviderRegistry)({
-            getProviders: Effect.succeed([
-              {
-                ...catalog,
-                driver: source === undefined ? driver : ProviderDriverKind.make(source.driver),
-              },
-              ...(target === undefined
-                ? []
-                : [
-                    {
-                      ...catalog,
-                      instanceId: targetId,
-                      driver: ProviderDriverKind.make(target.driver),
-                      enabled: target.enabled ?? true,
-                    },
-                  ]),
-            ]),
-          }),
-        ),
-      );
+      const providers = Layer.mock(Catalog.ProviderRegistry)({
+        getProviders: Effect.succeed([
+          {
+            ...catalog,
+            driver: source === undefined ? driver : ProviderDriverKind.make(source.driver),
+          },
+          ...(target === undefined
+            ? []
+            : [
+                {
+                  ...catalog,
+                  instanceId: targetId,
+                  driver: ProviderDriverKind.make(target.driver),
+                  enabled: target.enabled ?? true,
+                },
+              ]),
+        ]),
+      });
+      const service = Service.layer.pipe(Layer.provide(selfConfigurationRuntime));
       const tools = Layer.mergeAll(
         Mcp.layerThreadToolkit,
         Mcp.layerThreadSelfConfigurationToolkit,
@@ -369,6 +376,7 @@ function scenario<E>(
         Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
         Layer.provide(Layer.mock(Scheduled.ScheduledTaskService)({})),
         Layer.provide(Layer.mock(Peer.PeerForwarding)({})),
+        Layer.provide(providers),
       );
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -436,6 +444,54 @@ function scenario<E>(
     }),
   );
 }
+
+it.live(
+  "reports provider thread-settings effort separately from requested and executed effort",
+  () =>
+    scenario("self-configure-native-settings", false, ({ threadId, call }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* Sink.EventSinkV2;
+        const provider = (yield* orchestrator.getThreadProjection(threadId)).providerThreads[0]!;
+        const baseline = yield* decodeEvidence(
+          (yield* call("t3_thread_configure")).structuredContent,
+        );
+        assert.isUndefined(baseline.currentExecution?.providerObservation?.observed.threadSettings);
+        const threadSettings = {
+          sourceEvent: "thread/settings/updated",
+          model: "native-model",
+          effort: "low",
+        } as const;
+        const identity = provider.runtimeIdentity!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("self-configure-reported-settings"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...provider,
+                runtimeIdentity: {
+                  ...identity,
+                  observed: { ...identity.observed, threadSettings },
+                },
+              },
+            },
+          ],
+        });
+        const evidence = yield* decodeEvidence(
+          (yield* call("t3_thread_configure")).structuredContent,
+        );
+        assert.deepEqual(
+          evidence.currentExecution?.providerObservation?.observed.threadSettings,
+          threadSettings,
+        );
+        assert.deepEqual(evidence.currentExecution?.requestedSelection, initialSelection);
+        assert.equal(evidence.currentExecution?.reasoningEffortObservation, "unavailable");
+      }),
+    ),
+);
 
 it.live.each([false, true])(
   "registered tool protects same run and applies next admission; restart=%s",
@@ -2491,16 +2547,7 @@ it.live.each(["restart", "next_turn", "handoff", "reject"] as const)(
           );
           const barrier =
             transition === "reject"
-              ? yield* sink.stream({ threadId }).pipe(
-                  Stream.filter(
-                    (stored) =>
-                      stored.commandId === "command:restart-continuation:" + sourceId &&
-                      stored.event.type === "thread.metadata-updated",
-                  ),
-                  Stream.take(1),
-                  Stream.runDrain,
-                  Effect.forkScoped,
-                )
+              ? undefined
               : yield* observeRun(threadId, 2, transition === "restart" ? "failed" : "completed");
           yield* worker.drain();
           yield* outbox.awaitSettled(scheduled[0]!.id);
@@ -2517,7 +2564,7 @@ it.live.each(["restart", "next_turn", "handoff", "reject"] as const)(
               "Recovery must reach the provider without a pre-admission failure",
             );
           }
-          yield* Fiber.join(barrier);
+          if (barrier !== undefined) yield* Fiber.join(barrier);
           yield* worker.drain();
           const after = yield* orchestrator.getThreadProjection(threadId);
           const invoked = yield* Ref.get(state);
@@ -2528,12 +2575,13 @@ it.live.each(["restart", "next_turn", "handoff", "reject"] as const)(
             assert.lengthOf(after.runs, 1);
             assert.lengthOf(invoked.started, 1);
             assert.lengthOf(invoked.resumed ?? [], 0);
-            const declined = yield* sink
-              .readByCommandId({
-                commandId: CommandId.make("command:restart-continuation:" + after.runs[0]!.id),
-              })
-              .pipe(Stream.runCollect);
-            assert.isTrue(declined.some(({ event }) => event.type === "thread.metadata-updated"));
+            const commandId = CommandId.make("command:restart-continuation:" + sourceId);
+            const declined = yield* sink.readByCommandId({ commandId }).pipe(Stream.runCollect);
+            assert.isEmpty(declined);
+            const [receipt] = yield* sql<{
+              readonly status: string;
+            }>`SELECT status FROM orchestration_command_receipts WHERE command_id = ${commandId} AND aggregate_id = ${threadId}`;
+            assert.equal(receipt?.status, "accepted");
             yield* outbox.awaitSettled(scheduled[0]!.id);
             const sequence = yield* sink.latestSequence({ threadId });
             yield* continueRestartedRun({ threadId, sourceRunId: sourceId });

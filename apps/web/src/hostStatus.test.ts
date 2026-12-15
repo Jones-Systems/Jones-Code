@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, type HostStatus, type HostStatusSnapshot } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -160,18 +161,97 @@ afterEach(() => {
 });
 
 describe("host status metrics", () => {
-  it("shows whole-number total CPU percentage and available RAM in GiB", () => {
+  it("shows whole-number total CPU percentage and available RAM in GB", () => {
     const metrics = hostStatusMetrics(available);
     expect(metrics).toMatchObject({
       cpu: "23%",
-      ram: "4",
+      ram: "4 GB",
       cpuHealth: "healthy",
       ramHealth: "warning",
+      storageHealth: "unavailable",
       health: "warning",
     });
     expect(metrics.detail).toContain("CPU 23% of total cores");
-    expect(metrics.detail).toContain("RAM 4 GiB available of 16 GiB");
+    expect(metrics.detail).toContain("RAM 4 GB available of 16 GB");
     expect(hostStatusMetrics({ ...available, logicalCpuCount: 128 }).cpu).toBe("23%");
+  });
+  it("switches the pill to overloaded demand above 100% and shows demand and Linux CPU wait in the tooltip", () => {
+    const calm = hostStatusMetrics({
+      ...available,
+      id: "mini",
+      cpuUsagePercent: 28,
+      cpuDemandPercent: 22.4,
+      logicalCpuCount: 12,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0.1 * 1024 ** 2,
+    });
+    expect(calm).toMatchObject({ cpu: "28%", cpuHealth: "healthy", health: "healthy" });
+    expect(calm.tooltipLines[0]).toBe("CPU 28% busy · 22% demand (12 cores)");
+    expect(calm.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
+
+    // Demand rounding to 100% does not switch the pill or render +0% over.
+    const boundary = hostStatusMetrics({
+      ...available,
+      cpuUsagePercent: 60,
+      cpuDemandPercent: 100.4,
+      logicalCpuCount: 16,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(boundary).toMatchObject({ cpu: "60%", cpuHealth: "warning", health: "warning" });
+    expect(boundary.tooltipLines[0]).toBe("CPU 60% busy · 100% demand (16 cores)");
+
+    // Demand rounding to 101%+ flips the pill to demand% and raises health to critical.
+    const overloadedLinux = hostStatusMetrics({
+      ...available,
+      id: "vps",
+      cpuUsagePercent: 100,
+      cpuDemandPercent: 140.2,
+      cpuWaitPercent: 44,
+      logicalCpuCount: 16,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(overloadedLinux).toMatchObject({
+      cpu: "140%",
+      cpuHealth: "critical",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(overloadedLinux.tooltipLines.slice(0, 2)).toEqual([
+      "CPU 100% busy · 140% demand (+40% over 16 cores)",
+      "CPU wait 4.4s / 10s (44%)",
+    ]);
+
+    const overloadedMac = hostStatusMetrics({
+      ...available,
+      id: "mini",
+      cpuUsagePercent: 72,
+      cpuDemandPercent: 140,
+      logicalCpuCount: 12,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0,
+    });
+    expect(overloadedMac).toMatchObject({
+      cpu: "140%",
+      cpuHealth: "critical",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(overloadedMac.tooltipLines[0]).toBe("CPU 72% busy · 140% demand (+40% over 12 cores)");
+    expect(overloadedMac.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
+
+    const singleCore = hostStatusMetrics({
+      ...available,
+      cpuUsagePercent: 50,
+      cpuDemandPercent: 100.6,
+      cpuWaitPercent: 0,
+      logicalCpuCount: 1,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(singleCore.cpu).toBe("101%");
+    expect(singleCore.tooltipLines.slice(0, 2)).toEqual([
+      "CPU 50% busy · 101% demand (+1% over 1 core)",
+      "CPU wait 0.0s / 10s (0%)",
+    ]);
   });
   it.each([
     [0, "healthy"],
@@ -198,14 +278,14 @@ describe("host status metrics", () => {
   it("rounds displayed values without confusing zero or unavailable RAM", () => {
     expect(
       hostStatusMetrics({ ...available, cpuUsagePercent: 0, availableMemoryBytes: 0 }),
-    ).toMatchObject({ cpu: "0%", ram: "0", ramHealth: "critical", health: "critical" });
+    ).toMatchObject({ cpu: "0%", ram: "0 GB", ramHealth: "critical", health: "critical" });
     expect(
       hostStatusMetrics({
         ...available,
         cpuUsagePercent: 23.76,
         availableMemoryBytes: 12.76 * gib,
       }),
-    ).toMatchObject({ cpu: "24%", ram: "13" });
+    ).toMatchObject({ cpu: "24%", ram: "13 GB" });
     const { availableMemoryBytes: _memory, ...olderSample } = available;
     expect(hostStatusMetrics(olderSample)).toMatchObject({
       cpu: "23%",
@@ -217,6 +297,7 @@ describe("host status metrics", () => {
       ram: "—",
       cpuHealth: "unavailable",
       ramHealth: "unavailable",
+      storageHealth: "unavailable",
       health: "unavailable",
     });
   });
@@ -225,17 +306,17 @@ describe("host status metrics", () => {
     (id) => {
       const mac = { ...available, id, availableMemoryBytes: 0, swapIoBytesPerSecond: 0 };
       expect(hostStatusMetrics(mac)).toMatchObject({
-        ram: "0.0 mb/s",
+        ram: "0.0 MB/s",
         ramHealth: "healthy",
         health: "healthy",
       });
-      expect(hostStatusMetrics(mac).tooltipLines).toContain("RAM 0 GiB available of 16 GiB");
-      expect(hostStatusMetrics(mac).tooltipLines).toContain("Swap I/O 0.0 MiB/s");
+      expect(hostStatusMetrics(mac).tooltipLines).toContain("RAM 0 GB available of 16 GB");
+      expect(hostStatusMetrics(mac).tooltipLines).toContain("Swap I/O 0.0 MB/s");
       expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10 * 1024 ** 2 })).toMatchObject({
         ramHealth: "healthy",
       });
       expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10.01 * 1024 ** 2 })).toMatchObject({
-        ram: "10.0 mb/s",
+        ram: "10.0 MB/s",
         ramHealth: "warning",
         health: "warning",
       });
@@ -253,6 +334,92 @@ describe("host status metrics", () => {
       expect(hostStatusMetrics(olderMac).detail).toContain("Swap I/O unavailable");
     },
   );
+  it.each(["vps", "test", "mini"] as const)(
+    "colors %s yellow below 5%% free storage and red below 3%% free storage",
+    (id) => {
+      const base = {
+        ...available,
+        id,
+        cpuUsagePercent: 10,
+        availableMemoryBytes: 16 * gib,
+        swapIoBytesPerSecond: 0,
+        totalStorageBytes: 1_000 * gib,
+      };
+      expect(hostStatusMetrics({ ...base, availableStorageBytes: 50 * gib })).toMatchObject({
+        storageHealth: "healthy",
+        health: "healthy",
+      });
+      expect(hostStatusMetrics({ ...base, availableStorageBytes: 49.9 * gib })).toMatchObject({
+        storageHealth: "warning",
+        cpuHealth: "healthy",
+        ramHealth: "healthy",
+        health: "warning",
+      });
+      expect(hostStatusMetrics({ ...base, availableStorageBytes: 30 * gib })).toMatchObject({
+        storageHealth: "warning",
+        health: "warning",
+      });
+      expect(hostStatusMetrics({ ...base, availableStorageBytes: 29.9 * gib })).toMatchObject({
+        storageHealth: "critical",
+        cpuHealth: "healthy",
+        ramHealth: "healthy",
+        health: "critical",
+      });
+      expect(hostStatusMetrics({ ...base, availableStorageBytes: 0 })).toMatchObject({
+        storageHealth: "critical",
+        health: "critical",
+      });
+      // Elevated CPU is not downgraded by warning storage, but critical storage raises it.
+      expect(
+        hostStatusMetrics({ ...base, cpuUsagePercent: 80, availableStorageBytes: 40 * gib }),
+      ).toMatchObject({
+        cpuHealth: "elevated",
+        storageHealth: "warning",
+        health: "elevated",
+      });
+      expect(
+        hostStatusMetrics({ ...base, cpuUsagePercent: 80, availableStorageBytes: 20 * gib }),
+      ).toMatchObject({
+        cpuHealth: "elevated",
+        storageHealth: "critical",
+        health: "critical",
+      });
+    },
+  );
+  it("colors laptop yellow below 3.5% free storage and red below 2% free storage", () => {
+    const base = {
+      ...available,
+      id: "home" as const,
+      cpuUsagePercent: 10,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0,
+      totalStorageBytes: 1_000 * gib,
+    };
+    expect(hostStatusMetrics({ ...base, availableStorageBytes: 35 * gib })).toMatchObject({
+      storageHealth: "healthy",
+      health: "healthy",
+    });
+    expect(hostStatusMetrics({ ...base, availableStorageBytes: 34.9 * gib })).toMatchObject({
+      storageHealth: "warning",
+      cpuHealth: "healthy",
+      ramHealth: "healthy",
+      health: "warning",
+    });
+    expect(hostStatusMetrics({ ...base, availableStorageBytes: 20 * gib })).toMatchObject({
+      storageHealth: "warning",
+      health: "warning",
+    });
+    expect(hostStatusMetrics({ ...base, availableStorageBytes: 19.9 * gib })).toMatchObject({
+      storageHealth: "critical",
+      cpuHealth: "healthy",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(hostStatusMetrics({ ...base, availableStorageBytes: 0 })).toMatchObject({
+      storageHealth: "critical",
+      health: "critical",
+    });
+  });
   it.each(["vps", "test", "mini", "home"] as const)(
     "provides one concise line per metric on %s, with swap only on Macs",
     (id) => {
@@ -269,9 +436,9 @@ describe("host status metrics", () => {
       });
       expect(metrics.tooltipLines).toEqual([
         "CPU 18% of total cores",
-        "RAM 46 GiB available of 64 GiB",
-        ...(id === "mini" || id === "home" ? ["Swap I/O 0.3 MiB/s"] : []),
-        "Storage 220 GiB free of 500 GiB",
+        "RAM 46 GB available of 64 GB",
+        ...(id === "mini" || id === "home" ? ["Swap I/O 0.3 MB/s"] : []),
+        "Storage 220 GB free of 500 GB",
       ]);
       expect(metrics.detail).toBe(metrics.tooltipLines.join(". "));
     },
@@ -284,7 +451,7 @@ describe("host status metrics", () => {
         totalStorageBytes: 500.5 * gib,
         storageMountPoint: "/srv/data",
       }).tooltipLines,
-    ).toContain("Storage (/srv/data) 0 GiB free of 500.5 GiB");
+    ).toContain("Storage (/srv/data) 0 GB free of 500.5 GB");
   });
   it("keeps CPU available with missing optional readings from older servers", () => {
     const { availableMemoryBytes: _memory, ...olderSample } = available;

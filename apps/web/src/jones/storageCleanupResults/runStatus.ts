@@ -1,6 +1,6 @@
 import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts";
 import { formatBytes } from "../../lib/formatBytes.ts";
-import { formatDayAwareTimestamp, resolveHour12 } from "../../timestampFormat.ts";
+import { formatDayAwareTimestamp, resolveHour12 } from "../../lib/timestampClock.ts";
 
 export type CleanupOperation = NonNullable<StorageCleanupReport["operation"]>;
 export type CleanupRequest = {
@@ -68,6 +68,7 @@ export function cleanupReportSummary(report: StorageCleanupReport) {
 }
 
 export function cleanupRequestSummary(request: CleanupRequest) {
+  if (request.status === "running" && request.detail) return request.detail;
   const label = cleanupOperationLabel(request.operation);
   switch (request.status) {
     case "queued":

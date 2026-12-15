@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { BrainIcon, HouseIcon } from "lucide-react";
 import { PersonalMachineSymbol } from "../devicePresentation/PersonalMachineSymbol";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
@@ -9,8 +10,11 @@ import {
   sidebarAppearancePresetName,
   type SidebarAppearance,
 } from "./model";
+import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
+import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
 import { ThreadTitleBrightnessSlider } from "./ThreadTitleBrightnessSlider";
 import { useSidebarAppearanceHostContext } from "./useSidebarAppearanceHost";
+import { useThreadBoardAppearanceControls } from "./useThreadBoardAppearance";
 import { useState } from "react";
 
 const labels = {
@@ -18,6 +22,8 @@ const labels = {
   workstreamSpacing: "Spacing",
   workstreamTitleWeight: "Title weight",
   workstreamTitleBrightness: "Workstream title brightness",
+  workstreamFilterButtons: "Header filter buttons",
+  workstreamAccentLine: "Left accent line",
   pillBackgroundOpacity: "Pill background",
   countStyle: "Thread count",
   deviceLabel: "Device name",
@@ -38,6 +44,7 @@ function optionLabel(field: LookField, value: string | number) {
 
 export function SidebarAppearanceControls() {
   const host = useSidebarAppearanceHostContext();
+  const boardControls = useThreadBoardAppearanceControls();
   const [message, setMessage] = useState("");
   const preset = sidebarAppearancePresetName(host.presented);
   const differences = (
@@ -161,10 +168,36 @@ export function SidebarAppearanceControls() {
         />
       </section>
       <section className="space-y-3">
+        <h3 className="text-sm font-medium">
+          <T>Status filter pills</T>
+        </h3>
+        <StatusPillAppearanceControls
+          appearance={boardControls.appearance}
+          onSet={boardControls.set}
+          onPatch={boardControls.patch}
+          variant="compact"
+          idPrefix="sidebar-panel"
+        />
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-sm font-medium">
+          <T>Agents pill &amp; Jarvis status</T>
+        </h3>
+        <RunningAgentsPillAppearanceControls
+          appearance={boardControls.appearance}
+          onSet={boardControls.set}
+          onPatch={boardControls.patch}
+          variant="compact"
+          idPrefix="sidebar-panel-agents"
+        />
+      </section>
+      <section className="space-y-3">
         <h3 className="text-sm font-medium">Workstreams</h3>
         {field("workstreamSpacing")}
         {field("workstreamTitleWeight")}
         {field("workstreamTitleBrightness")}
+        {field("workstreamFilterButtons")}
+        {field("workstreamAccentLine")}
         {field("pillBackgroundOpacity")}
         {field("countStyle")}
       </section>
@@ -200,9 +233,10 @@ export function SidebarAppearanceControls() {
           : `Stored record: written (${differences} fields differ from the default). Reset all removes it.`}
       </p>
       <p className="text-xs text-muted-foreground">
-        Saved in this browser profile only. Presets change the nine look fields and keep title
-        brightness. Card size changes thread cards only; chat text, interface font and zoom are
-        untouched.
+        <T>
+          Saved in this browser profile only. Presets keep thread title brightness. Card size
+          applies to thread cards only.
+        </T>
       </p>
       <p role="status" className="text-xs">
         {host.saveFailed ? "Couldn't save; showing the saved appearance." : message}

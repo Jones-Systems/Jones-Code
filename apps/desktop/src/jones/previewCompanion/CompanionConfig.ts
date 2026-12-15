@@ -33,6 +33,10 @@ export class CompanionConfig extends Context.Service<
 
 export const browserOnlyStartup = (config: DesktopCompanionConfig): boolean => config.browserOnly;
 
+export const isBrowserOnly = Effect.flatMap(CompanionConfig, (config) =>
+  Effect.map(config.get, browserOnlyStartup),
+);
+
 const CompanionConfigJson = Schema.fromJsonString(DesktopCompanionConfig);
 const encodeConfig = Schema.encodeEffect(CompanionConfigJson);
 const decodeConfigJson = Schema.decodeEffect(CompanionConfigJson);
@@ -41,6 +45,7 @@ const decodeConfig = Schema.decodeEffect(DesktopCompanionConfig);
 const make = Effect.gen(function* () {
   const productLocked = yield* DesktopConfig.DesktopConfig.pipe(
     Effect.map((config) => config.previewCompanionProduct),
+    // oxlint-disable-next-line t3code/require-error-cause -- CompanionConfigError reports only its failed operation; adding a cause field is outside this upstream sync.
     Effect.mapError(() => new CompanionConfigError({ operation: "read" })),
   );
   const fs = yield* FileSystem.FileSystem;
@@ -48,6 +53,7 @@ const make = Effect.gen(function* () {
   const crypto = yield* SecureRandom.SecureRandom;
   const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
   const directory = yield* identity.resolveUserDataPath.pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- CompanionConfigError reports only its failed operation; adding a cause field is outside this upstream sync.
     Effect.mapError(() => new CompanionConfigError({ operation: "read" })),
   );
   const target = path.join(directory, "jones-preview-companion.json");
@@ -74,6 +80,7 @@ const make = Effect.gen(function* () {
         );
     },
     (effect) =>
+      // oxlint-disable-next-line t3code/require-error-cause -- CompanionConfigError reports only its failed operation; adding a cause field is outside this upstream sync.
       effect.pipe(Effect.mapError(() => new CompanionConfigError({ operation: "write" }))),
   );
   const initial =
@@ -81,13 +88,17 @@ const make = Effect.gen(function* () {
       ? {
           enabled: false,
           environmentId: null,
-          hostId: yield* crypto
-            .uuidV4()
-            .pipe(Effect.mapError(() => new CompanionConfigError({ operation: "identity" }))),
+          hostId: yield* (
+            crypto
+              .uuidV4()
+              // oxlint-disable-next-line t3code/require-error-cause -- CompanionConfigError reports only its failed operation; adding a cause field is outside this upstream sync.
+              .pipe(Effect.mapError(() => new CompanionConfigError({ operation: "identity" })))
+          ),
           label: "Browser host",
           browserOnly: productLocked,
         }
       : yield* decodeConfigJson(raw).pipe(
+          // oxlint-disable-next-line t3code/require-error-cause -- CompanionConfigError reports only its failed operation; adding a cause field is outside this upstream sync.
           Effect.mapError(() => new CompanionConfigError({ operation: "decode" })),
         );
   if (productLocked && !initial.browserOnly) {
@@ -109,6 +120,7 @@ const make = Effect.gen(function* () {
           const next = yield* decodeConfig({
             ...input,
             hostId: current.hostId,
+            // oxlint-disable-next-line t3code/require-error-cause -- CompanionConfigError reports only its failed operation; adding a cause field is outside this upstream sync.
           }).pipe(Effect.mapError(() => new CompanionConfigError({ operation: "decode" })));
           yield* write(next);
           return [next, next] as const;
@@ -120,8 +132,7 @@ const make = Effect.gen(function* () {
 export const layer = Layer.effect(CompanionConfig, make);
 
 export const prepareStartup = Effect.gen(function* () {
-  const config = yield* CompanionConfig;
-  if (browserOnlyStartup(yield* config.get)) {
+  if (yield* isBrowserOnly) {
     yield* (yield* DesktopAppSettings.DesktopAppSettings).setLocalEnvironmentEnabled(false);
   }
 });

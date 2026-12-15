@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic protocol files are removed by their creating fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic protocol files are removed by their creating fixture.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 import {
   NativePreparationRefusal,
+  preparationFailureChain,
   prepareNativeContinuationReceipt,
   recordNativePreparationRefusal,
 } from "./nativePreparation.ts";
@@ -334,3 +335,33 @@ it("admits only one of two concurrent backend preparation calls", async () =>
     }
     expect(calls).toBe(1);
   }));
+
+it("names a preparation failure chain without messages or payloads", () => {
+  const secret = "SYNTHETIC_SECRET_VALUE";
+  const sqlite = Object.assign(new Error(`database ${secret}`), { code: "ERR_SQLITE_ERROR" });
+  const failure = {
+    _tag: "ServerSelfUpdateError",
+    reason: `Could not prepare ${secret}.`,
+    cause: {
+      _tag: "SqlError",
+      reason: { _tag: "LockTimeoutError", message: secret },
+      cause: {
+        _tag: "Wrapper",
+        reason: secret,
+        cause: { _tag: "CheckoutError", reason: "unavailable", cause: sqlite },
+      },
+    },
+  };
+  const chain = preparationFailureChain(failure);
+  expect(chain).toEqual([
+    "ServerSelfUpdateError",
+    "SqlError(LockTimeoutError)",
+    "Wrapper",
+    "CheckoutError(unavailable)",
+    "Error(ERR_SQLITE_ERROR)",
+  ]);
+  expect(JSON.stringify(chain)).not.toContain(secret);
+  let deep: unknown = "a string cause is not read";
+  for (let depth = 0; depth < 20; depth++) deep = { _tag: "Layer", cause: deep };
+  expect(preparationFailureChain(deep)).toHaveLength(8);
+});

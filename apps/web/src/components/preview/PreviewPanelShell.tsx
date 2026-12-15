@@ -1,3 +1,4 @@
+import { useInlineRightPanelWorkspaceInset } from "../../jones/focusMode/mainWorkspaceInsets";
 import { PanelFindScope } from "../../jones/panelFind/PanelFind";
 import {
   type CSSProperties,
@@ -17,6 +18,7 @@ import { canReturnFocusTo, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { cn } from "~/lib/utils";
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
+import { useGT } from "gt-react";
 
 export type PreviewPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
 
@@ -29,6 +31,8 @@ interface PreviewPanelShellProps {
   maximized?: boolean;
   inlineSize?: PreviewPanelInlineSize;
   open?: boolean;
+  /** Resolve the return target after unmount, when controls hidden by the panel are visible again. */
+  restoreFocusOnUnmount?: (origin: HTMLElement | null) => HTMLElement | null;
   /** Use a distinct key per surface to keep remembered widths independent. */
   widthStorageKey?: string;
   defaultWidth?: number;
@@ -67,19 +71,36 @@ function returnFocus(host: HTMLElement, origin: HTMLElement | null) {
   return toggle !== null && ownerDocument.activeElement === toggle;
 }
 
+// A pointer press on the toggle takes focus from the panel before its click closes it, and
+// unmounting the panel moves the toggle, which drops that focus to the body.
+function holdsPanelFocus(host: HTMLElement, pressedToggle: HTMLElement | null) {
+  const { activeElement, body } = host.ownerDocument;
+  return (
+    host.contains(activeElement) ||
+    (pressedToggle !== null && (activeElement === pressedToggle || activeElement === body))
+  );
+}
+
 function PreviewPanelShellFrame(
   props: PreviewPanelShellProps & { inlineSize: PreviewPanelInlineSize },
 ) {
-  const panelArea = workspaceAreaProps("panel", 4, props.workspaceLabel ?? "Workspace panel");
+  const gt = useGT();
+  const panelArea = workspaceAreaProps("panel", 4, props.workspaceLabel ?? gt`Workspace panel`);
   const isInline = props.mode === "inline";
   const collapsible = isInline && props.open !== undefined;
+  const restoreFocusOnUnmount = props.restoreFocusOnUnmount ?? collapsible;
   const open = props.open ?? true;
   const maximized = props.maximized ?? false;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const returnedFocus = useRef(false);
   const focusOrigin = useRef<HTMLElement | null>(null);
   const lastBlurred = useRef<EventTarget | null>(null);
+  const pressedToggle = useRef<HTMLElement | null>(null);
   const { width, handlers, observeRow } = props.inlineSize;
+  // Keep fixed overlays (toasts and floating input requests) inside the main panel beside this one.
+  useInlineRightPanelWorkspaceInset(hostRef, {
+    enabled: isInline && !maximized,
+  });
   // Width animates only for an open or close. Any other width change disables
   // the transition in the same commit that changes the width, so the browser
   // never starts one; the next open or close re-enables it in its own commit,
@@ -122,18 +143,24 @@ function PreviewPanelShellFrame(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- on unmount, returns DOM focus to where it came from if removal dropped it on the body
   useLayoutEffect(() => {
     const host = hostRef.current;
-    if (!host || !collapsible) return;
+    if (!host || !restoreFocusOnUnmount) return;
     return () => {
-      if (!host.contains(host.ownerDocument.activeElement) && !returnedFocus.current) return;
+      const heldFocus = holdsPanelFocus(host, pressedToggle.current);
+      if (!heldFocus && !returnedFocus.current) return;
+      const toggle = heldFocus ? pressedToggle.current : null;
       const origin = focusOrigin.current;
       // Unmount moves the toggle; restore focus at its committed location if removal sent focus to body.
       queueMicrotask(() => {
-        if (host.ownerDocument.activeElement === host.ownerDocument.body) {
-          returnFocus(host, origin);
+        const active = host.ownerDocument.activeElement;
+        if (active === host.ownerDocument.body || (toggle !== null && active === toggle)) {
+          returnFocus(
+            host,
+            typeof restoreFocusOnUnmount === "function" ? restoreFocusOnUnmount(origin) : origin,
+          );
         }
       });
     };
-  }, [collapsible, hostRef]);
+  }, [restoreFocusOnUnmount, hostRef]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus out of the host and sets inert on it before a collapse paints
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -141,11 +168,14 @@ function PreviewPanelShellFrame(
     const collapsed = collapsible && !open;
     if (!collapsed) returnedFocus.current = false;
     // Move focus before making its current owner inert, while the toggle is reachable.
-    if (collapsed && host.contains(host.ownerDocument.activeElement)) {
+    if (collapsed && holdsPanelFocus(host, pressedToggle.current)) {
       returnedFocus.current = returnFocus(host, focusOrigin.current);
     }
-    // An origin belongs to one open; the next one records its own.
-    if (collapsed) focusOrigin.current = null;
+    // An origin and a press belong to one open; the next one records its own.
+    if (collapsed) {
+      focusOrigin.current = null;
+      pressedToggle.current = null;
+    }
     host.toggleAttribute("inert", collapsed);
   }, [collapsible, open, hostRef]);
   return (
@@ -154,6 +184,10 @@ function PreviewPanelShellFrame(
       onFocus={rememberFocusOrigin}
       onBlur={(event) => {
         lastBlurred.current = event.target;
+        const to = event.relatedTarget;
+        // :active is set by the press itself, so keyboard focus on the toggle keeps it.
+        pressedToggle.current =
+          to instanceof HTMLElement && to.matches("[data-right-panel-toggle]:active") ? to : null;
       }}
       {...(props.workspaceArea ? panelArea : {})}
       data-workspace-focus-key={props.workspaceFocusKey}
@@ -191,12 +225,13 @@ function PreviewPanelShellFrame(
     >
       {isInline && !maximized ? <RightPanelResizeHandle handlers={handlers} /> : null}
       {/* Content stays pinned to the right edge, so closing uncovers the chat
-          instead of sliding the tab bar under the title bar controls. */}
+          instead of sliding the tab bar under the title bar controls. The width
+          is passed through explicitly because the property does not inherit. */}
       <div
         className={cn(
           "h-full min-h-0 w-full",
           collapsible && "overflow-clip",
-          collapsible && !maximized && "flex justify-end",
+          collapsible && !maximized && "flex justify-end [--resizable-width:inherit]",
         )}
       >
         <PanelFindScope
@@ -206,7 +241,7 @@ function PreviewPanelShellFrame(
           data-find-default
           className={cn(
             "relative flex h-full min-h-0 min-w-0 flex-col",
-            collapsible && !maximized && "shrink-0",
+            collapsible && !maximized && "shrink-0 [--resizable-width:inherit]",
           )}
           style={
             collapsible && !maximized

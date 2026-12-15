@@ -8,11 +8,12 @@ import { createModelSelection } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import type { MuseSdkHost } from "./sdk.ts";
-import { museModelCapabilities } from "./modelCatalog.ts";
 import { makeMuseTextGeneration } from "./textGeneration.ts";
+import { museModelCapabilities } from "./modelCatalog.ts";
 
 const settings = Schema.decodeSync(MuseSettings)({ enabled: true });
 const modelSelection = createModelSelection(
@@ -351,6 +352,62 @@ it.layer(NodeServices.layer)("Muse text generation", (it) => {
     }),
   );
 
+  it.effect("explains a failed turn by Muse's error category", () =>
+    Effect.gen(function* () {
+      const message = "API error 429: raw provider text";
+      const cases = [
+        {
+          error: { kind: "modelError", quota: { limitKind: "tierLimit", resetsAtMs: 1 } },
+          detail: "Muse Code usage limit reached. Try again after it resets.",
+        },
+        {
+          // Credential proxies can refuse with a 429 quota message and no quota object.
+          error: { kind: "modelError", message: "upstream 429: quota exceeded for this key" },
+          detail: "Muse Code usage limit reached. Try again after it resets.",
+        },
+        {
+          error: { kind: "authRequired" },
+          detail: "Muse Code is not signed in. Run `muse login` on this T3 server host.",
+        },
+        {
+          error: { kind: "modelError" },
+          detail: "Muse Code's model request failed. Try again or choose another Muse model.",
+        },
+        {
+          error: { kind: "stepLimit" },
+          detail:
+            "Muse Code text generation failed. Check Muse login and availability on this T3 server host.",
+        },
+        {
+          reason: "upstream 429: quota exceeded for this key",
+          detail: "Muse Code usage limit reached. Try again after it resets.",
+        },
+        {
+          reason: "raw provider refusal",
+          detail:
+            "Muse Code text generation failed. Check Muse login and availability on this T3 server host.",
+        },
+      ];
+      for (const { error, reason, detail } of cases) {
+        const raw = error === undefined ? reason : "message" in error ? error.message : message;
+        const test = fixture((emit) =>
+          emit("turn/completed", {
+            terminal: "failed",
+            ...(error === undefined
+              ? { reason }
+              : { error: { message, ...error, retryable: false } }),
+          }),
+        );
+        const service = yield* test.make;
+        const failure = yield* service.generateThreadTitle(titleInput).pipe(Effect.flip);
+        expect(failure).toMatchObject({ _tag: "TextGenerationError", detail });
+        expect(failure.detail).not.toContain(raw);
+        expect(failure.cause).toMatchObject({ cause: { message: raw } });
+        expect(test.host.close).toHaveBeenCalledOnce();
+      }
+    }),
+  );
+
   it.effect("settles a completed turn even when its start acknowledgement never arrives", () =>
     Effect.gen(function* () {
       const test = fixture(finish('{"title":"Fix login form"}'), false);
@@ -374,13 +431,19 @@ it.layer(NodeServices.layer)("Muse text generation", (it) => {
     }),
   );
 
-  it.effect("releases the host when interrupted after the turn starts", () =>
+  it.effect("gives up on an unanswered branch name after its response timeout", () =>
     Effect.gen(function* () {
       const test = fixture();
       const service = yield* test.make;
-      const fiber = yield* service.generateThreadTitle(titleInput).pipe(Effect.forkChild);
+      const pending = yield* service
+        .generateBranchName({ ...titleInput, responseTimeout: "20 seconds" })
+        .pipe(Effect.flip, Effect.forkChild);
       yield* Effect.promise(() => test.started);
-      yield* Fiber.interrupt(fiber);
+      yield* TestClock.adjust("20 seconds");
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        _tag: "TextGenerationError",
+        detail: "Timed out after 20 seconds.",
+      });
       expect(test.host.close).toHaveBeenCalledOnce();
     }),
   );

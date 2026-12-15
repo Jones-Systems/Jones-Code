@@ -23,6 +23,10 @@
       "to": "apps/web/src/jones/repoFreshness/RepoFreshnessSettings.tsx"
     },
     {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.tsx"
+    },
+    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/repoFreshnessRpc.ts"
     }

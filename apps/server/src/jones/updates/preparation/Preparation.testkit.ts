@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- server code uses Node built-ins directly; reads the host wall clock deliberately
 // Synthetic homes, Actions artifacts and stand-in tools for the preparation tests and the packaged
 // worker smoke. Nothing here reads real state, credentials or the network.
 import * as NodeCrypto from "node:crypto";
@@ -123,7 +123,9 @@ export async function makePreparationHome(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-preparation-test-")),
   );
   const base = NodePath.join(root, "home");
-  const active = NodePath.join(base, "runtime", "versions", activeReceipt.version);
+  const runtime = NodePath.join(base, "runtime");
+  await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
+  const active = NodePath.join(runtime, "versions", activeReceipt.version);
   await writePayload(active, { darwin: activeReceipt.platform === "darwin" });
   await NodeFSP.writeFile(
     NodePath.join(active, QUALIFIED_RUNTIME_RECEIPT),
@@ -149,7 +151,8 @@ export async function makePreparationHome(
     dbPath: NodePath.join(userdata, "statev2.sqlite"),
     cacheRoot: NodePath.join(base, "runtime", "jones-actions"),
     tools,
-    remove: () => NodeFSP.rm(root, { recursive: true, force: true }),
+    remove: () =>
+      NodeFSP.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
   };
 }
 

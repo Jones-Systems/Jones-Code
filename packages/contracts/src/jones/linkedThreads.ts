@@ -9,6 +9,7 @@ import { RuntimeMode, ProviderInteractionMode } from "../providerPolicy.ts";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
 } from "../orchestratorMcp.ts";
 
 const text = (max: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max));
@@ -103,6 +104,17 @@ export const LinkedThreadsListResult = Schema.Struct({
   environmentId: EnvironmentId,
   links: Schema.Array(LinkedThreadLink),
   siblings: Schema.Array(Schema.Struct({ via: ThreadEndpointRef, link: LinkedThreadLink })),
+  /** Present when the calling thread looks up its own side conversations. */
+  sideChats: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        title: Schema.String,
+        link: Schema.String,
+        archived: Schema.Boolean,
+      }),
+    ),
+  ),
   truncated: Schema.Boolean,
 });
 export type LinkedThreadsListResult = typeof LinkedThreadsListResult.Type;
@@ -241,5 +253,6 @@ export const ThreadHandoffToolResult = Schema.Struct({
     }),
   ),
   detail: Schema.optionalKey(Schema.String),
+  remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
 });
 export type ThreadHandoffToolResult = typeof ThreadHandoffToolResult.Type;

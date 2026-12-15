@@ -61,8 +61,11 @@ export const createCiStatus = ({
           runners: { state: "unavailable", reasons: [reason], items: [] },
         }));
       const project = selected[0];
-      const api = registry.get(SourceControlProviderKind.make("github"));
-      const githubCi = registry.getCi?.(SourceControlProviderKind.make("github")) ?? null;
+      const api = yield* registry.get(SourceControlProviderKind.make("github"));
+      const githubCi =
+        registry.getCi === undefined
+          ? null
+          : yield* registry.getCi(SourceControlProviderKind.make("github"));
       if (project === undefined)
         return yield* unavailable(
           "No configured GitHub repositories match this organization and host.",

@@ -1,0 +1,38 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "thread-attachment-forwarding",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/LinkedAttachmentSend.ts",
+    "apps/server/src/jones/mcp/ThreadAttachmentForwarding.ts",
+    "apps/server/src/jones/mcp/threadAttachmentBundle.ts",
+    "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/mcp/ThreadAttachmentForwarding.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/mcp/ThreadAttachmentForwarding.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/attachment/handlers.ts",
+      "to": "apps/server/src/jones/mcp/threadAttachmentBundle.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/mcp/LinkedAttachmentSend.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/threadAttachmentForwarding.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/threadAttachmentForwarding.ts"
+    }
+  ]
+}

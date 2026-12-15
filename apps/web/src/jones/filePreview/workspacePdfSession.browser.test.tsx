@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { BrowserDocumentFrame } from "../../components/files/BrowserDocumentFrame";
@@ -75,6 +76,8 @@ it("bridges resource position across grant renewal and revision remounts without
       />
     );
   };
+  // Keep the cold mock import out of the first load assertion's polling window.
+  await import("../../components/files/PdfPreview");
   await using screen = await render(view("first-grant", "one"));
   await vi.waitFor(() => expect(loads).toEqual(["first-grant"]));
   expect(screen.container.querySelector("iframe")).toBeNull();

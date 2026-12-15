@@ -1,0 +1,11 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "pointer-cursors",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/pointerCursors/pointerCursors.css",
+    "apps/web/src/jones/pointerCursors/pointerCursors.browser.test.tsx"
+  ],
+  "hookPaths": ["apps/web/src/index.css"],
+  "tombstones": [],
+  "allowedImports": []
+}

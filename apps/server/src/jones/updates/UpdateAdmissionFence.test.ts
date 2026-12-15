@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as Scope from "effect/Scope";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -103,6 +104,31 @@ const scriptedInstall =
     });
 
 describe("UpdateAdmissionFence", () => {
+  it.effect("protects active provider installs, and refuses new installs while raised", () =>
+    Effect.gen(function* () {
+      const fence = yield* attachedFence;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* fence.providerUpdateUse;
+          yield* fence.providerUpdateUse;
+          assert.strictEqual(yield* fence.activeProviderUpdateCount, 2);
+          for (const mode of ["manual", "automatic"] as const) {
+            const ticket = yield* fence.raise(mode);
+            assert.isFalse(yield* fence.isOpen);
+            assert.isFalse(yield* ticket.handOff);
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(fence.providerUpdateUse)));
+            yield* ticket.release;
+          }
+        }),
+      );
+      assert.strictEqual(yield* fence.activeProviderUpdateCount, 0);
+      const ticket = yield* fence.raise("automatic");
+      assert.isTrue(yield* ticket.handOff);
+      yield* ticket.accept;
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(fence.providerUpdateUse)));
+    }),
+  );
+
   it.effect("an open fence admits all work without recording anything", () =>
     Effect.gen(function* () {
       const fence = yield* attachedFence;
@@ -122,9 +148,7 @@ describe("UpdateAdmissionFence", () => {
       yield* fence.admit(detach);
       yield* fence.admit([]);
       for (const type of EffectOutbox.PROCESS_BOUND_EFFECT_TYPES) {
-        const refused = yield* fence
-          .admit([{ request: { type } }])
-          .pipe(Effect.match({ onSuccess: () => false, onFailure: () => true }));
+        const refused = yield* fence.admit([{ request: { type } }]).pipe(Effect.isFailure);
         assert.isTrue(refused, type);
       }
     }),
@@ -1087,6 +1111,73 @@ describe("native use participation in the actual update fence", () => {
       );
       yield* fence.withLauncherHandoff(mixed, (error) => error === "rejected").pipe(Effect.exit);
       assert.equal((yield* fence.nativeUse.pipe(Effect.scoped, Effect.result))._tag, "Failure");
+    }),
+  );
+});
+
+describe("terminal work admission", () => {
+  const terminalRefusal = (fence: FenceService) =>
+    fence.terminalUse.pipe(
+      Effect.scoped,
+      Effect.match({ onSuccess: () => undefined, onFailure: (error) => error.phase }),
+    );
+
+  it.effect("withdraws a ticket raised while a terminal launch or write is in flight", () =>
+    Effect.gen(function* () {
+      const fence = yield* Fence.make;
+      const operation = yield* Scope.make();
+      yield* fence.terminalUse.pipe(Scope.provide(operation));
+      const ticket = yield* fence.raise("automatic");
+      // Finishing the request does not make the earlier quiet check current again.
+      yield* Scope.close(operation, Exit.void);
+      assert.isFalse(yield* ticket.handOff);
+      yield* ticket.release;
+
+      const retry = yield* fence.raise("automatic");
+      assert.isTrue(yield* retry.handOff);
+      assert.strictEqual(yield* terminalRefusal(fence), "handing-off");
+      yield* retry.release;
+      assert.isUndefined(yield* terminalRefusal(fence));
+    }),
+  );
+
+  it.effect("manual recovery can hand off with an existing terminal operation", () =>
+    Effect.gen(function* () {
+      const fence = yield* Fence.make;
+      yield* fence.terminalUse;
+      const ticket = yield* fence.raise("manual");
+      assert.strictEqual(yield* terminalRefusal(fence), "installing");
+      assert.isTrue(yield* ticket.handOff);
+      yield* ticket.accept;
+      assert.strictEqual(yield* terminalRefusal(fence), "accepted");
+    }),
+  );
+});
+
+describe("scheduled dispatch refusal policy", () => {
+  it.effect("fails a timed run at once and holds any other dispatch until admission reopens", () =>
+    Effect.gen(function* () {
+      const fence = yield* Fence.make;
+      const ticket = yield* fence.raise("automatic");
+      assert.isTrue(yield* ticket.handOff);
+      const dispatch = fence.admit(start);
+
+      // A timed run is found again by the next scan, so it must not park a worker.
+      const refused = yield* Effect.exit(
+        Fence.holdScheduledDispatch(Option.some(fence), dispatch).pipe(
+          Effect.provideService(Fence.ScheduledDispatchRefusal, "refuse"),
+        ),
+      );
+      assert.isTrue(Fence.isUpdateAdmissionRefusal(failure(refused)));
+
+      // A webhook delivery or manual run has no retry loop of its own, so it waits.
+      const waiting = yield* Fence.holdScheduledDispatch(Option.some(fence), dispatch).pipe(
+        Effect.forkChild,
+      );
+      yield* Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, { discard: true });
+      assert.isUndefined(waiting.pollUnsafe());
+      assert.isTrue(yield* ticket.release);
+      yield* Fiber.join(waiting);
     }),
   );
 });

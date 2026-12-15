@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Git index stat data needs bigint lstat, which FileSystem lacks.
+// oxlint-disable effecttsgo/node-builtin-import -- Git index stat data needs bigint lstat, which FileSystem lacks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
@@ -49,6 +49,7 @@ const CACHE_INDEX_CONFIG = [
   // Private builds must not run the repository's hooks.
   "core.hooksPath=/dev/null",
   "checkout.workers=0",
+  "submodule.recurse=false",
 ].flatMap((setting) => ["-c", setting]);
 
 // How a case- and normalization-insensitive volume such as default APFS compares names.
@@ -115,6 +116,9 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   let generation = 0;
   const { cacheDir, execute } = input;
 
+  const completeStdout = (result: GitVcsDriver.ExecuteGitResult) =>
+    result.exitCode === 0 && !result.stdoutTruncated ? result.stdout : null;
+
   const git = (
     operation: string,
     cwd: string,
@@ -127,9 +131,10 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       args,
       allowNonZeroExit: true,
       timeoutMs: null,
+      maxOutputBytes: MAX_LIST_BYTES,
       ...(env ? { env } : {}),
     }).pipe(
-      Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)),
+      Effect.map(completeStdout),
       Effect.orElseSucceed(() => null),
     );
 
@@ -280,6 +285,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       try: async () => {
         const stats: Array<IndexEntryStat | undefined> = [];
         for (let start = 0; start < paths.length; start += STAT_BATCH) {
+          // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- one stat per tracked file; a fiber each is too slow here
           const batch = await Promise.all(
             paths.slice(start, start + STAT_BATCH).map((entryPath) =>
               NodeFSP.lstat(`${root}/${entryPath}`, { bigint: true }).then(
@@ -332,6 +338,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   ) {
     return yield* Effect.tryPromise({
       try: () =>
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- one stat per tracked file; a fiber each is too slow here
         Promise.all(
           directories.map((directory) =>
             NodeFSP.lstat(directory === "" ? root : `${root}/${directory}`, { bigint: true }).then(
@@ -367,6 +374,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     const root = path.join(entryDirectory, "files");
     yield* Effect.tryPromise({
       try: () =>
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- one stat per tracked file; a fiber each is too slow here
         Promise.all(
           list.map((directory) =>
             NodeFSP.utimes(directory === "" ? root : `${root}/${directory}`, 1_000_000, 1_000_000),
@@ -447,7 +455,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         allowNonZeroExit: true,
         maxOutputBytes: MAX_LIST_BYTES,
         ...(stdin === undefined ? {} : { stdin }),
-      }).pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
+      }).pipe(Effect.map(completeStdout));
     return yield* Effect.gen(function* () {
       if ((yield* run([...CACHE_INDEX_CONFIG, "read-tree", tree])) === null) return true;
       const files = yield* run(["ls-files", "-z"]);
@@ -474,7 +482,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       allowNonZeroExit: true,
       maxOutputBytes: MAX_LIST_BYTES,
     }).pipe(
-      Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)),
+      Effect.map(completeStdout),
       Effect.orElseSucceed(() => null),
     );
     return output === null || namesFilter(output);
@@ -492,14 +500,17 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   );
 
   const gitDirOf = Effect.fn("WorktreeCheckoutCache.gitDirOf")(function* (worktreePath: string) {
-    const contents = yield* fileSystem.readFileString(path.join(worktreePath, ".git"));
-    const gitDir = contents.match(/^gitdir: (.+)$/m)?.[1];
-    if (gitDir === undefined) {
+    const contents = (yield* fileSystem.readFileString(path.join(worktreePath, ".git"))).replace(
+      /[\r\n]+$/u,
+      "",
+    );
+    const prefix = "gitdir: ";
+    if (!contents.startsWith(prefix) || contents.length === prefix.length) {
       return yield* new WorktreeCheckoutCacheError({
         detail: `${worktreePath} is not a linked worktree`,
       });
     }
-    return path.resolve(worktreePath, gitDir.trim());
+    return path.resolve(worktreePath, contents.slice(prefix.length));
   });
 
   /**
@@ -512,6 +523,13 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     readonly refName: string;
     readonly checkoutWorkers: string;
     readonly lockReason?: string | undefined;
+    readonly managed?: {
+      readonly beforeAdd: Effect.Effect<void, GitCommandError>;
+      readonly verifyCreated: Effect.Effect<void, GitCommandError>;
+      readonly verifyAbsent: Effect.Effect<void, GitCommandError>;
+      readonly checkoutEmpty: Effect.Effect<{ readonly commit: string }, GitCommandError>;
+      readonly preserve: Effect.Effect<void>;
+    };
   }) {
     if (!(yield* gitSupported)) return false;
     const worktreePath = path.resolve(input.cwd, input.worktreePath);
@@ -521,6 +539,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (entries.length === 0) return false;
     // A clone only works within one volume.
     const parent = path.dirname(worktreePath);
+    if (input.managed) yield* input.managed.beforeAdd;
     yield* fileSystem.makeDirectory(parent, { recursive: true }).pipe(Effect.ignore);
     const [bucketInfo, parentInfo] = yield* Effect.all([
       fileSystem.stat(requested.bucket),
@@ -556,16 +575,23 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
 
       const files = path.join(base.directory, "files");
+      if (input.managed) yield* input.managed.verifyCreated;
       // The worktree folder already holds Git's `.git` file, so its entries are cloned one by one.
       yield* Effect.forEach(
         yield* fileSystem.readDirectory(files),
-        (name) => clone(path.join(files, name), path.join(worktreePath, name)),
+        (name) => {
+          const copy = clone(path.join(files, name), path.join(worktreePath, name));
+          // Interrupting the wait cannot prove a native clone stopped writing.
+          const managed = input.managed;
+          return managed ? copy.pipe(Effect.onInterrupt(() => managed.preserve)) : copy;
+        },
         { discard: true },
       );
       // Checked again: a file added during the clone would otherwise come along unnoticed.
       if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
       // A tracked hooks folder only exists once the files do; Git would have run this hook.
       if (yield* fileSystem.exists(target.indexHook)) return null;
+      if (input.managed) yield* input.managed.verifyCreated;
       const restated = yield* restate({
         source: path.join(base.directory, "index"),
         target: path.join(yield* gitDirOf(worktreePath), "index"),
@@ -600,11 +626,14 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (yield* writesWithFilter(worktreePath, changes.written)) return null;
       // Hooks off: a hook the move adds runs with Git's checkout environment there, so its
       // presence afterwards means the caller falls back to that checkout.
+      if (input.managed) yield* input.managed.verifyCreated;
       const moved = yield* git("update", worktreePath, [
         "-c",
         `checkout.workers=${input.checkoutWorkers}`,
         "-c",
         "core.hooksPath=/dev/null",
+        "-c",
+        "submodule.recurse=false",
         "read-tree",
         "-m",
         "-u",
@@ -614,23 +643,25 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (moved === null || (yield* fileSystem.exists(target.indexHook))) return null;
       return target;
     });
-    const rollback = (
-      input.lockReason
+    const rollback =
+      input.managed?.preserve ??
+      (input.lockReason
         ? git("unlockRollback", input.cwd, ["worktree", "unlock", "--", worktreePath])
         : Effect.void
-    ).pipe(
-      Effect.andThen(
-        git("rollback", input.cwd, ["worktree", "remove", "--force", "--", worktreePath]),
-      ),
-      Effect.flatMap((removed) =>
-        removed === null
-          ? Effect.logWarning("could not remove a partially created worktree", { worktreePath })
-          : Effect.void,
-      ),
-    );
+      ).pipe(
+        Effect.andThen(
+          git("rollback", input.cwd, ["worktree", "remove", "--force", "--", worktreePath]),
+        ),
+        Effect.flatMap((removed) =>
+          removed === null
+            ? Effect.logWarning("could not remove a partially created worktree", { worktreePath })
+            : Effect.void,
+        ),
+      );
     // Registration and the rollback that undoes it can't be separated by an interruption.
     const target = yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        if (input.managed) yield* input.managed.beforeAdd;
         const registered = yield* git("register", input.cwd, [
           "worktree",
           "add",
@@ -640,12 +671,21 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
           worktreePath,
           input.refName,
         ]);
-        if (registered === null) return null;
+        if (registered === null) {
+          if (input.managed) yield* input.managed.verifyAbsent;
+          return null;
+        }
+        if (input.managed) yield* input.managed.verifyCreated;
+        const managed = input.managed;
         return yield* restore(populate).pipe(
           Effect.catch((cause) =>
-            Effect.logWarning("worktree checkout cache failed; using git worktree add", {
+            Effect.logWarning("worktree checkout cache failed", {
               cause,
             }).pipe(Effect.as(null)),
+          ),
+          Effect.filterOrElse(
+            (result) => result !== null,
+            () => (managed ? restore(managed.checkoutEmpty) : Effect.succeed(null)),
           ),
           Effect.onExit((exit) =>
             Exit.isSuccess(exit) && exit.value !== null ? Effect.void : rollback,
@@ -656,6 +696,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (target === null) return false;
 
     // `git worktree add --no-checkout` skips this hook; a normal add runs it.
+    if (input.managed) yield* input.managed.verifyCreated;
     const hook = yield* execute({
       operation: "GitVcsDriver.createWorktree.postCheckout",
       cwd: worktreePath,

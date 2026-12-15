@@ -6,6 +6,7 @@ import sidebarPinRestart, {
   assertBackendPinState,
   controlMetadataBytes,
   assertControlUnchanged,
+  shelfRowSelector,
 } from "./scenarios/sidebar-pin-restart.mjs";
 
 const fixture = { projectId: "project", threadId: "target", controlThreadId: "control" };
@@ -102,15 +103,42 @@ NodeTest.test("control metadata comparison detects unrelated edits and pin mutat
 });
 
 NodeTest.test(
+  "shelf selectors target the two-band Unassigned workstream list for pinned and unpinned states",
+  () => {
+    const pinned = shelfRowSelector("target", true);
+    const unpinned = shelfRowSelector("target", false);
+    NodeAssert.equal(
+      pinned,
+      'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) li[data-thread-item$=":target"]',
+    );
+    NodeAssert.equal(
+      unpinned,
+      'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) li[data-thread-item$=":target"]',
+    );
+    NodeAssert.notEqual(pinned, unpinned);
+  },
+);
+
+NodeTest.test(
   "no-action variant fails the real pin oracle without swallowing the assertion",
   async () => {
     const threads = [];
     const events = [];
+    const selection = [];
     const locator = (selector = "", role = "") => ({
       waitFor: async () => {},
-      count: async () => (selector.includes(":has(") || role === "Unpin thread" ? 0 : 1),
+      count: async () =>
+        (!selector.includes(":not(:has(") &&
+          selector.includes(":has(~ li[data-personal-pinned-divider])")) ||
+        role === "Unpin thread"
+          ? 0
+          : 1,
       isVisible: async () => true,
-      click: async () => {},
+      hover: async () => selection.push(["hover", selector, role]),
+      getByText: (title, { exact }) => ({
+        waitFor: async ({ state }) => selection.push([state, selector, title, exact]),
+      }),
+      click: async () => selection.push(["click", selector, role]),
       focus: async () => {},
       getByRole: (_, { name }) => locator(selector, name),
     });
@@ -143,7 +171,7 @@ NodeTest.test(
       page: {
         locator,
         getByTestId: () => locator(),
-        waitForFunction: async () => {},
+        waitForFunction: async (_, threadId) => selection.push(["route", threadId]),
         keyboard: {
           press: async () => {
             events.push("pin-gesture");
@@ -155,5 +183,13 @@ NodeTest.test(
       message: "Scenario assertion failed: Backend target is pinned",
     });
     NodeAssert.deepEqual(events, ["read", "read"]);
+    const { threadId, title } = ctx.fixture;
+    const row = shelfRowSelector(threadId, false);
+    NodeAssert.deepEqual(selection, [
+      ["hover", row, title],
+      ["visible", '[data-slot="tooltip-popup"][data-open]', title, true],
+      ["click", row, title],
+      ["route", threadId],
+    ]);
   },
 );

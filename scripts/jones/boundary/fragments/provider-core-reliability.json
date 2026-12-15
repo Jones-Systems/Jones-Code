@@ -21,6 +21,7 @@
     "apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts",
     "apps/mobile/src/jones/threadConfiguration/outboxDrainReplay.test.ts",
     "apps/mobile/src/jones/threadConfiguration/outboxRecovery.test.ts",
+    "apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts",
     "apps/web/src/jones/threadConfiguration/providerAvailability.browser.test.tsx",
     "apps/web/src/jones/threadConfiguration/sendPaths.browser.test.tsx",
     "apps/mobile/src/jones/threadConfiguration/outboxDeliveryContract.ts",
@@ -36,6 +37,14 @@
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/mobile/src/state/thread-outbox.test.ts",
+      "to": "apps/mobile/src/jones/threadConfiguration/outboxDelivery.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/thread-outbox.test.ts",
+      "to": "packages/client-runtime/src/jones/preparedThreadTurn.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
@@ -54,10 +63,6 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
-      "to": "apps/server/src/jones/provider/StartAdmission.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ThreadFork.execution.test.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     },
     {
@@ -198,10 +203,6 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-      "to": "apps/server/src/jones/provider/StartAdmission.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     }
   ]

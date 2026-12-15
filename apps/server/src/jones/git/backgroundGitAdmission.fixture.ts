@@ -51,16 +51,18 @@ export const makeFixture = Effect.fn("GitAdmissionFixture.make")(function* (
         peakBackground = Math.max(peakBackground, activeBackground);
       }
       yield* Queue.offer(starts, label);
+      const exitCode = Deferred.await(gate).pipe(
+        Effect.as(ChildProcessSpawner.ExitCode(0)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (background) activeBackground--;
+          }),
+        ),
+      );
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
-        exitCode: Deferred.await(gate).pipe(
-          Effect.as(ChildProcessSpawner.ExitCode(0)),
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (background) activeBackground--;
-            }),
-          ),
-        ),
+        exitCode,
+        exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
         isRunning: Effect.succeed(true),
         kill: () => Deferred.succeed(gate, undefined).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),

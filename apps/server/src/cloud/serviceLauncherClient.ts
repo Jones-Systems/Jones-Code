@@ -8,17 +8,26 @@ import type { ServerSelfUpdateOutcome } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as UpdateAdmission from "../jones/updates/UpdateAdmissionFence.ts";
+import { guardFollowerLauncher } from "../jones/fleetUpdates/launcherAdmission.ts";
+import { isAutomaticActivationWithdrawn } from "../jones/updates/followerPolicy.ts";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { boundServiceLog, SERVICE_LOG_CHECK_INTERVAL_MS } from "../serviceLauncher.ts";
+import { bootServiceUnitPath } from "./bootService.ts";
 import {
+  generatedWindowsShimTarget,
+  isVersionExecutable,
+  launcherOwnsVersionsDir,
   pinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
@@ -38,10 +47,13 @@ import {
   decodeServiceLauncherParentMessage,
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
+  SERVICE_UNIT_ENV,
+  serviceUnitLogPathOf,
   type ServiceLauncherChildMessage,
   type ServiceLauncherParentMessage,
   type SupportedLauncherProtocol,
 } from "./serviceProtocol.ts";
+import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 
 export class ServiceLauncherClientError extends Schema.TaggedError<ServiceLauncherClientError>()(
   "ServiceLauncherClientError",
@@ -89,6 +101,9 @@ export class ServiceLauncherRejectedError extends Schema.TaggedError<ServiceLaun
   {
     targetVersion: Schema.String,
     reason: Schema.String,
+    /** Set only when the native launcher explicitly rejected this exact request. */
+    operationId: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -96,7 +111,7 @@ export class ServiceLauncherRejectedError extends Schema.TaggedError<ServiceLaun
   }
 }
 
-const isServiceLauncherRejected = Schema.is(ServiceLauncherRejectedError);
+export const isServiceLauncherRejected = Schema.is(ServiceLauncherRejectedError);
 const isUpdateAdmissionBusy = Schema.is(UpdateAdmission.UpdateAdmissionBusy);
 
 interface ServiceLauncherProcess {
@@ -148,6 +163,7 @@ export class ServiceLauncherClient extends Context.Service<
       witness: QualifiedTrialRuntimeWitness,
     ) => Effect.Effect<ServerSelfUpdateOutcome, ServiceLauncherClientError>;
     readonly qualifiedUpdates?: boolean;
+    readonly qualifiedPrivateStaging?: boolean;
     readonly qualifiedStaging?: boolean;
     readonly qualifiedRecovery?: boolean;
     readonly stateRecoveryPolicy?: boolean;
@@ -278,21 +294,96 @@ export const resolveServiceLauncherMode = Effect.fn("cloud.service_launcher_clie
   },
 );
 
+const repointWindowsShims = Effect.fn("cloud.service_launcher_client.repoint_windows_shims")(
+  function* (input: { readonly baseDir: string; readonly targetVersion: string }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const environment = yield* HostProcess.Environment;
+    const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
+    const realVersionsDir = yield* fs
+      .realPath(versionsDir)
+      .pipe(Effect.orElseSucceed(() => versionsDir));
+    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, "win32");
+    const installBinDir =
+      environment["T3CODE_INSTALL_BIN_DIR"] ||
+      (environment["USERPROFILE"]
+        ? path.join(environment["USERPROFILE"], ".local", "bin")
+        : undefined);
+    // The service does not see the installer's bin dir or PATH; the installer records its shim.
+    const recorded = yield* fs
+      .readFileString(path.join(path.dirname(versionsDir), "launchers"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const candidates = new Set(
+      [
+        ...(installBinDir === undefined ? [] : [path.join(installBinDir, "t3.cmd")]),
+        ...(environment["PATH"] ?? environment["Path"] ?? "")
+          .split(";")
+          .filter((directory) => directory.trim().length > 0)
+          .map((directory) => path.join(directory, "t3.cmd")),
+        ...recorded.split(/\r?\n/).filter((shim) => path.basename(shim).toLowerCase() === "t3.cmd"),
+      ]
+        .filter((shim) => path.isAbsolute(shim))
+        .map((shim) => path.resolve(shim)),
+    );
+    for (const shim of candidates) {
+      yield* Effect.gen(function* () {
+        const contents = yield* fs.readFileString(shim).pipe(Effect.option);
+        if (Option.isNone(contents)) return;
+        const current = generatedWindowsShimTarget(contents.value);
+        if (current === undefined) return;
+        // The installer may have reached the same T3 home through a junction.
+        if (
+          !isVersionExecutable(path, versionsDir, current) &&
+          !isVersionExecutable(
+            path,
+            realVersionsDir,
+            yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current)),
+          )
+        )
+          return;
+        yield* fs.writeFileString(shim, `@echo off\r\n"${target.entryPath}" %*`);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Could not move the t3 command to the updated version", {
+                launchedAs: shim,
+                cause,
+              }),
+        ),
+      );
+    }
+  },
+);
+
 export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint_launchers")(
   function* (input: { readonly baseDir: string; readonly targetVersion: string }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const environment = yield* HostProcess.Environment;
     const platform = yield* HostProcess.Platform;
+    if (platform === "win32") return yield* repointWindowsShims(input);
     if (platform !== "linux" && platform !== "darwin") return;
     const installBinDir =
       environment["T3CODE_INSTALL_BIN_DIR"] ||
       (environment["HOME"] ? path.join(environment["HOME"], ".local", "bin") : undefined);
     const candidates = new Set<string>();
     if (installBinDir !== undefined) candidates.add(path.join(installBinDir, "t3"));
-    for (const directory of (environment["PATH"] ?? "").split(":")) {
-      if (directory.length === 0) continue;
-      const candidate = path.join(directory, "t3");
+    const searchPath = environment["PATH"] ?? "";
+    const cwd = yield* HostProcess.WorkingDirectory;
+    for (const directory of searchPath.split(":")) {
+      // Like the shell, an empty entry of a nonempty PATH is the working directory.
+      if (directory.length === 0 && searchPath.length === 0) continue;
+      const candidate = path.join(directory || cwd, "t3");
+      if (directory.length === 0) {
+        // The shell passes over a working-directory entry it cannot run and keeps searching.
+        const info = yield* fs.stat(candidate).pipe(Effect.option);
+        if (Option.isNone(info) || info.value.type !== "File" || (info.value.mode & 0o111) === 0) {
+          continue;
+        }
+        candidates.add(candidate);
+        break;
+      }
       if (
         yield* fs.exists(candidate).pipe(
           Effect.catch((cause) =>
@@ -308,6 +399,18 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
       }
     }
     const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
+    const realVersionsDir = yield* fs
+      .realPath(versionsDir)
+      .pipe(Effect.orElseSucceed(() => versionsDir));
+    // The service does not see the installer's bin dir or PATH; the installer records its launcher.
+    const recorded = yield* fs
+      .readFileString(path.join(path.dirname(versionsDir), "launchers"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    for (const launcher of recorded.split(/\r?\n/)) {
+      if (path.isAbsolute(launcher) && path.basename(launcher) === "t3") {
+        candidates.add(path.resolve(launcher));
+      }
+    }
     const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
     for (const launchedAs of candidates) {
       yield* Effect.scoped(
@@ -326,12 +429,14 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
             ? path.resolve(path.dirname(launchedAs), linkTarget.value)
             : yield* readPosixLauncherTarget(launchedAs);
           if (current === undefined) return;
-          const relative = path.relative(versionsDir, current);
+          // The installer may have reached the same T3 home through a symlink.
           if (
-            relative.length === 0 ||
-            relative === ".." ||
-            relative.startsWith(`..${path.sep}`) ||
-            path.isAbsolute(relative)
+            !launcherOwnsVersionsDir(path, versionsDir, current) &&
+            !launcherOwnsVersionsDir(
+              path,
+              realVersionsDir,
+              yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current)),
+            )
           )
             return;
           yield* writePosixLauncher({
@@ -370,6 +475,37 @@ export const awaitServiceLauncherStop = Effect.fn("cloud.service_launcher_client
   },
 );
 
+/**
+ * A protocol-3 launcher predates the launcher's 10 MiB log cap, and a remote update never
+ * replaces it, so the server caps the log that launchd or systemd appends to. Caps it once,
+ * then every 10 minutes for the rest of the scope.
+ *
+ * @public Upstream test seam; Jones tests do not import it.
+ */
+export const capLegacyLauncherLog = Effect.fn(
+  "cloud.service_launcher_client.cap_legacy_launcher_log",
+)(function* () {
+  // Only a server the service manager started; tests and manual launches leave the unit alone.
+  const unitName = (yield* HostProcess.Environment)[SERVICE_UNIT_ENV]?.trim();
+  if (!unitName) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const defaultUnitPath = yield* bootServiceUnitPath();
+  if (defaultUnitPath === undefined) return;
+  const unitPath = path.join(path.dirname(defaultUnitPath), path.basename(unitName));
+  const contents = yield* fs.readFileString(unitPath).pipe(Effect.option);
+  // A Windows task passes its log to the launcher as a flag, so it has no path here.
+  const logPath = Option.isSome(contents) ? serviceUnitLogPathOf(contents.value) : undefined;
+  if (logPath === undefined) return;
+  const cap = Effect.promise(() => boundServiceLog(logPath));
+  yield* cap;
+  yield* cap.pipe(
+    Effect.delay(Duration.millis(SERVICE_LOG_CHECK_INTERVAL_MS)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+});
+
 export const make = Effect.fn("cloud.service_launcher_client.make")(function* (options?: {
   readonly currentVersion?: string;
 }) {
@@ -381,6 +517,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   const platform = yield* HostProcess.Platform;
   const qualifiedOperations = yield* QualifiedTrialOperations;
   const updateAdmission = yield* UpdateAdmission.UpdateAdmissionFence;
+  if (context?.protocol === 3) yield* Effect.forkScoped(capLegacyLauncherLog());
 
   const exchange = (
     message: ServiceLauncherChildMessage,
@@ -589,6 +726,9 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
                             new ServiceLauncherRejectedError({
                               targetVersion: input.targetVersion,
                               reason: reply.reason,
+                              ...(input.operationId === undefined
+                                ? {}
+                                : { operationId: input.operationId }),
                             }),
                           )
                         : Effect.die("service launcher returned an impossible update response"),
@@ -598,7 +738,20 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
 
   const requestUpdate: ServiceLauncherClient["Service"]["requestUpdate"] = (input) =>
     updateAdmission
-      .withLauncherHandoff(requestUpdateUnfenced(input), isServiceLauncherRejected)
+      .withLauncherHandoff(
+        guardFollowerLauncher(requestUpdateUnfenced(input)).pipe(
+          Effect.mapError((error) =>
+            isAutomaticActivationWithdrawn(error)
+              ? new ServiceLauncherRejectedError({
+                  targetVersion: input.targetVersion,
+                  reason: error.message,
+                  cause: error,
+                })
+              : error,
+          ),
+        ),
+        isServiceLauncherRejected,
+      )
       .pipe(
         Effect.mapError((error) =>
           isUpdateAdmissionBusy(error)
@@ -617,6 +770,21 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     "qualified" in context.update &&
     context.update.qualified !== undefined;
   const requiresQualifiedTrialGate = pending !== undefined && pending.qualified !== undefined;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  // The installed launcher reloads the user manager after commit. Mirror its watch before IPC.
+  const keepOomdWatch =
+    platform === "linux"
+      ? spawner
+          .exitCode(
+            ChildProcess.make("/bin/sh", ["-c", RESTORE_OOMD_WATCH_SCRIPT], {
+              env: environment,
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "ignore",
+            }),
+          )
+          .pipe(Effect.timeout("30 seconds"), Effect.ignore)
+      : Effect.void;
   let qualifiedAttempted = false;
   const prepareQualifiedTrial: ServiceLauncherClient["Service"]["prepareQualifiedTrial"] = (
     witness,
@@ -668,10 +836,13 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     });
   const ordinaryPrepareTrial = yield* Effect.cached(
     pending !== undefined && !requiresQualifiedTrialGate
-      ? exchange(
-          { type: "prepared", updateId: pending.id },
-          (reply) => reply.type === "committed" && reply.updateId === pending.id,
-        ).pipe(
+      ? keepOomdWatch.pipe(
+          Effect.andThen(
+            exchange(
+              { type: "prepared", updateId: pending.id },
+              (reply) => reply.type === "committed" && reply.updateId === pending.id,
+            ),
+          ),
           Effect.flatMap((reply) => {
             if (reply.type !== "committed") {
               return Effect.die("service launcher returned an impossible prepared response");
@@ -740,6 +911,8 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     prepareQualifiedTrial,
     qualifiedUpdates: context?.qualifiedUpdatesProtocol === 1 && context.startupGateProtocol === 1,
     qualifiedStaging: context?.qualifiedUpdatesProtocol === 1,
+    qualifiedPrivateStaging:
+      context?.privateStageProtocol === 1 && context.startupGateProtocol === 1,
     qualifiedRecovery: context?.qualifiedRecoveryProtocol === 1,
     stateRecoveryPolicy,
     withStateRecoveryPolicy,

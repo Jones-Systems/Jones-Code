@@ -16,6 +16,7 @@ import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode, ProviderInteractionMode } from "./providerPolicy.ts";
 import { ThreadTurnDispatchGuard } from "./providerQueue.ts";
 import { ProjectMutation } from "./project.ts";
+import { IngressProvenance } from "./jones/ingressProvenance.ts";
 
 const QueueBootstrapThread = Schema.Struct({
   projectId: ProjectId,
@@ -61,6 +62,8 @@ const QueueDispatchCommandShape = Schema.Union([
     bootstrap: Schema.optional(QueueBootstrap),
     dispatchGuard: Schema.optional(ThreadTurnDispatchGuard),
     sourceProposedPlan: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
+    /** Jones: what the sender says about where this came from. The server caps it by the caller. */
+    ingressProvenance: Schema.optional(IngressProvenance),
     createdAt: IsoDateTime,
   }),
   Schema.Struct({

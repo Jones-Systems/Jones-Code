@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
@@ -54,10 +55,9 @@ vi.mock(import("~/state/entities"), async (original) => ({
       ? null
       : { projection: { thread: state.detail } }) as never,
 }));
-vi.mock(import("~/state/query"), async (original) => ({
-  ...(await original()),
+vi.mock(import("~/state/query"), async (original) => {
   // Serves both the VCS status and the source-control discovery queries.
-  useEnvironmentQuery: ((atom: unknown) => {
+  const read = ((atom: unknown) => {
     state.queries.push(atom);
     if (atom === null) return { data: null };
     return {
@@ -81,8 +81,9 @@ vi.mock(import("~/state/query"), async (original) => ({
         error: null,
       },
     };
-  }) as never,
-}));
+  }) as never;
+  return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 vi.mock(import("~/state/use-atom-command"), async (original) => {
   const { shellEnvironment } = await import("~/state/shell");
   return {
@@ -183,6 +184,7 @@ function control(thread = "thread", cwd = "/repo") {
   return (
     <MemoGitActionsControl
       gitCwd={cwd}
+      name={thread}
       activeThreadRef={{
         environmentId: EnvironmentId.make("environment"),
         threadId: ThreadId.make(thread),

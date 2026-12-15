@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded synthetic Git fixtures with exact teardown; shared with the dependency-free Node runner.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded synthetic Git fixtures with exact teardown; shared with the dependency-free Node runner.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -10,6 +10,7 @@ import {
   checkConversationDirectoryPlacement,
   createConversationDirectory,
   disposeConversationDirectory,
+  inspectConversationDirectory,
   resumeConversationDirectory,
 } from "./ConversationDirectory.ts";
 
@@ -241,5 +242,50 @@ export const sourceCases = {
         createConversationDirectory(NodePath.join(linked, "state"), []),
         /Git checkout/,
       );
+    }),
+
+  "conversation directory survives dynamic st_dev changes while rejecting replacements": () =>
+    fixture(async (root) => {
+      const state = NodePath.join(root, "state");
+      await NodeFSP.mkdir(state);
+      const identity = await createConversationDirectory(state, []);
+      const staleDeviceIdentity = {
+        ...identity,
+        device: `${BigInt(identity.device) + 4n}`,
+      };
+
+      NodeAssert.equal(await inspectConversationDirectory(staleDeviceIdentity), "empty");
+      await NodeFSP.writeFile(NodePath.join(identity.path, "note.txt"), "keep");
+      NodeAssert.equal(
+        await inspectConversationDirectory(staleDeviceIdentity),
+        "conversation_dir_nonempty",
+      );
+      NodeAssert.equal(
+        await disposeConversationDirectory(staleDeviceIdentity),
+        "conversation_dir_nonempty",
+      );
+      await NodeFSP.unlink(NodePath.join(identity.path, "note.txt"));
+      NodeAssert.equal(await disposeConversationDirectory(staleDeviceIdentity), "disposed");
+
+      const resumed = await resumeConversationDirectory(staleDeviceIdentity);
+      NodeAssert.equal(resumed.path, identity.path);
+      // A different inode at the same path must still be rejected.
+      await NodeAssert.rejects(
+        inspectConversationDirectory({
+          ...resumed,
+          inode: `${BigInt(resumed.inode) + 1n}`,
+        }),
+        /Conversation directory identity changed/,
+      );
+      // Replacing the directory with a symlink must also be rejected.
+      const target = NodePath.join(root, "symlink-target");
+      await NodeFSP.mkdir(target);
+      await NodeFSP.rmdir(resumed.path);
+      await NodeFSP.symlink(target, resumed.path, NodePath.sep === "\\" ? "junction" : "dir");
+      await NodeAssert.rejects(
+        inspectConversationDirectory(resumed),
+        /Conversation directory identity changed/,
+      );
+      await NodeFSP.unlink(resumed.path);
     }),
 };

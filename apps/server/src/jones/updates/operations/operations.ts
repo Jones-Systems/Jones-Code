@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- server code uses Node built-ins directly; reads the host wall clock deliberately
 // Promise adapter owned by JonesUpdates, sharing its existing updater and native operation engine.
 import * as NodeCrypto from "node:crypto";
 import type {
@@ -14,6 +14,7 @@ import type {
   JonesRecoverCleanupInput,
   JonesRecoverCleanupResult,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   JonesUpdater,
@@ -23,16 +24,27 @@ import {
 } from "../JonesUpdater.ts";
 import { followerTargetRefusal } from "../followerPolicy.ts";
 import type { OperationReconciliation } from "../launcherOperation.ts";
-import { inspectHeldPreparationCleanup } from "../preparation/nativeEffectsRecovery.ts";
+import {
+  inspectHeldPreparationCleanup,
+  type HeldPreparationCleanup,
+} from "../preparation/nativeEffectsRecovery.ts";
 import type { PreparationSupervisor } from "../preparation/supervisor.ts";
-import { serialized } from "../../fleetUpdates/store.ts";
-import { type OperationLedger, operationReceipt, operationTombstone } from "./ledger.ts";
+import {
+  type FleetFollowerRecord,
+  type FleetHostStore,
+  serialized,
+} from "../../fleetUpdates/store.ts";
+import { type OperationLedger, replayOperationFence, replayOperationReceipt } from "./ledger.ts";
 
 const targetOf = (r: JonesOperationStartInput) =>
   r.action.kind === "download" ? r.action.sourceSha : r.action.targetSource;
 const terminal = (r: JonesOperationReceipt) =>
   !["accepted", "running", "stop-requested", "adopting", "handed-off", "held"].includes(r.phase);
-const bindingMatches = (r: JonesOperationReceipt, state: JonesUpdateState) =>
+const beforeWorker = (r: JonesOperationReceipt) =>
+  r.acceptedAt !== undefined &&
+  r.jobId === undefined &&
+  (r.phase === "accepted" || (r.phase === "stop-requested" && r.action.kind !== "install"));
+const bindingMatches = (r: JonesOperationStartInput, state: JonesUpdateState) =>
   r.action.kind === "install" &&
   state.environmentId === r.environmentId &&
   state.installedSource?.sha === r.expectedInstalledSource &&
@@ -40,9 +52,56 @@ const bindingMatches = (r: JonesOperationReceipt, state: JonesUpdateState) =>
   state.stagedHandle === r.action.stagedHandle &&
   state.provenance?.sourceSha === r.action.targetSource;
 
+const requiresOperationRoute = (input: JonesOperationStartInput) =>
+  input.correlation !== undefined || input.admission !== undefined;
+
+function operationRouteRefusal(
+  input: JonesOperationStartInput,
+  state: JonesUpdateState,
+  enrollment: FleetEnrollment | null,
+  follower: FleetFollowerRecord | null,
+): string | undefined {
+  const { admission } = input;
+  if (admission === undefined)
+    return enrollment === null ? undefined : "admission-binding-required";
+  if (input.correlation === undefined) return "admission-route-changed";
+  if (admission.kind === "ordinary")
+    return enrollment?.enabled === true ? "admission-route-changed" : undefined;
+  const directive = follower?.directive;
+  const provenance = state.provenance;
+  if (
+    input.environmentId !== state.environmentId ||
+    enrollment?.environmentId !== input.environmentId ||
+    enrollment.enabled !== true ||
+    enrollment.enrollmentId !== admission.enrollmentId ||
+    directive?.enrollmentId !== admission.enrollmentId ||
+    directive.directiveId !== admission.directiveId ||
+    directive.targetSource !== admission.targetSource ||
+    directive.targetTree !== admission.targetTree ||
+    targetOf(input) !== admission.targetSource ||
+    (provenance?.sourceSha === admission.targetSource &&
+      provenance.sourceTree !== admission.targetTree) ||
+    (input.action.kind === "install" && !bindingMatches(input, state))
+  )
+    return "admission-route-changed";
+  return undefined;
+}
+
+function operationRouteSupported(input: JonesOperationStartInput, state: JonesUpdateState) {
+  return (
+    state.capability.operations === 1 &&
+    (input.admission === undefined || state.capability.boundAdmission === 1)
+  );
+}
+
+/** Diagnostic for a reviewed clone-or-copy request on a host without native policy support. */
+const RECOVERY_NATIVE_DEFAULT =
+  "This host's launcher does not report recovery policy support; its native clone-or-copy default applies.";
+
 export function createTargetOperations(options: {
   readonly key: string;
   readonly ledger: OperationLedger;
+  readonly fleetStore: FleetHostStore;
   readonly updater: JonesUpdater;
   readonly preparation: PreparationSupervisor;
   readonly refreshPolicy: () => Promise<unknown>;
@@ -66,7 +125,7 @@ export function createTargetOperations(options: {
     readonly observed: (operationId: string) => Promise<"clone" | "copy" | undefined>;
   };
 }) {
-  const { ledger, updater, preparation } = options;
+  const { ledger, updater, preparation, fleetStore } = options;
   const active = new Map<string, AbortController>();
   const lifecycleHolds = new Set<string>();
   const cleanupReviews = new Map<
@@ -75,29 +134,50 @@ export function createTargetOperations(options: {
       readonly token: string;
       readonly expires: number;
       readonly receipt: JonesOperationReceipt;
-      readonly apply: NonNullable<Awaited<ReturnType<typeof inspectHeldPreparationCleanup>>>;
+      readonly attachmentState: HeldPreparationCleanup["attachmentState"];
+      readonly apply: HeldPreparationCleanup["apply"];
     }
   >();
   let recoveryFailed = false;
   const gate = <A>(f: () => Promise<A>) => serialized(`target-operations:${options.key}`, f);
   const publish = (receipt: JonesOperationReceipt) => {
-    updater.recordOperation(receipt);
+    if (
+      receipt.code !== "operation-conflict" &&
+      receipt.environmentId === updater.snapshot().environmentId
+    )
+      updater.recordOperation(receipt);
     return receipt;
   };
+  const inEnvironment = (
+    receipt: JonesOperationReceipt | null,
+    environmentId: JonesOperationReadInput["environmentId"],
+  ) => {
+    if (receipt !== null && receipt.environmentId !== environmentId)
+      throw new Error("Operation receipt environment binding changed.");
+    return receipt;
+  };
+  const readBoundReceipt = async (
+    environmentId: JonesOperationReadInput["environmentId"],
+    id: string,
+  ) => inEnvironment(await ledger.read(id), environmentId);
   const change = async (id: string, f: (old: JonesOperationReceipt) => JonesOperationReceipt) =>
     publish(await ledger.transition(id, f));
   const patch = (id: string, fields: Partial<JonesOperationReceipt>) =>
     change(id, (old) => ({ ...old, ...fields }));
-  const refuse = async (input: JonesOperationStartInput, code: string) =>
-    publish(
-      (
-        await ledger.refuse(
-          input,
-          code,
-          "This request did not start; refresh the host's exact update state before choosing another action.",
-        )
-      ).receipt,
+  const recordRefusal = (input: JonesOperationStartInput, code: string) =>
+    ledger.refuse(
+      input,
+      code,
+      "This request did not start; refresh the host's exact update state before choosing another action.",
     );
+  const replay = (input: JonesOperationStartInput, retained: JonesOperationReceipt) => {
+    if (
+      retained.environmentId !== updater.snapshot().environmentId &&
+      !(retained.phase === "refused" && retained.acceptedAt === undefined)
+    )
+      throw new Error("Start environment binding changed.");
+    return replayOperationReceipt(publish(retained), input);
+  };
   const finishStop = (
     r: JonesOperationReceipt,
     phase: JonesOperationReceipt["phase"],
@@ -112,6 +192,12 @@ export function createTargetOperations(options: {
       ...(r.stop === undefined ? {} : { stop: { ...r.stop, result } }),
     };
   };
+  const interruptBeforeWorker = (id: string) =>
+    change(id, (r) => {
+      if (!beforeWorker(r)) return r;
+      if (r.action.kind === "install") return { ...r, phase: "interrupted" };
+      return finishStop(r, r.stop === undefined ? "interrupted" : "stopped", "stopped");
+    });
   const clearLauncherHold = (receipt: JonesOperationReceipt) => {
     const { code, message: _message, ...confirmed } = receipt;
     return code === "launcher-unconfirmed" || code === "launcher-unreadable" ? confirmed : receipt;
@@ -122,7 +208,7 @@ export function createTargetOperations(options: {
     r: JonesOperationReceipt,
     code: "unreaped" | "cleanup-unconfirmed" = "unreaped",
   ) => {
-    if (r.jobId !== undefined) updater.setHeldJobs([r.jobId]);
+    updater.setHeldJobs([r.jobId ?? r.operationId]);
     return change(r.operationId, (old) => ({
       ...finishStop(old, "held", "held"),
       code,
@@ -136,6 +222,8 @@ export function createTargetOperations(options: {
       state.stagedHandle === undefined ||
       p === undefined ||
       p.sourceSha !== targetOf(r) ||
+      (r.admission?.kind === "follower" && p.sourceTree !== r.admission.targetTree) ||
+      (r.action.kind === "download" && p.artifactId !== r.action.artifactId) ||
       state.environmentId !== r.environmentId ||
       state.installedSource?.sha !== r.expectedInstalledSource
     )
@@ -167,9 +255,9 @@ export function createTargetOperations(options: {
     id: string,
   ) =>
     gate(async () => {
-      const r = await ledger.read(id);
+      const r = await readBoundReceipt(environmentId, id);
       if (
-        r?.environmentId !== environmentId ||
+        r === null ||
         r.action.kind !== "install" ||
         active.has(id) ||
         (!["running", "handed-off", "held"].includes(r.phase) &&
@@ -242,7 +330,7 @@ export function createTargetOperations(options: {
         return receipt;
       } catch (error) {
         if (error !== changed) throw error;
-        return ledger.read(id);
+        return readBoundReceipt(environmentId, id);
       }
     });
   const reconcileInstall = async (
@@ -320,8 +408,26 @@ export function createTargetOperations(options: {
       return;
     }
     if (input.action.kind === "install") {
-      receipt = await patch(id, { phase: "running" }); // durable dispatch marker, before the native call
-      const action = input.action;
+      if (input.admission?.kind === "follower") {
+        const state = updater.snapshot();
+        if (
+          !bindingMatches(input, state) ||
+          state.provenance?.sourceTree !== input.admission.targetTree
+        ) {
+          await patch(id, { phase: "refused", code: "stale-binding" });
+          return;
+        }
+      }
+      const { recovery, ...ordinary } = input.action;
+      const nativeDefault =
+        recovery?.policy === "clone-or-copy" &&
+        (options.recovery === undefined || updater.snapshot().capability.recoveryPolicy !== 1);
+      // durable dispatch marker, before the native call
+      receipt = await patch(id, {
+        phase: "running",
+        ...(nativeDefault ? { message: RECOVERY_NATIVE_DEFAULT } : {}),
+      });
+      const action = nativeDefault ? ordinary : input.action;
       let refusal: JonesInstallBeforeDispatchRefusal | undefined;
       await options.install({
         ...action,
@@ -336,27 +442,42 @@ export function createTargetOperations(options: {
       await reconcileInstall(receipt, refusal);
       return;
     }
-    const jobId = NodeCrypto.randomUUID();
-    receipt = await change(id, (r) =>
-      r.stop !== undefined
-        ? finishStop(r, "stopped", "stopped")
-        : { ...r, phase: "running", jobId },
-    );
-    if (receipt.phase === "stopped") return;
-    let preparationStarted = false;
+    // Discovery leaves the receipt accepted. Only the supervisor can attach a job after
+    // reserving its durable pre-spawn evidence, and it awaits the receipt before launch.
+    let downgradeRefusal: string | undefined;
     const operation = {
       operationId: id,
-      jobId,
       signal: controller.signal,
-      onStarting: () => {
-        preparationStarted = true;
+      onReserved: async (jobId: string) => {
+        if (input.admission?.kind === "follower") {
+          const provenance = updater.snapshot().provenance;
+          if (
+            provenance?.sourceSha !== input.admission.targetSource ||
+            provenance.sourceTree !== input.admission.targetTree
+          )
+            throw new Error(
+              "The discovered artifact does not match this operation's source and tree.",
+            );
+        }
+        await change(id, (r) => {
+          if (r.stop !== undefined || controller.signal.aborted)
+            throw new PreparationStopRequested(id);
+          if (r.phase !== "accepted" || r.jobId !== undefined)
+            throw new Error("The preparation reservation no longer matches this operation.");
+          return { ...r, phase: "running", jobId };
+        });
       },
       onAdopting: async () => {
         await change(id, (r) => {
           if (r.stop !== undefined || controller.signal.aborted)
             throw new PreparationStopRequested(id);
+          if (r.phase !== "running" || r.jobId === undefined)
+            throw new Error("The staging worker was not bound to this operation.");
           return { ...r, phase: "adopting" };
         });
+      },
+      onDowngradeRefusal: (installedSource: string, message: string) => {
+        if (installedSource === input.expectedInstalledSource) downgradeRefusal = message;
       },
     };
     const state =
@@ -364,18 +485,17 @@ export function createTargetOperations(options: {
         ? await updater.stageExact(input.action.targetSource, undefined, operation)
         : await updater.download(input.action, operation);
     receipt = (await ledger.read(id))!;
-    const join = preparationStarted
-      ? preparation.inspect(jobId)
-      : { jobId, kind: "not-started" as const };
+    if (terminal(receipt)) return;
+    const join = receipt.jobId === undefined ? undefined : preparation.inspect(receipt.jobId);
     if (
       join === "unknown" ||
       join === "running" ||
-      join.kind === "unreaped" ||
-      join.kind === "cleanup-unconfirmed"
+      join?.kind === "unreaped" ||
+      join?.kind === "cleanup-unconfirmed"
     ) {
       await held(
         receipt,
-        typeof join !== "string" && join.kind === "cleanup-unconfirmed"
+        typeof join !== "string" && join?.kind === "cleanup-unconfirmed"
           ? "cleanup-unconfirmed"
           : "unreaped",
       );
@@ -383,30 +503,38 @@ export function createTargetOperations(options: {
     }
     const staged = stageReceipt(receipt, state);
     if (staged !== undefined) {
-      const createdByOperation = preparationStarted && receipt.phase === "adopting";
-      if (receipt.phase !== "adopting") receipt = await patch(id, { phase: "adopting" });
-      await change(id, (r) => ({
-        ...finishStop(r, "completed", "too-late"),
-        staged: {
-          ...staged,
-          ...(createdByOperation ? { createdByOperation: true as const } : {}),
-        },
-      }));
+      await change(id, (r) =>
+        r.stop !== undefined && r.phase !== "adopting"
+          ? finishStop(r, "stopped", "stopped")
+          : {
+              ...finishStop(r, "completed", "too-late"),
+              staged: {
+                ...staged,
+                ...(r.phase === "adopting" ? { createdByOperation: true as const } : {}),
+              },
+            },
+      );
     } else if (receipt.phase === "adopting") {
-      updater.setHeldJobs([jobId]);
+      updater.setHeldJobs([receipt.jobId ?? id]);
       await patch(id, {
         phase: "held",
         code: "adoption-unconfirmed",
         message: "Stage publication needs reconciliation on this host.",
       });
-    } else if (receipt.stop !== undefined || controller.signal.aborted)
-      await change(id, (r) => finishStop(r, "stopped", "stopped"));
-    else
-      await patch(id, {
-        phase: "failed",
-        code: "download-failed",
-        message: "The selected source was not staged. Nothing was installed.",
-      });
+    } else {
+      await change(id, (r) =>
+        r.stop !== undefined
+          ? finishStop(r, "stopped", "stopped")
+          : {
+              ...r,
+              phase: "failed",
+              code:
+                downgradeRefusal === undefined ? "download-failed" : "target-older-than-installed",
+              message:
+                downgradeRefusal ?? "The selected source was not staged. Nothing was installed.",
+            },
+      );
+    }
   };
   const reconcile = () =>
     gate(async () => {
@@ -420,12 +548,17 @@ export function createTargetOperations(options: {
         }
         for await (const r of ledger.listUnsettled()) {
           if (active.has(r.operationId)) continue;
-          if (r.phase === "accepted" && r.jobId === undefined) {
-            await patch(r.operationId, { phase: "interrupted" });
+          if (beforeWorker(r)) {
+            await interruptBeforeWorker(r.operationId);
             continue;
           }
           if (r.action.kind === "install") {
             await reconcileInstall(r);
+            continue;
+          }
+          if (r.jobId === undefined) {
+            ledgerHolds.add(r.operationId);
+            await held(r);
             continue;
           }
           const staged = stageReceipt(r, updater.snapshot());
@@ -435,24 +568,16 @@ export function createTargetOperations(options: {
                 ...finishStop(old, "completed", "too-late"),
                 staged,
               }));
-              if (r.jobId !== undefined) updater.releaseHeldJob(r.jobId);
+              updater.releaseHeldJob(r.jobId);
             } else {
-              if (r.jobId !== undefined) {
-                ledgerHolds.add(r.jobId);
-                updater.setHeldJobs([r.jobId]);
-              }
+              ledgerHolds.add(r.jobId);
+              updater.setHeldJobs([r.jobId]);
               await patch(r.operationId, {
                 phase: "held",
                 code: "adoption-unconfirmed",
                 message: "Stage publication needs exact reconciliation on this host.",
               });
             }
-            continue;
-          }
-          if (r.jobId === undefined) {
-            await change(r.operationId, (old) =>
-              finishStop(old, old.stop === undefined ? "interrupted" : "stopped", "stopped"),
-            );
             continue;
           }
           const join =
@@ -504,112 +629,124 @@ export function createTargetOperations(options: {
         throw cause;
       }
     });
-  return {
-    start: async (input: JonesOperationStartInput) => {
-      const admission = await gate(async () => {
-        const old = await ledger.read(input.operationId);
-        if (old !== null) {
-          updater.recordOperation(old);
-          return { kind: "receipt" as const, receipt: (await ledger.accept(input)).receipt };
-        }
-        if (
-          active.size > 0 ||
-          recoveryFailed ||
-          updater.admissionHeld() ||
-          ["preparing", "installing"].includes(updater.snapshot().phase)
-        )
-          return { kind: "receipt" as const, receipt: await refuse(input, "busy") };
-        return { kind: "reservation" as const, reservation: updater.reserveCheckAdmission() };
-      });
-      if (admission.kind === "receipt") return admission.receipt;
-      try {
-        // Do not hold the receipt gate while joining discovery: a lost send can still be fenced.
-        await admission.reservation.ready;
-        return await gate(async () => {
-          const old = await ledger.read(input.operationId);
-          if (old !== null) {
-            updater.recordOperation(old);
-            return (await ledger.accept(input)).receipt;
-          }
-          await options.refreshPolicy();
-          const s = updater.snapshot();
-          const a = input.action;
-          let code: string | undefined;
-          if (s.capability.operations !== 1) code = "unsupported";
-          else if (
-            input.environmentId !== s.environmentId ||
-            input.expectedInstalledSource !== s.installedSource?.sha
-          )
-            code = "stale-binding";
-          else if (targetOf(input) === s.installedSource?.sha) code = "already-installed";
-          else if (a.kind === "install" ? !s.capability.install : !s.capability.download)
-            code = "unsupported";
-          else if (
-            a.kind === "download-exact" &&
-            (s.capability.exactSource !== true || !s.capability.check)
-          )
-            code = "unsupported";
-          else if (a.kind === "install" && !bindingMatches(operationReceipt(input, "accepted"), s))
-            code = "stale-binding";
-          else if (
-            a.kind === "download" &&
-            (s.provenance?.artifactId !== a.artifactId || s.provenance.sourceSha !== a.sourceSha)
-          )
-            code = "stale-binding";
-          else if (
-            a.kind !== "install" &&
-            s.stagedHandle !== undefined &&
-            s.provenance?.sourceSha !== targetOf(input)
-          )
-            code = "another-stage";
-          else if (
-            followerTargetRefusal(
-              s.policy,
-              targetOf(input),
-              s.provenance?.sourceSha === targetOf(input) ? s.provenance.sourceTree : undefined,
-            ) !== undefined
-          )
-            code = "follower-policy";
-          else if (
-            active.size > 0 ||
-            recoveryFailed ||
-            updater.admissionHeld() ||
-            ["preparing", "installing"].includes(s.phase)
-          )
-            code = "busy";
-          else if (a.kind === "install" && a.recovery !== undefined)
-            code =
-              options.recovery === undefined || s.capability.recoveryPolicy !== 1
-                ? "recovery-unsupported"
-                : options.recovery.validate(a.recovery, {
-                    environmentId: input.environmentId,
-                    stagedHandle: a.stagedHandle,
-                    currentVersion: a.currentVersion,
-                    expectedInstalledSource: input.expectedInstalledSource,
-                  });
-          if (code !== undefined) return refuse(input, code);
-          const accepted = await ledger.accept(input);
-          if (accepted.created && accepted.receipt.phase === "accepted") {
-            const controller = new AbortController();
-            active.set(input.operationId, controller);
-            // Acceptance is the response; the durable dispatch continues independently of HTTP lifetime.
-            void execute(input, controller)
-              .catch(async () => {
-                const r = await ledger.read(input.operationId);
-                if (r !== null && !terminal(r)) {
-                  if (r.action.kind === "install") await reconcileInstall(r);
-                  else await held(r);
-                }
-              })
-              .catch(options.onFailure)
-              .finally(() => active.delete(input.operationId));
-          }
-          return publish(accepted.receipt);
-        });
-      } finally {
-        admission.reservation.release();
+  const admissionBusy = (state: JonesUpdateState) =>
+    active.size > 0 ||
+    recoveryFailed ||
+    updater.admissionHeld() ||
+    ["preparing", "installing"].includes(state.phase);
+  const startRefusal = (input: JonesOperationStartInput, s: JonesUpdateState) => {
+    const a = input.action;
+    const target = targetOf(input);
+    if (!operationRouteSupported(input, s)) return "operation-admission-disabled";
+    if (
+      input.environmentId !== s.environmentId ||
+      input.expectedInstalledSource !== s.installedSource?.sha
+    )
+      return "stale-binding";
+    if (target === s.installedSource?.sha) return "already-installed";
+    if (a.kind === "install" ? !s.capability.install : !s.capability.download)
+      return "action-unsupported";
+    if (a.kind === "download-exact" && (s.capability.exactSource !== true || !s.capability.check))
+      return "exact-source-unsupported";
+    if (a.kind === "install" && !bindingMatches(input, s)) return "stale-binding";
+    if (
+      a.kind === "download" &&
+      (s.provenance?.artifactId !== a.artifactId || s.provenance.sourceSha !== a.sourceSha)
+    )
+      return "stale-binding";
+    if (a.kind !== "install" && s.stagedHandle !== undefined && s.provenance?.sourceSha !== target)
+      return "another-stage";
+    if (
+      !requiresOperationRoute(input) &&
+      followerTargetRefusal(
+        s.policy,
+        target,
+        s.provenance?.sourceSha === target ? s.provenance.sourceTree : undefined,
+      ) !== undefined
+    )
+      return "follower-policy";
+    if (admissionBusy(s)) return "busy";
+    if (a.kind === "install" && a.recovery !== undefined)
+      return options.recovery === undefined || s.capability.recoveryPolicy !== 1
+        ? // The native default is clone-or-copy; only a strict clone needs the reviewed policy.
+          a.recovery.policy === "clone-required"
+          ? "recovery-unsupported"
+          : undefined
+        : options.recovery.validate(a.recovery, {
+            environmentId: input.environmentId,
+            stagedHandle: a.stagedHandle,
+            currentVersion: a.currentVersion,
+            expectedInstalledSource: input.expectedInstalledSource,
+          });
+    return undefined;
+  };
+  const start = async (input: JonesOperationStartInput) => {
+    const requiresRoute = requiresOperationRoute(input);
+    const admission = await gate(async () => {
+      const old = await ledger.read(input.operationId);
+      if (old !== null) return { kind: "receipt" as const, receipt: replay(input, old) };
+      if (!requiresRoute) {
+        const state = updater.snapshot();
+        const code = !operationRouteSupported(input, state)
+          ? "operation-admission-disabled"
+          : admissionBusy(state)
+            ? "busy"
+            : undefined;
+        if (code !== undefined)
+          return {
+            kind: "receipt" as const,
+            receipt: publish((await recordRefusal(input, code)).receipt),
+          };
       }
-    },
+      return { kind: "reservation" as const, reservation: updater.reserveCheckAdmission() };
+    });
+    if (admission.kind === "receipt") return admission.receipt;
+    try {
+      // A lost send can still be fenced while this request joins discovery.
+      await admission.reservation.ready;
+      const result = await gate(async () => {
+        const old = await ledger.read(input.operationId);
+        if (old !== null) return { receipt: replay(input, old) };
+        await options.refreshPolicy();
+        const record = (state: JonesUpdateState, routeRefusal?: string) => {
+          const code = routeRefusal ?? startRefusal(input, state);
+          return code === undefined ? ledger.accept(input) : recordRefusal(input, code);
+        };
+        // Take the fleet writer lock before the receipt lock to order admission against enrollment
+        // and directive edits. Refresh and worker dispatch are outside this critical section.
+        const accepted = requiresRoute
+          ? await fleetStore.withConfirmedOperationRoute((enrollment, follower) => {
+              const state = updater.snapshot();
+              return record(state, operationRouteRefusal(input, state, enrollment, follower));
+            })
+          : await record(updater.snapshot());
+        const receipt = publish(accepted.receipt);
+        if (!accepted.created || receipt.phase !== "accepted") return { receipt };
+        const controller = new AbortController();
+        active.set(input.operationId, controller);
+        return { receipt, controller };
+      });
+      if (result.controller !== undefined) {
+        // Only the creator dispatches, independently of the HTTP response.
+        void execute(input, result.controller)
+          .catch(async () => {
+            const r = await ledger.read(input.operationId);
+            if (r !== null && !terminal(r)) {
+              if (r.action.kind === "install") await reconcileInstall(r);
+              else if (beforeWorker(r)) await interruptBeforeWorker(r.operationId);
+              else await held(r);
+            }
+          })
+          .catch(options.onFailure)
+          .finally(() => active.delete(input.operationId));
+      }
+      return result.receipt;
+    } finally {
+      admission.reservation.release();
+    }
+  };
+  return {
+    start,
     stop: (input: JonesOperationStopInput) =>
       gate(async () => {
         if (input.environmentId !== updater.snapshot().environmentId)
@@ -620,26 +757,29 @@ export function createTargetOperations(options: {
         if (r.environmentId !== input.environmentId)
           throw new Error("Stop environment binding changed.");
         if (r.stop !== undefined) return publish(r);
-        const stoppable =
-          r.action.kind !== "install" &&
-          ["accepted", "running", "stop-requested"].includes(r.phase);
-        const receipt = await change(r.operationId, (old) => ({
-          ...old,
-          ...(stoppable ? { phase: "stop-requested" as const } : {}),
-          stop: {
-            stopId: input.stopId,
-            requestedAt: new Date().toISOString(),
-            ...(stoppable
-              ? {}
-              : {
-                  result:
-                    r.phase === "completed" && r.staged !== undefined
-                      ? ("too-late" as const)
-                      : ("not-stoppable-phase" as const),
-                }),
-          },
-        }));
-        if (stoppable) {
+        const receipt = await change(r.operationId, (old) => {
+          if (old.stop !== undefined) return old;
+          const stoppable =
+            old.action.kind !== "install" &&
+            ["accepted", "running", "stop-requested"].includes(old.phase);
+          return {
+            ...old,
+            ...(stoppable ? { phase: "stop-requested" } : {}),
+            stop: {
+              stopId: input.stopId,
+              requestedAt: new Date().toISOString(),
+              ...(stoppable
+                ? {}
+                : {
+                    result:
+                      old.phase === "completed" && old.staged !== undefined
+                        ? "too-late"
+                        : "not-stoppable-phase",
+                  }),
+            },
+          };
+        });
+        if (receipt.phase === "stop-requested") {
           active.get(r.operationId)?.abort(new PreparationStopRequested(r.operationId));
           updater.stopPreparation(r.operationId);
         }
@@ -649,6 +789,11 @@ export function createTargetOperations(options: {
       gate(async () => {
         if (input.environmentId !== updater.snapshot().environmentId)
           throw new Error("Fence environment binding changed.");
+        if (!operationRouteSupported(input, updater.snapshot())) {
+          const retained = await readBoundReceipt(input.environmentId, input.operationId);
+          if (retained === null) throw new Error("Durable target operation admission is disabled.");
+          return publish(replayOperationFence(retained, input));
+        }
         const r = await ledger.fence(input);
         if (r.environmentId !== input.environmentId)
           throw new Error("Fence environment binding changed.");
@@ -664,7 +809,7 @@ export function createTargetOperations(options: {
         refresh !== undefined &&
         input.operationIds.length === 1 &&
         input.operationIds[0] === refresh
-      )
+      ) {
         return {
           receipts: [
             {
@@ -673,26 +818,28 @@ export function createTargetOperations(options: {
             },
           ],
         };
-      const receipts = await Promise.all(
-        input.operationIds.map(async (operationId) => ({
+      }
+      const receipts = (await ledger.readMany(input.operationIds)).map(
+        ({ operationId, receipt }) => ({
           operationId,
-          receipt: await ledger.read(operationId),
-        })),
+          receipt: inEnvironment(receipt, input.environmentId),
+        }),
       );
       const operationId = input.inspectCleanup;
       if (operationId === undefined) return { receipts };
       const receipt = receipts[0]?.receipt;
-      const apply =
+      const inspection =
+        updater.snapshot().capability.operations === 1 &&
         receipts.length === 1 &&
         receipts[0]?.operationId === operationId &&
         receipt?.operationId === operationId &&
         receipt.environmentId === input.environmentId
           ? await inspectHeldPreparationCleanup(options.key, receipt)
           : undefined;
-      const current = apply === undefined ? null : await ledger.read(operationId);
+      const current = inspection === undefined ? null : await ledger.read(operationId);
       if (
         receipt == null ||
-        apply === undefined ||
+        inspection === undefined ||
         JSON.stringify(current) !== JSON.stringify(receipt)
       )
         return { receipts, cleanupInspection: { operationId, status: "unproved" } };
@@ -705,10 +852,21 @@ export function createTargetOperations(options: {
         const oldest = cleanupReviews.keys().next().value;
         if (oldest !== undefined) cleanupReviews.delete(oldest);
       }
-      cleanupReviews.set(operationId, { token, expires: now + 120_000, receipt, apply });
+      cleanupReviews.set(operationId, {
+        token,
+        expires: now + 120_000,
+        receipt,
+        attachmentState: inspection.attachmentState,
+        apply: inspection.apply,
+      });
       return {
         receipts,
-        cleanupInspection: { operationId, status: "eligible", recoveryToken: token },
+        cleanupInspection: {
+          operationId,
+          status: "eligible",
+          recoveryToken: token,
+          attachmentState: inspection.attachmentState,
+        },
       };
     },
     abandonStage: (input: JonesAbandonStageInput): Promise<JonesAbandonStageResult> =>
@@ -762,13 +920,16 @@ export function createTargetOperations(options: {
         const refused = { recoveredCleanup: null };
         const { operationId, environmentId, jobId, recoveryToken } = input;
         const review = cleanupReviews.get(operationId);
+        const state = updater.snapshot();
         if (
           input.confirmed !== true ||
-          environmentId !== updater.snapshot().environmentId ||
+          state.capability.operations !== 1 ||
+          environmentId !== state.environmentId ||
           active.has(operationId) ||
           review === undefined ||
           review.token !== recoveryToken ||
           review.expires <= performance.now() ||
+          (review.attachmentState === "mounted" && input.confirmedAttachmentState !== "mounted") ||
           review.receipt.environmentId !== environmentId ||
           review.receipt.jobId !== jobId
         )
@@ -794,6 +955,7 @@ export function createTargetOperations(options: {
         lifecycleHolds.delete(jobId);
         updater.releaseHeldJob(jobId);
         preparation.requestSweep?.();
+        void preparation.sweepIfNeeded?.().catch(() => undefined);
         return { recoveredCleanup };
       }),
     reconcile,
@@ -811,23 +973,14 @@ export function createTargetOperations(options: {
 }
 
 /** Legacy/desktop hosts never claim durable-operation support or fabricate preflight measurements. */
+const unsupportedTargetOperation = async (_input: unknown): Promise<never> => {
+  throw new Error("Durable target operations are unavailable on this host.");
+};
 export const unsupportedTargetOperations = {
-  start: async (input: JonesOperationStartInput): Promise<JonesOperationReceipt> => ({
-    ...operationReceipt(input, "refused"),
-    code: "unsupported",
-    message: "Durable target operations are unavailable on this host.",
-  }),
-  stop: async (_input: JonesOperationStopInput): Promise<JonesOperationReceipt> => {
-    throw new Error("Durable target operations are unavailable on this host.");
-  },
-  fence: async (input: JonesOperationFenceInput): Promise<JonesOperationReceipt> => ({
-    ...operationTombstone(input),
-    phase: "refused",
-    code: "unsupported",
-  }),
-  read: async (input: JonesOperationReadInput): Promise<JonesOperationReadResult> => ({
-    receipts: input.operationIds.map((operationId) => ({ operationId, receipt: null })),
-  }),
+  start: unsupportedTargetOperation,
+  stop: unsupportedTargetOperation,
+  fence: unsupportedTargetOperation,
+  read: unsupportedTargetOperation,
   abandonStage: async (_input: JonesAbandonStageInput): Promise<JonesAbandonStageResult> => ({
     receipt: null,
     reason: "Staged update retirement is unavailable on this host.",

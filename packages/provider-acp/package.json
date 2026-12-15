@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./jones/mcpActiveCall": {
+      "types": "./src/jones/mcpActiveCall.ts",
+      "import": "./src/jones/mcpActiveCall.ts"
+    },
     "./server/AcpSessionRuntime": {
       "types": "./src/server/AcpSessionRuntime.ts",
       "import": "./src/server/AcpSessionRuntime.ts"
@@ -18,6 +22,10 @@
     "./server/clientTerminals": {
       "types": "./src/server/clientTerminals.ts",
       "import": "./src/server/clientTerminals.ts"
+    },
+    "./server/elicitationForm": {
+      "types": "./src/server/elicitationForm.ts",
+      "import": "./src/server/elicitationForm.ts"
     },
     "./server/mcpOverAcpBridge": {
       "types": "./src/server/mcpOverAcpBridge.ts",
@@ -38,6 +46,10 @@
     "./server/stderr": {
       "types": "./src/server/stderr.ts",
       "import": "./src/server/stderr.ts"
+    },
+    "./testing": {
+      "types": "./src/testing.ts",
+      "import": "./src/testing.ts"
     }
   },
   "scripts": {

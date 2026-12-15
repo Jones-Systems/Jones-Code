@@ -8,6 +8,7 @@ import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
 import * as Coordinator from "./OriginCoordinator.ts";
 import * as Signals from "./OriginSignals.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 /** Reuse this exact layer reference for Forwarding and the coordinator. */
 export const servicesLayer = Delivery.layer.pipe(
@@ -46,6 +47,7 @@ const linkSnapshot = Effect.gen(function* () {
 });
 
 export const start = Effect.gen(function* () {
+  yield* bootWorkerStarted("remote-admission-origin");
   const coordinator = yield* Coordinator.OriginCoordinator;
   const signals = yield* Signals.OriginSignals;
   let previous: string | undefined;

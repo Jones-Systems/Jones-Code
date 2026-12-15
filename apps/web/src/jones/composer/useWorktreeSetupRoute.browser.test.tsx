@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -58,7 +59,7 @@ function FixtureContent({
     activityRun: null,
     localPreparing: false,
     sendQueuesBehindSetup: false,
-    followUpSent: false,
+    userMessages: [],
   });
   return <output>{result.worktreeSetup?.sequence ?? "none"}</output>;
 }

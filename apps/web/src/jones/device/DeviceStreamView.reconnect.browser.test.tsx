@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import { AtomRegistry } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
@@ -118,6 +119,7 @@ async function setup() {
         Object.defineProperty(globalThis, "VideoDecoder", videoDecoder);
       });
     }
+    resources.use(stubGlobal("RTCPeerConnection", undefined));
     resources.use(stubGlobal("fetch", () => Promise.resolve(new Response("prime"))));
     resources.use(
       stubGlobal(

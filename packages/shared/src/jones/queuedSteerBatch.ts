@@ -1,6 +1,7 @@
 import {
   QUEUED_STEER_BATCH_LIMITS,
   isProviderSendTurnSupportedImageMimeType,
+  parseGoalCommand,
   type ChatAttachment,
   type OrchestrationMessageContext,
   type ThreadId,
@@ -14,6 +15,7 @@ export interface QueuedSteerBatchMessage {
   readonly senderThreadId?: ThreadId | undefined;
   readonly createdBy: string;
   readonly creationSource: string;
+  readonly originNote?: string | undefined;
 }
 export interface QueuedSteerBatchLimits {
   readonly maxInputChars: number;
@@ -24,6 +26,19 @@ export interface QueuedSteerBatchLimits {
 export interface QueuedSteerBatchCandidate {
   readonly message: QueuedSteerBatchMessage;
   readonly eligible: boolean;
+}
+
+export function isQueuedSteerControlMessage(message: Pick<QueuedSteerBatchMessage, "text">) {
+  return /^\/(?:compact|logout|goal)(?:\s|$)/iu.test(message.text.trim());
+}
+
+export function blocksQueuedSteerIntoRun(
+  message: Pick<QueuedSteerBatchMessage, "text" | "attachments">,
+) {
+  if (!isQueuedSteerControlMessage(message)) return false;
+  // A running goal start or resume can own many subsequent provider turns.
+  const goal = parseGoalCommand(message);
+  return goal?.type !== "set" && goal?.type !== "resume";
 }
 
 export function formatQueuedSteerBatch(messages: ReadonlyArray<QueuedSteerBatchMessage>) {
@@ -39,7 +54,9 @@ export function formatQueuedSteerBatch(messages: ReadonlyArray<QueuedSteerBatchM
         message.senderThreadId === undefined
           ? message.createdBy
           : `thread ${message.senderThreadId}`;
-      return `[Queued message ${index + 1}/${messages.length}; sender: ${sender}; source: ${message.creationSource}]\n${projected}`;
+      const body =
+        message.originNote === undefined ? projected : `${message.originNote}\n\n${projected}`;
+      return `[Queued message ${index + 1}/${messages.length}; sender: ${sender}; source: ${message.creationSource}]\n${body}`;
     })
     .join("\n\n");
   return { text, attachments: messages.flatMap((message) => message.attachments) };

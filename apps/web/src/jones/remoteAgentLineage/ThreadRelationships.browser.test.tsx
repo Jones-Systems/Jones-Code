@@ -1,4 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import {
   EnvironmentId,
@@ -145,9 +147,10 @@ vi.mock(import("../../state/orchestration"), async (original) => {
 });
 // Tooltip and hover card content renders inline so the suite can read every row's agent
 // details across many states without hovering each row.
-vi.mock(import("../../components/ui/tooltip"), async () => {
+vi.mock(import("../../components/ui/tooltip"), async (original) => {
   const { cloneElement } = await import("react");
   return {
+    ...(await original()),
     Tooltip: (({ children }: { children: ReactNode }) => children) as never,
     TooltipTrigger: (({ render, children }: { render: ReactElement; children: ReactNode }) =>
       cloneElement(render, {}, children)) as never,
@@ -329,7 +332,7 @@ it("shows the matching child agent details and refreshes them when the agent set
     ],
   };
   await update();
-  expect(heading()).toBe("Linked (1)");
+  expect(heading()).toBe("Linked · 1");
   expectCollapsedGroup("previous", "Previous agents", 1);
   expect(text()).not.toContain("Checker");
   await click(sectionToggle(false));
@@ -345,7 +348,7 @@ it("shows the matching child agent details and refreshes them when the agent set
   ).toBe(true);
   expect(previousRow.textContent).toContain("on VPS · Done");
   expect(previousGroup.querySelector("button")?.textContent?.trim()).toBe("Previous agents");
-  expect(heading()).toBe("Linked (1)");
+  expect(heading()).toBe("Linked · 1");
   expect(text()).toContain("Done");
   expect(text()).not.toContain("running");
   expect(text()).not.toContain("Worker");
@@ -539,7 +542,7 @@ it("combines remote and local history before collapse and pagination, then resto
     ],
   };
   await update();
-  expect(heading()).toBe("Linked · 1 running (7)");
+  expect(heading()).toBe("Linked · 1 running · 7");
   await click(sectionToggle(true));
   expectCollapsedGroup("previous", "Previous agents", 6);
   expect(container.querySelectorAll("li")).toHaveLength(1);
@@ -665,9 +668,11 @@ it("keeps a long remote title ellipsized and full on hover beside unknown enviro
   expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
   expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
   expect(textNodes(" ").replace(/\s+/g, " ")).toContain("on Other host");
-  expect(buttons().find((button) => button.textContent?.includes("Other host"))?.disabled).toBe(
-    true,
-  );
+  const row = byLabel(`${title} on Other host`);
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  expect(row.getAttribute("aria-description")).toContain("Connect to it to open the thread");
+  await click(row);
+  expect(state.navigate).not.toHaveBeenCalled();
 });
 
 it("hides the client-local location for tasks delegated back from another server", async () => {
@@ -685,11 +690,13 @@ it("hides the client-local location for tasks delegated back from another server
     providerInstanceId: "codex",
     remoteChild: { environmentId: "laptop", threadId: "child", label: "Laptop" },
   } as ComponentProps<typeof RemoteSubagentRow>["agent"];
-  await render(<RemoteSubagentRow agent={agent} provider={undefined} />);
+  const parentRef = scopeThreadRef(EnvironmentId.make("test"), ThreadId.make("parent"));
+  await render(<RemoteSubagentRow agent={agent} parentRef={parentRef} provider={undefined} />);
   expect(byLabel("Local destination").querySelector("[data-provider-shortcut-label]")).toBeNull();
   await render(
     <RemoteSubagentRow
       agent={agent}
+      parentRef={parentRef}
       provider={{
         driver: ProviderDriverKind.make("claudeAgent"),
         instanceId: ProviderInstanceId.make("codex"),

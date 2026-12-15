@@ -1,7 +1,12 @@
+import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts";
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import {
   type EnvironmentId,
+  type LinkedSendReceiptInput,
+  type LinkedSendReceiptResult,
   OrchestratorMcpFailure,
+  OrchestratorMcpCapabilitiesInput,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
@@ -9,6 +14,8 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -18,7 +25,7 @@ import * as Tool from "effect/ai/Tool";
 
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { readCaller } from "../mcp/threadAccess.ts";
+import { readCaller, validateThreadWaitTimeoutMs } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -47,12 +54,24 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
+      options?: {
+        readonly expectedGeneration?: string;
+        readonly existingTask?: true;
+        readonly recordLinkMetadata?: false;
+        /** Canonical handoff input for replay at the origin. The peer receives only params. */
+        readonly handoffFingerprintInput?: string;
+      },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
+    readonly lookupSendReceipt: (
+      scope: Scope,
+      input: LinkedSendReceiptInput,
+    ) => Effect.Effect<LinkedSendReceiptResult, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadReadInput,
+      expectedGeneration?: string,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     /** `t3_thread_interrupt` there. */
     readonly interruptThread: (
@@ -60,11 +79,12 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadInterruptInput,
     ) => Effect.Effect<OrchestratorMcpThreadInterruptResult, OrchestratorMcpFailure>;
-    /** `t3_thread_wait` there, bounded like a local wait. */
+    /** `t3_thread_wait` there, bounded like a local wait. Followers can require named settlement. */
     readonly waitForThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
+      options?: { readonly namedSettlementOnly: true; readonly expectedGeneration?: string },
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -73,16 +93,33 @@ export class PeerForwarding extends Context.Service<
   }
 >()("t3/peer/PeerForwarding") {}
 
-/** What an agent hears when it names another machine while the beta is off here. */
+/** What an agent hears when it names another machine while a managed policy turns links off. */
 export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
   code: "capability_denied",
   message:
-    "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs.",
+    "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
 
 /** The linked environment a call names, or nothing when it names this one. */
 export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefined) =>
   environmentId === scope.environmentId ? undefined : environmentId;
+
+// Older peers reject beforePosition during parameter validation.
+const BEFORE_POSITION_REFUSAL =
+  /^Invalid parameters for tool 't3_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
+export const refusesBeforePosition = (failure: {
+  readonly code: string;
+  readonly message: string;
+}) => failure.code === "invalid_request" && BEFORE_POSITION_REFUSAL.test(failure.message);
+
+/** A newest-page read, retried as the peer always served it when the peer refuses the cursor. */
+export const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function* <A>(
+  read: (args: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
+  newest: unknown,
+  params: unknown,
+) {
+  return yield* read(newest).pipe(Effect.catchIf(refusesBeforePosition, () => read(params)));
+});
 
 const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
@@ -101,9 +138,14 @@ const make = Effect.gen(function* () {
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );
 
-  const forward = yield* JonesForwarding.make;
+  const { forward, lookupSendReceipt } = yield* JonesForwarding.make;
 
-  const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
+  const readThread: PeerForwarding["Service"]["readThread"] = (
+    scope,
+    environmentId,
+    input,
+    expectedGeneration,
+  ) =>
     forward<OrchestratorMcpThreadReadResult>(
       scope,
       "t3_thread_read",
@@ -112,6 +154,7 @@ const make = Effect.gen(function* () {
       environmentId,
       input,
       true,
+      expectedGeneration,
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
@@ -131,7 +174,34 @@ const make = Effect.gen(function* () {
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = Effect.fn(
     "PeerForwarding.waitForThread",
-  )(function* (scope, environmentId, input) {
+  )(function* (scope, environmentId, input, options) {
+    let untilDelegatedWorkSettled = input.untilDelegatedWorkSettled;
+    const generation = options?.expectedGeneration;
+    if (options?.namedSettlementOnly && untilDelegatedWorkSettled === true) {
+      // Existing followers keep polling even when new linked work is disabled.
+      const { features } = yield* forward<OrchestratorMcpCapabilitiesResult>(
+        scope,
+        "orchestrator_capabilities",
+        OrchestratorMcpCapabilitiesInput,
+        OrchestratorMcpCapabilitiesResult,
+        environmentId,
+        {},
+        true,
+        generation,
+      );
+      if (
+        input.remoteTaskSend !== undefined &&
+        features.remoteTaskSendSettlementVersion !== REMOTE_TASK_SEND_SETTLEMENT_VERSION
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The linked peer cannot confirm an exact restart result.",
+        });
+      // Older peers apply this flag to the whole thread. Their explicit-run
+      // wait still follows the original run's restart chain.
+      if (features.remoteTaskNamedSettlementVersion !== REMOTE_TASK_NAMED_SETTLEMENT_VERSION)
+        untilDelegatedWorkSettled = undefined;
+    }
     let remaining = Math.min(
       MAX_WAIT_TIMEOUT_MS,
       Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
@@ -149,9 +219,8 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(runId === undefined ? {} : { runId }),
           timeoutMs: chunk,
-          ...(input.untilDelegatedWorkSettled === undefined
-            ? {}
-            : { untilDelegatedWorkSettled: input.untilDelegatedWorkSettled }),
+          ...(input.remoteTaskSend === undefined ? {} : { remoteTaskSend: input.remoteTaskSend }),
+          ...(untilDelegatedWorkSettled === undefined ? {} : { untilDelegatedWorkSettled }),
           ...(input.observeBlockingQuestions === undefined
             ? {}
             : { observeBlockingQuestions: input.observeBlockingQuestions }),
@@ -163,41 +232,97 @@ const make = Effect.gen(function* () {
             : { childProgressForRunId: input.childProgressForRunId }),
         },
         true,
+        generation,
       );
       remaining -= chunk;
       if (!result.timedOut || remaining <= 0) return result;
       // Later pieces wait for the run the first one picked, not a newer one.
-      runId = result.runId ?? undefined;
+      runId = input.runId ?? result.runId ?? undefined;
     }
   });
 
-  // While the beta is off, agents start nothing over links. Tasks already running there keep
-  // following through readThread, waitForThread and interruptThread, so they still finish.
-  const requireEnabled = links.enabled.pipe(
-    Effect.flatMap((enabled) => (enabled ? Effect.void : Effect.fail(linkedEnvironmentsOff))),
-  );
+  // While a policy turns links off, agents start nothing over them. Tasks already running there
+  // keep following through readThread, waitForThread and interruptThread, so they still finish.
+  const requireEnabled =
+    links.disabled === undefined ? Effect.void : Effect.fail(linkedEnvironmentsOff);
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  // Older peers page some cursorless reads forward; ask for the newest page, as a read here gets.
+  const newestPage = (toolName: string, params: unknown) => {
+    if (toolName !== "t3_thread_read") return undefined;
+    const input = params as OrchestratorMcpThreadReadInput;
+    // An item or evidence read names its own page; a cursor there would change what it reads.
+    return input.afterPosition === undefined &&
+      input.beforePosition === undefined &&
+      input.itemId === undefined &&
+      input.contentEvidence === undefined
+      ? { ...input, beforePosition: Number.MAX_SAFE_INTEGER }
+      : undefined;
+  };
+
+  const call: PeerForwarding["Service"]["call"] = Effect.fn("PeerForwarding.call")((
+    scope,
+    tool,
+    environmentId,
+    params,
+    options,
+  ) => {
+    const forwardTool = (
+      args: unknown,
+    ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
+      forward(
+        scope,
+        tool.name,
+        tool.parametersSchema,
+        tool.successSchema,
+        environmentId,
+        args,
+        Context.get(tool.annotations, Tool.Readonly),
+        options?.expectedGeneration,
+        options?.handoffFingerprintInput,
+        tool.name === INSTALL_STATUS_TOOL ? false : options?.recordLinkMetadata,
+      );
+    const requireDispatcher =
+      tool.name === "t3_dispatcher_get" || tool.name === "t3_dispatcher_rotate"
+        ? forward<OrchestratorMcpCapabilitiesResult>(
+            scope,
+            "orchestrator_capabilities",
+            OrchestratorMcpCapabilitiesInput,
+            OrchestratorMcpCapabilitiesResult,
+            environmentId,
+            {},
+            true,
+          ).pipe(
+            Effect.flatMap(({ features }) =>
+              features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
+                ? Effect.void
+                : Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "capability_denied",
+                      message: "This linked environment does not support Dispatcher slots.",
+                    }),
+                  ),
+            ),
+          )
+        : Effect.void;
+    const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,
       OrchestratorMcpFailure
     > = tool.name === "t3_thread_wait"
-      ? (waitForThread(
-          scope,
-          environmentId,
-          params as OrchestratorMcpThreadWaitInput,
+      ? (validateThreadWaitTimeoutMs((params as OrchestratorMcpThreadWaitInput).timeoutMs).pipe(
+          Effect.flatMap((timeoutMs) =>
+            waitForThread(scope, environmentId, {
+              ...(params as OrchestratorMcpThreadWaitInput),
+              timeoutMs,
+            }),
+          ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
-      : forward(
-          scope,
-          tool.name,
-          tool.parametersSchema,
-          tool.successSchema,
-          environmentId,
-          params,
-          Context.get(tool.annotations, Tool.Readonly),
-        );
-    return Effect.andThen(requireEnabled, forwarded);
-  };
+      : newest === undefined
+        ? forwardTool(params)
+        : readNewestOrRetry(forwardTool, newest, params);
+    const checked = Effect.andThen(requireDispatcher, forwarded);
+    return options?.existingTask === true ? checked : Effect.andThen(requireEnabled, checked);
+  });
 
   /**
    * The next step for an agent whose machine is not linked: without it, an
@@ -233,6 +358,7 @@ const make = Effect.gen(function* () {
 
   return PeerForwarding.of({
     call,
+    lookupSendReceipt,
     readThread,
     interruptThread,
     waitForThread,

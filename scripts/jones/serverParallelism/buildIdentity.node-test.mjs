@@ -137,6 +137,10 @@ NodeTest.test(
     const configUrl = NodeURL.pathToFileURL(NodePath.join(serverRoot, "vite.config.ts")).href;
     const assetDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-pack-modes-"));
     try {
+      // The bundle pack emits the CLI entry plus its chunks; the compute pack nests the worker beside them.
+      await NodeFSP.writeFile(NodePath.join(assetDir, "binMain.mjs"), "export {};\n");
+      await NodeFSP.writeFile(NodePath.join(assetDir, "chunk-test.mjs"), "export {};\n");
+      await NodeFSP.mkdir(NodePath.join(assetDir, "compute"));
       const inherited = Object.fromEntries(
         Object.entries(process.env).filter(([name]) => !name.startsWith("T3CODE_")),
       );
@@ -179,6 +183,7 @@ NodeTest.test(
           want.sea
             ? {
                 "binMain.mjs": NodePath.join(assetDir, "binMain.mjs"),
+                "chunk-test.mjs": NodePath.join(assetDir, "chunk-test.mjs"),
                 "serverComputeWorker.mjs": NodePath.join(
                   assetDir,
                   "compute",

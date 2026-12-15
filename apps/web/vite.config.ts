@@ -1,8 +1,14 @@
+import {
+  createPeriodicChromiumGc,
+  hostedLinuxBrowserWorkers,
+  localVitestWorkers,
+  webBrowserChromiumLaunchOptions,
+} from "../../scripts/jones/ci/local-vitest-workers.ts";
+import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite config runs before any Effect runtime.
-import * as NodeFSP from "node:fs/promises";
 import * as NodeZlib from "node:zlib";
 
+import { vite as gtCompiler } from "@generaltranslation/compiler";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import compression from "compression";
@@ -19,19 +25,20 @@ import {
 } from "@t3tools/contracts/jones/fleet-updates";
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
-import {
-  DEV_PROXIED_ORIGIN_PRESERVING_PREFIXES,
-  DEV_PROXIED_PATH_PREFIXES,
-} from "@t3tools/shared/devProxy";
+import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
+import { cliTestFiles } from "../../scripts/lib/cli-test-files";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { wordCiTraceCommand } from "./src/jones/wordCiTrace";
+import { installRehearsalCommand } from "./src/jones/installStatus/fleetRehearsalCommand";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
+guardLaptopTests("vite");
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
 
@@ -39,8 +46,14 @@ Object.assign(process.env, repoEnv);
 const isSingleOriginDev = process.env.T3CODE_SINGLE_ORIGIN_DEV === "1";
 
 const port = Number(process.env.PORT ?? 5733);
-const explicitHost = process.env.HOST?.trim();
-const host = explicitHost || "localhost";
+// The dev runner names the address its announced URL uses; a HOST from .env must not move the
+// bind elsewhere, where another account could serve that URL.
+const runnerHost = process.env.T3CODE_DEV_WEB_HOST?.trim();
+const inheritedHost = process.env.HOST?.trim();
+// Desktop dev pins HMR with HOST equal to the runner's host; any other HOST is ignored then.
+const explicitHost = runnerHost && inheritedHost !== runnerHost ? undefined : inheritedHost;
+// Numeric, so the dev server and the URL the runner announces name the same socket.
+const host = runnerHost || explicitHost || "127.0.0.1";
 const configuredWsUrl = isSingleOriginDev ? undefined : process.env.VITE_WS_URL?.trim();
 const configuredHttpUrl = isSingleOriginDev ? undefined : process.env.VITE_HTTP_URL?.trim();
 const configuredRelayUrl = repoEnv.VITE_T3CODE_RELAY_URL?.trim() || "";
@@ -57,7 +70,6 @@ const configuredDesktopUpdateRepository =
   process.env.T3CODE_DESKTOP_UPDATE_REPOSITORY?.trim() ||
   process.env.GITHUB_REPOSITORY?.trim() ||
   "";
-const configuredFeatureSecrets = process.env.T3CODE_FEATURE_SECRETS?.trim() || "";
 const configuredHostedAppUrl = (() => {
   const explicitHostedAppUrl = process.env.VITE_HOSTED_APP_URL?.trim();
   if (explicitHostedAppUrl) {
@@ -103,13 +115,25 @@ const unitTestProject = {
     setupFiles: [
       "../../packages/shared/src/testing/longTempDir.ts",
       "../../packages/shared/src/testing/providerEnv.ts",
+      "../../packages/shared/src/testing/gitEnv.ts",
     ],
   },
 } satisfies TestProjectInlineConfiguration;
 
+// Starting the browser project costs several seconds; skip whichever project
+// a run of named test files does not need.
+const namedTestFiles = await cliTestFiles();
+const namesBrowserTest = namedTestFiles?.some((file) => /\.browser\.test\.tsx?$/.test(file));
+const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.test(file));
+
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
+
+// Chromium can leave hover media queries disabled after CDP touch emulation is
+// turned off. Give touch tests their own Playwright context from the start.
+const touchTestFiles = ["src/**/*.touch.browser.test.{ts,tsx}"];
+const maybeCollectChromiumGarbage = createPeriodicChromiumGc();
 
 const browserTestProject = {
   extends: true,
@@ -118,7 +142,16 @@ const browserTestProject = {
     include: [
       "vite-plus/test/browser",
       "@base-ui/react/autocomplete",
+      "@effect/vitest",
+      "@pierre/diffs/ssr",
+      "effect/testing",
       "saxes",
+      "@noble/ciphers/aes.js",
+      "@noble/hashes/hmac.js",
+      "@noble/hashes/legacy.js",
+      "@noble/hashes/pbkdf2.js",
+      "@noble/hashes/sha2.js",
+      "@noble/hashes/utils.js",
       "@betteroffice/docx/editor",
       "@betteroffice/docx/layout",
       "@betteroffice/docx/layout/render",
@@ -128,9 +161,9 @@ const browserTestProject = {
       "@betteroffice/xlsx",
       "@betteroffice/xlsx/headless",
       "fast-xml-parser",
+      "parse5",
       "entities",
       "dompurify",
-      "heic-to/next",
       "jszip",
       "pdfjs-dist",
       "sql.js",
@@ -140,6 +173,7 @@ const browserTestProject = {
   test: {
     name: "browser",
     include: ["src/**/*.browser.test.{ts,tsx}"],
+    ...hostedLinuxBrowserWorkers(),
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: ["./test/browserSetup.ts"],
@@ -147,43 +181,37 @@ const browserTestProject = {
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
-      instances: [{ browser: "chromium" }],
+      provider: playwright({ ...webBrowserChromiumLaunchOptions() }),
+      instances: [
+        { browser: "chromium", exclude: touchTestFiles },
+        {
+          browser: "chromium",
+          name: "browser (chromium touch)",
+          include: touchTestFiles,
+          provider: playwright({
+            ...webBrowserChromiumLaunchOptions(),
+            contextOptions: { hasTouch: true },
+          }),
+        },
+      ],
       screenshotFailures: false,
       commands: {
         wordCiTrace: wordCiTraceCommand,
+        // Jones: the Install status UI rehearsal drives the L1 fleet in this Node process.
+        installRehearsal: installRehearsalCommand,
         // Playwright's mouse outlives each test, so whatever mounts under its last
         // position starts hovered. test/browserSetup.ts parks it off the page before each test.
-        resetPointer: async ({ page }) => {
+        // Also periodically collect detached iframe V8/Blink heaps on the reused Chromium page.
+        resetPointer: async ({ context, page, testPath }) => {
+          await maybeCollectChromiumGarbage({ context, page, testPath });
           await page.mouse.move(-1, -1);
         },
-      },
-    },
-  },
-} satisfies TestProjectInlineConfiguration;
-
-// Render scenarios count React commits; they run only through scripts/render-metrics.ts,
-// which reads the per-scenario reports this command writes.
-const renderScenariosProject = {
-  ...browserTestProject,
-  test: {
-    ...browserTestProject.test,
-    name: "renders",
-    include: ["test/*.renders.tsx"],
-    // App scenarios mount the whole app per test, which outlasts 15s on a loaded machine.
-    hookTimeout: 60_000,
-    testTimeout: 60_000,
-    setupFiles: ["./test/renderCounter.ts", ...browserTestProject.test.setupFiles],
-    browser: {
-      ...browserTestProject.test.browser,
-      // Vitest names each instance in place, so a shared array would clash with the browser project.
-      instances: [{ browser: "chromium" }],
-      commands: {
-        ...browserTestProject.test.browser.commands,
-        writeRenderReport: async (_context, scenario: string, json: string) => {
-          const directory = process.env.T3CODE_RENDER_REPORT_DIR;
-          if (!directory) throw new Error("T3CODE_RENDER_REPORT_DIR is not set");
-          await NodeFSP.writeFile(`${directory}/${scenario}.json`, json);
+        // A press held across a render: userEvent only offers whole clicks.
+        pointerDown: async ({ page }) => {
+          await page.mouse.down();
+        },
+        pointerUp: async ({ page }) => {
+          await page.mouse.up();
         },
       },
     },
@@ -192,11 +220,16 @@ const renderScenariosProject = {
 
 function resolveDevProxyTarget(
   backendPort: string | undefined,
+  backendHost: string | undefined,
   wsUrl: string | undefined,
 ): string | undefined {
   const port = Number(backendPort?.trim());
   if (Number.isInteger(port) && port > 0) {
-    return `http://localhost:${port}/`;
+    // Numeric: a `localhost` target can reach another account's listener on the other family.
+    const normalized = backendHost?.trim().replace(/^\[|\]$/gu, "");
+    // A `::` wildcard can be IPv6-only (bindv6only), but it always answers on ::1.
+    const loopback = normalized === "::1" || normalized === "::" ? "[::1]" : "127.0.0.1";
+    return `http://${loopback}:${port}/`;
   }
 
   // dev:desktop connects directly to the backend; derive its target from the explicit WebSocket URL.
@@ -220,13 +253,17 @@ function resolveDevProxyTarget(
   }
 }
 
-const devProxyTarget = resolveDevProxyTarget(process.env.T3CODE_PORT, configuredWsUrl);
+const devProxyTarget = resolveDevProxyTarget(
+  process.env.T3CODE_PORT,
+  process.env.T3CODE_HOST,
+  configuredWsUrl,
+);
 
 // Brotli quality 5 encodes in hundreds of ms; default quality 11 would replace transfer stalls with encode stalls.
 function devCompressionPlugin(): Plugin {
   return {
     name: "t3code:dev-compression",
-    apply: "serve",
+    apply: (_config, env) => env.command === "serve" && env.mode !== "test",
     configureServer(server) {
       server.middlewares.use(
         compression({
@@ -257,6 +294,97 @@ function chunkCycleGuardPlugin(): Plugin {
         done.add(fileName);
       };
       for (const fileName of Object.keys(bundle)) visit(fileName, []);
+    },
+  };
+}
+
+// Vite emits every `new URL("x.wasm", import.meta.url)` it sees before tree-shaking, so engines we
+// never call (Office "lean" and preflight WASM) still ship in every server archive. A hashed name can
+// only be loaded by output that spells it; unhashed ones (PDF.js decoders) are looked up by name.
+function dropUnreferencedAssetsPlugin(): Plugin {
+  return {
+    name: "t3code:drop-unreferenced-assets",
+    apply: "build",
+    enforce: "post",
+    generateBundle(_options, bundle) {
+      const files = Object.values(bundle);
+      const candidates = files
+        .filter(
+          (file) =>
+            file.type === "asset" &&
+            /\.(?:wasm|m?js)$/.test(file.fileName) &&
+            !file.names.some((name) => file.fileName.endsWith(`/${name}`)),
+        )
+        .map(({ fileName }) => ({
+          fileName,
+          name: fileName.slice(fileName.lastIndexOf("/") + 1),
+          referencedBy: new Set<string>(),
+        }));
+      if (candidates.length === 0) return;
+
+      // A suffix lookup lets us check each extension occurrence without rescanning the bundle per asset.
+      const suffixLength = candidates.reduce(
+        (length, { name }) => Math.min(length, name.length),
+        12,
+      );
+      const candidatesBySuffix = new Map<string, typeof candidates>();
+      for (const candidate of candidates) {
+        const suffix = candidate.name.slice(-suffixLength);
+        const matches = candidatesBySuffix.get(suffix);
+        if (matches) matches.push(candidate);
+        else candidatesBySuffix.set(suffix, [candidate]);
+      }
+
+      const decoder = new TextDecoder();
+      for (const file of files) {
+        const content = file.type === "chunk" ? file.code : file.source;
+        if (
+          typeof content !== "string" &&
+          !/\.(?:m?js|css|html|json|webmanifest)$/.test(file.fileName)
+        )
+          continue;
+
+        const source = typeof content === "string" ? content : decoder.decode(content);
+        for (const match of source.matchAll(/\.(?:wasm|m?js)/g)) {
+          const end = match.index + match[0].length;
+          const matches = candidatesBySuffix.get(source.substring(end - suffixLength, end));
+          for (const candidate of matches ?? []) {
+            if (candidate.fileName !== file.fileName && source.endsWith(candidate.name, end)) {
+              candidate.referencedBy.add(file.fileName);
+            }
+          }
+        }
+      }
+
+      let removed = true;
+      while (removed) {
+        removed = false;
+        for (const candidate of candidates) {
+          const referenced = Array.from(candidate.referencedBy).some(
+            (fileName) => fileName in bundle,
+          );
+          if (referenced || !(candidate.fileName in bundle)) continue;
+          delete bundle[candidate.fileName];
+          delete bundle[`${candidate.fileName}.map`];
+          removed = true;
+        }
+      }
+    },
+  };
+}
+
+// @betteroffice/fonts-cjk lists each CJK face twice: whole (`<Face>.otf.zst`) and as progressive
+// slices (`<Face>/...`), 27 MB each. Our Office previews hand the engines whole faces through
+// `loadBundledFontBytes` and never a sliced provider, so only the whole files are ever fetched.
+const CJK_SLICE_ENTRY = /^[ \t]*"[^"\n/]+\/[^"\n]*": \(\) => new URL\([^\n]*\),?[ \t]*$/gm;
+function wholeCjkFontsOnlyPlugin(): Plugin {
+  return {
+    name: "t3code:whole-cjk-fonts-only",
+    transform(code, id) {
+      if (!/[/\\]@betteroffice[/\\]fonts-cjk[/\\]dist[/\\]index\.js$/.test(id)) return;
+      const stripped = code.replace(CJK_SLICE_ENTRY, "");
+      if (stripped === code) this.warn("found no CJK font slice entries to drop");
+      return { code: stripped, map: null };
     },
   };
 }
@@ -304,7 +432,12 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .filter((entry) => entry.length > 0);
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
+  if (mode === "test") {
+    // Each unit test file runs in a fresh fork that recompiles Vitest and its node_modules
+    // imports. Forks inherit this, so later ones reuse V8 code compiled by earlier ones.
+    process.env.NODE_COMPILE_CACHE ??= `${import.meta.dirname}/node_modules/.cache/node-compile-cache`;
+  }
   // `vp dev` and `--built` dev pair this client with a server run from source, which reports the
   // manifest version. Only a production build is paired with a packed server.
   const configuredAppVersion =
@@ -330,7 +463,10 @@ export default defineConfig(({ command }) => {
     plugins: [
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
+      desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
+      dropUnreferencedAssetsPlugin(),
+      wholeCjkFontsOnlyPlugin(),
       builtDev
         ? undefined
         : thirdPartyLicensesPlugin({
@@ -343,6 +479,8 @@ export default defineConfig(({ command }) => {
             ],
           }),
       tanstackRouter({ autoCodeSplitting: true }),
+      // Hashes each <T> and message template before React Compiler reads the file. Builds only until generaltranslation/gt#3093: it doubles dev start, and the runtime computes the same hashes.
+      { ...gtCompiler(), apply: "build" },
       react({ compiler: true }),
       tailwindPlugins(bundledDev),
       warmBundledDevPlugin(),
@@ -356,6 +494,7 @@ export default defineConfig(({ command }) => {
         "@pierre/diffs/edit",
         "@pierre/diffs/react",
         "@pierre/diffs/worker/worker.js",
+        "@t3tools/client-runtime > @zip.js/zip.js/index-native.cjs",
         "effect/Array",
         "effect/Order",
         "react-dom/client",
@@ -381,7 +520,6 @@ export default defineConfig(({ command }) => {
       "import.meta.env.T3CODE_DESKTOP_UPDATE_REPOSITORY": JSON.stringify(
         configuredDesktopUpdateRepository,
       ),
-      "import.meta.env.T3CODE_FEATURE_SECRETS": JSON.stringify(configuredFeatureSecrets),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
       "import.meta.env.APP_SOURCE_SHA": JSON.stringify(configuredSource),
@@ -390,6 +528,12 @@ export default defineConfig(({ command }) => {
     resolve: {
       tsconfigPaths: true,
       dedupe: ["react", "react-dom"],
+    },
+    // Dev transforms default to esnext, so Safari gets `using` it cannot parse.
+    // Mirror the build's baseline-widely-available list; Oxc lowers `using` for
+    // chrome111 (its compat data has no Safari entry, so safari16.4 alone won't).
+    oxc: {
+      target: ["chrome111", "edge111", "firefox114", "safari16.4", "ios16.4"],
     },
     experimental: {
       bundledDev,
@@ -401,11 +545,11 @@ export default defineConfig(({ command }) => {
       allowedHosts,
       // Warm the module graph before first request to avoid serial import transforms over tailnet.
       // Bundled dev ignores this; warmBundledDevPlugin handles it there.
-      warmup: {
-        clientFiles: ["./src/main.tsx"],
-      },
+      // Tests import only the modules they exercise; warming the whole app graph there is waste.
+      ...(mode === "test" ? {} : { warmup: { clientFiles: ["./src/main.tsx"] } }),
       watch: { exclude: rolldownWatchExclude },
-      ...(devProxyTarget
+      // Tests render against an in-process fake environment; a session's T3CODE_PORT would route them to a live server.
+      ...(devProxyTarget && mode !== "test"
         ? {
             // Share prefixes with the backend catch-all so the proxy and 404 lists cannot drift.
             proxy: Object.fromEntries(
@@ -413,7 +557,9 @@ export default defineConfig(({ command }) => {
                 prefix,
                 {
                   target: devProxyTarget,
-                  changeOrigin: !DEV_PROXIED_ORIGIN_PRESERVING_PREFIXES.has(prefix),
+                  // Keep the client's Host: OAuth metadata, cookie Origin checks and DPoP proofs
+                  // all compare against the URL the client used.
+                  changeOrigin: false,
                   ...(prefix === "/ws" || prefix === "/api" ? { ws: true } : {}),
                 },
               ]),
@@ -433,7 +579,7 @@ export default defineConfig(({ command }) => {
     },
     // Tailwind needs devSourcemap to avoid Rolldown SOURCEMAP_BROKEN on sourcemapped builds.
     css: {
-      devSourcemap: buildSourcemap !== false,
+      devSourcemap: buildSourcemap !== false && mode !== "test",
     },
     build: {
       outDir: "dist",
@@ -444,6 +590,7 @@ export default defineConfig(({ command }) => {
       rolldownOptions: {
         input: {
           app: new URL("./index.html", import.meta.url).pathname,
+          epubPreview: new URL("./epub-preview.html", import.meta.url).pathname,
           threadMonitor: new URL("./thread-monitor.html", import.meta.url).pathname,
         },
         output: {
@@ -455,12 +602,12 @@ export default defineConfig(({ command }) => {
         },
       },
     },
-    worker: { format: "es" },
+    worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      ...localVitestWorkers(),
       projects: [
-        defineProject(unitTestProject),
-        defineProject(browserTestProject),
-        defineProject(renderScenariosProject),
+        ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
+        ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),
       ],
     },
   };

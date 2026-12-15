@@ -5,12 +5,14 @@ import {
   AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
+  AuthGrantScope,
   AuthGrantScopes,
   AuthStandardClientScopes,
   authScopeResponse,
   AuthSessionState,
   sessionGrantsScope,
 } from "./auth.ts";
+import { EnvironmentAuthInvalidError } from "./environmentHttp.ts";
 
 describe("authorization grants", () => {
   it("decodes legacy review credentials without offering them in new grants", () => {
@@ -49,6 +51,8 @@ describe("authorization grants", () => {
   );
 
   it.each([
+    ["requests:manage", "access:write"],
+    ["relay:configure", "relay:write"],
     ["workstreams:native:context", "orchestration:read"],
     ["workstreams:native:settlement", "orchestration:operate"],
     ["workstreams:native:reconciliation", "orchestration:operate"],
@@ -79,6 +83,14 @@ describe("authorization grants", () => {
     expect(decodeOldScopes(response.scopes)).toEqual(response.scopes);
     expect(response.permissions).toEqual(AuthStandardClientScopes);
     expect(response.scopes).not.toContain("filesystem:read");
+  });
+
+  it("keeps Requests management available only as an exact, non-pairable permission", () => {
+    const response = authScopeResponse(["requests:manage"]);
+    expect(decodeOldScopes(response.scopes)).toEqual([]);
+    expect(response.permissions).toEqual(["requests:manage"]);
+    expect(AuthGrantScope.literals).not.toContain("requests:manage");
+    expect(AuthStandardClientScopes).not.toContain("requests:manage");
   });
 
   it("ignores unknown response permissions without falling back to broader scopes", () => {
@@ -154,5 +166,39 @@ describe("authorization grants", () => {
     },
   ] as const)("sessionGrantsScope accepts $label", ({ session, scope, expected }) => {
     expect(sessionGrantsScope(session, scope)).toBe(expected);
+  });
+
+  it("keeps auth invalid credential failure reasons forward- and backward-compatible", () => {
+    const codec = Schema.toCodecJson(EnvironmentAuthInvalidError);
+    const expired = new EnvironmentAuthInvalidError({
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      credentialFailureReason: "session_expired",
+      traceId: "trace-1",
+    });
+    const encoded = Schema.encodeSync(codec)(expired);
+    expect(encoded).toMatchObject({
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      credentialFailureReason: "session_expired",
+    });
+    expect(Schema.decodeSync(codec)(encoded).credentialFailureReason).toBe("session_expired");
+    expect(
+      Schema.decodeSync(codec)({
+        _tag: "EnvironmentAuthInvalidError",
+        code: "auth_invalid",
+        reason: "invalid_credential",
+        traceId: "trace-old",
+      }).credentialFailureReason,
+    ).toBeUndefined();
+    expect(
+      Schema.decodeSync(codec)({
+        _tag: "EnvironmentAuthInvalidError",
+        code: "auth_invalid",
+        reason: "invalid_credential",
+        credentialFailureReason: "future_reason",
+        traceId: "trace-future",
+      }).credentialFailureReason,
+    ).toBeUndefined();
   });
 });

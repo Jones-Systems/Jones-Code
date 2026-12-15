@@ -67,6 +67,7 @@ export class ApnsDeliveryQueue extends Context.Service<
       readonly alert?: ApnsDeliveryJobPayload["alert"];
     }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
     readonly enqueuePushNotification: (input: {
+      readonly jobId?: string;
       readonly userId: string;
       readonly deviceId: string;
       readonly token: string;
@@ -150,19 +151,21 @@ const make = Effect.gen(function* () {
           "relay.thread_id": input.notification.threadId,
         });
         const now = yield* DateTime.now;
-        const jobId = yield* random.uuidV4().pipe(
-          Effect.mapError(
-            (cause) =>
-              new ApnsDeliveryQueueSendError({
-                operation: "generate-job-id",
-                jobId: null,
-                kind: "push_notification",
-                userId: input.userId,
-                deviceId: input.deviceId,
-                cause,
-              }),
-          ),
-        );
+        const jobId =
+          input.jobId ??
+          (yield* random.uuidV4().pipe(
+            Effect.mapError(
+              (cause) =>
+                new ApnsDeliveryQueueSendError({
+                  operation: "generate-job-id",
+                  jobId: null,
+                  kind: "push_notification",
+                  userId: input.userId,
+                  deviceId: input.deviceId,
+                  cause,
+                }),
+            ),
+          ));
         yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
         const payload = makeApnsDeliveryJobPayload({
           kind: "push_notification",

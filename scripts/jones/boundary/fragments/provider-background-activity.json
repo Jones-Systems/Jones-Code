@@ -15,10 +15,9 @@
     "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
     "apps/server/src/mcp/OrchestratorMcpService.ts",
     "apps/server/src/mcp/OrchestratorMcpService.test.ts",
-    "packages/contracts/src/orchestratorMcp.ts",
-    "packages/contracts/src/orchestratorMcp.test.ts"
+    "packages/contracts/src/orchestratorMcp.ts"
   ],
-  "tombstones": [],
+  "tombstones": ["packages/contracts/src/orchestratorMcp.test.ts"],
   "allowedImports": [
     {
       "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",

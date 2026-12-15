@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off -- Closed validated JSON is framed on a bounded private pipe.
+// oxlint-disable effecttsgo/node-builtin-import -- Closed validated JSON is framed on a bounded private pipe.
 import type * as NodeStream from "node:stream";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodePath from "node:path";
@@ -236,6 +236,7 @@ function envelope(
 }
 export function validInput(operation: Operation, input: unknown): boolean {
   if (operation === "open") return isKey(input);
+  if (operation === "refresh") return input === null || input === "passive";
   // undefined is represented as null on the wire.
   if (operation !== "search" && operation !== "searchContents") return input === null;
   if (!record(input) || typeof input.query !== "string" || !counter(input.limit)) return false;

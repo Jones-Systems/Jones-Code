@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Shared fixtures capture bigint birthtimeNs/dev/inode and synchronously own exact-root setup and teardown.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Shared fixtures capture bigint birthtimeNs/dev/inode and synchronously own exact-root setup and teardown.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -142,7 +142,9 @@ export const makeGraph = Effect.fn("SharedAdmissionFixture.makeGraph")(function*
   };
 });
 
-export const fixture = Effect.fn("SharedAdmissionFixture.fixture")(function* () {
+export const fixture = Effect.fn("SharedAdmissionFixture.fixture")(function* <E = never>(
+  prepareLocalB?: (sql: SqlClient.SqlClient) => Effect.Effect<void, E>,
+) {
   // Exactly this fresh root belongs to this fixture; consumers close first,
   // before its registered release removes synthetic databases and workspaces.
   const directory = yield* Effect.acquireRelease(
@@ -171,6 +173,8 @@ export const fixture = Effect.fn("SharedAdmissionFixture.fixture")(function* () 
   const commonB = yield* openSql(commonPath);
   const localA = yield* openSql(aDb);
   const localB = yield* openSql(bDb);
+  // Prepare the empty app database before the bridge adds its own schema and enrollment.
+  if (prepareLocalB !== undefined) yield* prepareLocalB(localB);
   const observations = Context.get(yield* Layer.build(Physical.layer), Protocol.ScopeObservation);
   const physicalFile = fileIdentity(commonPath);
   const binding: Journal.JournalBinding = {

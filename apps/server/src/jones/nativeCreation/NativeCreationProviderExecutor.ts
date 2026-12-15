@@ -39,6 +39,7 @@ export const layer = Layer.effect(
         },
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new Execution.NativeCreationProviderExecutionError({
               message: "Whole native Codex execution owner is unavailable",
             }),
@@ -129,6 +130,7 @@ export const layer = Layer.effect(
           },
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new Execution.NativeCreationProviderExecutionError({
                 message:
                   "Whole native Codex execution is unconfirmed; original start cannot replay",

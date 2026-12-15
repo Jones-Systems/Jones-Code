@@ -1,0 +1,50 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "remove-thread-jump-shortcuts",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/navigation/threadJumpPolicy.ts",
+    "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
+    "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+    "apps/mobile/src/jones/navigation/threadJumpPolicy.ts",
+    "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts",
+    "apps/mobile-nitro/src/jones/navigation/threadJumpPolicy.ts"
+  ],
+  "hookPaths": [
+    "apps/web/src/keybindings.ts",
+    "apps/web/src/components/settings/KeybindingsSettings.tsx",
+    "apps/mobile/src/features/keyboard/threadKeyboardShortcuts.ts",
+    "apps/mobile-nitro/src/features/home/HomeScreen.tsx",
+    "apps/mobile-nitro/src/features/keyboard/hardwareKeyboardCommands.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/navigation/threadJumpPolicy.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.logic.ts",
+      "to": "apps/web/src/jones/navigation/threadJumpPolicy.ts"
+    },
+    {
+      "from": "apps/web/src/keybindings.ts",
+      "to": "apps/web/src/jones/navigation/threadJumpPolicy.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/KeybindingsSettings.tsx",
+      "to": "apps/web/src/jones/navigation/threadJumpPolicy.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/settingsSearch.ts",
+      "to": "apps/web/src/jones/navigation/threadJumpPolicy.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/keyboard/threadKeyboardShortcuts.ts",
+      "to": "apps/mobile/src/jones/navigation/threadJumpPolicy.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/home/HomeScreen.tsx",
+      "to": "apps/mobile-nitro/src/jones/navigation/threadJumpPolicy.ts"
+    }
+  ]
+}

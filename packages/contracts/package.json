@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/contracts",
-  "version": "0.1.9",
+  "version": "0.1.16",
   "private": true,
   "files": [
     "dist"
@@ -11,6 +11,14 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./baseSchemas": {
+      "types": "./src/baseSchemas.ts",
+      "import": "./src/baseSchemas.ts"
+    },
+    "./providerInstance": {
+      "types": "./src/providerInstance.ts",
+      "import": "./src/providerInstance.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
@@ -19,9 +27,25 @@
       "types": "./src/relay.ts",
       "import": "./src/relay.ts"
     },
+    "./jones/workspaceInspection": {
+      "types": "./src/jones/workspaceInspection.ts",
+      "import": "./src/jones/workspaceInspection.ts"
+    },
+    "./jones/historyMirror": {
+      "types": "./src/jones/historyMirror.ts",
+      "import": "./src/jones/historyMirror.ts"
+    },
+    "./jones/worktreePublish": {
+      "types": "./src/jones/worktreePublish.ts",
+      "import": "./src/jones/worktreePublish.ts"
+    },
     "./jones/remoteAdmissionReview": {
       "types": "./src/jones/remoteAdmissionReview.ts",
       "import": "./src/jones/remoteAdmissionReview.ts"
+    },
+    "./jones/requestManagement": {
+      "types": "./src/jones/requestManagement.ts",
+      "import": "./src/jones/requestManagement.ts"
     },
     "./jones/repoFreshness": {
       "types": "./src/jones/repoFreshness.ts",
@@ -111,6 +135,10 @@
       "types": "./src/jones/desktopThreadMonitor.ts",
       "import": "./src/jones/desktopThreadMonitor.ts"
     },
+    "./jones/activeThreadExpectedPosition": {
+      "types": "./src/jones/activeThreadExpectedPosition.ts",
+      "import": "./src/jones/activeThreadExpectedPosition.ts"
+    },
     "./jones/guardedThreadSettlement": {
       "types": "./src/jones/guardedThreadSettlement.ts",
       "import": "./src/jones/guardedThreadSettlement.ts"
@@ -126,11 +154,71 @@
     "./jones/devicePresentation": {
       "types": "./src/jones/devicePresentation.ts",
       "import": "./src/jones/devicePresentation.ts"
+    },
+    "./git": {
+      "types": "./src/git.ts",
+      "import": "./src/git.ts"
+    },
+    "./jones/destructiveGuardHold": {
+      "types": "./src/jones/destructiveGuardHold.ts",
+      "import": "./src/jones/destructiveGuardHold.ts"
+    },
+    "./jones/documentSections": {
+      "types": "./src/jones/documentSections.ts",
+      "import": "./src/jones/documentSections.ts"
+    },
+    "./jones/fallback": {
+      "types": "./src/jones/fallback.ts",
+      "import": "./src/jones/fallback.ts"
+    },
+    "./jones/hostStartAdmission": {
+      "types": "./src/jones/hostStartAdmission.ts",
+      "import": "./src/jones/hostStartAdmission.ts"
+    },
+    "./jones/progressTripwire": {
+      "types": "./src/jones/progressTripwire.ts",
+      "import": "./src/jones/progressTripwire.ts"
+    },
+    "./jones/remoteAdmission": {
+      "types": "./src/jones/remoteAdmission.ts",
+      "import": "./src/jones/remoteAdmission.ts"
+    },
+    "./jones/settlementJournal": {
+      "types": "./src/jones/settlementJournal.ts",
+      "import": "./src/jones/settlementJournal.ts"
+    },
+    "./jones/threadWait": {
+      "types": "./src/jones/threadWait.ts",
+      "import": "./src/jones/threadWait.ts"
+    },
+    "./jones/workQueueMetadata": {
+      "types": "./src/jones/workQueueMetadata.ts",
+      "import": "./src/jones/workQueueMetadata.ts"
+    },
+    "./nativeCreation": {
+      "types": "./src/nativeCreation.ts",
+      "import": "./src/nativeCreation.ts"
+    },
+    "./preview": {
+      "types": "./src/preview.ts",
+      "import": "./src/preview.ts"
+    },
+    "./previewAutomation": {
+      "types": "./src/previewAutomation.ts",
+      "import": "./src/previewAutomation.ts"
+    },
+    "./providerPolicy": {
+      "types": "./src/providerPolicy.ts",
+      "import": "./src/providerPolicy.ts"
+    },
+    "./workspaceFolders": {
+      "types": "./src/workspaceFolders.ts",
+      "import": "./src/workspaceFolders.ts"
     }
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "vp test run",
     "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
   "dependencies": {

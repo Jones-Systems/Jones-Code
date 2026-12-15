@@ -2,10 +2,10 @@ import * as Effect from "effect/Effect";
 
 import type { OrchestratorV2Shape } from "../../orchestration-v2/Orchestrator.ts";
 
-/** The core's two required non-function remote-command ports. */
+/** Default remote-command and startup ports for synthetic orchestration services. */
 export type UnusedCorePorts = Pick<
   OrchestratorV2Shape,
-  "remoteSendReceipts" | "followUpCommandOwner"
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 >;
 
 const unexpected = (port: string) => () =>
@@ -17,10 +17,11 @@ const unexpected = (port: string) => () =>
 
 /**
  * Ports for an `OrchestratorV2` mock whose test never reaches a linked peer.
- * Every operation dies, so an unplanned call fails the test instead of passing silently.
+ * These fixtures have no persisted recovery obligations. Remote commands still die on use.
  */
 export function unusedCorePorts(): UnusedCorePorts {
   return {
+    recoverUsageLimitObligations: Effect.void,
     remoteSendReceipts: {
       available: Effect.succeed(false),
       lookup: unexpected("remoteSendReceipts.lookup"),

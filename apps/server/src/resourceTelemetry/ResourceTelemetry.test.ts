@@ -1,17 +1,14 @@
 import type {
-  DesktopHostTelemetrySnapshot,
   ResourceMonitorProcessSample,
   ResourceMonitorSnapshotEvent,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import * as ProcessAttribution from "../jones/resourceTelemetry/ProcessAttribution.ts";
@@ -19,12 +16,16 @@ import * as DesktopTelemetryReceiver from "./DesktopTelemetryReceiver.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as ResourceAttribution from "./ResourceAttribution.ts";
 import * as ResourceTelemetry from "./ResourceTelemetry.ts";
+import * as Deferred from "effect/Deferred";
+import { type DesktopHostTelemetrySnapshot } from "@t3tools/contracts";
+import * as Ref from "effect/Ref";
 
 // ResourceTelemetry classifies process.pid as the server, so fixture PIDs are
 // offsets from it. Fixed PIDs collide whenever the test worker is assigned one.
 const SERVER_PID = process.pid;
 const CODEX_PID = SERVER_PID + 1;
 const SHORT_LIVED_CHILD_PID = SERVER_PID + 2;
+
 const ELECTRON_PID = SERVER_PID + 3;
 const MONITOR_PID = SERVER_PID + 4;
 

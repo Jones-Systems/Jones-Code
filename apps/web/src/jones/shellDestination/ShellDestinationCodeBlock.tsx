@@ -13,7 +13,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { TerminalViewport } from "../../components/ThreadTerminalDrawer";
 import { useEnvironment } from "../../state/environments";
 import { readEnvironmentScope } from "../../state/session";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { terminalEnvironment } from "../../state/terminal";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomUUID } from "../../lib/utils";
@@ -100,7 +100,7 @@ export function ShellDestinationCodeBlock({
       : !messageId?.trim()
         ? "Run is unavailable because this message has no stable identity."
         : (eligibility.reason ?? destination.reason);
-  const sessions = useEnvironmentQuery(
+  const sessions = useEnvironmentSubscription(
     target && run && enabled && run.phase !== "closed"
       ? terminalEnvironment.metadata({ environmentId: target.environmentId, input: null })
       : null,

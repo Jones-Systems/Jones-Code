@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./adapterContract": {
+      "types": "./src/adapterContract.ts",
+      "import": "./src/adapterContract.ts"
+    },
+    "./adapterHarness": {
+      "types": "./src/adapterHarness.ts",
+      "import": "./src/adapterHarness.ts"
+    },
     "./fakeCli": {
       "types": "./src/fakeCli.ts",
       "import": "./src/fakeCli.ts"
@@ -26,7 +34,8 @@
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",
-    "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
+    "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
@@ -37,6 +46,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "@types/node": "catalog:"
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
   }
 }

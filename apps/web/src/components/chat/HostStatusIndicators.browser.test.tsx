@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { EnvironmentId, type HostStatusSnapshot } from "@t3tools/contracts";
@@ -113,10 +114,10 @@ it("keeps one bubble per host while live samples update both metric colors and a
     }),
   );
   expect(bubbles()).toHaveLength(4);
-  expect(bubbles()[0]?.textContent).toBe("VPS · 23% · 4");
+  expect(bubbles()[0]?.textContent).toBe("VPS · 23% · 4 GB");
   expect(bubbles()[0]?.className).toContain("bg-yellow-500/8");
   expect(bubbles()[0]?.getAttribute("aria-label")).toContain("CPU 23%");
-  expect(bubbles()[0]?.getAttribute("aria-label")).toContain("RAM 4 GiB available of 16 GiB");
+  expect(bubbles()[0]?.getAttribute("aria-label")).toContain("RAM 4 GB available of 16 GB");
   expect(bubbles()[0]?.querySelector("[data-host-cpu]")?.className).toContain("text-emerald-700");
   expect(bubbles()[0]?.querySelector("[data-host-ram]")?.className).toContain("text-yellow-800");
   expect(bubbles()[1]?.textContent).toBe("Test · — · —");
@@ -150,10 +151,10 @@ it("shows Mac swap activity without a low available-RAM alarm", async () => {
     }),
   );
   const laptop = container.querySelectorAll('[role="img"]')[3];
-  expect(laptop?.textContent).toBe("Laptop · 12% · 0.3 mb/s");
+  expect(laptop?.textContent).toBe("Laptop · 12% · 0.3 MB/s");
   expect(laptop?.className).toContain("bg-emerald");
-  expect(laptop?.getAttribute("aria-label")).toContain("RAM 0 GiB available of 16 GiB");
-  expect(laptop?.getAttribute("aria-label")).toContain("Swap I/O 0.3 MiB/s");
+  expect(laptop?.getAttribute("aria-label")).toContain("RAM 0 GB available of 16 GB");
+  expect(laptop?.getAttribute("aria-label")).toContain("Swap I/O 0.3 MB/s");
 });
 
 it("colors CPU and RAM separately while either can raise the host background", async () => {
@@ -182,11 +183,55 @@ it("colors CPU and RAM separately while either can raise the host background", a
       }),
     );
     const bubble = container.querySelector('[role="img"]');
-    expect(bubble?.textContent).toBe(`VPS · ${cpuUsagePercent}% · ${availablePercent}`);
+    expect(bubble?.textContent).toBe(`VPS · ${cpuUsagePercent}% · ${availablePercent} GB`);
     expect(bubble?.querySelector("[data-host-cpu]")?.className).toContain(`text-${cpuColor}-`);
     expect(bubble?.querySelector("[data-host-ram]")?.className).toContain(`text-${ramColor}-`);
     expect(bubble?.className).toContain(`bg-${background}-500/`);
   }
+});
+
+it("colors the host pill yellow or red when free storage drops below machine thresholds", async () => {
+  await using _fixture = await setupTest();
+  await act(async () =>
+    receive({
+      hosts: [
+        {
+          id: "vps",
+          status: "available",
+          cpuUsagePercent: 15,
+          logicalCpuCount: 16,
+          occupiedMemoryBytes: 20 * 1024 ** 3,
+          totalMemoryBytes: 64 * 1024 ** 3,
+          availableMemoryBytes: 44 * 1024 ** 3,
+          availableStorageBytes: 40 * 1024 ** 3,
+          totalStorageBytes: 1_000 * 1024 ** 3,
+          sampledAt: vi.getMockedSystemTime()!.toISOString(),
+        },
+        {
+          id: "home",
+          status: "available",
+          cpuUsagePercent: 15,
+          logicalCpuCount: 8,
+          occupiedMemoryBytes: 8 * 1024 ** 3,
+          totalMemoryBytes: 16 * 1024 ** 3,
+          availableMemoryBytes: 8 * 1024 ** 3,
+          swapIoBytesPerSecond: 0,
+          availableStorageBytes: 19 * 1024 ** 3,
+          totalStorageBytes: 1_000 * 1024 ** 3,
+          sampledAt: vi.getMockedSystemTime()!.toISOString(),
+        },
+      ],
+    }),
+  );
+  const pills = container.querySelectorAll('[role="img"]');
+  const vps = pills[0];
+  const laptop = pills[3];
+  expect(vps?.className).toContain("bg-yellow-500/8");
+  expect(vps?.querySelector("[data-host-cpu]")?.className).toContain("text-emerald-");
+  expect(vps?.querySelector("[data-host-ram]")?.className).toContain("text-emerald-");
+  expect(laptop?.className).toContain("bg-red-500/8");
+  expect(laptop?.querySelector("[data-host-cpu]")?.className).toContain("text-emerald-");
+  expect(laptop?.querySelector("[data-host-ram]")?.className).toContain("text-emerald-");
 });
 
 it("clears the previous environment immediately and ignores its late sample after switching", async () => {
@@ -207,7 +252,7 @@ it("clears the previous environment immediately and ignores its late sample afte
   };
   const oldReceive = receive;
   await act(async () => oldReceive(sample));
-  expect(container.querySelector('[role="img"]')?.textContent).toBe("VPS · 23% · 4");
+  expect(container.querySelector('[role="img"]')?.textContent).toBe("VPS · 23% · 4 GB");
   await act(
     async () =>
       await root.rerender(
@@ -227,4 +272,56 @@ it("clears the previous environment immediately and ignores its late sample afte
   expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain(
     "Not configured",
   );
+});
+
+it("displays overloaded CPU demand above 100% on Linux and macOS pills with Linux CPU wait detail", async () => {
+  await using _fixture = await setupTest();
+  await act(async () =>
+    receive({
+      hosts: [
+        {
+          id: "vps",
+          status: "available",
+          cpuUsagePercent: 100,
+          cpuDemandPercent: 140,
+          cpuWaitPercent: 44,
+          logicalCpuCount: 16,
+          occupiedMemoryBytes: 24 * 1024 ** 3,
+          totalMemoryBytes: 64 * 1024 ** 3,
+          availableMemoryBytes: 40 * 1024 ** 3,
+          sampledAt: vi.getMockedSystemTime()!.toISOString(),
+        },
+        {
+          id: "mini",
+          status: "available",
+          cpuUsagePercent: 88,
+          cpuDemandPercent: 140,
+          logicalCpuCount: 12,
+          occupiedMemoryBytes: 32 * 1024 ** 3,
+          totalMemoryBytes: 64 * 1024 ** 3,
+          availableMemoryBytes: 32 * 1024 ** 3,
+          swapIoBytesPerSecond: 0.1 * 1024 ** 2,
+          sampledAt: vi.getMockedSystemTime()!.toISOString(),
+        },
+      ],
+    }),
+  );
+  const pills = container.querySelectorAll('[role="img"]');
+  const vps = pills[0];
+  const mini = pills[2];
+  expect(vps?.textContent).toBe("VPS · 140% · 40 GB");
+  expect(vps?.className).toContain("bg-red-500/8");
+  expect(vps?.querySelector("[data-host-cpu]")?.className).toContain("text-red-");
+  expect(vps?.getAttribute("aria-label")).toContain(
+    "CPU 100% busy · 140% demand (+40% over 16 cores)",
+  );
+  expect(vps?.getAttribute("aria-label")).toContain("CPU wait 4.4s / 10s (44%)");
+
+  expect(mini?.textContent).toBe("Mini · 140% · 0.1 MB/s");
+  expect(mini?.className).toContain("bg-red-500/8");
+  expect(mini?.querySelector("[data-host-cpu]")?.className).toContain("text-red-");
+  expect(mini?.getAttribute("aria-label")).toContain(
+    "CPU 88% busy · 140% demand (+40% over 12 cores)",
+  );
+  expect(mini?.getAttribute("aria-label")).not.toContain("CPU wait");
 });

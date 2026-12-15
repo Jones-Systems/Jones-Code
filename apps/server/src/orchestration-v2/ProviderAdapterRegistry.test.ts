@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -8,19 +6,21 @@ import {
   ThreadId,
   ProviderSetupError,
 } from "@t3tools/contracts";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-
-import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import type { ProviderAuthController } from "../provider/ProviderAuthService.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 
 const driver = ProviderDriverKind.make("codex");
 const personalId = ProviderInstanceId.make("codex_personal");
@@ -40,6 +40,8 @@ const makeAdapter = (
 const makeInstance = (
   instanceId: ProviderInstanceId,
   orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  version: string | null = null,
+  refreshedVersion = version,
 ): ProviderInstance => ({
   instanceId,
   driverKind: driver,
@@ -49,7 +51,10 @@ const makeInstance = (
   },
   displayName: String(instanceId),
   enabled: true,
-  snapshot: {} as ProviderInstance["snapshot"],
+  snapshot: {
+    getSnapshot: Effect.succeed({ version }),
+    refresh: Effect.succeed({ version: refreshedVersion }),
+  } as unknown as ProviderInstance["snapshot"],
   orchestrationAdapter,
   textGeneration: {} as ProviderInstance["textGeneration"],
 });
@@ -60,28 +65,46 @@ const instances = [
   makeInstance(personalId, personalAdapter),
   makeInstance(workId, workAdapter),
 ] as const;
-const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-  getCatalogSource: (instanceId) =>
-    instances.find((instance) => instance.instanceId === instanceId),
-  getInstance: (instanceId) =>
-    Effect.succeed(instances.find((instance) => instance.instanceId === instanceId)),
-  listInstances: Effect.succeed(instances),
-  listUnavailable: Effect.succeed([]),
-  streamChanges: Stream.empty,
-  subscribeChanges: Effect.never,
-});
-const layerTest = ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
-  Layer.provide(layerInstanceRegistry),
+const layerRegistry = ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
+  Layer.provide(ModelManifest.layerTest),
 );
 
-it.effect("routes two configured instances of the same driver independently", () =>
-  Effect.gen(function* () {
-    const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {
+  const registry = yield* Effect.service(ProviderAdapterRegistry.ProviderAdapterRegistryV2).pipe(
+    Effect.provide(
+      layerRegistry.pipe(
+        Layer.provide(
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getCatalogSource: () => instance,
+            getInstance: () => Effect.succeed(instance),
+          }),
+        ),
+      ),
+    ),
+  );
+  return yield* (yield* registry.get(instance.instanceId))
+    .openSession({
+      threadId: ThreadId.make("gated-thread"),
+      providerSessionId: ProviderSessionId.make("gated-session"),
+      modelSelection: { instanceId: instance.instanceId, model: "test-model" },
+      runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: "/workspace" },
+    })
+    .pipe(Effect.exit);
+});
 
-    assert.strictEqual(yield* registry.get(personalId), personalAdapter);
-    assert.strictEqual(yield* registry.get(workId), workAdapter);
-    assert.deepEqual(yield* registry.list(), [personalId, workId]);
-  }).pipe(Effect.provide(layerTest)),
+it.effect("refuses a session only when a fresh probe still rates the version broken", () =>
+  Effect.gen(function* () {
+    const opened = { ...personalAdapter, openSession: () => Effect.succeed({} as never) };
+    const refused = yield* openOn(makeInstance(personalId, opened, "0.100.0"));
+    assert.include(JSON.stringify(refused), "0.100.0 does not work with this T3 Code release");
+    // Updated since the last probe.
+    assert.isTrue(
+      Exit.isSuccess(yield* openOn(makeInstance(personalId, opened, "0.100.0", "0.200.0"))),
+    );
+    // An adapter that rates the handshake version is not judged on the probe.
+    const handshake = { ...opened, checksVersionAtHandshake: true };
+    assert.isTrue(Exit.isSuccess(yield* openOn(makeInstance(personalId, handshake, "0.100.0"))));
+  }),
 );
 
 it.effect(
@@ -106,7 +129,7 @@ it.effect(
         ProviderAdapterRegistry.ProviderAdapterRegistryV2,
       ).pipe(
         Effect.provide(
-          ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
+          layerRegistry.pipe(
             Layer.provide(
               Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
                 getCatalogSource: (id) => related.find((instance) => instance.instanceId === id),
@@ -169,7 +192,7 @@ it.effect("interrupts admitted session startup when a shared peer signs out", ()
     ];
     const registry = yield* Effect.service(ProviderAdapterRegistry.ProviderAdapterRegistryV2).pipe(
       Effect.provide(
-        ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
+        layerRegistry.pipe(
           Layer.provide(
             Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
               getCatalogSource: (id) => related.find((instance) => instance.instanceId === id),

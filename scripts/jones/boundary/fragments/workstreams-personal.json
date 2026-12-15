@@ -2,8 +2,16 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "workstreams-personal",
   "jonesOwnedPaths": [
+    "apps/server/scripts/jones/workstreamOrderFixture.ts",
+    "apps/server/scripts/jones/workstreamOrderFixture.test.ts",
+    "apps/server/src/jones/workstreams/personal/guardedReorder.ts",
+    "apps/server/src/jones/workstreams/personal/guardedReorder.integration.test.ts",
+    "apps/web/src/jones/workstreams/personalPlacementLanes.ts",
+    "apps/web/src/jones/workstreams/personalPlacementOperation.ts",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
+    "apps/web/src/jones/composer/ComposerWorkstreamStyleRow.tsx",
+    "apps/web/src/jones/composer/composerWorkstreamStyle.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.test.ts",
     "apps/web/src/jones/workstreams/personalSnooze.ts",
@@ -27,8 +35,14 @@
     "apps/server/src/jones/mcp/workstreams/personalForward.ts",
     "apps/server/src/jones/workstreams/nativeProvider/settlementProof.ts",
     "apps/server/src/jones/workstreams/personal/agentService.ts",
+    "apps/server/src/jones/workstreams/personal/alwaysShowEvents.test.ts",
+    "apps/server/src/jones/workstreams/personal/alwaysShowEvents.ts",
     "apps/server/src/jones/workstreams/personal/bearerHttp.test.ts",
     "apps/server/src/jones/workstreams/personal/bearerHttp.ts",
+    "apps/server/src/jones/workstreams/personal/fleetPeerTools.ts",
+    "apps/server/src/jones/workstreams/personal/fleetProtocol.ts",
+    "apps/server/src/jones/workstreams/personal/fleetStore.ts",
+    "apps/server/src/jones/workstreams/personal/fleetWorker.ts",
     "apps/server/src/jones/workstreams/personal/http.ts",
     "apps/server/src/jones/workstreams/personal/service.test.ts",
     "apps/server/src/jones/workstreams/personal/service.ts",
@@ -40,6 +54,10 @@
     "apps/web/src/jones/workstreams/PersonalWorkstreamColorMenu.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamTitleEditor.tsx",
     "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx",
+    "apps/web/src/jones/workstreams/workstreamNameIconList.ts",
+    "apps/web/src/jones/workstreams/workstreamNameIconList.test.ts",
+    "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.tsx",
+    "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx",
     "apps/web/src/jones/workstreams/useStartWorkstreamThread.ts",
     "apps/web/src/jones/workstreams/useStartWorkstreamThread.test.ts",
     "apps/web/src/jones/workstreams/personalInlineRename.browser.test.tsx",
@@ -49,17 +67,22 @@
     "apps/web/src/jones/workstreams/personalEnvironmentBinding.ts",
     "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
     "apps/web/src/jones/workstreams/workstreamReferenceDrop.ts",
+    "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx",
+    "apps/web/src/jones/workstreams/workstreamSidebarFocus.ts",
     "apps/web/src/jones/workstreams/personalNotifications.test.ts",
     "apps/web/src/jones/workstreams/personalNotifications.tsx",
     "apps/web/src/jones/workstreams/personalPresentation.test.ts",
     "apps/web/src/jones/workstreams/personalPresentation.ts",
-    "apps/web/src/jones/workstreams/personalRail.test.ts",
     "apps/web/src/jones/workstreams/personalRail.ts",
     "apps/web/src/jones/workstreams/personalSettings.browser.test.tsx",
     "apps/web/src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
     "apps/web/src/jones/workstreams/personalSidebarOrder.ts",
+    "apps/web/src/jones/workstreams/personalSidebarPlacement.browser.test.tsx",
     "apps/web/src/jones/workstreams/personalThreadDrag.browser.test.tsx",
+    "apps/web/src/jones/workstreams/personalThreadDrag.test.ts",
     "apps/web/src/jones/workstreams/personalThreadAssignmentMenu.ts",
+    "apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx",
+    "apps/web/src/jones/workstreams/useLinkedThreadWorkstreamMenu.tsx",
     "apps/web/src/jones/workstreams/personalThreadDrag.ts",
     "apps/web/src/jones/workstreams/personalThreadPlacement.test.ts",
     "apps/web/src/jones/workstreams/personalThreadPlacement.ts",
@@ -98,9 +121,13 @@
     "apps/web/src/jones/workstreams/PersonalWorkstreamDisplayControls.tsx",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.ts",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
-    "apps/web/src/jones/workstreams/threadMenuBridge.ts"
+    "apps/web/src/jones/workstreams/threadMenuBridge.ts",
+    "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts",
+    "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx"
   ],
   "hookPaths": [
+    "apps/web/src/components/CommandPalette.logic.ts",
+    "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
     "apps/desktop/src/shell/DesktopShellEnvironment.test.ts",
     "apps/desktop/src/shell/DesktopShellEnvironment.ts",
     "apps/mobile/src/features/home/HomeScreen.tsx",
@@ -140,7 +167,18 @@
     "packages/shared/src/atomicWrite.test.ts",
     "packages/shared/src/atomicWrite.ts",
     "vite.config.ts",
-    "apps/web/test/fakeEnvironment.ts"
+    "apps/web/test/fakeEnvironment.ts",
+    "apps/mobile/src/lib/composerChipPresentation.ts",
+    "apps/web/src/components/ContextChip.tsx",
+    "apps/web/src/components/chat/CollapsedComposerPromptPreview.tsx",
+    "apps/web/src/components/chat/UserMessageContextChips.tsx",
+    "apps/web/src/components/chat/composerContextUndo.ts",
+    "apps/web/src/components/chat/composerPromptHistory.ts",
+    "apps/web/src/components/chat/useQueuedRunEdit.ts",
+    "apps/web/src/components/contextPresentationRegistry.ts",
+    "apps/web/src/lib/contextChipAccents.ts",
+    "packages/contracts/src/composerContext.test.ts",
+    "packages/shared/src/composerContextReferences.test.ts"
   ],
   "tombstones": [
     "apps/desktop/src/jones/workstreams/DesktopNativeOwner.test.ts",
@@ -776,6 +814,30 @@
   ],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/workstreams/personal/guardedReorder.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useThreadActions.ts",
+      "to": "packages/contracts/src/jones/activeThreadExpectedPosition.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/operations/commands.ts",
+      "to": "packages/contracts/src/jones/activeThreadExpectedPosition.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestrationV2.ts",
+      "to": "packages/contracts/src/jones/activeThreadExpectedPosition.ts"
+    },
+    {
+      "from": "apps/web/src/components/ThreadContextChip.tsx",
+      "to": "apps/web/src/jones/workstreams/useLinkedThreadWorkstreamMenu.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx",
+      "to": "apps/web/src/jones/workstreams/useLinkedThreadWorkstreamMenu.tsx"
+    },
+    {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/workstreams/workstreamReferenceDrop.ts"
     },
@@ -786,6 +848,10 @@
     {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
+      "to": "apps/web/src/jones/composer/ComposerWorkstreamStyleRow.tsx"
     },
     {
       "from": "apps/web/src/components/ChatView.tsx",
@@ -848,6 +914,10 @@
       "to": "apps/server/src/jones/workstreams/personal/agentService.ts"
     },
     {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetPeerTools.ts"
+    },
+    {
       "from": "apps/server/src/mcp/McpToolAccess.ts",
       "to": "apps/server/src/jones/mcp/workstreams/personalForward.ts"
     },
@@ -864,6 +934,10 @@
       "to": "apps/server/src/jones/workstreams/personal/service.ts"
     },
     {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
+    },
+    {
       "from": "apps/server/src/serviceLauncher.test.ts",
       "to": "apps/server/src/environment/nativeStoreAuthorityPersistence.ts"
     },
@@ -876,8 +950,16 @@
       "to": "apps/server/src/jones/workstreams/personal/service.ts"
     },
     {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
+    },
+    {
       "from": "apps/server/src/ws.ts",
       "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
     },
     {
       "from": "apps/web/src/components/Sidebar.logic.ts",
@@ -973,6 +1055,10 @@
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/personalThreadDrag.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/WorkstreamPicker.tsx"
     },
     {
@@ -990,6 +1076,54 @@
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/personalPresentation.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/workstreamSidebarFocus.ts"
+    },
+    {
+      "from": "apps/web/src/components/composerContextPresentation.tsx",
+      "to": "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/UserMessageContextChips.tsx",
+      "to": "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx"
+    },
+    {
+      "from": "packages/contracts/src/composerContext.ts",
+      "to": "packages/contracts/src/jones/workstreamsPersonal.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/workstreams/personal/alwaysShowEvents.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/workstreams/personal/alwaysShowEvents.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useThreadActionMenu.ts",
+      "to": "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts"
+    },
+    {
+      "from": "apps/web/src/components/CommandPalette.tsx",
+      "to": "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx"
     }
   ]
 }

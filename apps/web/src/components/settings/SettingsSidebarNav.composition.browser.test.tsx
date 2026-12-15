@@ -1,20 +1,40 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useLocation } from "@tanstack/react-router";
-
 import { act, render } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
-import { SETTINGS_NAV_GROUPS, SETTINGS_SECTION_LABELS } from "./settingsSearch";
+import { settingsNavGroups, SETTINGS_NAV_LABELS, type SettingsSearchItem } from "./settingsSearch";
+import { m } from "../../i18n/messages";
 
-vi.mock("./useAvailableSettingsSearchItems", () => ({
-  useAvailableSettingsSearchItems: () => [
-    { id: "theme", title: "Theme", to: "/settings/appearance" },
-  ],
+const THEME_ITEM: SettingsSearchItem = { id: "theme", title: "Theme", to: "/settings/appearance" };
+const settingsSearch = vi.hoisted((): { items: ReadonlyArray<SettingsSearchItem> } => ({
+  items: [],
 }));
 
+function setup(items: ReadonlyArray<SettingsSearchItem> = [THEME_ITEM]) {
+  settingsSearch.items = items;
+}
+
+function renderNav() {
+  return render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/general" />
+    </SidebarProvider>,
+    { router: "/settings/general" },
+  );
+}
+
+vi.mock("./useAvailableSettingsSearchItems", () => ({
+  useAvailableSettingsSearchItems: () => settingsSearch.items,
+  useHasSecretProvidersEnvironment: () => false,
+  useHasMcpToolsEnvironment: () => false,
+}));
+vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
+
 it("ignores composing keys in the search", async () => {
+  setup();
   await using screen = await render(
     <SidebarProvider defaultOpen>
       <SettingsSidebarNav pathname="/settings/general" />
@@ -44,43 +64,135 @@ it("ignores composing keys in the search", async () => {
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe("/settings/appearance"),
   );
+  await expect.element(search).toHaveValue("");
 });
 
-function renderNav() {
-  return render(
+it("keeps the query after opening a result on a wide layout and clears it when narrowed", async () => {
+  const accent: SettingsSearchItem = {
+    id: "theme-accent",
+    title: "Theme accent",
+    to: "/settings/general",
+  };
+  setup([THEME_ITEM, accent]);
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  await using screen = await render(
     <SidebarProvider defaultOpen>
       <SettingsSidebarNav pathname="/settings/general" />
     </SidebarProvider>,
     { router: "/settings/general" },
   );
-}
-
-it("opens search from the physical Slash and F keys on non-US layouts", async () => {
-  await using _screen = await renderNav();
   const search = page.getByRole("combobox", { name: "Search settings" });
+  await search.fill("theme");
 
-  for (const { init, opens } of [
-    { init: { key: "/", code: "Digit7", shiftKey: true }, opens: true }, // German Shift+7
-    { init: { key: ".", code: "Slash" }, opens: true }, // Russian Slash key
-    { init: { key: "а", code: "KeyF", ctrlKey: true }, opens: true }, // Russian Ctrl+F
-    { init: { key: "?", code: "Slash", shiftKey: true }, opens: false },
-  ]) {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
-    await act(() => document.body.dispatchEvent(event));
-    expect(event.defaultPrevented, JSON.stringify(init)).toBe(opens);
-    if (opens) await expect.element(search).toHaveFocus();
-  }
+  await page.getByRole("option", { name: /^Theme\s*Appearance/ }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.hash).toBe("theme"));
+  expect(screen.router?.state.location.pathname).toBe("/settings/appearance");
+  await expect.element(search).toHaveValue("theme");
+
+  await page.getByRole("option", { name: /Theme accent/ }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.hash).toBe("theme-accent"));
+  expect(screen.router?.state.location.pathname).toBe("/settings/general");
+  await expect.element(search).toHaveValue("theme");
+
+  await search.click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).toHaveValue("");
+  await expect.element(page.getByRole("option", { name: /Theme accent/ })).not.toBeInTheDocument();
+
+  let documentEscapes = 0;
+  const countEscape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") documentEscapes += 1;
+  };
+  document.addEventListener("keydown", countEscape);
+  using _listener = {
+    [Symbol.dispose]: () => document.removeEventListener("keydown", countEscape),
+  };
+  await search.fill("theme");
+  await userEvent.keyboard("{Tab}");
+  await expect.element(page.getByRole("button", { name: "Clear settings search" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).toHaveValue("");
+  await expect.element(search).toHaveFocus();
+  expect(documentEscapes).toBe(0);
+
+  await search.fill("theme");
+  await page.getByRole("option", { name: /Theme accent/ }).click();
+  await page.viewport(640, 800);
+  await expect.element(search).toHaveValue("");
+  await expect.element(page.getByRole("option", { name: /Theme accent/ })).not.toBeInTheDocument();
+  // Jones: Jones Code has its own Appearance page, so name the Preferences one.
+  await expect
+    .element(
+      page.getByRole("group", { name: "Preferences" }).getByRole("button", { name: "Appearance" }),
+    )
+    .toBeInTheDocument();
+  await page.getByRole("button", { name: "Search settings" }).click();
+  await search.fill("theme");
+  await expect.element(page.getByRole("option", { name: /Theme accent/ })).toBeVisible();
 });
 
+it("navigates from a section label in the compact search overlay and closes on blank space or Escape", async () => {
+  setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(640, 800);
+  await using screen = await render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/general" />
+    </SidebarProvider>,
+    { router: "/settings/general" },
+  );
+  await page.getByRole("button", { name: "Search settings" }).click();
+  await expect.element(page.getByRole("combobox", { name: "Search settings" })).toHaveFocus();
+
+  // Jones: Jones Code has its own Appearance page, so name the Preferences one.
+  await page.getByRole("group", { name: "Preferences" }).getByText("Appearance").click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/appearance"),
+  );
+  await expect.element(page.getByRole("button", { name: "Search settings" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Search settings" }).click();
+  await page.getByRole("heading", { name: "Agents" }).click();
+  await expect.element(page.getByRole("button", { name: "Search settings" })).toBeVisible();
+
+  let documentEscapes = 0;
+  const countEscape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") documentEscapes += 1;
+  };
+  document.addEventListener("keydown", countEscape);
+  using _listener = {
+    [Symbol.dispose]: () => document.removeEventListener("keydown", countEscape),
+  };
+  const searchButton = page.getByRole("button", { name: "Search settings" });
+  const search = page.getByRole("combobox", { name: "Search settings" });
+  await searchButton.click();
+  await search.fill("theme");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).toHaveValue("");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(searchButton).toHaveFocus();
+  expect(documentEscapes).toBe(0);
+
+  await page.viewport(1280, 800);
+  await search.click();
+  await userEvent.keyboard("{Escape}");
+  expect(documentEscapes).toBe(1);
+});
 it("moves Tab through every settings section", async () => {
   await page.viewport(1280, 800);
   await using _screen = await renderNav();
   await userEvent.click(page.getByRole("combobox", { name: "Search settings" }));
 
-  const sections = SETTINGS_NAV_GROUPS.flatMap((group) => group.paths).map(
-    (to) => SETTINGS_SECTION_LABELS[to],
-  );
+  const sections = settingsNavGroups(false, false)
+    .flatMap((group) => group.paths)
+    .map((to) => m(SETTINGS_NAV_LABELS[to]));
   const tabbed: string[] = [];
   for (let step = 0; step < sections.length; step += 1) {
     await userEvent.tab();
@@ -135,7 +247,7 @@ it.each([1280, 390])("names each group by a heading outside it at %ipx wide", as
     ),
   );
   expect(groups.has(null)).toBe(false);
-  expect(groups.size).toBe(SETTINGS_NAV_GROUPS.length);
+  expect(groups.size).toBe(settingsNavGroups(false, false).length);
   for (const group of groups) {
     const first = group?.querySelector("[data-settings-section]")?.textContent;
     const heading = document.getElementById(group?.getAttribute("aria-labelledby") ?? "");

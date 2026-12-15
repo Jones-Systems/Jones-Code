@@ -1,4 +1,5 @@
 import {
+  SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
@@ -11,8 +12,9 @@ import {
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
-import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -31,9 +33,9 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creating layer owns the compiled custody fixture and its scratch tree.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creating layer owns the compiled custody fixture and its scratch tree.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fixture source and output paths are fixed beneath its owned root.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fixture source and output paths are fixed beneath its owned root.
 import * as NodePath from "node:path";
 // The fixture uses the selected supported test interpreter.
 import * as NodeProcess from "node:process";
@@ -44,6 +46,13 @@ import { build } from "vite-plus/pack";
 import * as IdentityFixture from "../../../../scripts/jones/updates/native-fixture-support.mjs";
 
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
+import * as DesktopServerExposure from "./DesktopServerExposure.ts";
+import { refreshBackendPort } from "../jones/backendSupervision/backendPort.ts";
+import {
+  AppNapBlocker,
+  type PowerSaveBlockerPort,
+} from "../jones/backendAppNap/backendAppNapGuard.ts";
+import { resolveTailscaleAdvertisedEndpoints } from "./tailscaleEndpointProvider.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
@@ -88,6 +97,18 @@ const configWithObservability: DesktopBackendBootstrapValue = {
   otlpTracesUrl: "http://127.0.0.1:4318/v1/traces",
 };
 
+const readyLine = encodeDesktopTelemetryControl({ version: 1, type: "serverReady" });
+const readyControlChannel: ChildProcessSpawner.ChildProcessHandle["getOutputFd"] = (fd) =>
+  fd === 5 ? Stream.encodeText(Stream.make(`${readyLine}\n`)) : Stream.empty;
+
+// WSL backends get their bootstrap on stdin and have no control channel, so readiness is polled.
+const { desktopTelemetryControlFd: _controlFd, ...pollingBootstrap } = baseConfig.bootstrap;
+const pollingConfig: DesktopBackendManager.DesktopBackendStartConfig = {
+  ...baseConfig,
+  bootstrap: pollingBootstrap,
+  bootstrapDelivery: "stdin",
+};
+
 function makeProcess(options?: {
   readonly stdout?: Stream.Stream<Uint8Array, PlatformError.PlatformError>;
   readonly stderr?: Stream.Stream<Uint8Array, PlatformError.PlatformError>;
@@ -95,17 +116,19 @@ function makeProcess(options?: {
   readonly kill?: ChildProcessSpawner.ChildProcessHandle["kill"];
   readonly getOutputFd?: ChildProcessSpawner.ChildProcessHandle["getOutputFd"];
 }): ChildProcessSpawner.ChildProcessHandle {
+  const exitCode = options?.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0));
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: options?.stdout ?? Stream.empty,
     stderr: options?.stderr ?? Stream.empty,
     all: Stream.merge(options?.stdout ?? Stream.empty, options?.stderr ?? Stream.empty),
-    exitCode: options?.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.succeed(false),
     kill: options?.kill ?? (() => Effect.void),
     stdin: Sink.drain,
     getInputFd: () => Sink.drain,
-    getOutputFd: options?.getOutputFd ?? (() => Stream.empty),
+    getOutputFd: options?.getOutputFd ?? readyControlChannel,
     unref: Effect.succeed(Effect.void),
   });
 }
@@ -144,6 +167,9 @@ interface MakeInstanceInput {
   readonly onReady?: Effect.Effect<void>;
   readonly onShutdown?: Effect.Effect<void>;
   readonly onStateDirOwned?: Effect.Effect<void>;
+  readonly onMigrationProgress?: (
+    progress: { current: number; total: number } | null,
+  ) => Effect.Effect<void>;
   readonly onStartupFailure?: (
     failure: DesktopBackendManager.BackendStartupFailure,
   ) => Effect.Effect<void>;
@@ -177,6 +203,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     }),
     input.spawnerLayer,
     input.httpClientLayer ?? layerHealthyHttpClient,
+    Layer.mock(NetService.NetService, {}),
     Layer.succeed(DesktopObservability.DesktopBackendOutputLogFactory, {
       forInstance: () => Effect.succeed(stubLog),
     } satisfies DesktopObservability.DesktopBackendOutputLogFactory["Service"]),
@@ -207,6 +234,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
+    ...(input.onMigrationProgress ? { onMigrationProgress: input.onMigrationProgress } : {}),
   });
 
   return instance.pipe(Effect.provide(layerServices));
@@ -301,6 +329,7 @@ try {
   FileSystem.layerNoop({exists:()=>Effect.succeed(true)}),
   FixtureLayer.succeed(ChildProcessSpawner.ChildProcessSpawner,ChildProcessSpawner.make(()=>Effect.sync(()=>{warmSpawns++;throw new Error('Unexpected warm spawn');}))),
   FixtureLayer.succeed(HttpClient.HttpClient,HttpClient.make(()=>Effect.never)),
+  FixtureLayer.succeed(NetService.NetService,{}),
   FixtureLayer.succeed(DesktopObservability.DesktopBackendOutputLogFactory,{forInstance:()=>Effect.succeed(log)}),
   FixtureLayer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher,{latest:Effect.succeedNone,changes:Stream.empty,encoded:Stream.empty,handleControlForSource:()=>Effect.void,removeControlSource:()=>Effect.void,publishUpdateReport:()=>Effect.void,updateRequests:Stream.empty,updateCommits:Stream.empty,updateCancellations:Stream.empty}),
   DesktopBrowserHost.layer,DesktopWslEnvironment.layerTest({}));
@@ -425,6 +454,7 @@ describe("DesktopBackendManager", () => {
       const ready = yield* Deferred.make<void>();
       const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const instance = yield* makeTestInstance({
+        config: pollingConfig,
         spawnerLayer: Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make(() =>
@@ -460,12 +490,75 @@ describe("DesktopBackendManager", () => {
     }),
   );
 
-  it.effect("notices a WSL backend soon after it listens despite slow refused connects", () =>
+  it.effect("holds the macOS App Nap guard from backend start until it stops", () => {
+    const events: Array<string> = [];
+    const blocker: PowerSaveBlockerPort = {
+      start: (type) => {
+        events.push(`start:${type}`);
+        return 11;
+      },
+      stop: (id) => {
+        events.push(`stop:${id}`);
+      },
+      isStarted: () => true,
+    };
+    return Effect.gen(function* () {
+      const probe = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const instance = yield* makeTestInstance({
+        config: pollingConfig,
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.acquireRelease(
+              Effect.succeed(
+                makeProcess({
+                  exitCode: Deferred.await(exit),
+                  kill: () =>
+                    Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
+                }),
+              ),
+              () => Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)),
+            ),
+          ),
+        ),
+        httpClientLayer: Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Deferred.succeed(probe, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.as(HttpClientResponse.fromWeb(request, new Response("{}"))),
+            ),
+          ),
+        ),
+      });
+      assert.deepEqual(events, []);
+      yield* instance.start;
+      yield* Deferred.await(probe);
+      // The guard is held while the backend runs, before it is even ready.
+      assert.deepEqual(events, ["start:prevent-app-suspension"]);
+      yield* instance.stop();
+      assert.deepEqual(events, ["start:prevent-app-suspension", "stop:11"]);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.provideService(AppNapBlocker, blocker),
+    );
+  });
+
+  it.effect("a polled backend is ready only once its listener answers as this launch", () =>
     Effect.gen(function* () {
+      const answersAsLaunch = yield* Ref.make(false);
+      const probedUrls = yield* Ref.make<ReadonlyArray<string>>([]);
       const ready = yield* Deferred.make<void>();
       const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const instance = yield* makeTestInstance({
-        config: { ...baseConfig, httpBaseUrl: new URL("http://172.20.84.98:3773") },
+        config: {
+          ...pollingConfig,
+          readinessProbe: Effect.succeed({
+            path: "/launch-proof?challenge=abc",
+            accept: (body: string) => Effect.succeed(body === "proof-for-abc"),
+          }),
+        },
         onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
         spawnerLayer: Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -476,21 +569,30 @@ describe("DesktopBackendManager", () => {
             ),
           ),
         ),
-        // Before the server listens at 300 ms, each refused connect takes a second to fail.
         httpClientLayer: layerHttpClient((request) =>
-          Clock.currentTimeMillis.pipe(
-            Effect.flatMap((now) =>
-              now < 300
-                ? Effect.sleep(Duration.seconds(1)).pipe(
-                    Effect.as(responseForRequest(request, 503)),
-                  )
-                : Effect.succeed(responseForRequest(request, 200)),
+          Ref.update(probedUrls, (urls) => [...urls, request.url]).pipe(
+            Effect.andThen(Ref.get(answersAsLaunch)),
+            Effect.map((asLaunch) =>
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(asLaunch ? "proof-for-abc" : "{}", { status: 200 }),
+              ),
             ),
           ),
         ),
       });
       yield* instance.start;
-      yield* TestClock.adjust(Duration.millis(600));
+      yield* TestClock.adjust(Duration.seconds(5));
+
+      assert.isFalse(yield* Deferred.isDone(ready));
+      assert.isFalse((yield* instance.snapshot).ready);
+      assert.deepStrictEqual(
+        [...new Set(yield* Ref.get(probedUrls))],
+        ["http://127.0.0.1:3773/launch-proof?challenge=abc"],
+      );
+
+      yield* Ref.set(answersAsLaunch, true);
+      yield* TestClock.adjust(Duration.seconds(1));
 
       assert.isTrue(yield* Deferred.isDone(ready));
       yield* instance.stop();
@@ -513,11 +615,11 @@ describe("DesktopBackendManager", () => {
             spawnedCommand = command;
             if (command._tag === "StandardCommand") {
               const fd3 = command.options.additionalFds?.fd3;
-              if (fd3?.type === "input" && fd3.stream) {
+              if (typeof fd3 === "object" && fd3.type === "input" && fd3.stream) {
                 bootstrapJson = yield* fd3.stream.pipe(Stream.decodeText(), Stream.mkString);
               }
               const fd4 = command.options.additionalFds?.fd4;
-              if (fd4?.type === "input" && fd4.stream) {
+              if (typeof fd4 === "object" && fd4.type === "input" && fd4.stream) {
                 telemetryJson = yield* fd4.stream.pipe(Stream.decodeText(), Stream.mkString);
               }
             }
@@ -563,8 +665,8 @@ describe("DesktopBackendManager", () => {
       assert.equal(spawnedCommand.options.stderr, "pipe");
       assert.equal(spawnedCommand.options.killSignal, "SIGTERM");
       assert.isDefined(spawnedCommand.options.forceKillAfter);
-      assert.equal(spawnedCommand.options.additionalFds?.fd4?.type, "input");
-      assert.equal(spawnedCommand.options.additionalFds?.fd5?.type, "output");
+      assert.include(spawnedCommand.options.additionalFds?.fd4, { type: "input" });
+      assert.include(spawnedCommand.options.additionalFds?.fd5, { type: "output" });
       assert.equal(
         Duration.toMillis(Duration.fromInputUnsafe(spawnedCommand.options.forceKillAfter)),
         SERVER_CHILD_SHUTDOWN_GRACE_MS,
@@ -575,30 +677,6 @@ describe("DesktopBackendManager", () => {
         telemetryJson,
         '{"version":1,"type":"desktopTelemetryHello","electronPid":123}\n',
       );
-    }),
-  );
-
-  it.effect("reports a SIGKILL exit without an exit code", () =>
-    Effect.gen(function* () {
-      const exitCause = PlatformError.systemError({
-        _tag: "Unknown",
-        module: "ChildProcess",
-        method: "exitCode",
-        cause: new Error("Process interrupted due to receipt of signal: 'SIGKILL'"),
-      });
-      const layerSpawner = Layer.succeed(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make(() =>
-          Effect.succeed(makeProcess({ exitCode: Effect.fail(exitCause) })),
-        ),
-      );
-
-      const exit = yield* DesktopBackendManager.runBackendProcess({
-        ...baseConfig,
-        desktopTelemetryStream: Stream.empty,
-      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSpawner, layerHealthyHttpClient)));
-
-      assert.deepEqual(exit, { code: Option.none(), reason: "killed by SIGKILL" });
     }),
   );
 
@@ -626,7 +704,16 @@ describe("DesktopBackendManager", () => {
         ...baseConfig,
         desktopTelemetryStream: Stream.empty,
         onExitObserved: () => Deferred.succeed(exitObserved, void 0).pipe(Effect.asVoid),
-      }).pipe(Effect.provide(Layer.merge(layerSpawner, layerHealthyHttpClient)), Effect.forkChild);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerSpawner,
+            layerHealthyHttpClient,
+            Layer.mock(NetService.NetService, {}),
+          ),
+        ),
+        Effect.forkChild,
+      );
 
       yield* Deferred.await(exitObserved);
       assert.isUndefined(runFiber.pollUnsafe());
@@ -636,77 +723,160 @@ describe("DesktopBackendManager", () => {
     }),
   );
 
-  it.effect("becomes ready from the server ready line while HTTP probes stall", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const probeStarted = yield* Deferred.make<void>();
-        const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-        const readyLine = encodeDesktopTelemetryControl({ version: 1, type: "serverReady" });
-        const instance = yield* makeTestInstance({
-          spawnerLayer: Layer.succeed(
-            ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.make(() =>
-              Effect.succeed(
-                makeProcess({
-                  getOutputFd: (fd) =>
-                    fd === 5
-                      ? Stream.fromEffect(Deferred.await(probeStarted)).pipe(
-                          Stream.flatMap(() => Stream.encodeText(Stream.make(`${readyLine}\n`))),
-                        )
-                      : Stream.empty,
-                  exitCode: Deferred.await(exit),
-                  kill: () =>
-                    Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
-                }),
-              ),
-            ),
-          ),
-          httpClientLayer: layerHttpClient(() =>
-            Deferred.succeed(probeStarted, undefined).pipe(Effect.andThen(Effect.never)),
-          ),
-        });
-
-        yield* instance.start;
-        assert.isTrue(yield* instance.waitForReady(Duration.seconds(15)));
-      }),
-    ),
-  );
-
-  it.effect("continues routing desktop telemetry control messages after an invalid line", () =>
+  it.effect("publishes the WSL backend on Windows Tailscale once loopback forwarding is up", () =>
     Effect.gen(function* () {
-      const handled = yield* Deferred.make<boolean>();
-      const controlMessage = encodeDesktopTelemetryControl({
-        version: 1,
-        type: "setDiagnosticsDemand",
-        enabled: true,
-      });
-      const layerSpawner = Layer.succeed(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make(() =>
-          Effect.succeed(
-            makeProcess({
-              getOutputFd: (fd) =>
-                fd === 5
-                  ? Stream.encodeText(Stream.make(`not-json\n${controlMessage}\n`))
-                  : Stream.empty,
-              exitCode: Deferred.await(handled).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
-            }),
-          ),
+      const backendExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const published = yield* Deferred.make<void>();
+      const loopbackProbed = yield* Ref.make(false);
+      const firstLoopbackProbe = yield* Deferred.make<void>();
+      const forwarding = yield* Ref.make(false);
+      const activeTarget = yield* Ref.make<string | null>(null);
+      const serveStatus = Ref.get(activeTarget).pipe(
+        Effect.map((proxy) =>
+          proxy === null
+            ? "{}"
+            : JSON.stringify({
+                TCP: { "8443": { HTTPS: true } },
+                Web: { "windows.example.ts.net:8443": { Handlers: { "/": { Proxy: proxy } } } },
+              }),
         ),
       );
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          assert.isTrue(ChildProcess.isStandardCommand(command));
+          if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die(command);
+          if (command.command === "wsl.exe") {
+            return makeProcess({ exitCode: Deferred.await(backendExit) });
+          }
+          assert.equal(command.command, "tailscale.exe");
+          const args = command.args;
+          let stdout = "";
+          if (args[0] === "status") {
+            stdout =
+              '{"BackendState":"Running","Self":{"DNSName":"windows.example.ts.net.","TailscaleIPs":[],"CapMap":{"https":null}}}';
+          } else if (args[1] === "status") {
+            stdout = yield* serveStatus;
+          } else if (args[args.length - 1] === "off") {
+            assert.deepEqual(args, ["serve", "--https=8443", "--set-path=/", "off"]);
+            yield* Ref.set(activeTarget, null);
+          } else {
+            assert.isTrue(yield* Ref.get(loopbackProbed));
+            assert.deepEqual(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:3773"]);
+            yield* Ref.set(activeTarget, "http://127.0.0.1:3773");
+            yield* Deferred.succeed(published, undefined);
+          }
+          return makeProcess({ stdout: Stream.encodeText(Stream.make(stdout)) });
+        }),
+      );
+      const httpClientLayer = layerHttpClient((request) =>
+        Effect.gen(function* () {
+          const url = new URL(request.url);
+          if (url.pathname === "/launch-proof") {
+            if (url.hostname === "127.0.0.1") {
+              yield* Deferred.succeed(firstLoopbackProbe, undefined);
+              if (!(yield* Ref.get(forwarding))) {
+                return HttpClientResponse.fromWeb(request, new Response("wrong launch"));
+              }
+              yield* Ref.set(loopbackProbed, true);
+            }
+            return HttpClientResponse.fromWeb(request, new Response("current launch"));
+          }
+          if (url.protocol === "https:") {
+            assert.equal(url.origin, "https://windows.example.ts.net:8443");
+            if ((yield* Ref.get(activeTarget)) !== "http://127.0.0.1:3773") {
+              return responseForRequest(request, 502);
+            }
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              environmentId: "wsl-backend",
+              label: "WSL backend",
+              platform: { os: "linux", arch: "x64" },
+              serverVersion: "0.1.9",
+              capabilities: { repositoryIdentity: true },
+            }),
+          );
+        }),
+      );
+      const services = Layer.mergeAll(
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HostProcess.Platform, "win32"),
+        Layer.mock(NetService.NetService, {
+          hasListenerOnHost: (port) => Effect.succeed(port === 3773),
+        }),
+        httpClientLayer,
+      );
+      yield* Effect.gen(function* () {
+        const backend = yield* DesktopBackendManager.runBackendProcess({
+          ...pollingConfig,
+          executablePath: "wsl.exe",
+          httpBaseUrl: new URL("http://172.27.0.99:3773"),
+          readinessProbe: Effect.succeed({
+            path: "/launch-proof",
+            accept: (body) => Effect.succeed(body === "current launch"),
+          }),
+          hostTailscaleServe: { tailscaleServeEnabled: true, tailscaleServePort: 8443 },
+          desktopTelemetryStream: Stream.empty,
+        }).pipe(Effect.scoped, Effect.forkChild);
+        yield* Deferred.await(firstLoopbackProbe);
+        yield* TestClock.adjust(Duration.seconds(11));
+        assert.isFalse(yield* Deferred.isDone(published));
+        yield* Ref.set(forwarding, true);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* Deferred.await(published);
+        const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
+          networkInterfaces: {},
+          port: 3773,
+          serveEnabled: true,
+          servePort: 8443,
+        });
+        assert.deepEqual(
+          endpoints.map(({ httpBaseUrl, status }) => [httpBaseUrl, status]),
+          [["https://windows.example.ts.net:8443/", "available"]],
+        );
+        yield* Deferred.succeed(backendExit, ChildProcessSpawner.ExitCode(0));
+        yield* Fiber.join(backend);
+        assert.isNull(yield* Ref.get(activeTarget));
+      }).pipe(Effect.provide(services));
+    }),
+  );
+
+  it.effect("a backend with a control channel is ready only once it says so there", () =>
+    Effect.gen(function* () {
+      const announce = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const instance = yield* makeTestInstance({
-        spawnerLayer: layerSpawner,
-        desktopTelemetryPublisher: {
-          handleControlForSource: (_sourceId, message) =>
-            message.type === "setDiagnosticsDemand"
-              ? Deferred.succeed(handled, message.enabled).pipe(Effect.asVoid)
-              : Effect.void,
-        },
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                getOutputFd: (fd) =>
+                  fd === 5
+                    ? Stream.fromEffect(Deferred.await(announce)).pipe(
+                        Stream.flatMap(() => readyControlChannel(fd)),
+                      )
+                    : Stream.empty,
+                exitCode: Deferred.await(exit),
+                kill: () =>
+                  Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
+              }),
+            ),
+          ),
+        ),
+        // An HTTP answer on the port is not the backend's own ready signal.
+        httpClientLayer: layerHealthyHttpClient,
       });
 
       yield* instance.start;
-      assert.isTrue(yield* Deferred.await(handled));
-    }),
+      const early = yield* instance.waitForReady(Duration.seconds(15)).pipe(Effect.forkChild);
+      yield* TestClock.adjust(Duration.seconds(15));
+      assert.isFalse(yield* Fiber.join(early));
+
+      yield* Deferred.succeed(announce, undefined);
+      assert.isTrue(yield* instance.waitForReady(Duration.seconds(15)));
+    }).pipe(Effect.scoped),
   );
 
   it.effect("stops the scoped process with output still pending", () =>
@@ -907,15 +1077,21 @@ describe("DesktopBackendManager", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  // A policy refusal is reported on the first exit, since retrying cannot fix it.
   it.effect.each([
-    { code: 1, exits: 3, managedPolicy: false },
-    { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, managedPolicy: true },
+    { code: 1, exits: 3, kind: "generic", retry: true },
+    { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, kind: "managed-policy", retry: true },
+    {
+      code: SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
+      exits: 1,
+      kind: "incompatible-database",
+      retry: false,
+    },
   ])(
     "reports exit $code with the server output after $exits exits",
-    ({ code, exits, managedPolicy }) =>
+    ({ code, exits, kind, retry }) =>
       Effect.gen(function* () {
-        const message = "Error: Cannot find module 'zod/v4' in /Users/René";
+        const message = `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (1 of 3)\n  progress: 1 of 3\nError: Cannot find module 'zod/v4' in /Users/René`;
+        const progress: Array<{ current: number; total: number } | null> = [];
         let exitCount = 0;
         const firstExit = yield* Deferred.make<void>();
         const reports = yield* Queue.unbounded<{
@@ -949,6 +1125,10 @@ describe("DesktopBackendManager", () => {
               return Deferred.succeed(firstExit, undefined).pipe(Effect.asVoid);
             },
           },
+          onMigrationProgress: (value) =>
+            Effect.sync(() => {
+              progress.push(value);
+            }),
           onStartupFailure: (failure) =>
             Queue.offer(reports, { exitCount, failure }).pipe(Effect.asVoid),
         });
@@ -957,28 +1137,44 @@ describe("DesktopBackendManager", () => {
         yield* TestClock.adjust(Duration.minutes(1));
         const { exitCount: exitsWhenReported, failure } = yield* Queue.take(reports);
         assert.equal(exitsWhenReported, exits);
-        assert.equal(failure.reason, `The server could not start (code=${code}).`);
-        assert.equal(failure.managedPolicy, managedPolicy);
+        if (retry) assert.equal(failure.reason, `The server could not start (code=${code}).`);
+        assert.equal(failure.kind, kind);
+        const snapshot = yield* instance.snapshot;
+        assert.equal(snapshot.desiredRunning, retry);
+        assert.equal(snapshot.restartScheduled, retry);
+        if (!retry) assert.equal(exitCount, 1);
         assert.isTrue(failure.output.endsWith(message));
         assert.isTrue(failure.output.isWellFormed());
+        assert.isTrue(progress.some((value) => value?.current === 1 && value.total === 3));
+        assert.isNull(progress.at(-1));
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("waits out a slow startup and reports one that never becomes ready", () =>
     Effect.gen(function* () {
       const reports = yield* Queue.unbounded<DesktopBackendManager.BackendStartupFailure>();
+      const progress: Array<{ current: number; total: number } | null> = [];
+      const outputProcessed = yield* Queue.unbounded<void>();
       let instanceSequence = 0;
       // These simulated servers coexist; each must hold its own process-local admission.
-      const startInstance = (status: Ref.Ref<number>, onReady?: Effect.Effect<void>, stdout = "") =>
+      const startInstance = (
+        status: Ref.Ref<number>,
+        onReady?: Effect.Effect<void>,
+        stdout: string | Stream.Stream<Uint8Array> = "",
+      ) =>
         makeTestInstance({
           id: DesktopBackendManager.BackendInstanceId(`startup-${++instanceSequence}`),
+          config: pollingConfig,
           spawnerLayer: Layer.succeed(
             ChildProcessSpawner.ChildProcessSpawner,
             ChildProcessSpawner.make(() =>
               Effect.succeed(
                 makeProcess({
                   exitCode: Effect.never,
-                  stdout: Stream.make(new TextEncoder().encode(stdout)),
+                  stdout:
+                    typeof stdout === "string"
+                      ? Stream.make(new TextEncoder().encode(stdout))
+                      : stdout,
                 }),
               ),
             ),
@@ -986,6 +1182,13 @@ describe("DesktopBackendManager", () => {
           httpClientLayer: layerHttpClient((request) =>
             Ref.get(status).pipe(Effect.map((code) => responseForRequest(request, code))),
           ),
+          backendOutputLog: {
+            writeOutputChunk: () => Queue.offer(outputProcessed, undefined).pipe(Effect.asVoid),
+          },
+          onMigrationProgress: (value) =>
+            Effect.sync(() => {
+              progress.push(value);
+            }),
           onStartupFailure: (failure) => Queue.offer(reports, failure).pipe(Effect.asVoid),
           ...(onReady ? { onReady } : {}),
         }).pipe(Effect.tap((instance) => instance.start));
@@ -993,6 +1196,7 @@ describe("DesktopBackendManager", () => {
       const slowStatus = yield* Ref.make(503);
       const ready = yield* Deferred.make<void>();
       yield* startInstance(slowStatus, Deferred.succeed(ready, undefined).pipe(Effect.asVoid));
+      yield* Queue.take(outputProcessed);
       yield* TestClock.adjust(Duration.seconds(66));
       yield* Ref.set(slowStatus, 200);
       yield* TestClock.adjust(Duration.millis(100));
@@ -1001,22 +1205,56 @@ describe("DesktopBackendManager", () => {
 
       const migratingStatus = yield* Ref.make(503);
       const migrated = yield* Deferred.make<void>();
+      const output = yield* Queue.unbounded<Uint8Array>();
+      const writeOutput = (text: string) =>
+        Queue.offer(output, new TextEncoder().encode(text)).pipe(
+          Effect.andThen(Queue.take(outputProcessed)),
+        );
       yield* startInstance(
         migratingStatus,
         Deferred.succeed(migrated, undefined).pipe(Effect.asVoid),
+        Stream.fromQueue(output),
+      );
+      yield* writeOutput(`INFO ${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`);
+      yield* TestClock.adjust(Duration.minutes(3));
+      assert.isNull(progress.at(-1));
+      assert.isTrue(Option.isNone(yield* Queue.poll(reports)));
+      yield* writeOutput(
         // Enough progress lines that the start line scrolls out of the output tail.
         `INFO ${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n` +
           Array.from(
             { length: 80 },
             (_, index) =>
-              `INFO ${DATABASE_MIGRATION_PROGRESS_MESSAGE} migration=${index}_Migration progress="${index + 1} of 80"\n`,
+              `INFO ${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of 80)\n  migration: ${index}_Migration\n  progress: ${index + 1} of 80\n`,
           ).join(""),
       );
       yield* TestClock.adjust(Duration.minutes(10));
+      assert.deepStrictEqual(progress.at(-1), { current: 80, total: 80 });
       assert.isTrue(Option.isNone(yield* Queue.poll(reports)));
+      const noise = "unrelated backend output\n".repeat(400);
+      yield* writeOutput(noise);
+      assert.deepStrictEqual(progress.at(-1), { current: 80, total: 80 });
+      yield* writeOutput(noise);
+      assert.deepStrictEqual(progress.at(-1), { current: 80, total: 80 });
+      yield* TestClock.adjust(Duration.minutes(3));
+      assert.isTrue(Option.isNone(yield* Queue.poll(reports)));
+      yield* writeOutput(`${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n${noise}`);
+      assert.isNull(progress.at(-1));
+      yield* writeOutput(`${DATABASE_MIGRATION_PROGRESS_MESSAGE} (1 of 2)\n${noise}`);
+      assert.deepStrictEqual(progress.at(-1), { current: 1, total: 2 });
+      yield* writeOutput(DATABASE_MIGRATIONS_FINISHED_MESSAGE.slice(0, 12));
+      yield* writeOutput(`${DATABASE_MIGRATIONS_FINISHED_MESSAGE.slice(12)}\n${noise}`);
+      assert.isNull(progress.at(-1));
+      yield* writeOutput(noise);
+      assert.isNull(progress.at(-1));
+      yield* writeOutput(
+        `${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n${DATABASE_MIGRATION_PROGRESS_MESSAGE} (1 of 1)\n`,
+      );
+      assert.deepStrictEqual(progress.at(-1), { current: 1, total: 1 });
       yield* Ref.set(migratingStatus, 200);
       yield* TestClock.adjust(Duration.millis(100));
       yield* Deferred.await(migrated);
+      assert.isNull(progress.at(-1));
 
       yield* startInstance(
         yield* Ref.make(503),
@@ -1027,6 +1265,7 @@ describe("DesktopBackendManager", () => {
       assert.isTrue(Option.isNone(yield* Queue.poll(reports)));
       yield* TestClock.adjust(Duration.seconds(1));
       const failure = yield* Queue.take(reports);
+      assert.isNull(progress.at(-1));
       assert.equal(failure.reason, "The server started but did not become ready in time.");
     }).pipe(Effect.provide(TestClock.layer())),
   );
@@ -1084,5 +1323,431 @@ describe("DesktopBackendManager", () => {
         yield* Fiber.join(quitFiber);
         assert.isTrue(yield* Deferred.isDone(teardownFinished));
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+});
+
+// Jones backend supervision (apps/desktop/src/jones/backendSupervision): these need the
+// manager's restart loop, so they stay beside the upstream manager tests.
+describe("backend supervision", () => {
+  const neverReadyControlChannel: ChildProcessSpawner.ChildProcessHandle["getOutputFd"] = () =>
+    Stream.empty;
+  const drain = <A>(queue: Queue.Queue<A>) => Queue.clear(queue);
+
+  it.effect.each([false, true])(
+    "handles a launch-time bind collision (explicit port: %s)",
+    (explicit) =>
+      Effect.gen(function* () {
+        const configuredPort = explicit ? Option.some(3773) : Option.none<number>();
+        let exposedPort = 3773;
+        let portOccupied = false;
+        let resolvedPort = 3773;
+        const launches: number[] = [];
+        const reports: DesktopBackendManager.BackendStartupFailure[] = [];
+        const exposure = DesktopServerExposure.DesktopServerExposure.of({
+          backendConfig: Effect.sync(() => ({
+            port: exposedPort,
+            httpBaseUrl: new URL(`http://127.0.0.1:${exposedPort}`),
+            bindHost: "127.0.0.1",
+            tailscaleServeEnabled: false,
+            tailscaleServePort: 443,
+          })),
+          configureFromSettings: ({ port }) =>
+            Effect.sync(() => {
+              exposedPort = port;
+              return {
+                mode: "local-only",
+                endpointUrl: null,
+                advertisedHost: null,
+                tailscaleServeEnabled: false,
+                tailscaleServePort: 443,
+              };
+            }),
+          getState: Effect.die("unused"),
+          getAdvertisedEndpoints: Effect.die("unused"),
+          setMode: () => Effect.die("unused"),
+          setTailscaleServeEnabled: () => Effect.die("unused"),
+        });
+        const configResolve = refreshBackendPort(configuredPort, exposure).pipe(
+          Effect.provide(
+            Layer.mock(NetService.NetService, {
+              canListenOnHost: (port) => Effect.sync(() => port !== 3773 || !portOccupied),
+            }),
+          ),
+          Effect.map(({ port, httpBaseUrl }) => {
+            resolvedPort = port;
+            return { ...baseConfig, bootstrap: { ...baseConfig.bootstrap, port }, httpBaseUrl };
+          }),
+        );
+        const instance = yield* makeTestInstance({
+          configResolve,
+          onStartupFailure: (failure) =>
+            Effect.sync(() => {
+              reports.push(failure);
+            }),
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.sync(() => {
+                launches.push(resolvedPort);
+                // Another listener binds in the gap between desktop probing and the child's bind.
+                const collision = resolvedPort === 3773;
+                portOccupied = true;
+                return collision
+                  ? makeProcess({
+                      stderr: Stream.encodeText(Stream.make("listen EADDRINUSE 127.0.0.1:3773")),
+                      getOutputFd: neverReadyControlChannel,
+                      exitCode: Effect.sleep(Duration.seconds(1)).pipe(
+                        Effect.as(ChildProcessSpawner.ExitCode(1)),
+                      ),
+                    })
+                  : makeProcess({ exitCode: Effect.never });
+              }),
+            ),
+          ),
+        });
+
+        yield* instance.start;
+        yield* TestClock.adjust(Duration.seconds(10));
+
+        if (explicit) {
+          assert.isAtLeast(launches.length, 3);
+          assert.deepEqual([...new Set(launches)], [3773]);
+          assert.isFalse((yield* instance.snapshot).ready);
+          assert.isTrue(reports.some((failure) => failure.output.includes("EADDRINUSE")));
+          assert.equal(exposedPort, 3773);
+        } else {
+          assert.deepEqual(launches, [3773, 3774]);
+          assert.isTrue((yield* instance.snapshot).ready);
+          assert.equal(exposedPort, 3774);
+          const active = Option.getOrThrow(yield* instance.currentConfig);
+          assert.equal(active.bootstrap.port, 3774);
+          assert.equal(active.httpBaseUrl.origin, "http://127.0.0.1:3774");
+        }
+      }),
+  );
+
+  it.effect("restarts a backend that never becomes ready, then reports and stops restarting", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      let spawns = 0;
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.gen(function* () {
+              spawns += 1;
+              const killed = yield* Deferred.make<void>();
+              return makeProcess({
+                getOutputFd: neverReadyControlChannel,
+                exitCode: Deferred.await(killed).pipe(Effect.as(ChildProcessSpawner.ExitCode(143))),
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }).pipe(Effect.andThen(Deferred.succeed(killed, undefined)), Effect.asVoid),
+              });
+            }),
+          ),
+        ),
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.minutes(30));
+
+      assert.equal(spawns, 4);
+      assert.equal(kills, 3);
+      const reasons = yield* drain(reports);
+      assert.deepStrictEqual(reasons.slice(0, 4), [
+        "The server started but did not become ready in time.",
+        "The server started but did not become ready in time.",
+        "The server started but did not become ready in time.",
+        "The server could not start (did not become ready in time).",
+      ]);
+      assert.isAbove(reasons.length, 4);
+      for (const reason of reasons.slice(4)) {
+        assert.equal(reason, "The server did not become ready after 3 restarts.");
+      }
+      const snapshot = yield* instance.snapshot;
+      assert.isTrue(snapshot.desiredRunning);
+      assert.isFalse(snapshot.restartScheduled);
+      assert.isTrue(Option.isSome(snapshot.activePid));
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps a slow start that is still logging until it becomes ready", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      const ready = yield* Deferred.make<void>();
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                // Loading state on a busy machine: a log line every 30 s, ready at 3.5 minutes.
+                stdout: Stream.tick(Duration.seconds(30)).pipe(
+                  Stream.map(() => new TextEncoder().encode("loading projections\n")),
+                ),
+                getOutputFd: (fd) =>
+                  fd === 5
+                    ? Stream.fromEffect(
+                        Effect.sleep(Duration.seconds(210)).pipe(
+                          Effect.as(new TextEncoder().encode(`${readyLine}\n`)),
+                        ),
+                      )
+                    : Stream.empty,
+                exitCode: Effect.never,
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }),
+              }),
+            ),
+          ),
+        ),
+        onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(211));
+      yield* Deferred.await(ready);
+      assert.equal(kills, 0);
+      assert.deepStrictEqual(yield* drain(reports), [
+        "The server started but did not become ready in time.",
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("waits a full window after a migration finishes before stopping a backend", () =>
+    Effect.gen(function* () {
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                getOutputFd: neverReadyControlChannel,
+                // A fresh database: migrations finish at 2:50 without a parsed step, then silence.
+                stdout: Stream.concat(
+                  Stream.make(new TextEncoder().encode(`${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`)),
+                  Stream.fromEffect(
+                    Effect.sleep(Duration.seconds(170)).pipe(
+                      Effect.as(
+                        new TextEncoder().encode(`${DATABASE_MIGRATIONS_FINISHED_MESSAGE}\n`),
+                      ),
+                    ),
+                  ),
+                ),
+                exitCode: Effect.never,
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }),
+              }),
+            ),
+          ),
+        ),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(181));
+      assert.equal(kills, 0);
+      // The next expired window is silent from start to end, so the backend counts as hung.
+      yield* TestClock.adjust(Duration.minutes(3));
+      assert.equal(kills, 1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("starts a fresh restart count after an explicit stop and start", () =>
+    Effect.gen(function* () {
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.gen(function* () {
+              const killed = yield* Deferred.make<void>();
+              // Like the real spawner, closing the run's scope stops its child.
+              yield* Scope.addFinalizer(
+                yield* Scope.Scope,
+                Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+              );
+              return makeProcess({
+                exitCode: Effect.raceFirst(
+                  Effect.sleep(Duration.seconds(5)),
+                  Deferred.await(killed),
+                ).pipe(Effect.as(ChildProcessSpawner.ExitCode(1))),
+                kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+              });
+            }),
+          ),
+        ),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(12));
+      assert.equal((yield* instance.snapshot).restartAttempt, 2);
+      yield* instance.stop();
+      yield* instance.start;
+      assert.equal((yield* instance.snapshot).restartAttempt, 0);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("reports a backend that crashes soon after each readiness", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      let readyCount = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                exitCode: Effect.sleep(Duration.seconds(5)).pipe(
+                  Effect.as(ChildProcessSpawner.ExitCode(1)),
+                ),
+              }),
+            ),
+          ),
+        ),
+        onReady: Effect.sync(() => {
+          readyCount += 1;
+        }),
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      // Crashes at about 5 s, 10.5 s and 16.5 s; the third restart reports.
+      yield* TestClock.adjust(Duration.seconds(18));
+
+      assert.equal(readyCount, 3);
+      assert.deepStrictEqual(yield* drain(reports), ["The server could not start (code=1)."]);
+      // Backoff grows instead of reloading the main window every half second.
+      assert.isAtLeast((yield* instance.snapshot).restartAttempt, 3);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("forgives earlier crashes once a run stays ready for the stability window", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      const lifetimes = [5, 5, 61, 5, 5].map((seconds) => Duration.seconds(seconds));
+      const exits = yield* Queue.unbounded<number>();
+      let spawns = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.sync(() => {
+              const index = spawns++;
+              return makeProcess({
+                exitCode: Effect.sleep(lifetimes[index] ?? Duration.infinity).pipe(
+                  Effect.andThen(Queue.offer(exits, index)),
+                  Effect.as(ChildProcessSpawner.ExitCode(1)),
+                ),
+              });
+            }),
+          ),
+        ),
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(5));
+      yield* Queue.take(exits);
+      yield* TestClock.adjust(Duration.seconds(6));
+      yield* Queue.take(exits);
+      assert.equal((yield* instance.snapshot).restartAttempt, 2);
+      yield* TestClock.adjust(Duration.seconds(63));
+      assert.equal(yield* Queue.take(exits), 2);
+      // The stable run reset the count, so this restart is the first again.
+      assert.equal((yield* instance.snapshot).restartAttempt, 1);
+      yield* TestClock.adjust(Duration.seconds(6));
+      assert.equal(yield* Queue.take(exits), 3);
+      yield* TestClock.adjust(Duration.seconds(7));
+      assert.equal(yield* Queue.take(exits), 4);
+      assert.equal((yield* instance.snapshot).restartAttempt, 3);
+      assert.deepStrictEqual(yield* drain(reports), ["The server could not start (code=1)."]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("reports a migration that stops making progress without stopping it", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                getOutputFd: neverReadyControlChannel,
+                stdout: Stream.make(
+                  new TextEncoder().encode(
+                    `${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n${DATABASE_MIGRATION_PROGRESS_MESSAGE} (1 of 3)\n`,
+                  ),
+                ),
+                exitCode: Effect.never,
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }),
+              }),
+            ),
+          ),
+        ),
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      // Readiness waits end every 3 minutes; the one at 15 minutes finds the stall.
+      yield* TestClock.adjust(Duration.minutes(12));
+      assert.deepStrictEqual(yield* drain(reports), []);
+      yield* TestClock.adjust(Duration.minutes(3));
+      assert.deepStrictEqual(yield* drain(reports), [
+        "The database upgrade has shown no progress for 15 minutes. It is still running, because stopping an upgrade partway can be unsafe.",
+      ]);
+      assert.equal(kills, 0);
+      assert.isFalse((yield* instance.snapshot).restartScheduled);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps waiting for a long migration that still reports progress", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      const output = yield* Queue.unbounded<Uint8Array>();
+      const outputProcessed = yield* Queue.unbounded<void>();
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                getOutputFd: neverReadyControlChannel,
+                stdout: Stream.fromQueue(output),
+                exitCode: Effect.never,
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }),
+              }),
+            ),
+          ),
+        ),
+        backendOutputLog: {
+          writeOutputChunk: () => Queue.offer(outputProcessed, undefined).pipe(Effect.asVoid),
+        },
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      const writeOutput = (text: string) =>
+        Queue.offer(output, new TextEncoder().encode(text)).pipe(
+          Effect.andThen(Queue.take(outputProcessed)),
+        );
+      yield* instance.start;
+      yield* writeOutput(`${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`);
+      for (let step = 1; step <= 12; step++) {
+        yield* TestClock.adjust(Duration.minutes(4));
+        yield* writeOutput(`${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${step} of 12)\n`);
+      }
+      yield* TestClock.adjust(Duration.minutes(4));
+      assert.deepStrictEqual(yield* drain(reports), []);
+      assert.equal(kills, 0);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 });

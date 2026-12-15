@@ -22,9 +22,10 @@ import * as AgentActivityRows from "./AgentActivityRows.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
-import { androidActivityData, fitFcmData } from "./fcmPayloads.ts";
+import { androidActivityData, androidRecipientData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import { isExpiredAgentActivityState, notificationForActivity } from "./agentActivityPayloads.ts";
+import { DispatcherAlert, dispatcherPush, dispatcherPushAllowed } from "./dispatcherDegradation.ts";
 import {
   alertForActivityRows,
   attentionTransitionRows,
@@ -39,6 +40,7 @@ export const FcmDeliveryJob = Schema.Struct({
   state: Schema.NullOr(RelayAgentActivityState),
   queuedAt: Schema.Number,
   replay: Schema.optional(Schema.Boolean),
+  dispatcherAlert: Schema.optionalKey(DispatcherAlert),
 });
 export type FcmDeliveryJob = typeof FcmDeliveryJob.Type;
 const decodeJob = Schema.decodeUnknownEffect(FcmDeliveryJob);
@@ -75,7 +77,7 @@ export function androidAlertForState(
 }
 
 export function androidAlertForAggregate(input: {
-  readonly previousAggregate: RelayAgentActivityAggregateState;
+  readonly previousAggregate: Pick<RelayAgentActivityAggregateState, "activities">;
   readonly nextAggregate: RelayAgentActivityAggregateState;
   readonly preferences: RelayAgentAwarenessPreferences;
   readonly nowMs: number;
@@ -120,6 +122,7 @@ export class FcmDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly state: RelayAgentActivityState | null;
       readonly replay?: boolean;
+      readonly dispatcherAlert?: DispatcherAlert;
     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
     readonly process: (
       body: unknown,
@@ -169,6 +172,7 @@ const make = Effect.gen(function* () {
           token: input.target.push_token,
           state: input.state,
           ...(input.replay ? { replay: true } : {}),
+          ...(input.dispatcherAlert && { dispatcherAlert: input.dispatcherAlert }),
           queuedAt: now.epochMilliseconds,
         })
         .pipe(Effect.mapError((cause) => new FcmDeliveryError({ operation: "enqueue", cause })));
@@ -208,13 +212,37 @@ const make = Effect.gen(function* () {
         terminalState: null,
         nowMs: now.epochMilliseconds,
       });
+      // A cleared card still has a delivery timestamp. Compare all queued threads against
+      // an empty card so the first job cannot silently acknowledge another thread's alert.
       const previousAggregate = target.last_aggregate_json
         ? Option.getOrNull(decodePreviousActivity(target.last_aggregate_json))
-        : null;
+        : target.last_live_activity_delivery_at && aggregate
+          ? { activities: [] }
+          : null;
       let alert: ReturnType<typeof androidAlertForState | typeof androidAlertForAggregate> = null;
       // Deletions update the card but must not consume another thread's pending completion alert.
       let acknowledgeAggregate = job.state !== null || job.replay === true || aggregate === null;
-      if (job.state && preferences.value.notificationsEnabled) {
+      if (job.dispatcherAlert) {
+        const { environmentId, environmentPublicKey, degradation } = job.dispatcherAlert;
+        if (
+          !dispatcherPushAllowed(preferences.value, degradation.observedAt, now.epochMilliseconds)
+        )
+          return;
+        const users = yield* links.listDeliveryUsersForEnvironment({
+          environmentId,
+          environmentPublicKey,
+        });
+        if (!users.some((user) => user.userId === job.userId && user.notificationsEnabled)) return;
+        const push = dispatcherPush(environmentId, degradation);
+        alert = {
+          alert_id: push.id,
+          alert_group: `dispatcher:${environmentId}`,
+          alert_title: push.title,
+          alert_body: push.body,
+          alert_path: push.deepLink,
+        };
+        acknowledgeAggregate = false;
+      } else if (job.state && preferences.value.notificationsEnabled) {
         const state = yield* rows.getForUserThread({
           userId: job.userId,
           environmentId: job.state.environmentId,
@@ -286,8 +314,7 @@ const make = Effect.gen(function* () {
       if (!displayedAggregate && !alert && !previousAggregate && job.state !== null) return;
       const data: Record<string, string> = {
         t3_kind: "agent_activity",
-        device_id: job.deviceId,
-        user_id: job.userId,
+        ...androidRecipientData(job.userId, job.deviceId, target.app_version),
         updated_at: String(now.epochMilliseconds),
         ...androidActivityData(displayedAggregate),
         ...alert,

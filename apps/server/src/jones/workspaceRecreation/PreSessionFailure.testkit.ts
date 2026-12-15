@@ -64,9 +64,13 @@ const native = <A>(action: () => Promise<A>) =>
   }).pipe(Effect.uninterruptible);
 
 export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) => Harness<E>) {
-  it.effect.each(["codex", "claudeAgent"] as const)(
-    "settles unattended missing-source starts with sanitized evidence (%s)",
-    (driver) =>
+  it.effect.each([
+    { driver: "codex", first: "terminal" },
+    { driver: "claudeAgent", first: "terminal" },
+    { driver: "claudeAgent", first: "recovery" },
+  ] as const)(
+    "settles unattended missing-source starts with sanitized evidence ($driver, $first first)",
+    ({ driver, first }) =>
       Effect.gen(function* () {
         const f = yield* Effect.acquireRelease(native(acquireNativeFixture), (fixture) =>
           native(() => releaseNativeFixture(fixture)).pipe(Effect.orDie),
@@ -159,16 +163,15 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
         expect(harness.open).not.toHaveBeenCalled();
         expect(harness.startRootRun).not.toHaveBeenCalled();
         expect(yield* fs.exists(worktree)).toBe(false);
-        if (driver === "codex") {
-          const error = after.turnItems[0]!;
-          expect(error.type).toBe("error");
-          if (error.type === "error") yield* assertTerminalQueueReaction(error);
-        }
+        const error = after.turnItems[0]!;
+        expect(error.type).toBe("error");
+        if (error.type === "error")
+          yield* assertTerminalQueueReaction(error, driver, worktree, first, "hold");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect(
-    "retries an unrelated recovery read, then settles exhausted failure with fixed copy",
+    "retries an unrelated recovery read, then settles with fixed copy and no checkout hold",
     () =>
       Effect.gen(function* () {
         const error = new ProjectionStoreReadError({
@@ -187,7 +190,8 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
           failure: { cause: error },
         });
         expect(h.projection().runs.at(-1)?.status).toBe("failed");
-        expect(h.projection().turnItems[0]).toMatchObject({
+        const notice = h.projection().turnItems[0]!;
+        expect(notice).toMatchObject({
           type: "error",
           failure: {
             class: "provider_error",
@@ -198,6 +202,8 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
         expect(serializeEvents(h.events)).not.toContain("PRIVATE_READ_DETAIL");
         expect(h.open).not.toHaveBeenCalled();
         expect(h.startRootRun).not.toHaveBeenCalled();
+        if (notice.type === "error")
+          yield* assertTerminalQueueReaction(notice, "codex", null, "recovery", "start");
       }),
   );
 

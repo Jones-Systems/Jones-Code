@@ -1,0 +1,212 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  buildCurrency,
+  canceledPlanSummary,
+  deviceStatusSummary,
+  laptopStatusSummary,
+  planStatus,
+  withoutStatusCode,
+} from "./statusSummary";
+
+const a = "a".repeat(40);
+const b = "b".repeat(40);
+
+describe("device status summary", () => {
+  it("reports a removed device already on the target as up to date, with no second status", () => {
+    expect(
+      deviceStatusSummary({
+        phase: "removed",
+        text: "Removed · never started",
+        membership: "removed",
+        operationCount: 0,
+        runningTarget: true,
+      }),
+    ).toEqual({
+      tone: "success",
+      headline: "Up to date",
+      detail: "Skipped in this plan · already on this build",
+    });
+    expect(
+      deviceStatusSummary({ phase: "removed", membership: "removed", operationCount: 0 }),
+    ).toEqual({
+      tone: "neutral",
+      kind: "skipped",
+      headline: "Not in plan",
+      detail: "Removed before it started",
+    });
+  });
+
+  it("asks for review when an older plan still holds the device, without truncating the reason", () => {
+    expect(deviceStatusSummary({ recoveryHeld: true, joinReason: "ignored" })).toEqual({
+      tone: "warning",
+      kind: "review",
+      headline: "Needs review",
+      detail: "Review an older update in Recovery history before joining",
+    });
+  });
+
+  it("states build currency for devices outside the plan", () => {
+    expect(deviceStatusSummary({ currency: "current" }).headline).toBe("Up to date");
+    expect(deviceStatusSummary({ currency: "behind" })).toMatchObject({
+      tone: "warning",
+      headline: "Lagging behind",
+    });
+    expect(deviceStatusSummary({ currency: "unknown" }).headline).toBe("Not in plan");
+  });
+
+  it("colors outcomes: verified green, waiting amber, failures and silence red", () => {
+    expect(deviceStatusSummary({ phase: "done", text: "Updated · verified" })).toEqual({
+      tone: "success",
+      headline: "Updated",
+      detail: "Verified on this build",
+    });
+    expect(deviceStatusSummary({ phase: "queued", text: "Waits for Laptop" })).toMatchObject({
+      tone: "warning",
+      headline: "Waiting on Laptop",
+    });
+    expect(
+      deviceStatusSummary({
+        phase: "installing",
+        text: "Install failed at step 3 of 7",
+        progress: { active: false, kind: "install", phase: "failed" },
+      }),
+    ).toEqual({
+      tone: "destructive",
+      headline: "Install failed",
+      detail: "Install failed at step 3 of 7",
+    });
+    expect(
+      deviceStatusSummary({
+        phase: "downloading",
+        text: "Can't reach · last heard 18m ago",
+        attention: { kind: "unreachable", text: "Can't reach · last heard 18m ago" },
+      }),
+    ).toEqual({ tone: "destructive", headline: "Can't reach", detail: "Last heard 18m ago" });
+    expect(
+      deviceStatusSummary({
+        phase: "installing",
+        text: "Restarting",
+        progress: { active: true, kind: "install", phase: "running", restarting: true },
+      }).headline,
+    ).toBe("Restarting");
+  });
+
+  it("keeps raw receipt codes out of the status line", () => {
+    expect(
+      deviceStatusSummary({
+        phase: "not-updated",
+        text: "Not updated · cleanup-recovered",
+        code: "cleanup-recovered",
+      }),
+    ).toEqual({ tone: "destructive", headline: "Didn't update", detail: "Not updated" });
+    expect(withoutStatusCode("This plan's attempt: Held · busy", "busy")).toBe(
+      "This plan's attempt: Held",
+    );
+  });
+
+  it("marks recovery in a closed plan for review and never reports unrun devices as failures", () => {
+    expect(
+      deviceStatusSummary({ phase: "held", text: "Cleanup unconfirmed", recoveryPending: true }),
+    ).toEqual({
+      tone: "warning",
+      kind: "review",
+      headline: "Needs review",
+      detail: "Cleanup unconfirmed · Recovery pending",
+    });
+    expect(
+      deviceStatusSummary({
+        phase: "queued",
+        text: "Not started · scheduling closed",
+        closed: true,
+      }),
+    ).toMatchObject({ tone: "warning", kind: "skipped", headline: "Didn't run" });
+  });
+});
+
+describe("Laptop status summary", () => {
+  const base = {
+    archived: false,
+    recoveryPending: false,
+    reopenToCheckInstall: false,
+    earlierAttemptFailed: false,
+  };
+
+  it("says Updated for a verified Laptop and mentions a superseded failed attempt plainly", () => {
+    expect(
+      laptopStatusSummary({
+        ...base,
+        phase: "verified",
+        text: "Updated · verified",
+        earlierAttemptFailed: true,
+        code: "install-failed",
+      }),
+    ).toEqual({
+      tone: "success",
+      headline: "Updated",
+      detail: "Verified on this build (earlier attempt failed)",
+    });
+  });
+
+  it("reports an available update as lagging behind and a failed install as red", () => {
+    expect(laptopStatusSummary({ ...base, phase: "preview" })).toMatchObject({
+      tone: "warning",
+      headline: "Lagging behind",
+    });
+    expect(
+      laptopStatusSummary({
+        ...base,
+        phase: "failed",
+        lastStep: "install",
+        text: "Install didn't finish",
+      }),
+    ).toMatchObject({ tone: "destructive", headline: "Install failed" });
+  });
+});
+
+describe("plan status", () => {
+  const plan = {
+    preview: false,
+    archived: false,
+    cancelled: false,
+    complete: false,
+    recoveryNeeded: false,
+  };
+  it("distinguishes active, canceled, recovery and finished plans", () => {
+    expect(planStatus(plan).label).toBe("Active");
+    expect(planStatus({ ...plan, archived: true, cancelled: true })).toMatchObject({
+      label: "Canceled",
+      tone: "warning",
+    });
+    expect(planStatus({ ...plan, archived: true, recoveryNeeded: true }).label).toBe(
+      "Recovery needed",
+    );
+    expect(planStatus({ ...plan, archived: true }).label).toBe("Finished");
+    expect(planStatus({ ...plan, preview: true }).label).toBe("Available");
+  });
+
+  it("summarizes a canceled plan by what updated, what never ran and what needs review", () => {
+    expect(
+      canceledPlanSummary([
+        { tone: "success", headline: "Updated" },
+        { tone: "warning", kind: "skipped", headline: "Didn't run" },
+        { tone: "warning", kind: "skipped", headline: "Didn't run" },
+        { tone: "warning", kind: "review", headline: "Needs review" },
+      ]),
+    ).toBe("Stopped early · 1 updated · 2 didn't run · 1 needs review");
+    expect(
+      canceledPlanSummary([
+        { tone: "warning", kind: "review", headline: "Needs review" },
+        { tone: "warning", kind: "review", headline: "Status unknown" },
+      ]),
+    ).toBe("Stopped early · 2 need review");
+  });
+});
+
+describe("build currency", () => {
+  it("compares exact sources only", () => {
+    expect(buildCurrency(a, a)).toBe("current");
+    expect(buildCurrency(b, a)).toBe("behind");
+    expect(buildCurrency(undefined, a)).toBe("unknown");
+    expect(buildCurrency("0.1.0", a)).toBe("unknown");
+  });
+});

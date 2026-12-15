@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Direct lstat distinguishes ENOENT from unreadable targets.
+// oxlint-disable effecttsgo/node-builtin-import -- Direct lstat distinguishes ENOENT from unreadable targets.
 import * as RetirementGate from "../workspaceRetirement/RemovalGate.ts";
 import { RetirementError } from "../workspaceRetirement/Receipts.ts";
 import * as NodeFSP from "node:fs/promises";

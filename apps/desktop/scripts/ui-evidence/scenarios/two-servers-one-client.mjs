@@ -8,6 +8,7 @@ const support = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mj
   : "../support/";
 const { SecondaryServer, SECONDARY } = await import(`${support}secondary-server.mjs`);
 const { EndpointTrace, assertPinRouting } = await import(`${support}endpoint-trace.mjs`);
+const { waitForRowToSettle } = await import(`${support}native-ui.mjs`);
 const A = "http://127.0.0.1:43773";
 const B = SECONDARY.origin;
 const hash = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -29,6 +30,9 @@ export function canonical(value) {
   return JSON.stringify(ordered(value));
 }
 
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
 export function rowSelector(environmentId, threadId, pinned) {
   if (
     ![environmentId, threadId].every((id) => typeof id === "string" && /^[a-zA-Z0-9-]+$/.test(id))
@@ -37,8 +41,8 @@ export function rowSelector(environmentId, threadId, pinned) {
   const row = `li[data-thread-item="${environmentId}:${threadId}"]`;
   if (pinned === undefined) return row;
   return pinned
-    ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-    : `[data-testid="sidebar-pinned-divider"] ~ ${row}`;
+    ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+    : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`;
 }
 
 export function environmentRowSelector(environmentId) {
@@ -239,6 +243,52 @@ export async function finalizeEvidence({
   return failed;
 }
 
+export async function closeSettingsModal(page, take = (work) => work()) {
+  const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (await take(() => settingsDialog.isVisible())) {
+    await take(() =>
+      settingsDialog.getByRole("button", { name: "Close", exact: true }).click({ timeout: 5000 }),
+    );
+    await take(() => settingsDialog.waitFor({ state: "hidden", timeout: 5000 }));
+  }
+}
+
+export async function openEnvironmentsSettings(page, take = (work) => work()) {
+  const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (!(await take(() => settingsDialog.isVisible()))) {
+    await take(() =>
+      page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 5000 }),
+    );
+    await take(() => settingsDialog.waitFor({ state: "visible", timeout: 5000 }));
+  }
+  await take(() =>
+    settingsDialog
+      .getByRole("navigation", { name: "Settings sections", exact: true })
+      .getByRole("button", { name: "Environments", exact: true })
+      .click({ timeout: 5000 }),
+  );
+  await take(() =>
+    settingsDialog
+      .getByRole("heading", { name: "Environments", exact: true })
+      .waitFor({ state: "visible", timeout: 5000 }),
+  );
+  const listToggle = settingsDialog
+    .locator('[data-slot="toggle-group"][aria-label="Show environments as"]')
+    .getByRole("button", { name: "List", exact: true });
+  if (
+    (await take(() => listToggle.isVisible())) &&
+    (await take(() => listToggle.getAttribute("aria-pressed"))) !== "true"
+  ) {
+    await take(() => listToggle.click({ timeout: 5000 }));
+  }
+  await take(() =>
+    settingsDialog
+      .getByRole("button", { name: "Add environment", exact: true })
+      .waitFor({ timeout: 5000 }),
+  );
+  return settingsDialog;
+}
+
 export default async function twoServersOneClient(ctx) {
   const fixture = {
     projectId: NodeCrypto.randomUUID(),
@@ -339,25 +389,8 @@ export default async function twoServersOneClient(ctx) {
     );
     return assertRowCounts(phase, { A, B }, evidence.rowCounts.preOff?.A);
   };
-  const showThreads = async () => {
-    const back = ctx.page.getByRole("button", {
-      name: "Back to conversation from Settings",
-      exact: true,
-    });
-    if (await take(() => back.isVisible())) await take(() => back.click({ timeout: 5000 }));
-  };
-  const settings = async () => {
-    const button = ctx.page.getByRole("button", { name: "Settings", exact: true });
-    if (await take(() => button.isVisible())) await take(() => button.click({ timeout: 5000 }));
-    await take(() =>
-      ctx.page.getByRole("button", { name: "Connections", exact: true }).click({ timeout: 5000 }),
-    );
-    await take(() =>
-      ctx.page
-        .getByRole("button", { name: "Add environment", exact: true })
-        .waitFor({ timeout: 5000 }),
-    );
-  };
+  const showThreads = () => closeSettingsModal(ctx.page, take);
+  const settings = () => openEnvironmentsSettings(ctx.page, take);
   const bEntry = async (enabled) => {
     const toggle = ctx.page.getByRole("switch", {
       name: `${enabled ? "Switch off" : "Switch on"} ${identity.label}`,
@@ -387,16 +420,19 @@ export default async function twoServersOneClient(ctx) {
   };
   const uiPin = async (env, id, pinned, writable = true) => {
     const selected = row(env, id, pinned);
+    const unpinButton = selected.getByRole("button", { name: "Unpin thread", exact: true });
     await take(() => selected.waitFor({ state: "visible", timeout: 10000 }));
+    if (pinned && writable) {
+      // Cached rows can paint after reconnect before server.getConfig delivers threadPinning capability.
+      await take(() => unpinButton.waitFor({ state: "visible", timeout: 10000 }));
+    }
     requireThat(
       (await take(() => selected.count())) === 1 &&
         (await take(() => row(env, id, !pinned).count())) === 0,
       "row-identity-not-environment-scoped",
     );
     requireThat(
-      (await take(() =>
-        selected.getByRole("button", { name: "Unpin thread", exact: true }).count(),
-      )) === (pinned && writable ? 1 : 0),
+      (await take(() => unpinButton.count())) === (pinned && writable ? 1 : 0),
       "ui-pin-mismatch",
     );
     requireThat(
@@ -409,7 +445,7 @@ export default async function twoServersOneClient(ctx) {
     await take(() =>
       row(env, id)
         .getByText(value, { exact: true })
-        .and(row(env, id).locator("span[aria-hidden]"))
+        .and(row(env, id).locator("span[data-jones-thread-title]"))
         .waitFor({ state: "visible", timeout }),
     );
   };
@@ -478,9 +514,9 @@ export default async function twoServersOneClient(ctx) {
       await seed((command) => b.seed(command), SECONDARY.workspace, false);
     });
     await step("pair-b-ui", 30000, async () => {
-      await settings();
+      const settingsDialog = await settings();
       await take(() =>
-        ctx.page
+        settingsDialog
           .getByRole("button", { name: "Add environment", exact: true })
           .click({ timeout: 5000 }),
       );
@@ -571,11 +607,13 @@ export default async function twoServersOneClient(ctx) {
       assertPinSnapshot(await take(() => b.readSnapshot()), fixture, false);
       await uiPin(identity.environmentId, fixture.threadId, false);
       await uiPin(identity.primaryEnvironmentId, fixture.threadId, false);
-      await take(() =>
-        row(identity.environmentId, fixture.threadId, false)
-          .getByRole("button", { name: fixture.title })
-          .click({ timeout: 5000 }),
-      );
+      const openTarget = row(identity.environmentId, fixture.threadId, false).getByRole("button", {
+        name: fixture.title,
+      });
+      // Pairing B inserts its rows among A's, and the sidebar shift guard drops a press on a row
+      // that moved within the last 500 ms.
+      await take(() => waitForRowToSettle(openTarget, { timeoutMs: 5000 }));
+      await take(() => openTarget.click({ timeout: 5000 }));
       await take(() =>
         ctx.page.waitForFunction(
           ({ environmentId, threadId }) => location.hash === `#/${environmentId}/${threadId}`,
@@ -679,6 +717,7 @@ export default async function twoServersOneClient(ctx) {
         await take(() =>
           NodeTimersPromises.setTimeout(Math.min(50, remaining), undefined, { signal: stepSignal }),
         );
+        // oxlint-disable-next-line eslint/no-constant-condition -- The loop exits through its deadline break.
       } while (true);
       await checkpoint();
       const windowEntries = trace.entries.filter(

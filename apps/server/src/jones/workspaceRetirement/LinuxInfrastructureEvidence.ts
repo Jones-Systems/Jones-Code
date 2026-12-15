@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixed ordinary-user metadata helper, with inherited read-only proc anchor and bounded lifetime.
-// @effect-diagnostics globalTimers:off -- Promise adapter enforces and reaps its owned native process group within the collector deadline.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixed ordinary-user metadata helper, with inherited read-only proc anchor and bounded lifetime.
+// oxlint-disable effecttsgo/global-timers -- Promise adapter enforces and reaps its owned native process group within the collector deadline.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeChildProcess from "node:child_process";

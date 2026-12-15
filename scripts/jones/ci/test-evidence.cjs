@@ -7,6 +7,61 @@ function receipt(report, context) {
   if (context.outcome === "success" && !report)
     throw new Error("Passing tests must produce a case report");
   const parsed = report ? JSON.parse(report) : null;
+  // A pass with no cases proves nothing. Vitest reports a file it could not
+  // collect (for example a node:test file) as a module with no cases.
+  if (context.outcome === "success") {
+    if (!Number.isSafeInteger(parsed?.numTotalTests) || parsed.numTotalTests < 1)
+      throw new Error("Passing tests must report at least one case");
+    const modules = parsed.testResults;
+    if (!Array.isArray(modules) || !modules.length)
+      throw new Error("Passing tests must report at least one test module");
+    if (modules.some((module) => typeof module?.name !== "string" || !module.name.trim()))
+      throw new Error("Passing test reports must name each test module");
+    const empty = modules
+      .filter(
+        (module) => !Array.isArray(module?.assertionResults) || !module.assertionResults.length,
+      )
+      .map((module) => module.name);
+    if (empty.length > 0)
+      throw new Error("Passing test files must report cases: " + empty.join(", "));
+    const collected = modules.reduce((total, module) => total + module.assertionResults.length, 0);
+    if (collected !== parsed.numTotalTests)
+      throw new Error(
+        `Reported total ${parsed.numTotalTests} does not match ${collected} collected cases`,
+      );
+    const counts = { numPassedTests: 0, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0 };
+    for (const module of modules) {
+      for (const assertion of module.assertionResults) {
+        switch (assertion?.status) {
+          case "passed":
+            counts.numPassedTests += 1;
+            break;
+          case "failed":
+            counts.numFailedTests += 1;
+            break;
+          // Vitest includes skipped assertions in the pending counter.
+          case "pending":
+          case "skipped":
+            counts.numPendingTests += 1;
+            break;
+          case "todo":
+            counts.numTodoTests += 1;
+            break;
+          default:
+            throw new Error(
+              `Passing test report has an invalid assertion status in ${module.name}`,
+            );
+        }
+      }
+    }
+    if (counts.numFailedTests > 0)
+      throw new Error("Passing test reports must have no failed cases");
+    if (counts.numPassedTests === 0)
+      throw new Error("Passing test reports must have at least one passed case");
+    for (const [counter, actual] of Object.entries(counts))
+      if (parsed[counter] !== actual)
+        throw new Error(`Reported ${counter} does not match ${actual} collected cases`);
+  }
   return {
     schema: "jones.ci-test-receipt/v1",
     ...context,
@@ -31,10 +86,14 @@ function main() {
     repository: process.env.GITHUB_REPOSITORY,
     commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     eventCommit: process.env.GITHUB_SHA,
+    // Result reuse accepts a receipt only from a canonical main push.
+    event: process.env.GITHUB_EVENT_NAME ?? null,
+    ref: process.env.GITHUB_REF ?? null,
     run: process.env.GITHUB_RUN_ID,
     attempt: process.env.GITHUB_RUN_ATTEMPT,
     job: process.env.GITHUB_JOB,
     command: process.env.TEST_COMMAND,
+    serverEnvironmentDigest: process.env.JONES_SERVER_ENVIRONMENT_DIGEST,
     outcome: process.env.TEST_OUTCOME,
     node: process.version,
     // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone CI receipt records the executing runner's actual platform without loading application services.

@@ -1,11 +1,11 @@
 const LINUX_GATES = {
   typecheck: "typecheck",
+  typecheck_writer: "typecheck_writer",
   build: "build",
   test_web: "test_web",
   test_desktop: "test_desktop",
   test_mobile: "test_mobile",
   test_client_runtime: "test_client_runtime",
-  server_weights: "test_server",
   test_server: "test_server",
   "transfer-report": "test_server",
   server_timings: "test_server",
@@ -15,6 +15,7 @@ const LINUX_GATES = {
 const NATIVE_GATES = {
   mobile_native_static_analysis: "mobile",
   native_enrollment_qualification_macos: "enrollment",
+  jones_darwin_server_tests: "darwin_server",
 };
 const REQUIRED_JOBS = [
   "lint",

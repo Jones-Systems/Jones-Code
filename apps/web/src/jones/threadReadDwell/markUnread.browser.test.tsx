@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen, fakeTimers } from "../../../test/render";
 
 import { RegistryContext } from "@effect/atom-react";
@@ -51,6 +52,11 @@ vi.mock(
         sessionGenerationAtom: (environmentId: string) => sessionGeneration(environmentId),
       },
     }) as never,
+);
+// The HTML preview theme mount rides along with the watermark wrapper; these tests exercise only the dwell leaf.
+vi.mock(
+  import("../../hooks/useHtmlRenderTheme"),
+  () => ({ useThreadHtmlPreviewTheme: () => undefined }) as never,
 );
 import { ThreadVisitWatermark } from "../../components/chat/ThreadVisitWatermark";
 import { useMarkThreadUnread } from "./useMarkThreadUnread";

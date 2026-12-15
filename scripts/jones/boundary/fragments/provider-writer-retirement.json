@@ -25,7 +25,9 @@
     "apps/server/src/jones/providerRetirement/transferBindings.ts",
     "apps/server/src/jones/providerRetirement/transferBindings.test.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.ts",
-    "apps/server/src/jones/providerRetirement/admissionWait.test.ts"
+    "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
+    "apps/server/src/jones/providerRetirement/writerAbsence.ts",
+    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -36,6 +38,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
       "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"
     },
     {
@@ -83,15 +89,7 @@
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-      "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
-      "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
@@ -123,10 +121,6 @@
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
       "to": "apps/server/src/jones/providerRetirement/transferBindings.ts"
     },
@@ -139,20 +133,16 @@
       "to": "apps/server/src/jones/providerRetirement/admissionWait.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/providerRetirement/admissionWait.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/providerRetirement/RetirementLedger.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
       "to": "apps/server/src/jones/providerRetirement/admissionWait.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
       "to": "apps/server/src/jones/provider/codex/CodexRetirement.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "apps/server/src/jones/providerRetirement/writerAbsence.ts"
     }
   ]
 }

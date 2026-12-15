@@ -8,6 +8,7 @@ import {
   queueItemKey,
   voiceItemKey,
 } from "./promptItems";
+import { itemStatus } from "./promptPresentation";
 import type { ConfirmedSentPrompt } from "./SentPrompts";
 
 type Item = Extract<
@@ -74,6 +75,122 @@ const voice = (
 const pendingDraft = voiceReviewRecentFixture.entries[1]!.draft;
 
 describe("Prompts item model", () => {
+  it("places a direct acceptance in Sent and keeps a blocked delivery visible for recovery", () => {
+    const accepted = voice([], {
+      direct_delivery_receipts: [
+        {
+          environmentId: "linked-host",
+          threadId: "dispatcher:fixture",
+          commandId: "native-command",
+          messageId: "native-message",
+          acceptedSequence: 42,
+        },
+      ],
+    });
+    const blocked = voice([], {
+      draft: { ...accepted.draft, id: "blocked" },
+      direct_delivery_receipts: [{ failureCategory: "dispatcher_needs_reset" }],
+    });
+    const items = buildPromptItems({
+      drafts: [],
+      recent: [accepted, blocked],
+      snapshot: null,
+      nativeEnvironmentId: null,
+    });
+    expect(items.sent.map(({ entry }) => entry)).toEqual([accepted]);
+    expect(items.queued.map(({ entry }) => entry)).toEqual([blocked]);
+  });
+  it("counts a direct send as Sent only when every delivery is a proved acceptance", () => {
+    const accepted = {
+      environmentId: "linked-host",
+      threadId: "dispatcher:fixture",
+      commandId: "native-command",
+      messageId: "native-message",
+      acceptedSequence: 42,
+    } as const;
+    const directOnly = {
+      status: "ready",
+      reason: null,
+      deliveries: [],
+      unlinked_delivery_count: 0,
+    } as const;
+    const cases: readonly (readonly [
+      string,
+      Partial<VoiceReviewRecentEntry>,
+      "sent" | "queued",
+    ])[] = [
+      ["represented direct-only send", { queue_delivery_links: directOnly }, "sent"],
+      ["older server without links", { queue_delivery_links: null }, "sent"],
+      // A deployed broker that counts the direct send as unlinked proves nothing more.
+      [
+        "unlinked sibling",
+        { queue_delivery_links: { ...directOnly, unlinked_delivery_count: 1 } },
+        "queued",
+      ],
+      [
+        "unreadable links",
+        {
+          queue_delivery_links: {
+            status: "unavailable",
+            reason: "invalid_receipt",
+            deliveries: [],
+          },
+        },
+        "queued",
+      ],
+      ["links never reported", {}, "queued"],
+    ];
+    for (const [name, links, stage] of cases) {
+      const { queue_delivery_links: _links, ...base } = voice([]);
+      const entry = { ...base, ...links, direct_delivery_receipts: [accepted] };
+      const items = buildPromptItems({
+        drafts: [],
+        recent: [entry],
+        snapshot: null,
+        nativeEnvironmentId: null,
+      });
+      expect([name, items.sent.length, items.queued.length]).toEqual([
+        name,
+        stage === "sent" ? 1 : 0,
+        stage === "queued" ? 1 : 0,
+      ]);
+      const [item] = stage === "sent" ? items.sent : items.queued;
+      expect([name, itemStatus(item!).tone]).toEqual([
+        name,
+        stage === "sent" ? "success" : "neutral",
+      ]);
+    }
+    // A failed or unknown sibling keeps the prompt out of Sent and asks for attention.
+    for (const failureCategory of [
+      "no_dispatcher_reachable",
+      "dispatcher_needs_reset",
+      "dispatcher_needs_checkout",
+      "dispatcher_needs_setup",
+      "upload_failed_before_send",
+      "dispatch_rejected",
+      "dispatch_outcome_unknown",
+    ] as const) {
+      const entry = voice([], {
+        queue_delivery_links: directOnly,
+        direct_delivery_receipts: [accepted, { failureCategory }],
+      });
+      const items = buildPromptItems({
+        drafts: [],
+        recent: [entry],
+        snapshot: null,
+        nativeEnvironmentId: null,
+      });
+      expect([failureCategory, items.sent.length, items.queued.length]).toEqual([
+        failureCategory,
+        0,
+        1,
+      ]);
+      expect(itemStatus(items.queued[0]!)).toMatchObject({
+        label: "Dispatcher needs attention",
+        tone: "warning",
+      });
+    }
+  });
   it("places non-terminal drafts in Pending and released voice prompts in Queued", () => {
     const deleted = voiceReviewRecentFixture.entries[2]!.draft;
     const result = buildPromptItems({
@@ -172,6 +289,23 @@ describe("Prompts item model", () => {
     }
   });
 
+  it("degrades duplicate delivery IDs to an invalid receipt without attributing handoff", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [voice([delivery("same", "request"), delivery("same", "sibling")])],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.sent).toMatchObject([{ key: queueItemKey("request"), origin: "queue" }]);
+    expect(result.queued).toMatchObject([
+      {
+        key: "voice:released-1",
+        destinations: [],
+        entry: { queue_delivery_links: { status: "unavailable", reason: "invalid_receipt" } },
+      },
+    ]);
+  });
+
   it("does not attach voice text when the queue source is bound to another environment", () => {
     const sample = snapshot([queueItem({ native_handoff: proof })]);
     const result = buildPromptItems({
@@ -190,7 +324,7 @@ describe("Prompts item model", () => {
     expect(result.queued.map((item) => item.key)).toEqual(["voice:released-1"]);
   });
 
-  it("reports text states without substituting content", () => {
+  it("deleted and expired entries are not placed in Queued", () => {
     const deleted = voiceReviewRecentFixture.entries[2]!;
     const result = buildPromptItems({
       drafts: [],
@@ -201,14 +335,88 @@ describe("Prompts item model", () => {
           draft: { ...deleted.draft, id: "e", state: "released", command_id: "c2" },
           text_state: "expired",
         },
+        {
+          ...deleted,
+          draft: { ...deleted.draft, id: "x", state: "expired", command_id: "c3" },
+          text_state: "available",
+          text: "Expired draft",
+        },
+        {
+          ...deleted,
+          draft: { ...deleted.draft, id: "u", state: "released", command_id: "c4" },
+          text_state: "unavailable",
+          text: null,
+        },
       ],
       snapshot: null,
       nativeEnvironmentId: null,
     });
-    expect(result.queued.map((item) => item.text)).toEqual([
-      { kind: "deleted" },
-      { kind: "expired" },
+    expect(result.queued.map((item) => [item.key, item.text])).toEqual([
+      ["voice:u", { kind: "unavailable" }],
     ]);
+  });
+
+  it("a prompt past text retention is counted once across Queued and Sent", () => {
+    const sample = snapshot([queueItem({ native_handoff: proof })]);
+    const total = (result: ReturnType<typeof buildPromptItems>) =>
+      result.queued.length + result.sent.length;
+    const before = buildPromptItems({
+      drafts: [],
+      recent: [voice([delivery("delivery", "request")])],
+      snapshot: sample,
+      nativeEnvironmentId: "native-env",
+    });
+    expect(before.sent.map((item) => item.key)).toEqual(["voice:released-1"]);
+    expect(total(before)).toBe(1);
+    // At text expiry the voice source stops serving the queue links.
+    const after = buildPromptItems({
+      drafts: [],
+      recent: [voice([], { text: null, text_state: "expired", queue_delivery_links: null })],
+      snapshot: sample,
+      nativeEnvironmentId: "native-env",
+    });
+    expect(after.queued).toEqual([]);
+    expect(after.sent.map((item) => item.key)).toEqual([queueItemKey("request")]);
+    expect(total(after)).toBe(1);
+  });
+
+  it("an older-broker fully confirmed prompt has no Queued twin", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [
+        voice([delivery("delivery", "request")], {
+          queue_delivery_links: {
+            status: "ready",
+            reason: null,
+            deliveries: [delivery("delivery", "request")],
+          },
+        }),
+      ],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.queued).toEqual([]);
+    expect(result.sent).toHaveLength(1);
+    expect(result.sent[0]).toMatchObject({ key: "voice:released-1", unlinkedDeliveries: null });
+  });
+
+  it("keeps an older-broker prompt in Queued while one of its deliveries is unproved", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [
+        voice([], {
+          queue_delivery_links: {
+            status: "ready",
+            reason: null,
+            deliveries: [delivery("delivery", "request"), delivery("other", "other-request")],
+          },
+        }),
+      ],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.sent.map((item) => item.key)).toEqual(["voice:released-1"]);
+    expect(result.queued.map((item) => item.key)).toEqual(["voice:released-1"]);
   });
 
   it("keeps unlinked delivery counts only when the voice source reports them", () => {

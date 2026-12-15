@@ -1,0 +1,91 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "jones-task-cache-isolated-deployment",
+  "jonesOwnedPaths": [
+    "infra/task-cache/jones/cacheAuth.test.ts",
+    "infra/task-cache/jones/cleanupBudget.test.ts",
+    "infra/task-cache/jones/cleanupBudget.ts",
+    "infra/task-cache/jones/clientEndpoint.test.ts",
+    "infra/task-cache/jones/clientEndpoint.ts",
+    "infra/task-cache/jones/credentials.test.ts",
+    "infra/task-cache/jones/credentials.ts",
+    "infra/task-cache/jones/deploymentProfile.test.ts",
+    "infra/task-cache/jones/deploymentProfile.ts",
+    "infra/task-cache/jones/identity.ts",
+    "infra/task-cache/jones/readerAuth.ts",
+    "infra/task-cache/jones/seedCli.test.ts",
+    "infra/task-cache/jones/seedCli.ts",
+    "infra/task-cache/jones/seedScope.test.ts",
+    "infra/task-cache/jones/seedScope.ts",
+    "infra/task-cache/jones/testDatabase.ts",
+    "infra/task-cache/jones/workerConfig.ts",
+    "infra/task-cache/jones/writerAuth.test.ts",
+    "infra/task-cache/jones/writerAuth.ts",
+    "infra/task-cache/jones/writerPolicy.ts",
+    "infra/task-cache/scripts/seed-jones-scope.mjs"
+  ],
+  "hookPaths": [
+    "infra/task-cache/README.md",
+    "infra/task-cache/alchemy.run.ts",
+    "infra/task-cache/scripts/manage.ts",
+    "infra/task-cache/src/Cache.ts",
+    "infra/task-cache/src/Cleanup.ts",
+    "infra/task-cache/src/deploymentConfig.ts",
+    "infra/task-cache/src/remoteCache.ts",
+    "infra/task-cache/src/resources.ts",
+    "infra/task-cache/src/telemetryAuth.ts",
+    "infra/task-cache/src/worker.ts",
+    "infra/task-cache/tsconfig.json"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "infra/task-cache/alchemy.run.ts",
+      "to": "infra/task-cache/jones/credentials.ts"
+    },
+    {
+      "from": "infra/task-cache/alchemy.run.ts",
+      "to": "infra/task-cache/jones/deploymentProfile.ts"
+    },
+    {
+      "from": "infra/task-cache/scripts/manage.ts",
+      "to": "infra/task-cache/jones/deploymentProfile.ts"
+    },
+    {
+      "from": "infra/task-cache/src/Cache.ts",
+      "to": "infra/task-cache/jones/readerAuth.ts"
+    },
+    {
+      "from": "infra/task-cache/src/Cache.ts",
+      "to": "infra/task-cache/jones/writerPolicy.ts"
+    },
+    {
+      "from": "infra/task-cache/src/Cleanup.ts",
+      "to": "infra/task-cache/jones/cleanupBudget.ts"
+    },
+    {
+      "from": "infra/task-cache/src/deploymentConfig.ts",
+      "to": "infra/task-cache/jones/deploymentProfile.ts"
+    },
+    {
+      "from": "infra/task-cache/src/remoteCache.ts",
+      "to": "infra/task-cache/jones/clientEndpoint.ts"
+    },
+    {
+      "from": "infra/task-cache/src/resources.ts",
+      "to": "infra/task-cache/jones/deploymentProfile.ts"
+    },
+    {
+      "from": "infra/task-cache/src/telemetryAuth.ts",
+      "to": "infra/task-cache/jones/writerAuth.ts"
+    },
+    {
+      "from": "infra/task-cache/src/telemetryAuth.ts",
+      "to": "infra/task-cache/jones/writerPolicy.ts"
+    },
+    {
+      "from": "infra/task-cache/src/worker.ts",
+      "to": "infra/task-cache/jones/workerConfig.ts"
+    }
+  ]
+}

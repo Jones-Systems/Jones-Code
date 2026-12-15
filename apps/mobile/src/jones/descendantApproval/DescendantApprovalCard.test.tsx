@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import {
   createDescendantApprovalAtoms,
@@ -53,6 +54,13 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: harness.alert }));
+vi.mock("../../components/ui/Notice", () => ({
+  Notice: ({ message, tone }: { message: string; tone?: string }) => (
+    <div role="status" data-tone={tone}>
+      {message}
+    </div>
+  ),
+}));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { respondToApproval: {} } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => harness.dispatch }));
 vi.mock("./atoms", () => ({

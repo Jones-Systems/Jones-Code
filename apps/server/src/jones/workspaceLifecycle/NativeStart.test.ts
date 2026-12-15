@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -18,6 +19,8 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as Auth from "../../provider/ProviderAuthService.ts";
 import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
 import * as Settings from "../../serverSettings.ts";
+import * as TaskFolderStore from "../../workspace/TaskFolderStore.ts";
+import * as WorkspaceFolders from "../../workspace/WorkspaceFolders.ts";
 import * as Guard from "../nativeCreation/NativeCreationProviderGuard.ts";
 import * as Admission from "../orchestration/ControlAdmission.ts";
 import * as Restart from "../orchestration/RestartPreparation.ts";
@@ -25,7 +28,7 @@ import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testk
 import * as StartRefusals from "../startRefusal/Store.ts";
 import { withActiveEffectClaim } from "./ActiveEffectClaim.ts";
 import * as Boundary from "./NativeBoundary.ts";
-import { fixture } from "./ManagedConsumer.testkit.ts";
+import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 import { nativeStartFixture } from "./NativeStart.testkit.ts";
 
 it.effect.each(["current", "revoked", "retired"] as const)(
@@ -112,7 +115,11 @@ it.effect.each(["current", "revoked", "retired"] as const)(
                 },
               }),
             ),
-            Layer.provide(RuntimePolicy.layer),
+            Layer.provide(
+              RuntimePolicy.layerFromProjectStore.pipe(
+                Layer.provide(WorkspaceFolders.layer.pipe(Layer.provide(TaskFolderStore.layer))),
+              ),
+            ),
             Layer.provide(Settings.layerTest()),
             Layer.provide(
               Layer.mock(Instances.ProviderInstanceRegistry)({

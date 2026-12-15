@@ -1,10 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native custody fixtures allocate UUIDs before runtime acquisition and report retained scratch synchronously after teardown.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Native custody fixtures allocate UUIDs before runtime acquisition and report retained scratch synchronously after teardown.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import * as NodeConsole from "node:console";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Custody checks require native device/inode observations and raw SQLite header reads.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Custody checks require native device/inode observations and raw SQLite header reads.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Bind canonical fixture paths synchronously before runtime acquisition.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind canonical fixture paths synchronously before runtime acquisition.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";
@@ -117,7 +118,7 @@ async function invocation<A>(
       !current.isSymbolicLink()
     )
       NodeFS.rmSync(parent, { recursive: true });
-    // @effect-diagnostics-next-line globalConsole:off - Preserve retained-root evidence without a manual test runtime.
+    // oxlint-disable-next-line effecttsgo/global-console -- Preserve retained-root evidence without a manual test runtime.
     else NodeConsole.error(`fixture test scratch retained: ${parent}`);
   }
 }
@@ -262,6 +263,39 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 162, name: "OrdinaryPreparation" },
           { id: 163, name: "RemoteSendReceipts" },
           { id: 164, name: "LegacyBootstrap" },
+          { id: 165, name: "RequestManagement" },
+          { id: 166, name: "TaskFolderTeardown" },
+          { id: 167, name: "WorkflowAgentJournal" },
+          { id: 168, name: "PersonalWorkstreamFleet" },
+          { id: 169, name: "PreparedStartCheckouts" },
+          { id: 170, name: "DiscardedSteerBatches" },
+          { id: 171, name: "WakeSteerOutcomes" },
+          { id: 172, name: "DelegatedLaunchFences" },
+          { id: 173, name: "TaskOwnedStops" },
+          { id: 174, name: "TaskStopAttempts" },
+          { id: 175, name: "ProjectRootRecovery" },
+          { id: 176, name: "AutoAccountBindings" },
+          { id: 177, name: "DirectRemoteChildSends" },
+          { id: 178, name: "RemoteAdmissionQuestionAnswers" },
+          { id: 179, name: "ThreadLinkMirrorRevision" },
+          { id: 180, name: "PeerLinkSourceReadGrants" },
+          { id: 181, name: "SlotPools" },
+          { id: 182, name: "WorkstreamRoutedUnseen" },
+          { id: 183, name: "UserResponseRequestCancellations" },
+          { id: 184, name: "WorktreePublish" },
+          { id: 185, name: "DispatcherSlots" },
+          { id: 186, name: "IngressProvenanceGuardHolds" },
+          { id: 187, name: "AccountRoutingPolicies" },
+          { id: 188, name: "AccountRoutingProvenance" },
+          { id: 189, name: "DispatcherFailover" },
+          { id: 190, name: "UsageLimitRecovery" },
+          { id: 191, name: "HistoryMirrorControlPlane" },
+          { id: 192, name: "UnreleasedWorkspaceClaims" },
+          { id: 193, name: "LinkedSendOrigins" },
+          { id: 194, name: "LinkedSendRejections" },
+          { id: 195, name: "WorkstreamAlwaysShow" },
+          { id: 196, name: "ThreadChecklists" },
+          { id: 197, name: "IngressProvenanceThreadIndex" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

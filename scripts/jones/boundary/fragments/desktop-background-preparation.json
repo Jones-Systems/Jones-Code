@@ -10,6 +10,8 @@
     "apps/desktop/src/jones/updates/ipcChannels.ts",
     "apps/desktop/src/jones/updates/ipcMethods.ts",
     "apps/desktop/src/jones/updates/jonesStagingWorker.ts",
+    "apps/desktop/src/jones/updates/stageSweep.test.ts",
+    "apps/desktop/src/jones/updates/stageSweep.ts",
     "apps/desktop/src/jones/updates/stagingJobs.test.ts",
     "apps/desktop/src/jones/updates/stagingJobs.ts",
     "apps/desktop/src/jones/updates/stagingWorkerClient.test.ts",

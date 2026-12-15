@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it, vi } from "vite-plus/test";
 const manager = vi.hoisted(() => ({
   add: vi.fn((_options: unknown) => "toast-id"),

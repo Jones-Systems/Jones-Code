@@ -8,6 +8,7 @@ import {
   THREAD_BOARD_APPEARANCE_KEY,
   StoredThreadBoardAppearance,
   setThreadBoardAppearanceField,
+  setThreadBoardAppearanceFields,
   type ThreadBoardAppearance,
 } from "./threadBoardAppearance";
 
@@ -45,6 +46,11 @@ export function useThreadBoardAppearanceControls() {
     saveFailed,
     set: <Key extends keyof ThreadBoardAppearance>(key: Key, value: ThreadBoardAppearance[Key]) =>
       write((current) => setThreadBoardAppearanceField(current, key, value)),
+    patch: (
+      updates: Partial<{
+        [Key in keyof ThreadBoardAppearance]: ThreadBoardAppearance[Key] | undefined;
+      }>,
+    ) => write((current) => setThreadBoardAppearanceFields(current, updates)),
     reset: () => write(() => null),
   };
 }

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { ComponentProps } from "react";
 import { act, render as renderTest, type Screen } from "../../../test/render";
@@ -198,7 +199,7 @@ it("shows the saved Mini → VPS route alongside the clickable parent breadcrumb
   expect(openParent).toHaveBeenCalledOnce();
 
   const title = breadcrumb.getByRole("button", {
-    name: "Thread actions for Review the deployment",
+    name: "Focus thread in sidebar: Review the deployment",
   });
   await expect.element(title).toBeVisible();
   await userEvent.tab();

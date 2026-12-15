@@ -1,0 +1,33 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "worktree-publish",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/worktreePublish/",
+    "apps/web/src/jones/worktreePublish/",
+    "packages/client-runtime/src/jones/worktreePublish/"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/worktreePublish.ts"
+    },
+    {
+      "from": "apps/server/src/git/GitManager.ts",
+      "to": "apps/server/src/jones/worktreePublish/takeoverGuard.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/worktreePublish/registration.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/worktreePublish.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx",
+      "to": "apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx"
+    }
+  ]
+}

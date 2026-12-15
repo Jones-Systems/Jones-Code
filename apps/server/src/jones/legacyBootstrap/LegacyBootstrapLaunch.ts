@@ -2154,6 +2154,7 @@ export const make = Effect.gen(function* () {
         commandId: input.commandId,
         instanceId: input.modelSelection.instanceId,
       });
+      // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const reusableLaunchReceipt =
@@ -2491,7 +2492,11 @@ export const make = Effect.gen(function* () {
         }
 
         if (persistedPolicy !== undefined) {
-          if (legacyCompletion !== undefined) yield* Deferred.await(legacyCompletion);
+          // Preparation is already owned by the server scope. The socket can stop waiting
+          // without interrupting that worker or skipping the durable launch handoff above.
+          if (legacyCompletion !== undefined) {
+            yield* Deferred.await(legacyCompletion).pipe(Effect.interruptible);
+          }
           const releaseReceipt = yield* readReceipt(input, persistedPolicy.releaseCommandId);
           if (
             Option.isNone(releaseReceipt) ||

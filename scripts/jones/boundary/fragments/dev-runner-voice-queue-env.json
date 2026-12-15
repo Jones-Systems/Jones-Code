@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "dev-runner-voice-queue-env",
+  "jonesOwnedPaths": [],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "scripts/dev-runner.ts",
+      "to": "scripts/jones/dev-runner/voiceQueueEnv.ts"
+    }
+  ]
+}

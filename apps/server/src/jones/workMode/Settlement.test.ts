@@ -1,3 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -28,6 +31,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ThreadSettlementService from "../../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
+import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../../serverActivation.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -94,6 +98,7 @@ function keptWarmThread(genuineAgeMs: number, followUp: "keep-warm" | "agent" = 
   const candidate: ProjectionStore.ProjectionSettlementCandidate = {
     ...shell,
     lastSnoozeWakeAt: null,
+    latestResumingMessageAt: null,
     latestUserAuthoredMessageAt: shell.latestUserAuthoredMessageAt ?? null,
   };
   return { projection, candidate, genuineAt, refreshAt };
@@ -157,6 +162,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
     Layer.mock(TerminalManager.TerminalManager)({
       closeIdle: () => Effect.void,
       closeOnSettle: () => Effect.void,
+      hasActiveSubprocess: () => Effect.succeed(false),
     }),
     Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
       runForThread: () => Effect.succeed({ status: "no-script" } as const),
@@ -164,6 +170,9 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
     Layer.mock(GitManager.GitManager)({
       branchPullRequest: () => Effect.succeed(null),
       invalidateStatus: () => Effect.void,
+    }),
+    Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+      resolve: () => Effect.succeed(null),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
       subscribeMerges: PubSub.subscribe(merges).pipe(Effect.map(Stream.fromSubscription)),
@@ -177,6 +186,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
         updateSettings: () => Effect.die("Unexpected settings update"),
         updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
         withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
+        updateProjectMcpServer: () => Effect.die("The settle fixture does not update MCP servers"),
         streamChanges: Stream.fromPubSub(settingsChanges),
         subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
           Effect.map((subscription) => Stream.fromSubscription(subscription)),
@@ -190,6 +200,8 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
     ),
     FileSystem.layerNoop({ exists: () => Effect.succeed(false) }),
     Path.layer,
+    // Pending scripts are stored; only they get the database, so retirement stays off here.
+    PendingSettleScripts.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   );
 
   // Runs the first periodic sweep to completion and returns what it dispatched.

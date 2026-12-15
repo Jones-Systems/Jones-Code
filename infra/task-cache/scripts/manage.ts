@@ -12,6 +12,7 @@ import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 
 import * as WriterRegistry from "../src/WriterRegistry.ts";
+import * as Profile from "../jones/deploymentProfile.ts";
 
 const decodeDeployment = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ url: Schema.String })),
@@ -27,17 +28,14 @@ const updateWriter = Effect.fn("TaskCache.manageWriter")(function* (
   let endpoint: string | undefined;
   if (!revoke && WriterRegistry.isWriterName(name)) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    // The Jones profile reads JonesTaskCache from its dedicated state store; upstream is unchanged.
+    const profile = Profile.resolveDeploymentProfile(process.env);
     const output = yield* spawner.string(
       ChildProcess.make(
         "node",
         [
           `${import.meta.dirname}/../node_modules/alchemy/bin/cli.js`,
-          "state",
-          "read",
-          "T3TaskCache/prod/output",
-          "--backend",
-          "cloudflare",
-          "--no-input",
+          ...Profile.stateReadArguments(profile),
         ],
         { cwd: `${import.meta.dirname}/..`, stderr: "inherit" },
       ),

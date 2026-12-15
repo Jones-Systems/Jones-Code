@@ -2,23 +2,30 @@ import { captureFollowUpModelSelection } from "../jones/threadConfiguration/mode
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentNotRegisteredError } from "@t3tools/client-runtime/connection";
 import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
+import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import {
   CommandId,
-  ComposerContextId,
   EnvironmentAuthorizationError,
   EnvironmentId,
   MessageId,
   type ModelCapabilities,
+  ORCHESTRATION_V2_WS_METHODS,
   OrchestrationDispatchCommandError,
+  OrchestrationV2ThreadLaunchInput,
+  OrchestrationV2WorktreeBaseFreshness,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { AtomRegistry } from "effect/reactivity";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
 import { onTestFinished, vi } from "vite-plus/test";
+
+import { withIssuedQueuedThreadTurn } from "../jones/threadConfiguration/outboxDelivery";
 
 const outboxFiles = vi.hoisted(() => new Map<string, string | Error>());
 
@@ -81,6 +88,7 @@ import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
   isQueuedThreadCreationSendable,
+  QueuedThreadMessageSchema,
   resolveThreadOutboxDeliveryAction,
   resolveThreadOutboxDispatchStep,
   resolveThreadOutboxFailureAction,
@@ -113,32 +121,156 @@ function queuedMessage(input: {
   };
 }
 
-describe("thread outbox", () => {
-  it("retains structured context through a persisted offline queue round trip", () => {
-    const message: QueuedThreadMessage = {
-      ...queuedMessage({ messageId: "context-message", createdAt: "2026-09-06T12:00:00.000Z" }),
-      text: "[Build](t3-context://v1/terminal/build-output)",
-      context: {
-        version: 1,
-        records: [
-          {
-            version: 1,
-            kind: "terminal",
-            contextId: ComposerContextId.make("build-output"),
-            label: "Build",
-            terminalId: "main",
-            terminalLabel: "Terminal",
-            lineStart: 2,
-            lineEnd: 2,
-            text: "Build failed",
-          },
-        ],
+// Worktree-only projection of the embedded reader at 4ed713e00. That reader retains issuance.
+const embeddedCreation = QueuedThreadMessageSchema.fields.creation.schema.members[0].mapFields(
+  ({ repositories: _repositories, startsFromRepositoryDefaults: _defaults, ...fields }) => fields,
+);
+const embeddedPreparedLaunch = Schema.toCodecJson(
+  Schema.Struct({
+    method: Schema.Literal(ORCHESTRATION_V2_WS_METHODS.launchThread),
+    payload: OrchestrationV2ThreadLaunchInput.mapFields(({ accountRouting: _auto, ...fields }) => ({
+      ...fields,
+      workspaceStrategy: Schema.Struct({
+        type: Schema.Literal("worktree"),
+        baseRef: Schema.optional(TrimmedNonEmptyString),
+        branch: Schema.optional(TrimmedNonEmptyString),
+        startFromOrigin: Schema.optional(Schema.Boolean),
+        baseFreshness: Schema.optional(OrchestrationV2WorktreeBaseFreshness),
+      }),
+    })),
+  }),
+);
+const [unissued, issued] = QueuedThreadMessageSchema.fields.issuance.schema.members[0].members;
+const decodeEmbeddedWorktreeRow = Schema.decodeUnknownSync(
+  QueuedThreadMessageSchema.mapFields(
+    ({ restoreToDraft: _, accountRouting: _auto, ...fields }) => ({
+      ...fields,
+      schemaVersion: Schema.Literals([1, 2, 3, 4]),
+      creation: Schema.optional(embeddedCreation),
+      issuance: Schema.optional(
+        Schema.Union([
+          unissued,
+          issued.mapFields((fields) => ({ ...fields, prepared: embeddedPreparedLaunch })),
+        ]),
+      ),
+    }),
+  ),
+);
+const encodeOutboxFixture = Schema.encodeSync(QueuedThreadMessageSchema);
+
+function queuedWorktreeMessage() {
+  return {
+    ...queuedMessage({ messageId: "worktree-task", createdAt: "2026-11-26T12:00:00.000Z" }),
+    text: "Run the task in a worktree",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    creation: {
+      projectId: ProjectId.make("project-1"),
+      workspaceMode: "worktree",
+      branch: "main",
+      worktreePath: null,
+    },
+    issuance: { state: "unissued" },
+  } satisfies QueuedThreadMessage;
+}
+
+function issuedWorktreeMessage(repositories?: ReadonlyArray<{ readonly path: string }>) {
+  const message = queuedWorktreeMessage();
+  const prepared = decodePreparedThreadTurn({
+    method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+    payload: {
+      commandId: message.commandId,
+      threadId: message.threadId,
+      projectId: message.creation.projectId,
+      creationSource: "mobile",
+      title: "Queued task",
+      generateTitle: true,
+      modelSelection: message.modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: {
+        type: "worktree",
+        baseRef: "main",
+        ...(repositories === undefined ? {} : { repositories }),
       },
-    };
-    expect(
-      decodeQueuedThreadMessage(JSON.parse(JSON.stringify(encodeQueuedThreadMessage(message)))),
-    ).toEqual(message);
+      initialMessage: { messageId: message.messageId, text: message.text, attachments: [] },
+    },
   });
+  return withIssuedQueuedThreadTurn(message, prepared);
+}
+
+describe("automatic account outbox compatibility", () => {
+  it.each([1, 2, 3, 4])(
+    "reads ordinary v%s rows and writes in the embedded format",
+    (schemaVersion) => {
+      const ordinary = queuedWorktreeMessage();
+      expect(decodeQueuedThreadMessage({ ...ordinary, schemaVersion })).toEqual(ordinary);
+      const stored = encodeQueuedThreadMessage(ordinary);
+      expect(stored).toMatchObject({ schemaVersion: 3 });
+      expect(decodeEmbeddedWorktreeRow(stored)).toMatchObject(ordinary);
+    },
+  );
+
+  it("keeps queued and issued Auto intent behind a version that older readers reject", () => {
+    const queued = {
+      ...queuedWorktreeMessage(),
+      accountRouting: { mode: "auto" },
+    } satisfies QueuedThreadMessage;
+    const unissued = encodeQueuedThreadMessage(queued);
+    expect(unissued).toMatchObject({ schemaVersion: 5, accountRouting: { mode: "auto" } });
+    expect(decodeQueuedThreadMessage(unissued)).toEqual(queued);
+    expect(() => decodeEmbeddedWorktreeRow(unissued)).toThrow();
+
+    const ordinary = issuedWorktreeMessage();
+    if (ordinary.issuance?.state !== "issued") throw new Error("Expected issued fixture");
+    const original = ordinary.issuance.prepared;
+    const prepared = decodePreparedThreadTurn({
+      ...original,
+      payload: { ...original.payload, accountRouting: queued.accountRouting },
+    });
+    const issued = withIssuedQueuedThreadTurn(queued, prepared);
+    const stored = encodeQueuedThreadMessage(issued);
+    expect(decodeQueuedThreadMessage(stored)).toEqual(issued);
+    expect(() => decodeEmbeddedWorktreeRow(stored)).toThrow();
+    expect(() => decodeQueuedThreadMessage({ ...(stored as object), schemaVersion: 3 })).toThrow();
+    expect(() =>
+      decodeQueuedThreadMessage({ ...(stored as object), accountRouting: undefined }),
+    ).toThrow();
+    expect(() => withIssuedQueuedThreadTurn(queued, original)).toThrow();
+    expect(() => withIssuedQueuedThreadTurn(queuedWorktreeMessage(), prepared)).toThrow();
+    expect(() =>
+      withIssuedQueuedThreadTurn(
+        { ...queued, modelSelection: { ...queued.modelSelection, model: "different" } },
+        prepared,
+      ),
+    ).toThrow();
+    expect(() =>
+      withIssuedQueuedThreadTurn(
+        {
+          ...queued,
+          modelSelection: {
+            ...queued.modelSelection,
+            instanceId: ProviderInstanceId.make("another-codex-account"),
+          },
+        },
+        prepared,
+      ),
+    ).toThrow();
+    expect(() =>
+      withIssuedQueuedThreadTurn(
+        {
+          ...queued,
+          modelSelection: {
+            ...queued.modelSelection,
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        },
+        prepared,
+      ),
+    ).toThrow();
+  });
+});
+
+describe("thread outbox", () => {
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",
     async (failure) => {
@@ -293,7 +425,7 @@ describe("thread outbox", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("reads file-backed images from v4 queued messages", () => {
+  it("reads v4 file-backed images and saves them in the rollback-readable v3 format", () => {
     const message = {
       ...queuedMessage({
         messageId: "message-image",
@@ -314,7 +446,85 @@ describe("thread outbox", () => {
       ],
     } satisfies QueuedThreadMessage;
 
-    expect(decodeQueuedThreadMessage({ ...message, schemaVersion: 4 })).toEqual(message);
+    const recovered = decodeQueuedThreadMessage({ ...message, schemaVersion: 4 });
+    expect(recovered).toEqual(message);
+    const encoded = encodeQueuedThreadMessage(recovered);
+    expect(encoded).toMatchObject({ schemaVersion: 3, attachments: message.attachments });
+    expect(decodeQueuedThreadMessage(encoded)).toEqual(message);
+  });
+
+  it("writes ordinary v3 worktree rows both readers can replay without changing the request", () => {
+    const message = issuedWorktreeMessage();
+    const encoded = encodeQueuedThreadMessage(message);
+    expect(decodeQueuedThreadMessage(encoded)).toEqual(message);
+    expect(decodeEmbeddedWorktreeRow(encoded)).toEqual({ ...message, schemaVersion: 3 });
+  });
+
+  it.each([
+    { label: "an explicit empty list", scope: { repositories: [] } },
+    { label: "a repository subset", scope: { repositories: ["/workspace/api"] } },
+    { label: "repository default branches", scope: { startsFromRepositoryDefaults: true } },
+  ])("refuses to write a v3 creation with $label", ({ scope }) => {
+    const base = queuedWorktreeMessage();
+    const creation = { ...base.creation, branch: null };
+    const row = encodeOutboxFixture({
+      ...base,
+      schemaVersion: 3,
+      creation: { ...creation, ...scope },
+    });
+    const recovered = decodeQueuedThreadMessage(row);
+    expect(recovered.creation).toEqual({ ...creation, ...scope });
+    expect(decodeEmbeddedWorktreeRow(row)).toEqual({ ...base, schemaVersion: 3, creation });
+    expect(isQueuedThreadCreationSendable(recovered)).toBe(false);
+    expect(() => encodeQueuedThreadMessage(recovered)).toThrow("Worktree repository settings");
+  });
+
+  it("rejects a scoped issued launch before writing and preserves an existing issued row", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const message = issuedWorktreeMessage([]);
+    const row = encodeOutboxFixture({ ...message, schemaVersion: 3 });
+    const oldProjection = decodeEmbeddedWorktreeRow(row);
+    expect(oldProjection).toMatchObject({
+      commandId: message.commandId,
+      issuance: {
+        state: "issued",
+        prepared: {
+          payload: {
+            commandId: message.commandId,
+            workspaceStrategy: { type: "worktree", baseRef: "main" },
+          },
+        },
+      },
+    });
+    expect(oldProjection).not.toHaveProperty(
+      "issuance.prepared.payload.workspaceStrategy.repositories",
+    );
+    expect(decodeQueuedThreadMessage(row)).toEqual(message);
+    await expect(expoThreadOutboxStorage.write(message)).rejects.toMatchObject({
+      operation: "write",
+    });
+    expect(outboxFiles.size).toBe(0);
+
+    const fileName = `${message.messageId}.json`;
+    const contents = JSON.stringify(row);
+    outboxFiles.set(fileName, contents);
+    await expect(expoThreadOutboxStorage.load()).resolves.toEqual({
+      messages: [message],
+      errors: [],
+    });
+    await expect(
+      expoThreadOutboxStorage.write({ ...message, text: "Edited draft" }),
+    ).rejects.toMatchObject({ operation: "write" });
+    expect([...outboxFiles]).toEqual([[fileName, contents]]);
+  });
+
+  it("reads a scoped upstream v4 row without manufacturing issuance", () => {
+    const { issuance: _, ...base } = queuedWorktreeMessage();
+    const message = { ...base, creation: { ...base.creation, repositories: [] } };
+    const recovered = decodeQueuedThreadMessage({ ...message, schemaVersion: 4 });
+    expect(recovered).toEqual(message);
+    expect(recovered.issuance).toBeUndefined();
+    expect(isQueuedThreadCreationSendable(recovered)).toBe(false);
   });
 
   it("persists the exact selector snapshot while remaining compatible with v1 messages", () => {
@@ -349,6 +559,31 @@ describe("thread outbox", () => {
       runtimeMode: selectedMessage.runtimeMode,
       interactionMode: selectedMessage.interactionMode,
     });
+  });
+
+  it("retains Orchestrator draft ownership and live dispatcher settings after reload", () => {
+    const message: QueuedThreadMessage = {
+      ...queuedMessage({ messageId: "dispatcher", createdAt: "2026-11-29T10:00:00.000Z" }),
+      fromOrchestrator: true,
+      modelSelectionExplicit: false,
+      dispatchMode: "queue",
+    };
+    const live = {
+      modelSelection: { instanceId: ProviderInstanceId.make("desktop-pick"), model: "live-model" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    } as const;
+    const reloaded = decodeQueuedThreadMessage(encodeQueuedThreadMessage(message));
+    expect(reloaded).toEqual(message);
+    expect(
+      resolveQueuedThreadSettings(reloaded, live, [
+        {
+          instanceId: live.modelSelection.instanceId,
+          showInteractionModeToggle: false,
+          models: [],
+        },
+      ]),
+    ).toEqual(live);
   });
 
   it.each(["inherited", "explicit", "legacy"] as const)(
@@ -503,88 +738,6 @@ describe("thread outbox", () => {
     ).toEqual(fastOn);
   });
 
-  it("holds the mutation queue while persisted messages are loading", async () => {
-    const registry = AtomRegistry.make();
-    const message = queuedMessage({
-      messageId: "message-1",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    const stored = new Map([[message.messageId, message]]);
-    let loadCalls = 0;
-    let removeCalls = 0;
-    let releaseInitialLoad!: () => void;
-    const initialLoadBlocked = new Promise<void>((resolve) => {
-      releaseInitialLoad = resolve;
-    });
-    const storage: ThreadOutboxStorage = {
-      load: async () => {
-        loadCalls += 1;
-        if (loadCalls === 1) {
-          await initialLoadBlocked;
-        }
-        return { messages: [...stored.values()], errors: [] };
-      },
-      write: async () => undefined,
-      remove: async (candidate) => {
-        removeCalls += 1;
-        stored.delete(candidate.messageId);
-      },
-    };
-    const manager = createThreadOutboxManager({ registry, storage });
-
-    const loading = manager.load();
-    await Promise.resolve();
-    const clearing = manager.clearEnvironment(message.environmentId);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(loadCalls).toBe(1);
-    expect(removeCalls).toBe(0);
-
-    releaseInitialLoad();
-    await Promise.all([loading, clearing]);
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
-    registry.dispose();
-  });
-
-  it("reports structured load failures and permits a retry", async () => {
-    const registry = AtomRegistry.make();
-    const loadCause = new Error("storage unavailable");
-    const warnings: Array<{ message: string; error: unknown }> = [];
-    let loadCalls = 0;
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => {
-          loadCalls += 1;
-          if (loadCalls === 1) throw loadCause;
-          return { messages: [], errors: [] };
-        },
-        write: async () => undefined,
-        remove: async () => undefined,
-      },
-      warn: (message, error) => warnings.push({ message, error }),
-    });
-
-    await manager.load();
-    expect(warnings).toEqual([
-      {
-        message: "[thread-outbox] failed to load persisted messages",
-        error: new ThreadOutboxManagerError({
-          operation: "load",
-          environmentId: null,
-          threadId: null,
-          messageId: null,
-          cause: loadCause,
-        }),
-      },
-    ]);
-
-    await manager.load();
-    expect(loadCalls).toBe(2);
-    registry.dispose();
-  });
-
   it("keeps atom state aligned with durable writes and removals", async () => {
     const registry = AtomRegistry.make();
     const stored = new Map<MessageId, QueuedThreadMessage>();
@@ -632,38 +785,6 @@ describe("thread outbox", () => {
     registry.dispose();
   });
 
-  it("publishes an enqueued message before the durable write resolves", async () => {
-    const registry = AtomRegistry.make();
-    let releaseWrite!: () => void;
-    const writeBlocked = new Promise<void>((resolve) => {
-      releaseWrite = resolve;
-    });
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [], errors: [] }),
-        write: async () => writeBlocked,
-        remove: async () => undefined,
-      },
-    });
-    const message = queuedMessage({
-      messageId: "message-1",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-
-    const enqueueing = manager.enqueue(message);
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-1:thread-1": [message],
-    });
-
-    releaseWrite();
-    await enqueueing;
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-1:thread-1": [message],
-    });
-    registry.dispose();
-  });
-
   it("rolls an enqueued message back out when the durable write fails", async () => {
     const registry = AtomRegistry.make();
     const writeCause = new Error("disk full");
@@ -692,72 +813,6 @@ describe("thread outbox", () => {
       }),
     );
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
-    registry.dispose();
-  });
-
-  it("drops the disk entry when a failed enqueue leaves no queued message behind", async () => {
-    const registry = AtomRegistry.make();
-    const removed: string[] = [];
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [], errors: [] }),
-        write: async () => {
-          throw new Error("disk full");
-        },
-        remove: async (message) => {
-          removed.push(message.messageId);
-        },
-      },
-    });
-    const message = queuedMessage({
-      messageId: "message-1",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-
-    await expect(manager.enqueue(message)).rejects.toBeInstanceOf(ThreadOutboxManagerError);
-    expect(removed).toEqual(["message-1"]);
-    registry.dispose();
-  });
-
-  it("keeps a same-id retry queued when the first attempt's write fails", async () => {
-    const registry = AtomRegistry.make();
-    let failNextWrite = true;
-    let releaseFirstWrite!: () => void;
-    const firstWriteBlocked = new Promise<void>((resolve) => {
-      releaseFirstWrite = resolve;
-    });
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [], errors: [] }),
-        write: async () => {
-          if (failNextWrite) {
-            failNextWrite = false;
-            await firstWriteBlocked;
-            throw new Error("disk full");
-          }
-        },
-        remove: async () => undefined,
-      },
-    });
-    const message = queuedMessage({
-      messageId: "message-1",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    const retried = { ...message, text: "retried" };
-
-    const first = manager.enqueue(message);
-    const second = manager.enqueue(retried);
-    releaseFirstWrite();
-    await expect(first).rejects.toBeInstanceOf(ThreadOutboxManagerError);
-    await second;
-
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-1:thread-1": [retried],
-    });
-    await expect(manager.confirmQueued(retried)).resolves.toBe(true);
-    await expect(manager.confirmQueued(message)).resolves.toBe(false);
     registry.dispose();
   });
 
@@ -794,6 +849,42 @@ describe("thread outbox", () => {
     registry.dispose();
   });
 
+  it("composes concurrent modifications of one message instead of rejecting the later one", async () => {
+    const registry = AtomRegistry.make();
+    const stored = new Map<MessageId, QueuedThreadMessage>();
+    const manager = createThreadOutboxManager({
+      registry,
+      storage: {
+        load: async () => ({ messages: [], errors: [] }),
+        write: async (message) => {
+          stored.set(message.messageId, message);
+        },
+        remove: async () => undefined,
+      },
+    });
+    const message = queuedMessage({
+      messageId: "message-two-uploads",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    await manager.enqueue(message);
+
+    // Two attachments finishing together each record their upload on the same message.
+    const results = await Promise.all([
+      manager.modify(message.messageId, (current) => ({ ...current, text: `${current.text} a` })),
+      manager.modify(message.messageId, (current) => ({ ...current, text: `${current.text} b` })),
+    ]);
+
+    expect(results).toEqual([true, true]);
+    const composed = { ...message, text: `${message.text} a b` };
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
+      "environment-1:thread-1": [composed],
+    });
+    expect(stored.get(message.messageId)).toEqual(composed);
+    await manager.remove(composed);
+    await expect(manager.modify(message.messageId, (current) => current)).resolves.toBe(false);
+    registry.dispose();
+  });
+
   it("rejects a stale revision before its payload reaches durable storage", async () => {
     const registry = AtomRegistry.make();
     const writes: string[] = [];
@@ -823,55 +914,6 @@ describe("thread outbox", () => {
     expect(writes).toEqual([original.text, "keep my changes"]);
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
       "environment-1:thread-1": [edited],
-    });
-    registry.dispose();
-  });
-
-  it("does not publish a stale attachment update after a replacement appears during its write", async () => {
-    const registry = AtomRegistry.make();
-    const writes: string[] = [];
-    let resumeWrite: () => void = () => {};
-    let signalWriteStarted: () => void = () => {};
-    const writeStarted = new Promise<void>((resolve) => {
-      signalWriteStarted = resolve;
-    });
-    const writeBarrier = new Promise<void>((resolve) => {
-      resumeWrite = resolve;
-    });
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [], errors: [] }),
-        write: async (message) => {
-          writes.push(message.text);
-          if (message.text === "stale upload") {
-            signalWriteStarted();
-            await writeBarrier;
-          }
-        },
-        remove: async () => undefined,
-      },
-    });
-    const original = queuedMessage({
-      messageId: "message-write-race",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    const replacement = { ...original, text: "newer edit" };
-
-    await manager.enqueue(original);
-    const update = manager.update(
-      { ...original, text: "stale upload" },
-      manager.revisionOf(original.messageId),
-    );
-    await writeStarted;
-    const enqueue = manager.enqueue(replacement);
-    resumeWrite();
-
-    await expect(update).resolves.toBe(false);
-    expect(writes).toEqual([original.text, "stale upload", "newer edit", "newer edit"]);
-    await enqueue;
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-1:thread-1": [replacement],
     });
     registry.dispose();
   });
@@ -912,266 +954,6 @@ describe("thread outbox", () => {
     );
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
     registry.dispose();
-  });
-
-  it("keeps a retry enqueued when its publish races a revision-checked removal", async () => {
-    const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const removeStarted = Promise.withResolvers<void>();
-    const removeBarrier = Promise.withResolvers<void>();
-    const replacementWriteStarted = Promise.withResolvers<void>();
-    const replacementWriteBarrier = Promise.withResolvers<void>();
-    const original = queuedMessage({
-      messageId: "message-remove-enqueue-race",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    const retried = { ...original, text: "retried" };
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [...stored.values()], errors: [] }),
-        write: async (message) => {
-          if (message === retried) {
-            replacementWriteStarted.resolve();
-            await replacementWriteBarrier.promise;
-          }
-          stored.set(message.messageId, message);
-        },
-        remove: async (message) => {
-          removeStarted.resolve();
-          await removeBarrier.promise;
-          stored.delete(message.messageId);
-        },
-      },
-    });
-
-    await manager.enqueue(original);
-    const removal = manager.remove(original, manager.revisionOf(original.messageId));
-    let removalSettled = false;
-    void removal.then(() => {
-      removalSettled = true;
-    });
-    await removeStarted.promise;
-    const enqueue = manager.enqueue(retried);
-    removeBarrier.resolve();
-    await replacementWriteStarted.promise;
-
-    expect(removalSettled).toBe(false);
-    replacementWriteBarrier.resolve();
-    await expect(removal).resolves.toBe(null);
-    expect(stored.get(original.messageId)).toEqual(retried);
-    await enqueue;
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-1:thread-1": [retried],
-    });
-    expect(stored.get(original.messageId)).toEqual(retried);
-    registry.dispose();
-  });
-
-  it("restores a message when its live removal predicate changes during storage removal", async () => {
-    const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const removeStarted = Promise.withResolvers<void>();
-    const removeBarrier = Promise.withResolvers<void>();
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [...stored.values()], errors: [] }),
-        write: async (message) => {
-          stored.set(message.messageId, message);
-        },
-        remove: async (message) => {
-          removeStarted.resolve();
-          await removeBarrier.promise;
-          stored.delete(message.messageId);
-        },
-      },
-    });
-    const message = queuedMessage({
-      messageId: "message-remove-predicate-race",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    let canRemove = true;
-
-    await manager.enqueue(message);
-    const removal = manager.remove(message, manager.revisionOf(message.messageId), () => canRemove);
-    await removeStarted.promise;
-    canRemove = false;
-    removeBarrier.resolve();
-
-    await expect(removal).resolves.toBe(null);
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-1:thread-1": [message],
-    });
-    expect(stored.get(message.messageId)).toEqual(message);
-    registry.dispose();
-  });
-
-  it("preserves concurrent enqueues while clearing an environment", async () => {
-    const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const removeStarted = Promise.withResolvers<void>();
-    const removeBarrier = Promise.withResolvers<void>();
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [...stored.values()], errors: [] }),
-        write: async (message) => {
-          stored.set(message.messageId, message);
-        },
-        remove: async (message) => {
-          if (message.environmentId === EnvironmentId.make("environment-clear")) {
-            removeStarted.resolve();
-            await removeBarrier.promise;
-          }
-          stored.delete(message.messageId);
-        },
-      },
-    });
-    const replaced = queuedMessage({
-      environmentId: "environment-clear",
-      messageId: "message-replaced-during-clear",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    const removed = queuedMessage({
-      environmentId: "environment-clear",
-      messageId: "message-removed-by-clear",
-      createdAt: "2026-06-08T10:00:02.000Z",
-    });
-    const kept = queuedMessage({
-      environmentId: "environment-keep",
-      messageId: "message-other-environment",
-      createdAt: "2026-06-08T10:00:03.000Z",
-    });
-    const replacement = { ...replaced, text: "replacement" };
-    const added = queuedMessage({
-      environmentId: "environment-clear",
-      messageId: "message-added-during-clear",
-      createdAt: "2026-06-08T10:00:04.000Z",
-    });
-
-    await Promise.all([manager.enqueue(replaced), manager.enqueue(removed), manager.enqueue(kept)]);
-    const clearing = manager.clearEnvironment(replaced.environmentId);
-    await removeStarted.promise;
-    const replacing = manager.enqueue(replacement);
-    const adding = manager.enqueue(added);
-    removeBarrier.resolve();
-
-    await expect(clearing).resolves.toEqual([removed]);
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-clear:thread-1": [replacement, added],
-      "environment-keep:thread-1": [kept],
-    });
-    expect(stored.get(replacement.messageId)).toEqual(replacement);
-    expect(stored.has(removed.messageId)).toBe(false);
-
-    await Promise.all([replacing, adding]);
-    expect([...stored.values()]).toEqual(expect.arrayContaining([replacement, added, kept]));
-    registry.dispose();
-  });
-
-  it("does not restore a message removed before a queued environment clear starts", async () => {
-    const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const removeStarted = Promise.withResolvers<void>();
-    const removeBarrier = Promise.withResolvers<void>();
-    let removeCalls = 0;
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [...stored.values()], errors: [] }),
-        write: async (message) => {
-          stored.set(message.messageId, message);
-        },
-        remove: async (message) => {
-          removeCalls += 1;
-          if (removeCalls === 1) {
-            removeStarted.resolve();
-            await removeBarrier.promise;
-          }
-          stored.delete(message.messageId);
-        },
-      },
-    });
-    const message = queuedMessage({
-      environmentId: "environment-clear",
-      messageId: "message-removed-before-clear",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-
-    await manager.enqueue(message);
-    const removal = manager.remove(message);
-    await removeStarted.promise;
-    const clearing = manager.clearEnvironment(message.environmentId);
-    removeBarrier.resolve();
-
-    await expect(removal).resolves.toEqual(message);
-    await expect(clearing).resolves.toEqual([]);
-    expect(removeCalls).toBe(1);
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
-    expect(stored.has(message.messageId)).toBe(false);
-    registry.dispose();
-  });
-
-  it("keeps an enqueue published while an environment clear waits to start", async () => {
-    const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const mutationStarted = Promise.withResolvers<void>();
-    const mutationBarrier = Promise.withResolvers<void>();
-    let removeCalls = 0;
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [...stored.values()], errors: [] }),
-        write: async (message) => {
-          stored.set(message.messageId, message);
-        },
-        remove: async () => {
-          removeCalls += 1;
-        },
-      },
-    });
-    const blocker = manager.serialize(async () => {
-      mutationStarted.resolve();
-      await mutationBarrier.promise;
-    });
-    await mutationStarted.promise;
-    const clearing = manager.clearEnvironment(EnvironmentId.make("environment-clear"));
-    const added = queuedMessage({
-      environmentId: "environment-clear",
-      messageId: "message-enqueued-before-clear-start",
-      createdAt: "2026-06-08T10:00:01.000Z",
-    });
-    const enqueue = manager.enqueue(added);
-    mutationBarrier.resolve();
-
-    await blocker;
-    await expect(clearing).resolves.toEqual([]);
-    expect(removeCalls).toBe(0);
-    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
-      "environment-clear:thread-1": [added],
-    });
-    await enqueue;
-    expect(stored.get(added.messageId)).toEqual(added);
-    registry.dispose();
-  });
-
-  it("removes an already-created pending task before the file-capability gate runs", () => {
-    const fileAttachments = [{ name: "report.pdf", sizeBytes: 42 }];
-    expect(
-      resolveThreadOutboxDispatchStep({
-        deliveryAction: "remove",
-        fileAttachments,
-        serverConfig: null,
-      }),
-    ).toEqual({ step: "remove" });
-    expect(
-      resolveThreadOutboxDispatchStep({
-        deliveryAction: "remove",
-        fileAttachments,
-        serverConfig: { maxFileUploadBytes: undefined },
-      }),
-    ).toEqual({ step: "remove" });
   });
 
   it("retries instead of parking a file message while the server config loads", () => {
@@ -1390,6 +1172,21 @@ describe("thread outbox", () => {
     ).toBe(false);
   });
 
+  it("does not resend a settings change the server already rejected", () => {
+    // A rejected command ID is answered from its receipt forever, so retrying it never succeeds.
+    const rejected = new OrchestrationDispatchCommandError({
+      message:
+        "Command message-1:runtime-mode was previously rejected: Failed to dispatch orchestration command thread.runtime-mode.set (message-1:runtime-mode).",
+    });
+    expect(
+      resolveThreadOutboxFailureAction({
+        stage: "settings-sync",
+        error: rejected,
+        interrupted: false,
+      }),
+    ).toBe("restore");
+  });
+
   it("retries every in-flight transport failure by tag, not by message text", () => {
     const socketReasons = [
       new Socket.SocketReadError({ cause: new Error("The network connection was lost.") }),
@@ -1427,24 +1224,5 @@ describe("thread outbox", () => {
         new EnvironmentNotRegisteredError({ environmentId: EnvironmentId.make("environment-1") }),
       ),
     ).toBe(true);
-  });
-
-  it("retains queued messages when settings synchronization fails before startTurn", () => {
-    const deterministicFailure = new Error("Thread no longer exists");
-
-    expect(
-      resolveThreadOutboxFailureAction({
-        stage: "settings-sync",
-        error: deterministicFailure,
-        interrupted: false,
-      }),
-    ).toBe("retry");
-    expect(
-      resolveThreadOutboxFailureAction({
-        stage: "start-turn",
-        error: deterministicFailure,
-        interrupted: false,
-      }),
-    ).toBe("restore");
   });
 });

@@ -65,6 +65,7 @@ function fixture(options?: {
           )
         : Effect.succeed(true),
     canListenOnHost: () => Effect.succeed(true),
+    probeListenOnHost: () => Effect.succeed(true),
     isPortAvailableOnLoopback: () => Effect.succeed(true),
     findAvailablePort: () => Effect.sync(() => ++nextPort),
   });
@@ -79,6 +80,7 @@ function fixture(options?: {
       stderr: Stream.empty,
       all: Stream.empty,
       exitCode: Deferred.await(exited),
+      exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited" as const, code })),
       isRunning: Effect.sync(running),
       kill,
       stdin: Sink.drain,
