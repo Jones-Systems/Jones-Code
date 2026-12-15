@@ -5,6 +5,7 @@ import {
   admissionTarget,
   admissionPresentation,
   admissionStatus,
+  formatSourceLabel,
   groupAdmissions,
 } from "./presentation";
 import { admissionFixture, contextAdmissionFixture } from "./testFixtures";
@@ -335,5 +336,79 @@ describe("Requests Eastern clock", () => {
       "8:00 AM EDT",
     );
     expect(formatRequestTime("invalid", "locale")).toBe("Invalid time");
+  });
+});
+
+describe("source label shortening and delegated parent decoding", () => {
+  it.each([
+    ["T3 Code · MJones’s Mac mini (2)", "Mini"],
+    ["T3 Code · MJones's Mac mini", "Mini"],
+    ["Jones Code · MJones's MacBook Pro", "Laptop"],
+    ["T3 Code · VPS", "VPS"],
+    ["T3 Code · Office Desktop", "Office Desktop"],
+    ["Authenticated laptop", "Authenticated laptop"],
+    ["T3 Code ·   ", null],
+  ])("formats peer client label %s as %s", (raw, expected) => {
+    expect(formatSourceLabel(raw)).toBe(expected);
+  });
+
+  it("extracts bound sourceEnvironmentId and sanitized params.delegatedFrom", () => {
+    const base = contextAdmissionFixture();
+    const record: RemoteAdmissionRecord = {
+      ...base,
+      envelope: {
+        ...base.envelope,
+        payload: {
+          ...(base.envelope.payload as Record<string, unknown>),
+          params: {
+            title: "Laptop settlement evidence",
+            delegatedFrom: {
+              environmentId: "env-mini",
+              threadId: "parent-thread-1",
+              title: "Monitor\u202e verification",
+            },
+          },
+          invocation: {
+            client: {
+              label: "T3 Code · MJones’s Mac mini (2)",
+              sessionId: "bound-session",
+              remoteOrigin: {
+                environmentId: "env-mini",
+                linkSessionId: "bound-session",
+              },
+            },
+          },
+        },
+      },
+    };
+    const view = admissionPresentation(record);
+    expect(view.source).toBe("Mini");
+    expect(view.sourceEnvironmentId).toBe("env-mini");
+    expect(view.delegatedFrom).toEqual({
+      environmentId: "env-mini",
+      threadId: "parent-thread-1",
+      title: "Monitor verification",
+    });
+
+    const unbound = admissionPresentation({
+      ...record,
+      envelope: {
+        ...record.envelope,
+        payload: {
+          ...(record.envelope.payload as Record<string, unknown>),
+          invocation: {
+            client: {
+              label: "T3 Code · MJones’s Mac mini (2)",
+              sessionId: "different-session",
+              remoteOrigin: {
+                environmentId: "env-mini",
+                linkSessionId: "bound-session",
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(unbound.sourceEnvironmentId).toBeNull();
   });
 });

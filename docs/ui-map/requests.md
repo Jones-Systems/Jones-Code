@@ -46,13 +46,19 @@ arrives. The new layout waits until both pointer and focus leave. A resolved
 row stays in place with its actions disabled during that interval.
 
 Thread creation results have their own notification per receiver. Subscription
-starts at the current feed head. Select an available thread's title to open it.
-For failed, unconfirmed, deleted or unavailable threads, the title opens the
-exact request. A single result has a **Request** link in its header. For mixed
-results, check the created, failed and unconfirmed counts. The arrow before
-each row's X opens that request. The X dismisses just that result. The corner X
-dismisses the notification locally without deciding a request or acknowledging
-delivery. An unseen request can raise a new notification.
+starts at the current feed head. A solo healthy started thread uses a compact
+two-line layout with the project icon (project name in its tooltip), truncated
+title, short machine route (`Mini → Laptop` with each machine's icon), personal
+workstream chip or **Unassigned**, and compact live status; delegated subagents
+append the **SUB** tag and a quiet clickable parent-thread line below. Select an
+available thread's title to open it, or the inline arrow to open the exact
+request. Failed, unconfirmed, deleted, warning, or multi-result toasts show a
+compact header with counts and **Request** / **Requests** link. A width toggle
+expands the toast up to the settled-toast width (`expandableFitWidth`) to reveal
+long titles without truncation. The arrow before each multi-item row's X opens
+that request, and the X dismisses just that result. The corner X dismisses the
+notification locally without deciding a request or acknowledging delivery. An
+unseen request can raise a new notification.
 
 Requests and creation results never use OS notifications, irrespective of global
 notification mode. Other features and global settings retain their behavior.
