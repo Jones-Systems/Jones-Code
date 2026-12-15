@@ -105,7 +105,7 @@
     "packages/client-runtime": {
       "maxJonesTestFiles": 138,
       "maxJonesTinyTestFiles": 15,
-      "maxJonesTestToProdLocRatio": 3.15,
+      "maxJonesTestToProdLocRatio": 3.17,
       "maxRuntimeSeconds": 180
     }
   },

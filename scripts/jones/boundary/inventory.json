@@ -688,15 +688,6 @@
     "apps/server/src/cloud/serviceProtection.ts": "accepted-shared",
     "apps/server/src/cloud/serviceProtocol.ts": "accepted-shared",
     "apps/server/src/config.ts": "accepted-shared",
-    "apps/server/src/conversations/Service.test.ts": "jones-owned",
-    "apps/server/src/conversations/Service.ts": "jones-owned",
-    "apps/server/src/conversations/Store.cases.ts": "jones-owned",
-    "apps/server/src/conversations/Store.test.ts": "jones-owned",
-    "apps/server/src/conversations/Store.ts": "jones-owned",
-    "apps/server/src/conversations/http.test.ts": "jones-owned",
-    "apps/server/src/conversations/http.ts": "jones-owned",
-    "apps/server/src/conversations/open.cases.ts": "jones-owned",
-    "apps/server/src/conversations/open.ts": "jones-owned",
     "apps/server/src/device/AgentDeviceShim.ts": "accepted-shared",
     "apps/server/src/device/DeviceHost.ts": "accepted-shared",
     "apps/server/src/device/DeviceHubProxy.stream.test.ts": "jones-tests-in-upstream",
@@ -1876,10 +1867,6 @@
     "apps/web/src/components/chat/useThreadLifecycle.tsx": "accepted-shared",
     "apps/web/src/components/chat/useWorktreeSetup.ts": "accepted-shared",
     "apps/web/src/components/composerContextPresentation.tsx": "accepted-shared",
-    "apps/web/src/components/conversations/ConversationLibraryPage.logic.test.ts": "jones-owned",
-    "apps/web/src/components/conversations/ConversationLibraryPage.logic.ts": "jones-owned",
-    "apps/web/src/components/conversations/ConversationLibraryPage.test.tsx": "jones-owned",
-    "apps/web/src/components/conversations/ConversationLibraryPage.tsx": "jones-owned",
     "apps/web/src/components/desktopUpdate.logic.ts": "hook",
     "apps/web/src/components/desktopUpdate.toast.test.tsx": "upstream-deleted",
     "apps/web/src/components/desktopUpdate.toast.tsx": "hook",
@@ -2323,7 +2310,6 @@
     "apps/web/src/i18n/translations/zh.json": "generated",
     "apps/web/src/routeTree.gen.ts": "generated",
     "apps/web/src/routes/__root.tsx": "hook",
-    "apps/web/src/routes/_chat.conversations.tsx": "hook",
     "apps/web/src/routes/_chat.pull-requests.tsx": "hook",
     "apps/web/src/routes/_chat.settings.jones-code.tsx": "hook",
     "apps/web/src/routes/_chat.settings.jones-code_.appearance.tsx": "hook",
@@ -2331,7 +2317,6 @@
     "apps/web/src/routes/settings.jones-code.tsx": "upstream-deleted",
     "apps/web/src/routes/voice-review.tsx": "hook",
     "apps/web/src/routes/work-queue.tsx": "hook",
-    "apps/web/src/state/conversations.ts": "jones-owned",
     "apps/web/src/state/device.ts": "accepted-shared",
     "apps/web/src/state/entities.ts": "accepted-shared",
     "apps/web/src/state/environments.ts": "accepted-shared",
@@ -2462,14 +2447,6 @@
     "packages/client-runtime/src/connection/registry.ts": "accepted-shared",
     "packages/client-runtime/src/connection/resolver.ts": "accepted-shared",
     "packages/client-runtime/src/connection/supervisor.ts": "hook",
-    "packages/client-runtime/src/conversations/http.test.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/http.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/import.test.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/import.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/index.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/model.cases.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/model.test.ts": "jones-owned",
-    "packages/client-runtime/src/conversations/model.ts": "jones-owned",
     "packages/client-runtime/src/device/hubAccess.ts": "hook",
     "packages/client-runtime/src/device/stream.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/device/stream.ts": "accepted-shared",
@@ -2633,8 +2610,6 @@
     "packages/contracts/src/chatAttachment.ts": "hook",
     "packages/contracts/src/clientRpcPermissions.ts": "hook",
     "packages/contracts/src/composerContext.ts": "hook",
-    "packages/contracts/src/conversationLibrary.test.ts": "jones-owned",
-    "packages/contracts/src/conversationLibrary.ts": "jones-owned",
     "packages/contracts/src/desktopBootstrap.ts": "hook",
     "packages/contracts/src/device.test.ts": "jones-tests-in-upstream",
     "packages/contracts/src/device.ts": "accepted-shared",
@@ -2862,9 +2837,6 @@
     "packages/shared/src/composerContextLegacySend.ts": "accepted-shared",
     "packages/shared/src/composerContextReferences.ts": "accepted-shared",
     "packages/shared/src/composerTrigger.ts": "hook",
-    "packages/shared/src/conversationLibrary.cases.ts": "jones-owned",
-    "packages/shared/src/conversationLibrary.test.ts": "jones-owned",
-    "packages/shared/src/conversationLibrary.ts": "jones-owned",
     "packages/shared/src/git.test.ts": "jones-tests-in-upstream",
     "packages/shared/src/git.ts": "accepted-shared",
     "packages/shared/src/httpObservability.test.ts": "upstream-deleted",
@@ -4410,15 +4382,12 @@
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
-    "apps/server/src/conversations/",
     "apps/server/src/hostStatus/",
     "apps/server/src/nativeCreation/",
     "apps/server/src/tokenAccounting/",
     "apps/server/src/voiceReview/",
-    "apps/web/src/components/conversations/",
     "apps/web/src/components/voiceReview/",
     "apps/web/src/components/workQueue/",
-    "packages/client-runtime/src/conversations/",
     "scripts/jones/",
     "scripts/jones/boundary/fragments/workspace-pdf-session.json",
     "apps/server/src/jones/mcp/workstreams/nativeForwards.ts",
@@ -4799,10 +4768,6 @@
     },
     {
       "from": "apps/server/src/server.ts",
-      "to": "apps/server/src/conversations/http.ts"
-    },
-    {
-      "from": "apps/server/src/server.ts",
       "to": "apps/server/src/hostStatus/HostStatus.ts"
     },
     {
@@ -4906,10 +4871,6 @@
       "to": "apps/web/src/draftId.ts"
     },
     {
-      "from": "apps/web/src/routes/_chat.conversations.tsx",
-      "to": "apps/web/src/components/conversations/ConversationLibraryPage.tsx"
-    },
-    {
       "from": "apps/web/src/routes/voice-review.tsx",
       "to": "apps/web/src/components/workQueue/WorkQueuePage.tsx"
     },
@@ -4928,10 +4889,6 @@
     {
       "from": "packages/contracts/src/environment.ts",
       "to": "packages/contracts/src/threadCorpusProtocol.ts"
-    },
-    {
-      "from": "packages/contracts/src/environmentHttp.ts",
-      "to": "packages/contracts/src/conversationLibrary.ts"
     },
     {
       "from": "packages/contracts/src/environmentHttp.ts",

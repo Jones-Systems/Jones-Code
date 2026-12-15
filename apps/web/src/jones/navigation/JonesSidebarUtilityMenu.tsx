@@ -1,7 +1,6 @@
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice";
 import {
   ArrowLeftIcon,
-  BookOpenIcon,
   ChartNoAxesColumnIcon,
   MicIcon,
   InboxIcon,
@@ -61,12 +60,6 @@ const destinations = [
     label: "Requests",
     icon: InboxIcon,
     description: "Review incoming remote tasks",
-  },
-  {
-    path: "/conversations",
-    label: "Conversation Library",
-    icon: BookOpenIcon,
-    description: "Browse imported ChatGPT conversations",
   },
 ] as const;
 
