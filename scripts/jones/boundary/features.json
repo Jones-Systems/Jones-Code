@@ -61,7 +61,6 @@
       "tests": [
         "packages/contracts/src/jones/uiVariations.test.ts",
         "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
-        "apps/server/src/jones/uiVariations/http.test.ts",
         "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
         "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
       ],

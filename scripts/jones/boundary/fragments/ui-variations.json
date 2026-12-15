@@ -6,7 +6,6 @@
     "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
     "apps/server/src/jones/uiVariations/staticOverride.ts",
     "apps/server/src/jones/uiVariations/http.ts",
-    "apps/server/src/jones/uiVariations/http.test.ts",
     "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.ts",
     "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
     "apps/desktop/src/jones/uiVariations/ipcMethods.ts",
