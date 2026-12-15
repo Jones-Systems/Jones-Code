@@ -1,4 +1,5 @@
 import { uploadedComposerContext } from "../lib/composerContext";
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import { captureFollowUpModelSelection } from "../jones/threadConfiguration/modelSelection";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
@@ -1004,6 +1005,7 @@ export function useThreadComposerState(input: {
             commandId: CommandId.make(metadata.commandId),
             threadId: thread.id,
             creationSource: "mobile",
+            ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
             message: {
               messageId,
               role: "user",

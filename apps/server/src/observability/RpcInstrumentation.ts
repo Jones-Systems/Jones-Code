@@ -329,6 +329,8 @@ const RPC_AGGREGATES = {
   "jones.historyMirror.setRoute": "historyMirror",
   "attentionInbox.list": "attentionInbox",
   "attentionInbox.subscribe": "attentionInbox",
+  "messageOrigins.list": "ingressProvenance",
+  "messageOrigins.subscribe": "ingressProvenance",
   "guardHold.list": "attentionInbox",
   "guardHold.resolve": "attentionInbox",
   "threadChecklist.get": "threadChecklist",

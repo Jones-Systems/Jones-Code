@@ -1,3 +1,4 @@
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -367,6 +368,8 @@ export function sendMessage(
       environmentId: input.environmentId,
       input: {
         threadId: input.threadId,
+        creationSource: "mobile",
+        ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
         message: {
           messageId: MessageId.make(randomUUID()),
           role: "user",

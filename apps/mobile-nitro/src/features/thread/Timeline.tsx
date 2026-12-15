@@ -77,6 +77,7 @@ import { Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { NitroMessageOriginMeta } from "../../jones/messageOrigins/NitroMessageOriginMeta.tsx";
 import { openScheduledTask } from "../../navigation/rootNavigation.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -803,6 +804,7 @@ const UserMessage = memo(function UserMessage(props: {
           </View>
         ) : null}
         <View layout={USER_META_LAYOUT}>
+          <NitroMessageOriginMeta threadRef={threadRef} message={message} color={theme.secondary} />
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>

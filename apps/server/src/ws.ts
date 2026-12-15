@@ -4,6 +4,10 @@ import {
   historyMirrorSocketLayer,
 } from "./jones/historyMirror/rpcHandlers.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
+import {
+  makeV2MessageIngressPreparer,
+  messageOriginsRpcHandlers,
+} from "./jones/ingressProvenance/ws.ts";
 import { threadChecklistRpcHandlers } from "./jones/threadChecklists/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { setThreadAlwaysShow } from "./jones/workstreams/personal/alwaysShowEvents.ts";
@@ -2163,6 +2167,7 @@ export const layerWsRpc = (
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const prepareV2MessageIngress = yield* makeV2MessageIngressPreparer();
       const supportsThreadMove = settingsClient.threadMoveEvents === true;
       const projectThreadForClient = (
         projection: Parameters<typeof projectThreadProjectionForWire>[0],
@@ -2901,6 +2906,7 @@ export const layerWsRpc = (
         ...(yield* dispatcherRpcHandlers),
         ...(yield* historyMirrorRpcHandlers),
         ...(yield* attentionInboxRpcHandlers(currentSession)),
+        ...(yield* messageOriginsRpcHandlers()),
         ...(yield* threadChecklistRpcHandlers()),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
@@ -3005,18 +3011,22 @@ export const layerWsRpc = (
                         // A retry also restarts the preparation work the launch owns.
                         (command.type === "prepared-run.retry"
                           ? threadLaunch.retryPreparation(command)
-                          : ThreadMessageIntake.dispatchCommand(
-                              ThreadManagementService.withCreationProvenance(command, {
-                                createdBy: "user",
-                                creationSource:
-                                  ("creationSource" in command
-                                    ? command.creationSource
-                                    : undefined) ?? "web",
-                              }),
-                              {
-                                managesProviders:
-                                  currentSession.scopes.includes(AuthProvidersManageScope),
-                              },
+                          : prepareV2MessageIngress(command, currentSession).pipe(
+                              Effect.flatMap((upstreamCommand) =>
+                                ThreadMessageIntake.dispatchCommand(
+                                  ThreadManagementService.withCreationProvenance(upstreamCommand, {
+                                    createdBy: "user",
+                                    creationSource:
+                                      ("creationSource" in upstreamCommand
+                                        ? upstreamCommand.creationSource
+                                        : undefined) ?? "web",
+                                  }),
+                                  {
+                                    managesProviders:
+                                      currentSession.scopes.includes(AuthProvidersManageScope),
+                                  },
+                                ),
+                              ),
                             )
                         ).pipe(Effect.provide(intakeContext), withOwnerSelectionIngress),
                       )

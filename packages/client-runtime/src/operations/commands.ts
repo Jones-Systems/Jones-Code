@@ -263,6 +263,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly allowQueuedToolBoundaryDelivery?: boolean;
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
+  /** Jones: optional ingress provenance forwarded on V2 `message.dispatch` when the server advertises support. */
+  readonly ingressProvenance?: import("@t3tools/contracts").IngressProvenance;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
   /**
@@ -1053,6 +1055,12 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
 
   const requestedMode = input.dispatchMode ?? "auto";
   if (requestedMode === "start") {
+    const startIngressProvenance =
+      input.ingressProvenance !== undefined &&
+      (yield* getInitialServerConfig()).environment.capabilities
+        .supportsMessageIngressProvenance === true
+        ? input.ingressProvenance
+        : undefined;
     return freezePreparedTurnRequest({
       method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
       payload: {
@@ -1062,6 +1070,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
+        ...(startIngressProvenance === undefined
+          ? {}
+          : { ingressProvenance: startIngressProvenance }),
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
@@ -1164,6 +1175,10 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
+      ...(input.ingressProvenance !== undefined &&
+      capabilities.supportsMessageIngressProvenance === true
+        ? { ingressProvenance: input.ingressProvenance }
+        : {}),
       ...(serverResolvesCommandContext && requestedMode !== "queue"
         ? { deliveryIntent: requestedMode }
         : {}),

@@ -262,6 +262,7 @@ export const make = Effect.gen(function* () {
       supportsAttentionInbox: true,
       supportsThreadChecklists: true,
       supportsIngressProvenance: true,
+      supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },

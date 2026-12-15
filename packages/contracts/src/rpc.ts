@@ -13,6 +13,7 @@ import {
   GuardHoldListRpc,
   GuardHoldResolveRpc,
 } from "./jones/attentionInboxRpc.ts";
+import { MessageOriginsListRpc, MessageOriginsSubscribeRpc } from "./jones/messageOriginsRpc.ts";
 import {
   ThreadChecklistAddItemRpc,
   ThreadChecklistClearRpc,
@@ -3209,6 +3210,8 @@ export const WsRpcGroup = RpcGroup.make(
   HistoryMirrorSetRouteRpc,
   AttentionInboxListRpc,
   AttentionInboxSubscribeRpc,
+  MessageOriginsListRpc,
+  MessageOriginsSubscribeRpc,
   GuardHoldListRpc,
   GuardHoldResolveRpc,
   ThreadChecklistGetRpc,

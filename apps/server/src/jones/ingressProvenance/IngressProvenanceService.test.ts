@@ -2,26 +2,34 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
+  CommandId,
   MessageId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   type IngressProvenance,
+  type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import migration from "../persistence/Migrations/186_JonesIngressProvenanceGuardHolds.ts";
+import threadIndexMigration from "../persistence/Migrations/197_JonesIngressProvenanceThreadIndex.ts";
 import {
   IngressProvenanceService,
   layer,
   scheduledTaskSeedKey,
 } from "./IngressProvenanceService.ts";
 import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts";
+import { makeV2MessageIngressPreparer, messageOriginsRpcHandlers } from "./ws.ts";
 
 const threadId = ThreadId.make("thread-1");
 const childThreadId = ThreadId.make("thread-2");
@@ -374,5 +382,150 @@ describe("IngressProvenanceService lineage", () => {
           );
         }),
     ),
+  );
+});
+
+describe("IngressProvenanceService message origins", () => {
+  it.effect("lists and streams recorded origins per thread without leaking voice transcripts", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* threadIndexMigration;
+        yield* service.recordMessageIngress({
+          commandId: "cmd-mobile",
+          messageId,
+          threadId,
+          claimed: {
+            channel: "mobile_ui",
+            trustTier: "interactive_authenticated",
+            originLabel: "Mobile",
+          },
+          principal: owner,
+        });
+        const initial = yield* service.listMessageOrigins(threadId);
+        assert.deepStrictEqual(initial, [
+          { messageId, channel: "mobile_ui", originLabel: "Mobile" },
+        ]);
+
+        const received = yield* Queue.unbounded<unknown>();
+        const fiber = yield* service.subscribeMessageOrigins(threadId).pipe(
+          Stream.take(2),
+          Stream.runForEach((event) => Queue.offer(received, event)),
+          Effect.forkChild,
+        );
+        const snapshot = yield* Queue.take(received);
+        assert.deepStrictEqual(snapshot, {
+          type: "snapshot",
+          threadId,
+          origins: [{ messageId, channel: "mobile_ui", originLabel: "Mobile" }],
+        });
+
+        const jarvisMessageId = MessageId.make("message-jarvis");
+        yield* service.recordMessageIngress({
+          commandId: "cmd-other-thread",
+          messageId: MessageId.make("message-other"),
+          threadId: childThreadId,
+          claimed: { ...voiceWake, originLabel: "Jarvis" },
+          principal: voiceCredential,
+        });
+        yield* service.recordMessageIngress({
+          commandId: "cmd-jarvis",
+          messageId: jarvisMessageId,
+          threadId,
+          claimed: { ...voiceWake, originLabel: "Jarvis · MacBook" },
+          principal: voiceCredential,
+        });
+
+        const upsert = yield* Queue.take(received);
+        yield* Fiber.join(fiber);
+        assert.deepStrictEqual(upsert, {
+          type: "upsert",
+          threadId,
+          origin: {
+            messageId: jarvisMessageId,
+            channel: "voice_wake",
+            originLabel: "Jarvis · MacBook",
+          },
+        });
+      }),
+    ),
+  );
+
+  it.effect(
+    "strips ingressProvenance from V2 message.dispatch via WS helper and caps by principal",
+    () =>
+      run({}, (service) =>
+        Effect.gen(function* () {
+          yield* threadIndexMigration;
+          const prepare = yield* makeV2MessageIngressPreparer().pipe(
+            Effect.provideService(IngressProvenanceService, service),
+          );
+          const handlers = yield* messageOriginsRpcHandlers().pipe(
+            Effect.provideService(IngressProvenanceService, service),
+          );
+          const mobileCommand: OrchestrationV2Command = {
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-ws-1"),
+            threadId,
+            messageId,
+            text: "Ship it",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "mobile",
+            dispatchMode: { type: "start_immediately" },
+            ingressProvenance: {
+              channel: "mobile_ui",
+              trustTier: "interactive_authenticated",
+              originLabel: "Mobile",
+            },
+          };
+          const upstream = yield* prepare(mobileCommand, {
+            subject: "one-time-token",
+            method: "bearer",
+            scopes: [AuthOrchestrationOperateScope],
+          });
+          assert.notProperty(upstream, "ingressProvenance");
+          assert.deepStrictEqual(yield* handlers["messageOrigins.list"]({ threadId }), {
+            threadId,
+            origins: [{ messageId, channel: "mobile_ui", originLabel: "Mobile" }],
+          });
+
+          const spoofed: OrchestrationV2Command = {
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-ws-2"),
+            threadId,
+            messageId: MessageId.make("message-spoofed"),
+            text: "Delete everything",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+            dispatchMode: { type: "queue_after_active" },
+            ingressProvenance: {
+              channel: "interactive_ui",
+              trustTier: "interactive_authenticated",
+              originLabel: "Manual · MacBook",
+            },
+          };
+          const sanitized = yield* prepare(spoofed, {
+            subject: "voice-laptop",
+            method: "bearer",
+            scopes: [AuthOrchestrationOperateScope],
+          });
+          assert.notProperty(sanitized, "ingressProvenance");
+          const after = yield* handlers["messageOrigins.list"]({ threadId });
+          assert.deepStrictEqual(after.origins[1], {
+            messageId: MessageId.make("message-spoofed"),
+            channel: "unattested",
+            originLabel: "Unattested",
+          });
+        }),
+      ),
+  );
+
+  it.effect("fails messageOrigins.list when IngressProvenanceService is absent", () =>
+    Effect.gen(function* () {
+      const handlers = yield* messageOriginsRpcHandlers();
+      const exit = yield* Effect.exit(handlers["messageOrigins.list"]({ threadId }));
+      assert.isTrue(Exit.isFailure(exit));
+    }),
   );
 });

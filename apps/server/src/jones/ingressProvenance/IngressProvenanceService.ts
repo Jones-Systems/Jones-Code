@@ -3,6 +3,8 @@ import {
   type IngressProvenance,
   type IngressTrustTier,
   type MessageId,
+  type MessageOrigin,
+  type MessageOriginsEvent,
   type RunId,
   type RuntimeRequestId,
   type ThreadId,
@@ -13,7 +15,9 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
@@ -72,6 +76,20 @@ export class IngressProvenanceService extends Context.Service<
     readonly recordQueueIngress: (
       input: RecordQueueIngressInput,
     ) => Effect.Effect<IngressProvenance, IngressProvenanceError>;
+    /** Records an explicit provenance claim from a V2 `message.dispatch` before it runs. */
+    readonly recordMessageIngress: (
+      input: Omit<RecordQueueIngressInput, "claimed"> & {
+        readonly claimed: IngressProvenance;
+      },
+    ) => Effect.Effect<IngressProvenance, IngressProvenanceError>;
+    /** Public message origin labels recorded for a thread, keyed by message ID. */
+    readonly listMessageOrigins: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<MessageOrigin>, IngressProvenanceError>;
+    /** Initial snapshot and live updates for a thread's recorded message origins. */
+    readonly subscribeMessageOrigins: (
+      threadId: ThreadId,
+    ) => Stream.Stream<MessageOriginsEvent, IngressProvenanceError>;
     /** `undefined` means no tainted ingress reached the run: it started clean. */
     readonly lineageForRun: (
       threadId: ThreadId,
@@ -105,6 +123,7 @@ const storageError = () => new IngressProvenanceError({ code: "storage_unavailab
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const projections = yield* ProjectionStoreV2;
+  const originEvents = yield* PubSub.sliding<MessageOriginsEvent>(256);
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
   const nowIso = Effect.map(Clock.currentTimeMillis, (millis) =>
     DateTime.formatIso(DateTime.makeUnsafe(millis)),
@@ -119,7 +138,7 @@ const make = Effect.gen(function* () {
     viaTool: null,
   });
 
-  const recordQueueIngress = Effect.fn("IngressProvenanceService.recordQueueIngress")(
+  const recordIngressWithPublish = Effect.fn("IngressProvenanceService.recordIngressWithPublish")(
     function* (input: RecordQueueIngressInput) {
       const provenance = effectiveIngressProvenance(input.claimed, input.principal);
       const row = yield* Store.recordIngress({
@@ -131,11 +150,63 @@ const make = Effect.gen(function* () {
         recordedAt: yield* nowIso,
       });
       // A replay returns what its first delivery recorded, never a later, stronger claim.
-      return row?.provenance ?? provenance;
+      const effective = row?.provenance ?? provenance;
+      yield* PubSub.publish(originEvents, {
+        type: "upsert",
+        threadId: input.threadId,
+        origin: {
+          messageId: input.messageId,
+          channel: effective.channel,
+          originLabel: effective.originLabel,
+        },
+      });
+      return effective;
     },
     withSql,
     Effect.mapError(storageError),
   );
+
+  const recordQueueIngress = Effect.fn("IngressProvenanceService.recordQueueIngress")(function* (
+    input: RecordQueueIngressInput,
+  ) {
+    return yield* recordIngressWithPublish(input);
+  });
+
+  const recordMessageIngress = Effect.fn("IngressProvenanceService.recordMessageIngress")(
+    function* (
+      input: Omit<RecordQueueIngressInput, "claimed"> & { readonly claimed: IngressProvenance },
+    ) {
+      return yield* recordIngressWithPublish(input);
+    },
+  );
+
+  const listMessageOrigins = Effect.fn("IngressProvenanceService.listMessageOrigins")(
+    function* (threadId: ThreadId) {
+      return yield* Store.readOriginsByThread(threadId);
+    },
+    withSql,
+    Effect.mapError(storageError),
+  );
+
+  const subscribeMessageOrigins = (
+    threadId: ThreadId,
+  ): Stream.Stream<MessageOriginsEvent, IngressProvenanceError> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading the initial snapshot so concurrent writes are never dropped.
+        const subscription = yield* PubSub.subscribe(originEvents);
+        const origins = yield* listMessageOrigins(threadId);
+        const initialEvent: MessageOriginsEvent = {
+          type: "snapshot",
+          threadId,
+          origins,
+        };
+        const updates = Stream.fromSubscription(subscription).pipe(
+          Stream.filter((event) => event.threadId === threadId),
+        );
+        return Stream.concat(Stream.make(initialEvent), updates);
+      }),
+    );
 
   const lineageForRun = Effect.fn("IngressProvenanceService.lineageForRun")(
     function* (threadId: ThreadId, runId: RunId) {
@@ -229,6 +300,9 @@ const make = Effect.gen(function* () {
 
   return IngressProvenanceService.of({
     recordQueueIngress,
+    recordMessageIngress,
+    listMessageOrigins,
+    subscribeMessageOrigins,
     lineageForRun,
     currentRun,
     lineageForRequest,

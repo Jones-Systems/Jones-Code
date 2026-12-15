@@ -1,4 +1,5 @@
 import { WorkspaceRetirementOutcome } from "./jones/workspaceRetirement.ts";
+import { IngressProvenance } from "./jones/ingressProvenance.ts";
 import { AccountRouting } from "./jones/accountRouting.ts";
 import { AuthoredContextHandoff } from "./jones/authoredContextHandoff.ts";
 import { CheckoutRecoveryOffer } from "./jones/workspaceRecreation.ts";
@@ -3991,6 +3992,8 @@ export const OrchestrationV2Command = Schema.Union([
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
+    /** Jones: optional ingress provenance stripped before upstream dispatch and recorded beside the message. */
+    ingressProvenance: Schema.optional(IngressProvenance),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
