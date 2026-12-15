@@ -1,6 +1,7 @@
 // Server test results shared through the Jones task cache Worker: main stores one manifest of
 // per-file input digests; a pull request shard verifies it against an immutable marker artifact
 // and reuses only files whose own input digest matches. Any cache failure runs the shard fresh.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -21,6 +22,7 @@ export const workerUserAgent = "vite-task/1.9.0";
 export const valueLimit = 4 * 1024 * 1024;
 const responseLimit = 20 * 1024 * 1024;
 const maxEntries = 16;
+const maxAhead = 20;
 const canonicalPaths = [".github/workflows/ci.yml", ".github/workflows/ci.yml@refs/heads/main"];
 const sha256Pattern = /^[a-f0-9]{64}$/;
 const commitPattern = /^[a-f0-9]{40}$/;
@@ -481,10 +483,24 @@ async function runArtifacts(api, repository, run, options) {
   return artifacts;
 }
 
-/**
- * The newest successful canonical `ci.yml` push to main that is an ancestor of the pull
- * request base and left a marker artifact. The marker name carries the manifest's SHA-256.
- */
+// A branch can advance while the PR checkout waits for a runner. Use GitHub's
+// reachability and commit counts instead of positions in a paginated history.
+async function producerDistance(api, repository, baseSha, commit, options) {
+  if (commit === baseSha) return 0;
+  const comparison = await githubJson(
+    api,
+    `/repos/${repository}/compare/${baseSha}...${commit}?per_page=1`,
+    options,
+  );
+  const { status, ahead_by: ahead, behind_by: behind } = comparison ?? {};
+  if (!Number.isSafeInteger(ahead) || ahead < 0 || !Number.isSafeInteger(behind) || behind < 0)
+    throw new CacheFallback("github-malformed", "compare");
+  if (status === "behind" && ahead === 0 && behind > 0) return -behind;
+  if (status === "ahead" && behind === 0 && ahead > 0 && ahead <= maxAhead) return ahead;
+  return null;
+}
+
+/** The closest successful canonical main push with an immutable manifest marker. */
 export async function resolveProducer({
   api,
   repository,
@@ -502,43 +518,46 @@ export async function resolveProducer({
     options,
   );
   if (!Array.isArray(runs?.workflow_runs)) throw new CacheFallback("github-malformed", "runs");
-  const history = await githubJson(
-    api,
-    `/repos/${repository}/commits?sha=${baseSha}&per_page=100`,
-    options,
-  );
-  if (!Array.isArray(history)) throw new CacheFallback("github-malformed", "commits");
-  const ancestors = new Set(history.map((commit) => commit?.sha));
+  let closest;
+  let closestDistance = Infinity;
   let examined = 0;
   for (const run of runs.workflow_runs) {
     if (
       run?.head_branch !== "main" ||
       run.event !== "push" ||
+      run.status !== "completed" ||
       run.conclusion !== "success" ||
       !canonicalPaths.includes(run.path) ||
       run.repository?.full_name !== repository ||
       !commitPattern.test(run.head_sha ?? "") ||
-      !Number.isSafeInteger(run.id) ||
-      !ancestors.has(run.head_sha)
+      !Number.isSafeInteger(run.id)
     )
       continue;
     if (examined >= candidates) break;
     examined += 1;
     const markers = (await runArtifacts(api, repository, run.id, options))
       .filter((artifact) => artifact?.expired === false)
-      .map((artifact) => ({ artifact, marker: parseMarkerName(artifact.name) }))
-      .filter(({ marker }) => marker?.commit12 === run.head_sha.slice(0, 12))
-      .sort((a, b) => Number(b.marker.attempt) - Number(a.marker.attempt));
-    const newest = markers[0]?.marker;
-    if (newest)
-      return {
-        repository,
-        commit: run.head_sha,
-        run: String(run.id),
-        attempt: newest.attempt,
-        manifestSha256: newest.sha256,
-      };
+      .map((artifact) => parseMarkerName(artifact.name))
+      .filter((marker) => marker?.commit12 === run.head_sha.slice(0, 12))
+      .sort((a, b) => Number(b.attempt) - Number(a.attempt));
+    const newest = markers[0];
+    if (!newest) continue;
+    const distance = await producerDistance(api, repository, baseSha, run.head_sha, options);
+    if (distance === null) continue;
+    const closer = Math.abs(distance) < Math.abs(closestDistance);
+    const ancestorTie = distance < 0 && distance === -closestDistance;
+    if (!closer && !ancestorTie) continue;
+    closest = {
+      repository,
+      commit: run.head_sha,
+      run: String(run.id),
+      attempt: newest.attempt,
+      manifestSha256: newest.sha256,
+    };
+    closestDistance = distance;
+    if (distance === 0) break;
   }
+  if (closest) return closest;
   throw new CacheFallback("no-canonical-producer", examined + " candidates");
 }
 
@@ -569,8 +588,30 @@ export function serverEnvironmentDigest(env) {
   );
 }
 
-/** Whether this shard may read the cache, from the runner environment alone. */
-export function cacheEnvironment(env, { allowLoopbackHttp = false } = {}) {
+function checkoutBaseSha(pull, cwd) {
+  if (!commitPattern.test(pull.head?.sha ?? "")) return pull.base.sha;
+  try {
+    // Read the commit object so the recorded parents are visible even at depth one.
+    const commit = NodeChildProcess.execFileSync(
+      "git",
+      ["--no-replace-objects", "cat-file", "commit", "HEAD"],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...childEnvironment(process.env), GIT_NO_LAZY_FETCH: "1" },
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const parents = [...commit.split("\n\n", 1)[0].matchAll(/^parent ([a-f0-9]{40})$/gm)];
+    if (parents.length === 2 && parents[1][1] === pull.head.sha) return parents[0][1];
+  } catch {
+    // An unavailable Git checkout leaves the event base as the fallback.
+  }
+  return pull.base.sha;
+}
+
+/** Whether this shard may read the cache, and the base it should compare against. */
+export function cacheEnvironment(env, { allowLoopbackHttp = false, cwd } = {}) {
   const no = (reason) => ({ enabled: false, reason });
   if (env.JONES_SERVER_R2_CACHE === "off") return no("disabled");
   if (!env.JONES_TASK_CACHE_URL) return no("missing-endpoint");
@@ -603,7 +644,7 @@ export function cacheEnvironment(env, { allowLoopbackHttp = false } = {}) {
     githubToken,
     api: trimSlash(api),
     repository: env.GITHUB_REPOSITORY,
-    baseSha: pull.base.sha,
+    baseSha: checkoutBaseSha(pull, cwd),
   };
 }
 
