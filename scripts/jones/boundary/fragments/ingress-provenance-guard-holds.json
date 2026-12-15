@@ -91,6 +91,10 @@
       "to": "apps/mobile/src/jones/messageOrigins/MobileMessageOriginMeta.tsx"
     },
     {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/messageOrigins/useThreadMessageOrigins.ts"
+    },
+    {
       "from": "apps/mobile/src/state/use-thread-composer-state.ts",
       "to": "packages/client-runtime/src/jones/messageOrigins.ts"
     },

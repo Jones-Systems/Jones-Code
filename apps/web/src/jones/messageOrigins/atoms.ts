@@ -29,17 +29,14 @@ const INACTIVE_SUBSCRIPTION_ATOM = Atom.make<LiveSubscriptionState<
   unknown
 > | null>(null);
 
-export function useThreadMessageOrigins(
+function useThreadMessageOrigins(
   threadRef: ScopedThreadRef | null,
 ): ReadonlyMap<MessageId, MessageOrigin> | null {
   const environment = useEnvironment(threadRef?.environmentId ?? null);
   const canRead = useEnvironmentScope(threadRef?.environmentId ?? null, AuthOrchestrationReadScope);
   const supported = supportsMessageIngressProvenance(environment?.serverConfig?.environment);
   const active =
-    threadRef !== null &&
-    environment?.connection.phase === "connected" &&
-    canRead &&
-    supported;
+    threadRef !== null && environment?.connection.phase === "connected" && canRead && supported;
 
   const state = useAtomValue(
     active
@@ -50,9 +47,7 @@ export function useThreadMessageOrigins(
       : INACTIVE_SUBSCRIPTION_ATOM,
   );
 
-  return state === null
-    ? null
-    : Option.getOrElse(latestLiveSubscriptionValue(state), () => null);
+  return state === null ? null : Option.getOrElse(latestLiveSubscriptionValue(state), () => null);
 }
 
 export function useMessageOriginBadge(

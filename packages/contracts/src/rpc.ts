@@ -13,10 +13,7 @@ import {
   GuardHoldListRpc,
   GuardHoldResolveRpc,
 } from "./jones/attentionInboxRpc.ts";
-import {
-  MessageOriginsListRpc,
-  MessageOriginsSubscribeRpc,
-} from "./jones/messageOriginsRpc.ts";
+import { MessageOriginsListRpc, MessageOriginsSubscribeRpc } from "./jones/messageOriginsRpc.ts";
 import {
   ThreadChecklistAddItemRpc,
   ThreadChecklistClearRpc,

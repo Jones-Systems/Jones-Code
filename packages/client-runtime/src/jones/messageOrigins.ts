@@ -26,7 +26,15 @@ export const MOBILE_UI_INGRESS_PROVENANCE: IngressProvenance = {
 };
 
 export const supportsMessageIngressProvenance = (
-  environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | null | undefined,
+  environment:
+    | {
+        readonly capabilities?:
+          | Pick<ExecutionEnvironmentDescriptor["capabilities"], "supportsMessageIngressProvenance">
+          | null
+          | undefined;
+      }
+    | null
+    | undefined,
 ): boolean => environment?.capabilities?.supportsMessageIngressProvenance === true;
 
 export type MessageOriginBadgeKind = "mobile" | "jarvis" | "voice" | "queue";

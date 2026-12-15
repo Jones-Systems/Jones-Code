@@ -169,11 +169,13 @@ const make = Effect.gen(function* () {
     return yield* recordIngressWithPublish(input);
   });
 
-  const recordMessageIngress = Effect.fn("IngressProvenanceService.recordMessageIngress")(function* (
-    input: Omit<RecordQueueIngressInput, "claimed"> & { readonly claimed: IngressProvenance },
-  ) {
-    return yield* recordIngressWithPublish(input);
-  });
+  const recordMessageIngress = Effect.fn("IngressProvenanceService.recordMessageIngress")(
+    function* (
+      input: Omit<RecordQueueIngressInput, "claimed"> & { readonly claimed: IngressProvenance },
+    ) {
+      return yield* recordIngressWithPublish(input);
+    },
+  );
 
   const listMessageOrigins = Effect.fn("IngressProvenanceService.listMessageOrigins")(
     function* (threadId: ThreadId) {

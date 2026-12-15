@@ -804,11 +804,7 @@ const UserMessage = memo(function UserMessage(props: {
           </View>
         ) : null}
         <View layout={USER_META_LAYOUT}>
-          <NitroMessageOriginMeta
-            threadRef={threadRef}
-            message={message}
-            color={theme.secondary}
-          />
+          <NitroMessageOriginMeta threadRef={threadRef} message={message} color={theme.secondary} />
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
