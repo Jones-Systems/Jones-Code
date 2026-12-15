@@ -809,3 +809,77 @@ it("negotiates optional auto-install preferences across selections, devices, edi
   expect(decodeState(advertised)).toEqual(advertised);
   expect(() => decodeState({ ...state, view: { ...state.view, autoInstall: 2 } })).toThrow();
 });
+
+it("bounds a one-attempt startup limit on the CLI, plan and activation paths", () => {
+  const request = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const cli = Schema.decodeUnknownSync(JonesInstallPlanCliRequest);
+  const candidate = { ...target, laptopArtifactId: 17 };
+  for (const migrationSeconds of [1, 180, 900, 1800, 0, -1, 1801, 1.5, true, "90"]) {
+    const action = {
+      type: "set-migration-limit",
+      expectedGeneration: "generation-5",
+      expectedDocumentRevision: 0,
+      target: candidate,
+      environmentId,
+      migrationSeconds,
+    };
+    const input = { version: 1, requestId: operationId, type: "jones-install-plan", action };
+    const install = { type: "laptop", planId, action: "install", migrationSeconds };
+    if (typeof migrationSeconds === "number" && [1, 180, 900, 1800].includes(migrationSeconds)) {
+      expect(cli(input)).toEqual(input);
+      expect(request(action)).toEqual(action);
+      expect(request(install)).toEqual(install);
+    } else {
+      expect(() => cli(input)).toThrow();
+      expect(() => request(action)).toThrow();
+      expect(() => request(install)).toThrow();
+    }
+  }
+});
+
+it("negotiates Laptop consent separately and keeps the migration choice on its attempt", () => {
+  const request = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const read = Schema.decodeUnknownSync(JonesInstallPlanState);
+  const options = { autoInstall: true, extendedMigration: true };
+  const start = {
+    type: "start",
+    origin: "update-button",
+    target: { ...target, laptopArtifactId: 10 },
+    select: [],
+    laptop: { action: "download", ...options },
+  };
+  expect(request(start)).toEqual(start);
+  const edit = {
+    type: "edit",
+    planId,
+    expectedRevision: 2,
+    select: [],
+    deselect: [],
+    laptop: { autoInstall: false, extendedMigration: true },
+  };
+  expect(request(edit)).toEqual(edit);
+  const install = { type: "laptop", planId, action: "install", extendedMigration: true };
+  expect(request(install)).toEqual(install);
+  expect(() => request({ ...install, extendedMigration: 3600 })).toThrow();
+  const advertised = {
+    ...state,
+    current: {
+      ...plan,
+      laptop: {
+        ...plan.laptop,
+        ...options,
+        operations: [
+          {
+            operationId: planId,
+            step: "install",
+            requestedAt: plan.createdAt,
+            extendedMigration: true,
+          },
+        ],
+      },
+    },
+    view: { ...state.view, laptopAutoInstall: 1 },
+  };
+  expect(read(advertised)).toEqual(advertised);
+  expect(() => read({ ...state, view: { ...state.view, laptopAutoInstall: 2 } })).toThrow();
+});

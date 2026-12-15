@@ -93,7 +93,9 @@ const fixtureFor = (
           ? { scheduledTaskId: ScheduledTaskId.make("scheduled-task") }
           : {}),
       });
-    const projection = () => store.getThreadProjection(threadId);
+    // Read only the queue records used by these scenarios from the canonical projection.
+    const projection = () =>
+      store.getThreadRecords(threadId, ["runs", "messages", "providerThreads"]);
     const put = (run: OrchestrationV2Run) =>
       store.apply({
         id: EventId.make(`fixture:${run.id}:${run.status}`),

@@ -41,7 +41,12 @@ const extendedTier: ProviderOptionDescriptor = {
 };
 const extendedEffort: ProviderOptionDescriptor = {
   ...effort,
-  options: [{ id: "low", label: "Low" }, ...effort.options, { id: "max", label: "Max" }],
+  options: [
+    { id: "low", label: "Low" },
+    ...effort.options,
+    { id: "max", label: "Max" },
+    { id: "persistent", label: "Persistent" },
+  ],
 };
 function Fixture({
   descriptors = [effort, fast],
@@ -116,6 +121,47 @@ function savedOptions() {
 }
 
 describe("composer quick controls", () => {
+  it("offers P after E only for models with persistent reasoning and switches back to E", async () => {
+    reset();
+    await using screen = await render(<Fixture descriptors={[extendedEffort, tier]} />, {
+      router: false,
+    });
+    const group = screen.getByRole("group", { name: "Quick reasoning effort" });
+    const persistent = screen.getByRole("button", { name: "Persistent reasoning" });
+    const extra = screen.getByRole("button", { name: "Extra high reasoning" });
+    await expect.element(group).toHaveTextContent("MHEP");
+    await userEvent.click(persistent);
+    expect(savedOptions()).toContainEqual({ id: "reasoningEffort", value: "persistent" });
+    await expect.element(persistent).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(extra);
+    expect(savedOptions()).toContainEqual({ id: "reasoningEffort", value: "xhigh" });
+    await expect.element(persistent).toHaveAttribute("aria-pressed", "false");
+    await expect.element(extra).toHaveAttribute("aria-pressed", "true");
+
+    await screen.rerender(<Fixture descriptors={[effort, tier]} />);
+    await expect.element(persistent).not.toBeInTheDocument();
+  });
+
+  it("fits the selected effort after switching from Extra high back to High", async () => {
+    reset();
+    await using screen = await render(
+      <Fixture descriptors={[extendedEffort, extendedTier]} badgeEffortDisplay="label" />,
+      { router: false },
+    );
+    const badge = screen.container.querySelector("[data-chat-provider-model-picker]")!;
+    const width = () => badge.getBoundingClientRect().width;
+    const high = screen.getByRole("button", { name: "High reasoning", exact: true });
+    const extra = screen.getByRole("button", { name: "Extra high reasoning", exact: true });
+    await expect.element(extra).toBeEnabled();
+    const highWidth = width();
+    await userEvent.click(extra);
+    await expect.poll(width).toBeGreaterThan(highWidth);
+    expect(badge.textContent).toContain("Extra high");
+    await userEvent.click(high);
+    await expect.poll(width).toBe(highWidth);
+    expect(badge.textContent).toContain("High");
+  });
+
   it.each(["label", "bars"] as const)(
     "keeps the click targets in place as the %s model badge changes",
     async (badgeEffortDisplay) => {

@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { describe, assert, it } from "@effect/vitest";
 import {
   EventId,
   ProjectId,
@@ -6,6 +6,9 @@ import {
   ThreadId,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  RunId,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -18,16 +21,36 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
-
 import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import {
   archivedShellStreamItemFromThreadShell,
   shellStreamItemFromThreadShell,
+  skipUnchangedThreadShells,
 } from "../../orchestration-v2/ShellStream.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as ShellMaterialization from "./shellMaterialization.ts";
+import * as Stream from "effect/Stream";
+import { createShellDeliveryGuard } from "./shellDelivery.ts";
+import { applyShellStreamEvent } from "../../../../../packages/client-runtime/src/state/shellReducer.ts";
+import { v2ShellSnapshot } from "../../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures.ts";
+import { advanceThreadRefreshWatermarks } from "../../../../../packages/client-runtime/src/jones/threadResultDependencies/shellRefresh.ts";
+import {
+  hasUnseenCompletion,
+  resolveThreadAttentionStatus,
+  shellAttentionInput,
+} from "@t3tools/shared/jones/threadAttention";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Tracer from "effect/Tracer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import type { RecordedLifecycleEvent } from "../../orchestration-v2/RecordedTypes.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 
 const threadId = ThreadId.make("materialization:thread");
 const shell = (title: string, archivedAt: string | null = null) =>
@@ -893,3 +916,306 @@ it.effect(
       );
     }),
 );
+
+describe("shell delivery", () => {
+  const id = ThreadId.make("delivery:thread");
+  const now = DateTime.makeUnsafe("2026-11-06T22:58:00Z");
+  const thread: OrchestrationV2ThreadShell = {
+    id,
+    projectId: ProjectId.make("project"),
+    title: "Thread",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+    forkedFrom: null,
+    createdBy: "user",
+    creationSource: "web",
+    latestRunId: RunId.make("current-run"),
+    activeRunId: RunId.make("current-run"),
+    latestRunCompletedAt: null,
+    lastVisitedAt: DateTime.makeUnsafe("2026-11-06T22:57:00Z"),
+    status: "starting",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 1,
+    visibleItemCount: 1,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+  };
+  const updated = (
+    sequence: number,
+  ): Extract<OrchestrationV2ShellStreamItem, { kind: "thread.updated" }> => ({
+    kind: "thread.updated",
+    sequence,
+    location: "active",
+    thread,
+  });
+  const refreshed = (sequence: number): OrchestrationV2ShellStreamItem => ({
+    kind: "thread.refreshed",
+    sequence,
+    location: "active",
+    thread: { ...thread, status: "completed", latestRunCompletedAt: now, activeRunId: null },
+  });
+
+  it.effect.each(["live-first", "refresh-first", "refresh-last"] as const)(
+    "keeps the client Working when an older refresh races a newer start (%s)",
+    (order) =>
+      Effect.gen(function* () {
+        const delivery = createShellDeliveryGuard();
+        const first = delivery.record(updated(100), 101);
+        const duplicate = delivery.record(updated(101), 101);
+        const stale = refreshed(100);
+        const steps =
+          order === "live-first"
+            ? [first, stale, duplicate]
+            : order === "refresh-first"
+              ? [stale, first, duplicate]
+              : [first, duplicate, stale];
+        const output = yield* Stream.fromIterable(steps).pipe(
+          Stream.rechunk(1),
+          Stream.filter(delivery.accepts),
+          (merged) => skipUnchangedThreadShells(merged, { canSuppress: delivery.canSuppress }),
+          Stream.runCollect,
+        );
+        let snapshot: OrchestrationV2ShellSnapshot = {
+          ...v2ShellSnapshot,
+          snapshotSequence: 99,
+          threads: [{ ...thread, status: "completed" as const, latestRunCompletedAt: now }],
+        };
+        let watermarks: ReadonlyMap<ThreadId, number> = new Map();
+        for (const item of output) {
+          // The reducer applies row events only; resume markers carry no row state.
+          if (
+            item.kind === "snapshot" ||
+            item.kind === "synchronized" ||
+            item.kind === "snapshot-required"
+          )
+            continue;
+          const next = applyShellStreamEvent(snapshot, item, new Map(), watermarks);
+          watermarks = advanceThreadRefreshWatermarks(watermarks, snapshot, item, new Map());
+          snapshot = next;
+        }
+        assert.strictEqual(snapshot.threads[0]?.status, "starting");
+        const attention = shellAttentionInput(snapshot.threads[0]!);
+        assert.strictEqual(resolveThreadAttentionStatus(attention), "working");
+        assert.isFalse(hasUnseenCompletion(attention));
+        assert.strictEqual(first.sequence, 100);
+        // Materialization 101 is a per-thread floor, not a global replay cursor.
+        const other = { ...updated(101), thread: { ...thread, id: ThreadId.make("other") } };
+        assert.isTrue(delivery.accepts(other));
+      }),
+  );
+
+  it("allows derived updates at equal versions and rejects stale removals and omissions", () => {
+    const delivery = createShellDeliveryGuard();
+    assert.isTrue(delivery.accepts(delivery.record(updated(100), 101)));
+    assert.isTrue(delivery.accepts(refreshed(101)));
+    for (const kind of ["thread.removed", "thread.omitted"] as const) {
+      assert.isFalse(delivery.accepts({ kind, sequence: 100, location: "active", threadId: id }));
+      assert.isTrue(delivery.accepts({ kind, sequence: 101, location: "active", threadId: id }));
+    }
+  });
+
+  it("rejects an older live read delivered after a newer refresh", () => {
+    const delivery = createShellDeliveryGuard();
+    const pending = delivery.record(updated(100), 100);
+    assert.isTrue(delivery.accepts(refreshed(101)));
+    assert.isFalse(delivery.accepts(pending));
+    assert.isTrue(delivery.accepts(delivery.record(updated(101), 102)));
+  });
+});
+
+describe("shell materialization snapshot", () => {
+  function boundedService<T extends object>(methods: Partial<T>): T {
+    return new Proxy(methods, {
+      get(target, key) {
+        if (!(key in target)) throw new Error(`Unexpected service access: ${String(key)}`);
+        return Reflect.get(target, key);
+      },
+    }) as T;
+  }
+
+  it.effect(
+    "file-backed WAL fixes the version before the nested shell read on the same connection",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        // The enclosing scope closes the SQLite layer and workers before removing
+        // this unique synthetic fixture, including on failure or interruption.
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-shell-snapshot-" });
+        const database = SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite"));
+        const stores = Layer.mergeAll(ProjectionStore.layer, OrchestrationEventStore.layer).pipe(
+          Layer.provideMerge(database),
+        );
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+          const threadId = ThreadId.make("materialization:wal");
+          const now = DateTime.makeUnsafe("2026-10-01T00:00:00.000Z");
+          const instanceId = ProviderInstanceId.make("codex");
+          const created: RecordedLifecycleEvent = {
+            id: EventId.make("materialization:wal:created"),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: threadId,
+              projectId: ProjectId.make("materialization:project"),
+              title: "before writer commit",
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model: "synthetic" },
+              createdBy: "user",
+              creationSource: "web",
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              deletedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+            },
+          };
+          const updated: RecordedLifecycleEvent = {
+            ...created,
+            id: EventId.make("materialization:wal:updated"),
+            type: "thread.metadata-updated",
+            payload: { ...created.payload, title: "after writer commit" },
+          };
+          const commit = (event: RecordedLifecycleEvent) =>
+            sql.withTransaction(
+              Effect.gen(function* () {
+                const stored = yield* events.appendAgentEvents({ events: [event] });
+                yield* projections.apply(event);
+                return stored[0]!.sequence;
+              }),
+            );
+          const firstSequence = yield* commit(created);
+          const versionRead = yield* Deferred.make<void>();
+          const writerCommitted = yield* Deferred.make<
+            void,
+            Effect.Error<ReturnType<typeof commit>>
+          >();
+          // Spawn outside the reader context: this writer must commit while the
+          // materialization holds its read snapshot open across both reads.
+          const writer = yield* Effect.forkChild(
+            Effect.gen(function* () {
+              yield* Deferred.await(versionRead);
+              const sequence = yield* commit(updated);
+              yield* Deferred.succeed(writerCommitted, undefined);
+              return sequence;
+            }).pipe(
+              // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit)
+                  ? Deferred.failCause(writerCommitted, exit.cause)
+                  : Effect.void,
+              ),
+            ),
+          );
+          const order: string[] = [];
+          let reads = 0;
+          let nestedStatements = 0;
+          let readerTransactions = 0;
+          const tracer = Tracer.make({
+            span(options) {
+              const span = new Tracer.NativeSpan(options);
+              const end = span.end.bind(span);
+              span.end = (time, exit) => {
+                if (
+                  span.name === "sql.transaction" &&
+                  span.attributes.get("db.connection") === "reader"
+                ) {
+                  readerTransactions++;
+                }
+                end(time, exit);
+              };
+              return span;
+            },
+          });
+          const threadManagement = boundedService<
+            ThreadManagementService.ThreadManagementService["Service"]
+          >({
+            getThreadShell: (id) =>
+              Effect.gen(function* () {
+                reads++;
+                order.push("shell");
+                const outer = yield* Effect.serviceOption(sql.transactionService);
+                assert.isTrue(Option.isSome(outer));
+                const capture: Statement.Transformer = (statement, _sql, fiber) => {
+                  const nested = Context.getOption(fiber.context, sql.transactionService);
+                  assert.isTrue(Option.isSome(nested));
+                  if (Option.isSome(outer) && Option.isSome(nested)) {
+                    assert.strictEqual(nested.value[0], outer.value[0]);
+                    assert.isAbove(nested.value[1], outer.value[1]);
+                    nestedStatements++;
+                  }
+                  return Effect.succeed(statement);
+                };
+                return yield* projections.getThreadShell(id).pipe(
+                  Effect.provideService(Statement.CurrentTransformer, capture),
+                  Effect.mapError(
+                    (cause) => new OrchestratorProjectionError({ threadId: id, cause }),
+                  ),
+                );
+              }),
+          });
+          const versionedEvents = boundedService<
+            OrchestrationEventStore.OrchestrationEventStore["Service"]
+          >({
+            latestApplicationSequence: Effect.gen(function* () {
+              order.push("version");
+              const sequence = yield* events.latestApplicationSequence;
+              if (order.length === 1) {
+                yield* Deferred.succeed(versionRead, undefined);
+                yield* Deferred.await(writerCommitted).pipe(Effect.orDie);
+              }
+              return sequence;
+            }),
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* ShellMaterialization.ShellMaterialization;
+            const reader = yield* service.forSubscription;
+            const before = yield* reader.get(threadId, firstSequence);
+            assert.strictEqual(before?.title, "before writer commit");
+            assert.deepEqual(order, ["version", "shell"]);
+            assert.isAbove(readerTransactions, 0);
+            assert.isAbove(nestedStatements, 0);
+            const nextSequence = yield* Fiber.join(writer);
+            assert.isAbove(nextSequence, firstSequence);
+            const after = yield* reader.get(threadId, nextSequence);
+            assert.strictEqual(after?.title, "after writer commit");
+            assert.strictEqual(reads, 2);
+            assert.deepEqual(order, ["version", "shell", "version", "shell"]);
+          }).pipe(
+            Effect.provide(ShellMaterialization.layer),
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+            Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, versionedEvents),
+            Effect.withTracer(tracer),
+          );
+        }).pipe(Effect.provide(stores));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

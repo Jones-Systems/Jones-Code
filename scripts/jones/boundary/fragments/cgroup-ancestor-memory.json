@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "cgroup-ancestor-memory",
+  "jonesOwnedPaths": ["apps/server/src/jones/resourceTelemetry/CgroupMemory.ts"],
+  "hookPaths": ["apps/server/src/resourceTelemetry/HostResources.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/resourceTelemetry/HostResources.ts",
+      "to": "apps/server/src/jones/resourceTelemetry/CgroupMemory.ts"
+    }
+  ]
+}

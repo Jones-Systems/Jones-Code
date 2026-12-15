@@ -1,6 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
@@ -9,6 +8,13 @@ import {
   writeDurableJson,
   type PreparationJob,
 } from "./protocol.ts";
+import {
+  checkPreparationHistory,
+  readReleaseEvidence,
+  readReleasedLedger,
+  releasedLedgerContains,
+  stageResultStatus,
+} from "./releasedLedger.ts";
 
 type Identity = { readonly pid: number; readonly processGroup: number };
 type Launch = {
@@ -72,55 +78,8 @@ async function syncDirectory(directory: string): Promise<void> {
 
 /** Only immutable release evidence may bypass the job lock. Never cache an unresolved read. */
 export async function readTerminalRelease(baseDir: string, jobId: string): Promise<boolean> {
-  if (!isPreparationJobId(jobId)) return false;
-  const file = NodePath.join(baseDir, "runtime", "jones-preparation", "lifecycle", `${jobId}.json`);
   try {
-    // NONBLOCK also prevents a substituted FIFO from blocking before fstat rejects it.
-    const fd = await NodeFSP.open(
-      file,
-      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
-    );
-    try {
-      const stat = await fd.stat();
-      if (
-        !stat.isFile() ||
-        (stat.mode & 0o022) !== 0 ||
-        stat.size > LIMIT ||
-        (typeof process.getuid === "function" && stat.uid !== process.getuid())
-      )
-        return false;
-      const bytes = Buffer.alloc(LIMIT + 1);
-      let length = 0;
-      while (length < bytes.length) {
-        const read = await fd.read(bytes, length, bytes.length - length, length);
-        if (read.bytesRead === 0) break;
-        length += read.bytesRead;
-      }
-      if (length > LIMIT) return false;
-      const raw: unknown = JSON.parse(bytes.subarray(0, length).toString("utf8"));
-      if (typeof raw !== "object" || raw === null) return false;
-      const r = raw as Record<string, unknown>;
-      if (
-        r.schema !== 1 ||
-        r.jobId !== jobId ||
-        !["stage", "verify", "verify-runtime", "sweep"].includes(r.kind as string) ||
-        r.state !== "released" ||
-        !identity(r.worker)
-      )
-        return false;
-      // A visible rename is only evidence after a successful parent-directory sync.
-      await syncDirectory(NodePath.dirname(file));
-      const selected = await NodeFSP.lstat(file);
-      return (
-        selected.dev === stat.dev &&
-        selected.ino === stat.ino &&
-        selected.size === stat.size &&
-        selected.mtimeMs === stat.mtimeMs &&
-        selected.ctimeMs === stat.ctimeMs
-      );
-    } finally {
-      await fd.close();
-    }
+    return await readReleaseEvidence(baseDir, jobId);
   } catch {
     return false;
   }
@@ -148,12 +107,28 @@ export async function preparationLifecycleJobIds(baseDir: string): Promise<Reado
   ];
 }
 
+/** Every job this home recorded: lifecycle records plus released IDs compacted into the ledger. */
+export async function preparationRecordedJobIds(baseDir: string): Promise<ReadonlyArray<string>> {
+  return [
+    ...new Set([
+      ...(await preparationLifecycleJobIds(baseDir)),
+      ...(await readReleasedLedger(baseDir)),
+    ]),
+  ];
+}
+
 /** Lifecycle evidence outlives scratch deletion. Parent and worker have separate single-writer files. */
 export function preparationLifecycle(baseDir: string, jobId: string) {
   if (!isPreparationJobId(jobId)) throw new Error("Invalid preparation lifecycle ID.");
   const directory = NodePath.join(baseDir, "runtime", "jones-preparation", "lifecycle");
   const launchFile = NodePath.join(directory, `${jobId}.json`);
   const effectFile = NodePath.join(directory, `${jobId}.effects.json`);
+  const recoveryFile = NodePath.join(
+    baseDir,
+    "runtime",
+    "jones-preparation-recovery",
+    `${jobId}.json`,
+  );
   const save = async (file: string, value: Launch | Effects) => {
     await makePrivateDirectory(directory, { recursive: true });
     await writeDurableJson(file, value, LIMIT);
@@ -167,6 +142,14 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   };
   return {
     reserve: async (kind: PreparationJob["kind"]) => {
+      // Check the launch first. Even a caller racing retirement can never see both
+      // the pre-publication ledger and the post-retirement absence of the launch.
+      if (!(await missing(launchFile)))
+        throw Object.assign(new Error("Preparation job ID is already reserved."), {
+          code: "EEXIST",
+        });
+      if (await releasedLedgerContains(baseDir, jobId, kind))
+        throw new Error("Preparation job ID was already released.");
       await makePrivateDirectory(directory, { recursive: true });
       await writeDurableJson(
         launchFile,
@@ -222,28 +205,37 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
     ): Promise<PreparationRelease> =>
       ordered(async () => {
         try {
+          await checkPreparationHistory(baseDir);
+          if (await missing(launchFile))
+            return (await readTerminalRelease(baseDir, jobId)) ? "released" : "unknown";
           const raw = (await readBoundedJson(launchFile, LIMIT)) as Launch;
           if (
             raw.schema !== 1 ||
+            !(await missing(launchFile + ".partial")) ||
+            !(await missing(effectFile + ".partial")) ||
             raw.jobId !== jobId ||
             !["stage", "verify", "verify-runtime", "sweep"].includes(raw.kind)
           )
             return "unknown";
           if (raw.state === "not-started") {
-            // Only the job-lock owner can use a reservation as proof. A worker identity
-            // or even an incomplete effect record conflicts with the pre-spawn state.
-            return raw.worker === undefined &&
+            // Only the job-lock owner can use a reservation as proof. Even incomplete
+            // worker or recovery evidence conflicts with the pre-spawn state.
+            return Object.keys(raw).length === 4 &&
+              raw.worker === undefined &&
               (await missing(effectFile)) &&
-              (await missing(`${effectFile}.partial`))
+              (await missing(recoveryFile)) &&
+              (raw.kind !== "stage" || (await stageResultStatus(baseDir, jobId)) === "absent")
               ? "not-started"
               : "unknown";
           }
           if (raw.state === "released")
             return (await readTerminalRelease(baseDir, jobId)) ? "released" : "unknown";
           if (raw.state !== "spawning" && raw.state !== "started") return "unknown";
-          const effects = (await readBoundedJson(effectFile, LIMIT).catch(() => undefined)) as
-            | Effects
-            | undefined;
+          if (raw.state === "started" ? !identity(raw.worker) : raw.worker !== undefined)
+            return "unknown";
+          const effects = (await missing(effectFile))
+            ? undefined
+            : ((await readBoundedJson(effectFile, LIMIT)) as Effects);
           const boundEffects =
             effects?.schema === 1 &&
             effects.jobId === jobId &&
@@ -257,14 +249,22 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
               : { pid: boundEffects.pid, processGroup: boundEffects.pid };
           if (
             worker === undefined ||
+            (effects !== undefined && boundEffects === undefined) ||
             (boundEffects !== undefined && boundEffects.pid !== worker.pid)
           )
             return "unknown";
           if (!gone(worker)) return "unreaped";
           if (
-            raw.kind === "stage" &&
-            (boundEffects === undefined || !["transfer", "clean"].includes(boundEffects.phase))
+            (raw.kind === "stage" && boundEffects === undefined) ||
+            (boundEffects !== undefined &&
+              (!["transfer", "clean"].includes(boundEffects.phase) ||
+                Object.keys(boundEffects).length !== 4))
           )
+            return "cleanup-unconfirmed";
+          // Recovery writes its proof before replacing the launch under this same job lock.
+          // Only recovery may finish that transition, even if an older safe journal resurfaces.
+          if (!(await missing(recoveryFile))) return "unknown";
+          if (raw.kind === "stage" && (await stageResultStatus(baseDir, jobId)) === "held")
             return "cleanup-unconfirmed";
           // The worker may have exited after publishing its effects but before syncing the rename.
           await syncDirectory(directory);

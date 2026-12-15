@@ -1539,12 +1539,14 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect(status.structuredContent).toMatchObject({
         status: "completed",
         summary: "All 412 tests pass on the box.",
+        latestTerminalStatus: "completed",
+        latestTerminalSummary: null,
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder and every observed query. The shell
-      // hash moved with upstream's scheduled-task filter on the user-authored message subquery,
-      // then with upstream's live-item secret-request read through active_run_idx.
-      const shellDigest = "e38f89ef0cfd03054d29530b0cfbe7c82740de51c0c13305c4f6467882db6498";
+      // hash follows upstream's Shell query: its scheduled-task filter, secret-request read and
+      // quiet scheduled-run detection.
+      const shellDigest = "b027a65dd357983954e1c686ddbf216b624e1c32990f752209b168dc65108ee6";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
@@ -2621,7 +2623,8 @@ it.effect.each(["Working before the provider failed."])(
         expect(status.structuredContent).toMatchObject({
           status: "failed",
           summary: error,
-          latestTerminalSummary: error,
+          latestTerminalStatus: "failed",
+          latestTerminalSummary: null,
         });
         const offered = yield* SubscriptionRef.changes(offers).pipe(
           Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
@@ -4782,7 +4785,8 @@ it.effect(
           hasPendingChildRuns: true,
           latestTerminalRunId: boxRunId,
           latestTerminalStatus: "completed",
-          latestTerminalSummary: "Original completed result.",
+          // The latest answer is the summary, so upstream does not repeat it.
+          latestTerminalSummary: null,
           remoteObservation: {
             originalRunId: boxRunId,
             threadId: delegated.remoteChild.threadId,

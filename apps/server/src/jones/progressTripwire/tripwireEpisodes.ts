@@ -1,10 +1,10 @@
+import type { IsoDateTime } from "@t3tools/contracts/baseSchemas";
 import {
   tripwireEpisodeKey,
-  type IsoDateTime,
   type ProgressTripwire,
   type TripwireEpisode,
   type TripwireImpactFrame,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
 
 export interface TripwireEpisodeStep {
   /** Episodes still open after this evaluation, ordered by thread, kind and subject. */

@@ -42,8 +42,11 @@ import {
   writeFocusModePreferences,
 } from "../focusMode/focusModePreferences";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
-import { usePopoutSlotStore } from "./popoutSlotStore";
+import { MAIN_RIGHT_INSET_PROPERTY } from "../focusMode/mainWorkspaceInsets";
+import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
+import { threadSlot } from "./popoutSlots";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 
 // The app, routes, panes and placement hooks all run against the normal client runtime.
@@ -60,8 +63,14 @@ const alpha = threadWithHistory("Alpha", 1);
 const beta = threadWithHistory("Beta", 1);
 const gamma = threadWithHistory("Gamma", 1);
 
-async function renderWorkspace(focus: boolean) {
-  writeFocusModePreferences({ manualFocusModeEnabled: focus });
+async function renderWorkspace(
+  focus: boolean,
+  options?: { readonly layout?: FocusModeLayoutPreference },
+) {
+  writeFocusModePreferences({
+    manualFocusModeEnabled: focus,
+    ...(options?.layout === undefined ? {} : { focusModeLayout: options.layout }),
+  });
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
   usePopoutSlotStore.getState().openThreadInSlot("left", scopeThreadRef(ENVIRONMENT_ID, beta.id));
   usePopoutSlotStore.getState().openThreadInSlot("right", scopeThreadRef(ENVIRONMENT_ID, gamma.id));
@@ -145,7 +154,7 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
   await using _fixture = workspaceFixture();
   await page.viewport(1920, 1080);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   for (const [side, thread] of [
     ["left", beta],
@@ -233,7 +242,7 @@ it("keeps details open alongside the chat and stacks them clear of narrow chats"
   await using _fixture = workspaceFixture();
   await page.viewport(3840, 1080);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
   const canvas = () =>
@@ -295,7 +304,7 @@ it("restores the gutter draft and Details after the main panel takes over", asyn
   await using _fixture = workspaceFixture();
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
   await page.elementLocator(gammaComposer()!).click();
@@ -339,34 +348,45 @@ it("restores the gutter draft and Details after the main panel takes over", asyn
   expect(chat()!.getBoundingClientRect().toJSON()).toEqual(closedChat);
 });
 
-it("keeps the panel in a sheet while the sidebar and dock leave a narrow outlet", async () => {
+it("returns the plain standard UI outside Focus Mode and restores saved gutters when re-entering Focus Mode", async () => {
   await using _fixture = workspaceFixture();
-  await page.viewport(1366, 900);
+  await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(false);
-  await expect.poll(() => document.querySelector("[data-jones-popout-dock]")).not.toBeNull();
   await expect.poll(() => document.querySelector("[data-right-panel-toggle]")).not.toBeNull();
-  await panelToggle().click();
-  await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("sheet");
 
-  await userEvent.keyboard("{Escape}");
-  await expect.poll(panel).toBeNull();
-  await page.viewport(1512, 982);
-  await expect.poll(() => chat()?.getBoundingClientRect().width).toBe(836);
-  await panelToggle().click();
-  await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("sheet");
-  expect(chat()?.getBoundingClientRect().width).toBe(836);
+  // Outside Focus Mode, occupied slots render no right-edge dock or pop-out pane and add no inset.
+  expect(document.querySelector("[data-jones-popout-dock]")).toBeNull();
+  expect(document.querySelector("[data-jones-popout-slot]")).toBeNull();
+  expect(document.documentElement.style.getPropertyValue(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
 
-  await page.viewport(1920, 1080);
+  // Standard right panel layout applies directly without any windowed dock squeeze.
+  await panelToggle().click();
   await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("inline");
-  await expect.poll(() => chat()?.getBoundingClientRect().width).toBe(704);
+  await panelToggle().click();
+  await expect.poll(panel).toBeNull();
+
+  // Both occupied slots remain persisted in the store and localStorage.
+  const expectedLeft = threadSlot(scopeThreadRef(ENVIRONMENT_ID, beta.id));
+  const expectedRight = threadSlot(scopeThreadRef(ENVIRONMENT_ID, gamma.id));
+  expect(usePopoutSlotStore.getState().left).toEqual(expectedLeft);
+  expect(usePopoutSlotStore.getState().right).toEqual(expectedRight);
+  const stored = JSON.parse(localStorage.getItem(POPOUT_SLOTS_STORAGE_KEY) ?? "null") as {
+    readonly state?: { readonly left?: unknown; readonly right?: unknown };
+  } | null;
+  expect(stored?.state).toEqual({ left: expectedLeft, right: expectedRight });
+
+  // Re-entering Focus Mode restores both gutter panes.
+  writeFocusModePreferences({ manualFocusModeEnabled: true, focusModeLayout: "centered" });
+  await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
+  await expect.poll(() => slot("right")?.textContent).toContain(gamma.title);
 });
 
 it("leaves room for the active title alongside unavailable host status in Focus Mode", async () => {
   await using _fixture = workspaceFixture();
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   // The main chat's header; each pop-out's top bar is built the same way.
   const mainHeader = "[data-chat-header]:not([data-jones-popout-header])";
   const status = () => document.querySelector(`${mainHeader} [role="status"]`);
@@ -440,7 +460,7 @@ it("shows subagent hover details beside the hovered icon in left, main, and righ
   const rightThread = withSubagent("Gamma");
 
   using _environment = installFakeEnvironment([mainThread, leftThread, rightThread]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
 
   await expect
     .poll(() => document.querySelectorAll('[data-v2-item-type="subagent"]').length)

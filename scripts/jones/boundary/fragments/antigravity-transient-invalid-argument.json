@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "antigravity-transient-invalid-argument",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/antigravityTransientInvalidArgument.ts",
+    "apps/server/src/jones/provider/antigravityTransientInvalidArgument.test.ts"
+  ],
+  "hookPaths": ["apps/server/src/provider/acp/AntigravityTurnOutcome.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/provider/acp/AntigravityTurnOutcome.ts",
+      "to": "apps/server/src/jones/provider/antigravityTransientInvalidArgument.ts"
+    }
+  ]
+}

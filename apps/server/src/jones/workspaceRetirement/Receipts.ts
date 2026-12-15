@@ -11,9 +11,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { Binding } from "./OutputAttestation.ts";
+import { incarnation, type Binding } from "./OutputAttestation.ts";
 import type { QualificationResult } from "./Qualification.ts";
 import type { SettlementScriptState } from "./SettlementAdmission.ts";
+import { dependsOnCheckout, inside } from "./Filesystem.ts";
 import { dutyIdentity, type DutyIdentity } from "./DutyIdentity.ts";
 import { inProcessOwner, unresolvedOwner, type NativeDutyOwner } from "./NativeDutyOwner.ts";
 
@@ -39,6 +40,10 @@ export class RetirementError extends Schema.TaggedError<RetirementError>()("Reti
 export class SettlementRecoveryGuard extends Context.Reference<
   Effect.Effect<void, RetirementError>
 >("jones/workspaceRetirement/SettlementRecoveryGuard", { defaultValue: () => Effect.void }) {}
+
+// Existing agent intents share the owner_action cause with Settings. Their stable id is
+// the durable distinction, including for receipts written before a server restart.
+export const agentReceiptPrefix = "retirement:";
 
 export interface RetirementReceipt {
   schema: "worktree-retirement/v1";
@@ -218,14 +223,80 @@ const decodeSettlementHolder = Schema.decodeEffect(SettlementHolderJson);
 const decodeDutyIdentity = Schema.decodeEffect(DutyIdentityJson);
 const encodeNativeDutyOwner = Schema.encodeEffect(NativeDutyOwnerJson);
 
+const dependsOn = (target: string, roots: readonly string[]) =>
+  Effect.tryPromise({
+    try: () => dependsOnCheckout(target, roots),
+    catch: (cause) => new RetirementError({ reason: "binding_changed", target, cause }),
+  });
+
+// Check both directions of admission inside the writer transaction. A new duty
+// or binding can arrive by another spelling after the executor has begun.
+export const assertWritable = Effect.fn("WorkspaceRetirement.writable")(function* (
+  sql: SqlClient.SqlClient,
+  paths: string | readonly string[],
+) {
+  const rows = yield* sql<{
+    worktree: string;
+    receipt_id: string;
+    incarnation_id: string;
+    receipt_json: string | null;
+  }>`SELECT s.worktree,s.receipt_id,s.incarnation_id,r.receipt_json
+    FROM jones_workspace_retirement_state s LEFT JOIN jones_workspace_retirement_receipts r
+    ON r.receipt_id=s.receipt_id AND r.incarnation_id=s.incarnation_id AND r.worktree=s.worktree
+    WHERE s.state='retiring'`;
+  if (!rows.length) return;
+  const reserved = rows.map((row) => row.worktree);
+  // The checkout can disappear before its retiring row clears. Use the
+  // original binding from this transaction, never a fresh Git lookup.
+  for (const row of rows) {
+    if (!row.receipt_id.startsWith(agentReceiptPrefix)) continue;
+    const receipt =
+      row.receipt_json === null ? null : yield* compiledMain3acaCodec8(row.receipt_json);
+    if (
+      !receipt ||
+      receipt.id !== row.receipt_id ||
+      receipt.binding.path !== row.worktree ||
+      receipt.incarnation !== row.incarnation_id ||
+      incarnation(receipt.binding) !== row.incarnation_id
+    )
+      return yield* new RetirementError({ reason: "binding_changed", target: row.worktree });
+    reserved.push(receipt.binding.git_dir);
+  }
+  for (const target of typeof paths === "string" ? [paths] : paths) {
+    if (yield* dependsOn(target, reserved))
+      return yield* new RetirementError({ reason: "retiring", target });
+  }
+}, mapError("workspace"));
+
+export const checkExactDuties = Effect.fn("WorkspaceRetirement.checkExactDuties")(function* (
+  sql: SqlClient.SqlClient,
+  bound: Binding,
+) {
+  const claims = yield* sql<{ worktree: string; identity_json: string | null }>`
+    SELECT DISTINCT c.worktree,i.identity_json FROM jones_workspace_duty_claims c
+    LEFT JOIN jones_workspace_duty_identity i ON i.claim_id=c.claim_id
+    WHERE c.released_at IS NULL`;
+  const roots = [bound.path, bound.git_dir];
+  for (const claim of claims) {
+    const identity =
+      claim.identity_json === null ? null : yield* decodeDutyIdentity(claim.identity_json);
+    // A missing or unbound admission has no evidence of where a former alias
+    // pointed. Only its owner can release it, even if the spelling resolves now.
+    if (
+      identity?.status !== "bound" ||
+      roots.some((root) => inside(identity.binding.path, root)) ||
+      (identity.binding.dev === String(bound.dev) && identity.binding.ino === String(bound.ino)) ||
+      (identity.binding.dev === String(bound.git_dir_dev) &&
+        identity.binding.ino === String(bound.git_dir_ino)) ||
+      (yield* dependsOn(claim.worktree, roots))
+    )
+      return yield* new RetirementError({ reason: "live_duty", target: bound.path });
+  }
+}, mapError("workspace"));
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const writable = Effect.fn("WorkspaceRetirement.writable")(function* (worktree: string) {
-    const rows = yield* sql<{
-      state: string;
-    }>`SELECT state FROM jones_workspace_retirement_state WHERE worktree=${worktree} AND state='retiring'`;
-    if (rows[0]) return yield* new RetirementError({ reason: rows[0].state, target: worktree });
-  }, mapError("workspace"));
+  const writable = (worktree: string) => assertWritable(sql, worktree);
   const claims = Effect.fn("WorkspaceRetirement.claims")(function* (worktree: string) {
     return yield* sql<{
       claim_id: string;
@@ -450,11 +521,26 @@ const make = Effect.gen(function* () {
       yield* sql.withTransaction(
         Effect.gen(function* () {
           yield* writable(receipt.binding.path);
-          if ((yield* claims(receipt.binding.path)).length)
-            return yield* new RetirementError({
-              reason: "live_duty",
-              target: receipt.binding.path,
-            });
+          if (receipt.id.startsWith(agentReceiptPrefix))
+            yield* checkExactDuties(sql, receipt.binding);
+          else {
+            if ((yield* claims(receipt.binding.path)).length)
+              return yield* new RetirementError({
+                reason: "live_duty",
+                target: receipt.binding.path,
+              });
+            // A combined settings/folder edit can register an alias or a
+            // descendant. Protect it from every writer of the retiring row.
+            const pending = yield* sql<{ worktree: string }>`
+              SELECT DISTINCT worktree FROM jones_workspace_duty_claims
+              WHERE kind='project-registration' AND released_at IS NULL`;
+            for (const row of pending)
+              if (yield* dependsOn(row.worktree, [receipt.binding.path]))
+                return yield* new RetirementError({
+                  reason: "live_duty",
+                  target: receipt.binding.path,
+                });
+          }
           const previous = yield* sql<{
             incarnation_id: string;
             state: string;
@@ -508,10 +594,18 @@ const make = Effect.gen(function* () {
     interrupted: Effect.fn("WorkspaceRetirement.interrupted")(function* (worktree) {
       const rows = yield* sql<{
         state: RetirementReceipt["state"];
+        receipt_id: string;
         receipt_json: string;
-      }>`SELECT r.state,r.receipt_json FROM jones_workspace_retirement_state s JOIN jones_workspace_retirement_receipts r ON r.receipt_id=s.receipt_id AND r.incarnation_id=s.incarnation_id WHERE s.worktree=${worktree} AND s.state='retiring'`;
+      }>`SELECT r.state,r.receipt_id,r.receipt_json FROM jones_workspace_retirement_state s JOIN jones_workspace_retirement_receipts r ON r.receipt_id=s.receipt_id AND r.incarnation_id=s.incarnation_id WHERE s.worktree=${worktree} AND s.state='retiring'`;
       if (!rows[0]) return null;
       const receipt = yield* compiledMain3acaCodec8(rows[0].receipt_json);
+      if (
+        receipt.id !== rows[0].receipt_id ||
+        receipt.state !== rows[0].state ||
+        receipt.binding.path !== worktree ||
+        receipt.journal !== receipt.id
+      )
+        return yield* new RetirementError({ reason: "receipt_mismatch", target: worktree });
       const journal = yield* sql<
         Pick<JournalEntry, "path" | "kind" | "state">
       >`SELECT path,kind,state FROM jones_workspace_disposal_journal WHERE receipt_id=${receipt.id} ORDER BY ordinal`;

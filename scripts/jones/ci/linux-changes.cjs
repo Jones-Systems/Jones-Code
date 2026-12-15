@@ -39,6 +39,8 @@ function requiresFullQualification(files) {
         file === "scripts/jones/ci-test-progress-reporter.ts" ||
         file === "scripts/jones/laptop-test-guard.ts" ||
         file === "scripts/jones/tsrs/task-cache.ts" ||
+        file === "infra/task-cache/jones/clientEndpoint.ts" ||
+        file === "infra/task-cache/jones/identity.ts" ||
         file === "infra/task-cache/src/remoteCache.ts",
     )
   );

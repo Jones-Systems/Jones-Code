@@ -763,7 +763,8 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provide(layerUnusedScheduledTaskStub),
         Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
         Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        // No environment is linked: a missing thread id names no peer either.
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
         Layer.provide(
           Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
         ),
@@ -1574,7 +1575,8 @@ describe("orchestrator MCP toolkit", () => {
             Layer.provide(layerScheduledTaskStub),
             Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
             Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+            // No environment is linked: a missing thread id names no peer either.
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
             Layer.provide(NodeCrypto.layer),
             Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
             Layer.provide(
@@ -2036,7 +2038,8 @@ describe("orchestrator MCP toolkit", () => {
             const remainder = yield* decodeThreadReadResult(remainderCall.structuredContent).pipe(
               Effect.orDie,
             );
-            expect(remainder.items[0]?.nextTextOffset).toBeNull();
+            // Upstream omits a finished item's offset instead of sending null.
+            expect(remainder.items[0]?.nextTextOffset).toBeUndefined();
             expect(firstChunk.text + (remainder.items[0]?.text ?? "")).toBe(
               `Claude completed: ${upstreamActorHeader}\n\nComplete before a parent reads this child result directly.`,
             );
@@ -3339,7 +3342,9 @@ describe("orchestrator MCP toolkit", () => {
             const afterUnlinkList = yield* decodeThreadListResult(
               (yield* invoke("t3_thread_list", { limit: 100 })).structuredContent,
             );
-            expect(afterUnlinkRead.thread.pullRequests).toEqual([]);
+            // t3_thread_read omits empty pull request fields to stay brief; the list keeps [].
+            expect(afterUnlinkRead.thread.pullRequests).toBeUndefined();
+            expect(afterUnlinkRead.thread.pullRequestCount).toBeUndefined();
             expect(
               afterUnlinkList.threads.find((thread) => thread.threadId === emptyThread.threadId)
                 ?.pullRequests,

@@ -20,6 +20,26 @@ function lane(overrides: Partial<ReadLaneOptions<string>> = {}) {
 }
 
 describe("ReadLane", () => {
+  it("reconciles cached and outstanding reads without renewing the cache or affecting later reads", async () => {
+    const { source, lane: read, clock } = lane();
+    const initial = read.read();
+    source.calls[0]!.resolve("old");
+    await initial;
+    await clock.advance(100);
+    const pending = read.refresh();
+    read.reconcile(() => "confirmed");
+    expect(read.getSnapshot()).toMatchObject({
+      observation: { value: "confirmed", receivedAt: 0 },
+      settled: 1,
+    });
+    source.calls[1]!.resolve("old");
+    expect((await pending).value).toBe("confirmed");
+    expect(read.getSnapshot().observation?.value).toBe("confirmed");
+    const later = read.refresh();
+    source.calls[2]!.resolve("fresh");
+    expect((await later).value).toBe("fresh");
+  });
+
   it("joins a read in flight and reuses a value within the caller's age limit", async () => {
     const { source, lane: read, clock } = lane();
     const first = read.read();

@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
+import * as NodeReadline from "node:readline";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -49,11 +50,129 @@ function spawnAsync(
   });
 }
 
+// Linux only. Each single-threaded interpreter compiles the common prefix once.
+// Only a fresh fork executes scenarios, so even monkey patches to stdlib modules,
+// process state and open SQLite handles die with the case. Keep standalone CLI
+// invocations (including syntax checks and interleaved processes) on execFile.
+const pythonWorker = String.raw`
+import json, os, select, signal, sys
+import argparse, fcntl, hashlib, pathlib, sqlite3, subprocess, time, uuid, shutil, stat, plistlib, struct
+
+definitions = json.loads(sys.stdin.readline())
+compiled = compile(definitions, '<jones-native-helper>', 'exec')
+
+def run(request):
+    out, err = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.dup2(out[1], 1)
+        os.dup2(err[1], 2)
+        with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
+        for fd in out + err: os.close(fd)
+        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
+        sys.argv = request['args']
+        filename = sys.argv[0]
+        if filename == '-':
+            filename = '<stdin>'
+            source = request['input']
+        else:
+            sys.path[0] = os.path.dirname(filename)
+            source = pathlib.Path(filename).read_text()
+        scope = {'__name__': '__main__', '__file__': filename}
+        if request['suffix'] or source.startswith(definitions):
+            exec(compiled, scope)
+            if not request['suffix']: source = source[len(definitions):]
+        exec(compile(source, filename, 'exec'), scope)
+        sys.exit(0)
+
+    os.close(out[1])
+    os.close(err[1])
+    streams = {out[0]: bytearray(), err[0]: bytearray()}
+    pending = list(streams)
+    while pending:
+        for fd in select.select(pending, [], [])[0]:
+            block = os.read(fd, 65536)
+            if not block:
+                pending.remove(fd)
+                os.close(fd)
+            else:
+                streams[fd].extend(block)
+                if len(streams[fd]) > request['maxBuffer']:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    raise RuntimeError('Python scenario exceeded maxBuffer')
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+
+for line in sys.stdin:
+    print(json.dumps(run(json.loads(line))), flush=True)
+`;
+
+const helperDefinitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0]!;
+function startWorker() {
+  const child = NodeChildProcess.spawn("python3", ["-c", pythonWorker], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  let failure: Error | undefined;
+  child.once("error", (error) => {
+    failure = error;
+  });
+  child.stdin.on("error", () => {});
+  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  child.stdin.write(JSON.stringify(helperDefinitions) + "\n");
+  shutdown.push(async () => {
+    child.stdin.end();
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
+  });
+  return async (
+    args: ReadonlyArray<string>,
+    { input, timeout, maxBuffer = 1024 * 1024 }: ExecOptions,
+  ) => {
+    const suffix = input?.startsWith(helperDefinitions) ?? false;
+    child.stdin.write(
+      JSON.stringify({
+        args,
+        input: suffix ? input?.slice(helperDefinitions.length) : input,
+        suffix,
+        timeout,
+        maxBuffer,
+      }) + "\n",
+    );
+    const line = await lines.next();
+    if (line.done) throw new Error("Python worker closed before returning a result");
+    const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
+    if (status !== 0)
+      throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
+    return stdout;
+  };
+}
+
+const shutdown: Array<() => Promise<void>> = [];
+afterAll(async () => {
+  await Promise.all(shutdown.map((close) => close()));
+});
+const idleWorkers: Array<ReturnType<typeof startWorker>> = [];
+
 async function execFileAsync(
   command: string,
   args: ReadonlyArray<string>,
   options: ExecOptions,
 ): Promise<string> {
+  if (
+    HostProcess.Platform.defaultValue() === "linux" &&
+    command === "python3" &&
+    (args[0] === "-" || args[0]?.endsWith(".py"))
+  ) {
+    const worker = idleWorkers.pop() ?? startWorker();
+    try {
+      return await worker(args, options);
+    } finally {
+      idleWorkers.push(worker);
+    }
+  }
   const result = await spawnAsync(command, args, options);
   if (result.status === 0 && !result.error) return result.stdout;
   const error = Object.assign(
@@ -120,6 +239,8 @@ def historical_warm(identifier, prior, template, phase='rolled-back'):
 
 const activationScenario = String.raw`
 root, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
+extended_migration = fault.startswith('extended-')
+fault = fault.removeprefix('extended-')
 def seed_record(path, value, exclusive=False):
     # These isolated input records have no observer until synchronous setup ends.
     # Restore real fsync before every tested transition and durability fault.
@@ -351,6 +472,9 @@ def synthetic_pair(active, directory, clone_required=False):
     if fault in ('snapshot-failed', 'snapshot-restart-refused'): raise RuntimeError('Profile snapshot did not complete.')
     return native_pair(active, directory, clone_required)
 pair_state = synthetic_pair
+if fault.startswith('control-') or fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+    # Use one time domain across candidate launch, journal I/O and polling.
+    time.monotonic = lambda: 0
 def synthetic_launch(active, descriptor=None):
     if descriptor is None:
         events.append('restart-previous')
@@ -385,7 +509,60 @@ def synthetic_launch(active, descriptor=None):
     if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'): receipt['sourceSha'] = 'wrong-source'
     if fault.startswith('authority-'): receipt['sourceSha'] = 'wrong-source'
     if fault == 'resume-dispatched': durable(tx / 'resume-dispatched.json', {'uncertain': True}, True)
-    durable(tx / 'trial-receipt.json', receipt, True)
+    if fault.startswith('control-'):
+        clock = [0]
+        time.monotonic = lambda: clock[0]
+        def advance_control(delay):
+            assert 0 < delay <= 0.1
+            if fault == 'control-stop-unknown':
+                clock[0] = 1
+                durable(tx / 'trial-receipt.json', dict(receipt, startupGateProtocol=False), True)
+            elif fault == 'control-stop-waiting':
+                raise AssertionError('Accepted stop did not interrupt waiting')
+            else:
+                clock[0] += 1
+                if clock[0] == 2: durable(tx / 'trial-receipt.json', receipt, True)
+        time.sleep = advance_control
+        native_poll = MigrationTrial.poll
+        def inject(trial):
+            assert trial.initial == 1
+            action = 'extend' if fault == 'control-extend' else 'stop'
+            if fault == 'control-expire-validating':
+                clock[0] = 1
+            elif (clock[0] == 0 and fault in ('control-extend', 'control-stop-waiting', 'control-stop-unknown')) or fault == 'control-stop-validated':
+                import socket
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(1)
+                    client.connect(str(trial.path))
+                    request = dict(trial.binding, protocol=1, action=action, requestId='owner')
+                    if action == 'extend': request.update(seconds=2)
+                    else: request.update(confirm=True)
+                    client.sendall(json.dumps(request).encode() + b'\n')
+                    native_poll(trial)
+                    response = json.loads(client.recv(16384))
+                    assert response['result'] == 'accepted' and response['stopAccepted'] == (action == 'stop')
+                    events.append('accepted-' + action)
+                    if fault == 'control-stop-unknown': advance_control(0.1)
+            else: native_poll(trial)
+        MigrationTrial.poll = inject
+        if fault == 'control-expire-launching':
+            clock[0] = 1
+        if fault in ('control-stop-validated', 'control-expire-validating', 'control-expire-launching'):
+            durable(tx / 'trial-receipt.json', receipt, True)
+    elif fault in ('slow-migration', 'trial-timeout', 'trial-exit'):
+        elapsed = 0
+        def advance_trial(delay):
+            nonlocal elapsed
+            assert 0 < delay <= 1, 'A stopped candidate must be noticed promptly'
+            assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
+            elapsed += 60
+            if elapsed > (1800 if extended_migration else 900): raise AssertionError('Trial exceeded its startup budget')
+            if fault == 'slow-migration' and elapsed == (1200 if extended_migration else 720):
+                durable(tx / 'trial-receipt.json', receipt, True)
+        time.monotonic = lambda: elapsed
+        time.sleep = advance_trial
+    else:
+        durable(tx / 'trial-receipt.json', receipt, True)
     return {'pid': 456, 'startSec': 100, 'startUsec': 0, 'executable': active['executablePath']}
 launch = synthetic_launch
 def synthetic_identity(pid, deadline=None):
@@ -405,7 +582,8 @@ def synthetic_kernel_sample(pid):
         if fault in ('binding-eperm', 'binding-recovery-eperm'): raise KernelProcessError('process-inspection-failed', 'proc_pidinfo', 1)
         start = int(time.time()) + 100 if fault == 'changed-backend' else (99 if fault == 'backend-before-candidate' else 101)
         return {'pid': pid, 'startSec': start, 'startUsec': 0, 'executable': '/synthetic/backend'}, 999 if fault == 'backend-parent' else 456
-    if pid == 456 and fault == 'candidate-gone': raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
+    if pid == 456 and (fault == 'candidate-gone' or (fault == 'trial-exit' and time.monotonic() >= 120)):
+        raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
     return {'pid': pid, 'startSec': 100, 'startUsec': 0, 'executable': expected['executablePath']}, 1
 kernel_process_sample = synthetic_kernel_sample
 kernel_process_identity = lambda pid: synthetic_kernel_sample(pid)[0]
@@ -448,7 +626,15 @@ if fault in ('stale-home', 'candidate-gate-missing', 'candidate-gate-wrong', 'ca
     if fault != 'stale-home': assert read(manifest_path) == expected
     print(json.dumps({'phase': 'refused', 'events': events}))
 else:
-    activate(tx / 'intent.json')
+    if extended_migration or fault.startswith('control-'):
+        from types import SimpleNamespace
+        sys.argv = ['helper', '--manifest', str(manifest_path), '--activate', str(tx / 'intent.json')]
+        sys.argv += ['--extended-migration'] if extended_migration else ['--migration-seconds', '1']
+        # Only the CLI sees Darwin and a stable bundle. State recovery uses the real fixture platform.
+        cli = dict(globals(), sys=SimpleNamespace(platform='darwin'), bundle_identity=lambda active: None)
+        exec(${JSON.stringify(jonesNativeHelperSource.slice(jonesNativeHelperSource.indexOf("\nparser = argparse.ArgumentParser()")))}, cli)
+    else:
+        activate(tx / 'intent.json')
     journal = read(tx / 'journal.json')
     with sqlite3.connect(database) as db: state = db.execute('SELECT value FROM identity').fetchone()[0]
     if fault in ('retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'):
@@ -479,7 +665,27 @@ else:
         assert not (tx / 'previous-pair').exists()
         assert not (tx / 'trial-descriptor.json').exists()
         assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
-    if fault == 'success':
+    if fault in ('trial-timeout', 'trial-exit'):
+        assert not (tx / 'commit-grant.json').exists() and read(manifest_path) == expected
+        if fault == 'trial-exit':
+            assert time.monotonic() == 120 and 'Candidate app stopped' in journal['message']
+        else:
+            assert time.monotonic() == (1800 if extended_migration else 900) and 'Candidate did not prove native readiness' in journal['message']
+    if fault.startswith('control-'):
+        if fault == 'control-extend':
+            assert 'accepted-extend' in events and time.monotonic() == 2
+        else:
+            assert read(manifest_path) == expected and 'manifest-commit' not in events
+            assert not (tx / 'commit-grant.json').exists()
+            if fault in ('control-expire-validating', 'control-expire-launching'):
+                assert 'Candidate did not prove native readiness' in journal['message']
+            else:
+                assert 'accepted-stop' in events
+                if fault != 'control-stop-unknown': assert 'Owner requested migration stop' in journal['message']
+            if fault in ('control-stop-validated', 'control-expire-validating', 'control-expire-launching'):
+                assert 'stop:2' in events and journal['backendWriter']['pid'] == 654
+            if fault == 'control-stop-unknown': assert 'authority-fence' not in events and 'backendWriter' not in journal
+    if fault in ('success', 'slow-migration', 'control-extend'):
         activate(tx / 'intent.json')
         assert events.count('candidate-launch') == 1
         descriptor = read(tx / 'trial-descriptor.json')
@@ -4016,6 +4222,18 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
   );
   it.each([
     ["success", "resumed"],
+    ["slow-migration", "resumed"],
+    ["trial-timeout", "rolled-back"],
+    ["trial-exit", "rolled-back"],
+    ["extended-slow-migration", "resumed"],
+    ["extended-trial-timeout", "rolled-back"],
+    ["extended-trial-exit", "rolled-back"],
+    ["control-extend", "resumed"],
+    ["control-stop-waiting", "rolled-back"],
+    ["control-stop-validated", "rolled-back"],
+    ["control-stop-unknown", "blocked"],
+    ["control-expire-validating", "rolled-back"],
+    ["control-expire-launching", "rolled-back"],
     ["trial-mismatch", "rolled-back"],
     ["restart-refused", "rolled-back"],
     ["snapshot-restart-refused", "rolled-back"],
@@ -4141,6 +4359,79 @@ assert 'restart-previous' not in events
       }
     },
   );
+  it("binds offline migration controls to a private live trial and caps exact replays", async () => {
+    const f = await fixture();
+    try {
+      const setup = activationScenario.split("\nevents = []")[0];
+      const scenario = String.raw`
+import socket
+clock = [0]
+time.monotonic = lambda: clock[0]
+trial = MigrationTrial(intent, migration_seconds('901'))
+assert migration_seconds('1800') == 1800
+def exchange(request, lost=False):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        client.connect(str(trial.path))
+        client.sendall((json.dumps(request) if isinstance(request, dict) else request).encode() + b'\n')
+        if lost: client.close()
+        trial.poll()
+        if lost: return
+        data = client.recv(16384)
+        return json.loads(data) if data else None
+try:
+    trial.bind()
+    trial.start(time.monotonic())
+    assert stat.S_IMODE(trial.directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(trial.path.stat().st_mode) == 0o600
+    status = dict(protocol=1, requestId='inspect', action='status')
+    first = exchange(status)
+    assert not first['checkpointReached'] and first['remainingSeconds'] == 901
+    assert first['generation'] == expected['generation'] and first['profile'] == expected['profile']
+    assert first['sourceSha'] == staged['sourceSha'] and first['stagedHandle'] == staged['handle']
+    assert first['trialId'] != MigrationTrial(intent, 901).binding['trialId']
+    target = {key: first[key] for key in ('trialId', 'transactionId', 'environmentId')}
+    extend = dict(target, protocol=1, requestId='add', action='extend', seconds=899)
+    for key in target:
+        assert exchange(dict(extend, **{key:'other'}))['result'] == 'stale'
+    for value in (0, -1, True, 1.0, '1', 1801):
+        assert exchange(dict(extend, seconds=value))['result'] == 'invalid'
+    assert exchange(dict(extend, extra=True))['result'] == 'invalid'
+    assert exchange(dict(target, protocol=1, requestId='stop', action='stop', confirm=1))['result'] == 'invalid'
+    assert exchange(json.dumps(extend)[:-1] + ', "seconds": 1}') is None
+    assert exchange('not-json') is None
+    clock[0] = 90
+    checkpoint = exchange(status)
+    assert checkpoint['checkpointReached'] and checkpoint['elapsedSeconds'] == 90 and checkpoint['remainingSeconds'] == 811
+    exchange(extend, lost=True)
+    replay = exchange(extend)
+    assert replay['replayed'] and replay['budgetSeconds'] == 1800 and replay['remainingSeconds'] == 1710
+    assert exchange(dict(extend, seconds=1))['result'] == 'conflict'
+    assert exchange(dict(target, protocol=1, requestId='add', action='stop', confirm=True))['result'] == 'conflict'
+    assert exchange(dict(extend, requestId='over', seconds=1))['result'] == 'limit'
+    clock[0] = 1800
+    assert exchange(dict(extend, requestId='late', seconds=1))['result'] == 'closed'
+    assert exchange(dict(target, protocol=1, requestId='stop', action='stop', confirm=True))['result'] == 'closed'
+    assert not trial.stopped
+finally:
+    trial.close()
+assert not os.path.lexists(trial.path)
+trial.directory.mkdir(mode=0o700)
+try:
+    trial.directory.chmod(0o755)
+    try: MigrationTrial(intent, 901).bind()
+    except RuntimeError: pass
+    else: raise AssertionError('Unsafe socket directory was accepted')
+finally: trial.directory.rmdir()
+`;
+      await runPython(`${helperDefinitions}\n${setup}\n${scenario}`, [f.directory, "success"], {
+        encoding: "utf8",
+        timeout: 10000,
+      });
+    } finally {
+      await f.cleanup();
+    }
+  });
   it("pairs and restores without scanning database or profile contents", async () => {
     const f = await fixture();
     try {
@@ -5287,6 +5578,15 @@ print('kernel-errors-and-races')
       `${kernelCliHarness()}\n` +
         String.raw`
 for argv in [
+    ['--manifest','/unread','--launch','--migration-seconds','1'],
+    ['--manifest','/unread','--activate','plan','--migration-seconds','1','--extended-migration'],
+    ['--manifest','/unread','--activate','plan','--migration-seconds','1','--migration-seconds','2'],
+    *[['--manifest','/unread','--activate','plan','--migration-seconds',value] for value in ('0','-1','1801','1.5','+1','１２','1_0','')],
+    ['--manifest','/unread','--launch','--extended-migration'],
+    ['--manifest','/unread','--manual-install','plan','--extended-migration'],
+    ['--manifest','/unread','--claim-activation','request','--extended-migration'],
+    ['--manifest','/unread','--settle-interrupted-activation','x','--extended-migration'],
+    ['--process-identity','4321','--extended-migration'],
     ['--process-identity','0'], ['--process-identity','-1'], ['--process-identity','2147483648'],
     ['--process-identity','1.0'], ['--process-identity','+1'], ['--process-identity','１２'],
     ['--process-identity','4321','--manifest','/unread'], ['--process-identity','4321','--launch'],

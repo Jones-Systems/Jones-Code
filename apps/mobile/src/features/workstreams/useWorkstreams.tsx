@@ -78,6 +78,7 @@ export function useMobileWorkstreams(
   );
   const routedUnseenByThreadKey = state.routedUnseenByThreadKey;
   const routedUnseenThreadKeys = new Set(routedUnseenByThreadKey?.keys());
+  const alwaysShowThreadKeys = new Set(state.alwaysShowThreadKeys);
   const workstreamColors = new Map(state.workstreams.map(({ id, color }) => [id, color]));
   const acknowledgeRouted = (arrivals: readonly PersonalRoutedArrivalRef[]) =>
     binding?.controller.acknowledgeRouted(arrivals) ?? Promise.resolve({ accepted: false });
@@ -101,6 +102,7 @@ export function useMobileWorkstreams(
     collapsedKeys,
     confirmedUnassignedKeys,
     routedUnseenThreadKeys,
+    alwaysShowThreadKeys,
     getRoutedRowProps: (thread: PersonalThreadRef) => {
       const arrival = routedUnseenByThreadKey?.get(personalThreadKey(thread));
       return {
@@ -113,6 +115,7 @@ export function useMobileWorkstreams(
       [...state.assignmentsByThreadKey],
       grouped.groups.map(({ workstream }) => workstream.id),
       [...(routedUnseenByThreadKey ?? [])],
+      [...alwaysShowThreadKeys],
       [...workstreamColors],
     ]),
     toggleGroup: (key: string) =>
