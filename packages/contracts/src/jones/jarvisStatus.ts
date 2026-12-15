@@ -23,7 +23,7 @@ export const JarvisAvailabilitySchema = Schema.Literals(["connected", "offline",
 export type JarvisAvailability = typeof JarvisAvailabilitySchema.Type;
 
 // Keep these values in sync with Voice Control Plane's closed DeliveryCode enum.
-export const JARVIS_DELIVERY_CODES = [
+const JARVIS_DELIVERY_CODES = [
   "transcription_failed",
   "upload_unknown",
   "screenshot_stage_failed",
@@ -123,7 +123,7 @@ export function sameJarvisStatus(
   );
 }
 
-export const JARVIS_CONTROL_ACTIONS = ["pause", "resume", "cancel", "off", "start"] as const;
+const JARVIS_CONTROL_ACTIONS = ["pause", "resume", "cancel", "off", "start"] as const;
 export const JarvisControlActionSchema = Schema.Literals(JARVIS_CONTROL_ACTIONS);
 
 export const JarvisControlRequestSchema = Schema.Struct({
