@@ -148,7 +148,105 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   let checkpointState = checkpoint.state();
   let checkpointSince = now();
   let closed = false;
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+  // One record per closed-gate episode: the history that shows how often and how long reads wait.
+  type GateEpisode = {
+    readonly start: number;
+    readonly startProgress: ReturnType<CheckpointReaderAdmission["snapshot"]>["progress"];
+    state: CheckpointState["state"];
+    since: number;
+    readonly heldMs: Record<"pressure" | "truncate" | "uncertain", number>;
+    truncateAttempts: number;
+    pressureLaneAdmissions: number;
+    readonly timeouts: Record<SqliteReadPriority, number>;
+    readonly peakQueued: Record<SqliteReadPriority, number>;
+  };
+  let episode: GateEpisode | undefined;
+  let shortEpisodes = 0;
+  // Pressure means the log reached its limit while copying catches up. Writes are held, so a
+  // read that starts now sees the final frame and cannot hold back that copy. Until the final
+  // reset is first tried, the reserved slot keeps taking interactive reads; background reads
+  // and shared slots stay held. After a reset attempt everything waits, so reads cannot starve it.
+  const pressureLane = () =>
+    episode !== undefined && episode.truncateAttempts === 0 && checkpoint.state() === "pressure";
+  const heldByCheckpoint = (priority: SqliteReadPriority) =>
+    !checkpoint.isOpen() && !(priority === "interactive" && pressureLane());
   const depth = () => queues.interactive.length + queues.background.length;
+  const notePeak = () => {
+    if (episode === undefined) return;
+    for (const priority of ["interactive", "background"] as const) {
+      episode.peakQueued[priority] = Math.max(
+        episode.peakQueued[priority],
+        queues[priority].length,
+      );
+    }
+  };
+  const reportEpisode = (ended: GateEpisode, time: number) => {
+    const durationMs = Math.round(time - ended.start);
+    const timeouts = ended.timeouts.interactive + ended.timeouts.background;
+    if (durationMs < 100 && timeouts === 0) {
+      shortEpisodes++;
+      return;
+    }
+    const fields = {
+      durationMs,
+      pressureMs: Math.round(ended.heldMs.pressure),
+      truncateMs: Math.round(ended.heldMs.truncate),
+      uncertainMs: Math.round(ended.heldMs.uncertain),
+      truncateAttempts: ended.truncateAttempts,
+      pressureLaneAdmissions: ended.pressureLaneAdmissions,
+      timeouts: { ...ended.timeouts },
+      peakQueued: { ...ended.peakQueued },
+      atClose: ended.startProgress,
+      shortEpisodesSinceLastReport: shortEpisodes,
+    };
+    shortEpisodes = 0;
+    try {
+      runSync(
+        durationMs >= 1000 || timeouts > 0
+          ? Effect.logWarning("SQLite reader admission was held for a checkpoint", fields)
+          : Effect.logInfo("SQLite reader admission was held for a checkpoint", fields),
+      );
+    } catch {
+      // Diagnostics must not change admission.
+    }
+  };
+  const trackEpisode = (time: number) => {
+    const state = checkpoint.state();
+    const open = checkpoint.isOpen();
+    if (episode === undefined) {
+      if (open) return;
+      let startProgress: GateEpisode["startProgress"] = null;
+      try {
+        startProgress = checkpoint.snapshot().progress;
+      } catch {}
+      episode = {
+        start: time,
+        startProgress,
+        state,
+        since: time,
+        heldMs: { pressure: 0, truncate: 0, uncertain: 0 },
+        truncateAttempts: state === "truncate" ? 1 : 0,
+        pressureLaneAdmissions: 0,
+        timeouts: { interactive: 0, background: 0 },
+        peakQueued: { interactive: 0, background: 0 },
+      };
+      notePeak();
+      return;
+    }
+    const previous = episode.state;
+    if (previous === "pressure" || previous === "truncate" || previous === "uncertain") {
+      episode.heldMs[previous] += time - episode.since;
+    }
+    if (state === "truncate" && previous !== "truncate") episode.truncateAttempts++;
+    episode.state = state;
+    episode.since = time;
+    if (open) {
+      const ended = episode;
+      episode = undefined;
+      reportEpisode(ended, time);
+    }
+  };
   const unlink = (waiter: Waiter) => {
     const queue = queues[waiter.priority];
     const index = queue.indexOf(waiter);
@@ -197,7 +295,8 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     waiter.done = true;
     unlink(waiter);
     const time = now();
-    const reason = checkpoint.isOpen() ? "queue-timeout" : "checkpoint-held";
+    const reason = heldByCheckpoint(waiter.priority) ? "checkpoint-held" : "queue-timeout";
+    if (episode !== undefined) episode.timeouts[waiter.priority]++;
     // Sample only at expiry, before observers can re-enter admission. Never read SQLite here.
     annotateTimeout(waiter, time, reason);
     observe({
@@ -220,15 +319,19 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     return undefined;
   };
   const dispatch = () => {
-    if (closed || !checkpoint.isOpen()) return;
+    if (closed) return;
+    const open = checkpoint.isOpen();
+    const lane = !open && pressureLane();
+    if (!open && !lane) return;
     // Reserve slot zero exclusively; shared slots always elect background first.
-    for (let slot = 0; slot < slots.length; slot++) {
+    for (let slot = 0; slot < (lane ? 1 : slots.length); slot++) {
       if (occupied[slot] || slots[slot]!.available?.() === false) continue;
       const waiter =
         slot === 0
           ? elect(queues.interactive)
           : (elect(queues.background) ?? elect(queues.interactive));
       if (waiter === undefined) continue;
+      if (lane && episode !== undefined) episode.pressureLaneAdmissions++;
       occupied[slot] = true;
       mark(slot, "starting");
       waiter.done = true;
@@ -247,6 +350,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       }
       observe({ ...labels, phase: "queue", durationMs: now() - waiter.start });
     }
+    if (!open) return;
     for (const priority of ["interactive", "background"] as const) {
       const eligible = priority === "interactive" ? slots : slots.slice(1);
       const offset = priority === "interactive" ? 0 : 1;
@@ -267,18 +371,22 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       checkpointState = checkpoint.state();
       checkpointSince = time;
     }
+    trackEpisode(time);
     for (const queue of Object.values(queues)) {
       for (const waiter of queue) {
-        if (checkpoint.isOpen() && waiter.checkpointStart !== undefined) {
+        const held = heldByCheckpoint(waiter.priority);
+        if (!held && waiter.checkpointStart !== undefined) {
           waiter.checkpointMs += time - waiter.checkpointStart;
           waiter.checkpointStart = undefined;
-        } else if (!checkpoint.isOpen() && waiter.checkpointStart === undefined) {
+        } else if (held && waiter.checkpointStart === undefined) {
           waiter.checkpointStart = time;
         }
       }
     }
     dispatch();
   });
+  // A pool can open while a checkpoint already holds admission.
+  trackEpisode(now());
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       closed = true;
@@ -337,7 +445,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
             priority,
             start,
             deadline: start + timeout,
-            checkpointStart: checkpoint.isOpen() ? undefined : now(),
+            checkpointStart: heldByCheckpoint(priority) ? now() : undefined,
             checkpointMs: 0,
             timer: undefined,
             done: false,
@@ -350,6 +458,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           };
           waiting = waiter;
           queues[priority].push(waiter);
+          notePeak();
           // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- This queue-owned real-time deadline outlives caller masking and is cleared on election, cancellation or shutdown.
           waiter.timer = NodeTimers.setTimeout(() => expire(waiter), timeout);
           dispatch();

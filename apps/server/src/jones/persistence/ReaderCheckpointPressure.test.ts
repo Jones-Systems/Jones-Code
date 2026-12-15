@@ -14,6 +14,7 @@ import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { withReadPriority } from "@t3tools/shared/jones/sqliteReadPriority";
 import { afterEach, vi } from "vite-plus/test";
 import {
   blockBehindReader,
@@ -190,7 +191,9 @@ it.effect.each([128, 32] as const)(
           );
         } else {
           const spans: Array<ReadonlyMap<string, unknown>> = [];
+          // Background reads stay held under pressure; the reserved slot keeps interactive reads moving.
           const failure = yield* count.pipe(
+            withReadPriority("background"),
             Effect.provideService(Statement.SpanPropagationEnabled, true),
             Effect.provideService(Statement.CurrentTransformer, (statement, _sql, _fiber, span) => {
               spans.push(span.attributes);
@@ -217,6 +220,12 @@ it.effect.each([128, 32] as const)(
             },
           });
           assert.lengthOf(readers(), 1, "checkpoint admission must precede a free slot's startup");
+          assert.deepEqual(
+            yield* count,
+            [{ count: 2 }],
+            "pressure must still admit interactive reads on the reserved slot",
+          );
+          assert.lengthOf(readers(), 1, "the pressure lane must not start a shared slot");
           const recovered = yield* recover(fixture, releasePin);
           assert.equal(recovered.log, recovered.checkpointed);
         }
