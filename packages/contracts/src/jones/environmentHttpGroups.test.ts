@@ -484,6 +484,7 @@ it("keeps install-plan details additive for legacy update decoders and missing c
       },
       pendingCount: 2,
       failedQualificationCount: 1,
+      cancelledQualificationCount: 3,
     },
   };
   expect(decodeBaseJonesUpdateState(additive)).toEqual(base);
