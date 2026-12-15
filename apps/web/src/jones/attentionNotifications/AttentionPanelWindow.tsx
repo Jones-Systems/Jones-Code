@@ -4,7 +4,7 @@ import { AttentionNotificationDock } from "./AttentionNotificationDock";
 import { getAttentionPanelBridge } from "./attentionPanelBridge";
 import type { AttentionEntry } from "./attentionStack";
 import { useGuardHoldHandlers } from "./guardHoldActions";
-import { useAnswerDraftBridge, useAttentionStack } from "./useAttentionStack";
+import { useAttentionStack, useAttentionSurface } from "./useAttentionStack";
 
 /**
  * The root of the desktop pop-out window: only the requests popped out to it, filling the
@@ -12,9 +12,9 @@ import { useAnswerDraftBridge, useAttentionStack } from "./useAttentionStack";
  * Closing the window docks everything back, so no question is left answerable nowhere.
  */
 export function AttentionPanelWindow() {
-  useAnswerDraftBridge();
-  const stack = useAttentionStack("popout");
-  const { entries, dockBack } = stack;
+  const stack = useAttentionStack();
+  const popout = useAttentionSurface(stack, "popout");
+  const { entries, dockBack } = popout;
   const guardHolds = useGuardHoldHandlers();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns popped-out requests to the main window when this window goes away
@@ -43,11 +43,11 @@ export function AttentionPanelWindow() {
         entries={entries}
         surface="popout"
         layout="fill"
-        tombstones={stack.tombstones}
+        tombstones={popout.tombstones}
         onOpenThread={onOpenThread}
-        onTogglePopout={stack.dockBack}
-        onHide={stack.hide}
-        onDismissTombstone={stack.dismissTombstone}
+        onTogglePopout={dockBack}
+        onHide={popout.hide}
+        onDismissTombstone={popout.dismissTombstone}
         destructive={guardHolds}
       />
     </main>

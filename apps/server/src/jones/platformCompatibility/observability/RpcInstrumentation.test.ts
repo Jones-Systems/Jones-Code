@@ -23,8 +23,14 @@ import { RPC_REQUIRED_SCOPES } from "../../../auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "../../../auth/RpcAuthorization.ts";
 import {
   RpcInstrumentation,
-  rpcInstrumentationLayer,
+  makeRpcInstrumentationLayer,
 } from "../../../observability/RpcInstrumentation.ts";
+
+// Upstream builds the middleware per socket with the client's identity; these cases have none.
+const rpcInstrumentationLayer = makeRpcInstrumentationLayer({
+  userAgent: undefined,
+  surface: undefined,
+});
 
 type WsRpcMethod = keyof typeof RPC_REQUIRED_SCOPES;
 

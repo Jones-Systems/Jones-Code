@@ -5,6 +5,8 @@ import {
   INGRESS_TRANSCRIPT_EXCERPT_MAX_LENGTH,
   IngressProvenance,
   IngressChannel,
+  MessageOrigin,
+  MessageOriginsEvent,
   UNATTESTED_INGRESS_PROVENANCE,
   ingressTrustTierForChannel,
   ingressTrustTierRank,
@@ -113,5 +115,51 @@ describe("ingress trust ordering", () => {
   it("gives queue dispatches without provenance the unattested record", () => {
     expect(decode(UNATTESTED_INGRESS_PROVENANCE)).toEqual(UNATTESTED_INGRESS_PROVENANCE);
     expect(UNATTESTED_INGRESS_PROVENANCE.trustTier).toBe("unattested");
+  });
+});
+
+describe("MessageOrigin and MessageOriginsEvent", () => {
+  const decodeOrigin = Schema.decodeUnknownSync(MessageOrigin);
+  const decodeEvent = Schema.decodeUnknownSync(MessageOriginsEvent);
+
+  it("round-trips a public message origin without voice transcript fields", () => {
+    const origin = decodeOrigin({
+      messageId: "msg-1",
+      channel: "voice_wake",
+      originLabel: "Jarvis · MacBook",
+    });
+    expect(origin).toEqual({
+      messageId: "msg-1",
+      channel: "voice_wake",
+      originLabel: "Jarvis · MacBook",
+    });
+    expect(() =>
+      decodeOrigin({ messageId: "msg-1", channel: "mobile_ui", originLabel: "   " }),
+    ).toThrow();
+  });
+
+  it("decodes snapshot and upsert events", () => {
+    expect(
+      decodeEvent({
+        type: "snapshot",
+        threadId: "thread-1",
+        origins: [{ messageId: "msg-1", channel: "mobile_ui", originLabel: "Mobile" }],
+      }),
+    ).toEqual({
+      type: "snapshot",
+      threadId: "thread-1",
+      origins: [{ messageId: "msg-1", channel: "mobile_ui", originLabel: "Mobile" }],
+    });
+    expect(
+      decodeEvent({
+        type: "upsert",
+        threadId: "thread-1",
+        origin: { messageId: "msg-2", channel: "voice_wake", originLabel: "Jarvis" },
+      }),
+    ).toEqual({
+      type: "upsert",
+      threadId: "thread-1",
+      origin: { messageId: "msg-2", channel: "voice_wake", originLabel: "Jarvis" },
+    });
   });
 });

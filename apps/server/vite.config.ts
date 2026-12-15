@@ -16,6 +16,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
+import { serverTestCompileCacheEnv } from "./src/jones/serverTestStartup/compileCacheEnv.ts";
 
 // NSIS install time tracks file count, not bytes.
 import { seaAssets } from "../../scripts/jones/serverParallelism/seaAssets.ts";
@@ -200,8 +201,12 @@ export default mergeConfig(
       // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
       fileParallelism: false,
       sequence: { sequencer: WeightedShardSequencer },
+      // Workers start with Node's compile cache on; compileCache.setup.ts removes it from test env.
+      env: serverTestCompileCacheEnv(process.env),
+      // Test processes of one run share the migration template captured by the first to migrate.
+      globalSetup: ["./src/jones/serverTestStartup/migrationTemplateStore.globalSetup.ts"],
       setupFiles: [
-        // Before the other server setup files, so their imports use the cache too.
+        // Before the other server setup files; it removes the compile cache variables above.
         "./src/jones/serverTestStartup/compileCache.setup.ts",
         "./src/testUtils/gitConfig.setup.ts",
         "./src/testUtils/managedServiceEnv.setup.ts",

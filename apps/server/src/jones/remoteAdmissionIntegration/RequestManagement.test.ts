@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import {
   AuthAdministrativeScopes,
   AuthRequestsManageScope,
@@ -42,6 +42,12 @@ import { isRemoteAdmissionOwner } from "./owner.ts";
 import { syntheticReceiverAuth } from "./receiver.testkit.ts";
 import { requestManagementHttpApiLayer } from "./requestManagementHttp.ts";
 import * as RequestsMcp from "./requestManagementMcp.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { OwnerRequestEdit } from "@t3tools/contracts/jones/requestManagement";
+import * as NetService from "@t3tools/shared/Net";
+import { Command } from "effect/cli";
+import { makeRequestsCommand } from "./requestManagementCli.ts";
 
 const receiverEnvironmentId = EnvironmentId.make("test-receiver");
 const cli = {
@@ -759,3 +765,32 @@ it.effect(
       ).toBe(3);
     }).pipe(Effect.provide(layer)),
 );
+
+describe("requests CLI", () => {
+  it.effect("dismiss forwards acknowledgement only when explicitly requested", () =>
+    Effect.gen(function* () {
+      const submitted: unknown[] = [];
+      const run = Command.runWith(
+        makeRequestsCommand((_flags, input) => Effect.sync(() => void submitted.push(input))),
+        { version: "0.0.0" },
+      );
+      const expected = {
+        action: "dismiss",
+        id: "request-id",
+        receiverEnvironmentId: EnvironmentId.make("receiver"),
+        expectedRevision: "a".repeat(64),
+      } satisfies OwnerRequestEdit;
+      const args = [
+        "dismiss",
+        expected.id,
+        "--environment",
+        expected.receiverEnvironmentId,
+        "--revision",
+        expected.expectedRevision,
+      ];
+      yield* run(args);
+      yield* run([...args, "--acknowledge-unknown"]);
+      expect(submitted).toEqual([expected, { ...expected, acknowledgeUnknown: true }]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))),
+  );
+});

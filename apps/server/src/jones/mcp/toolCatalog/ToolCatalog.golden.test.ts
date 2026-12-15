@@ -90,6 +90,7 @@ import {
   verifySums,
 } from "../../testing/PinnedFixtures.testkit.ts";
 import * as ThreadSelfConfiguration from "../../threadConfiguration/ThreadSelfConfiguration.ts";
+import { ThreadChecklistService } from "../../threadChecklists/ThreadChecklistService.ts";
 import * as WorkstreamFleetPeerTools from "../../workstreams/personal/fleetPeerTools.ts";
 import * as PersonalWorkstreams from "../../workstreams/personal/service.ts";
 
@@ -117,6 +118,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(DispatcherSlotService)({}),
   Layer.mock(GuardHoldService)({}),
   Layer.mock(ThreadSelfConfiguration.ThreadSelfConfiguration)({}),
+  Layer.mock(ThreadChecklistService)({}),
   Layer.mock(AssetSigner)({}),
   Sqlite.layerMemory,
   Layer.mock(Receipts.CommandReceiptStoreV2)({}),

@@ -11,7 +11,7 @@ import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import type * as Tracer from "effect/Tracer";
 import createIntents from "../persistence/Migrations/117_JonesRemoteDelegationIntents.ts";
-import indexTasks from "../persistence/Migrations/195_JonesRemoteDelegationTaskIndex.ts";
+import indexTasks from "../persistence/Migrations/198_JonesRemoteDelegationTaskIndex.ts";
 import * as Store from "./IntentStore.ts";
 import type { LinkedMessageOrigin } from "../peerTransport/LinkedMessageOrigin.ts";
 import { commandId, envelope, layer } from "./RemoteDelegation.testkit.ts";

@@ -10,6 +10,7 @@ import * as ProcessRunner from "../../processRunner.ts";
 import * as HostService from "./HostService.ts";
 import * as HostServiceConfig from "./HostServiceConfig.ts";
 
+import { historyMirrorCommand } from "../historyMirror/cli.ts";
 import { installDoctorCommand } from "../updates/installDoctorCli.ts";
 import { installRecoveryCommand } from "../updates/installRecoveryCli.ts";
 
@@ -280,6 +281,7 @@ export const jonesCommand = Command.make("jones").pipe(
   Command.withSubcommands([
     installRecoveryCommand,
     installDoctorCommand,
+    historyMirrorCommand,
     Command.make("host").pipe(
       Command.withSubcommands([stage, setup, adopt, adoptSystem, status, routeRemove]),
     ),

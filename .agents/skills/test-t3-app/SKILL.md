@@ -15,14 +15,16 @@ the panel reports unavailable, explain the blocker and stop verification.
 Do not install or switch to another automation system. For native mobile
 testing, use [test-t3-mobile](../test-t3-mobile/SKILL.md). For separately
 qualified Linux Electron app-window evidence, see
-[capture-ui-evidence](../capture-ui-evidence/SKILL.md); it does not replace the
-Browser-panel route for shared-renderer work.
+[capture-ui-evidence](../capture-ui-evidence/SKILL.md). For automated before/after
+PR evidence for the shared renderer, use `vp run visuals:*` and the advisory
+[Jones PR visuals workflow](../../../.github/workflows/jones-pr-visuals.yml).
 
 ## Start the app
 
 Reuse this task's healthy dev server. Otherwise run `vp run dev` from the
 repository root and retain its terminal session. Use the worktree's ignored
-`.t3` state and read the actual ports and pairing URL from the dev-runner output.
+`.t3` state and read the actual ports and base directory from the dev-runner
+output.
 Never run against `~/.t3/userdata` or set `VITE_HTTP_URL` or `VITE_WS_URL`.
 
 Test with meaningful project and thread data. Read
@@ -47,10 +49,15 @@ model, such as Haiku for Claude or Luna for Codex.
 ## Use the Browser panel
 
 Call `preview_status`, then `preview_open` if the Browser panel is
-closed. Navigate to the complete startup pairing URL once with
-`preview_navigate`, then use `preview_snapshot` and T3's interaction tools.
-If the token was consumed or expired, run `node apps/server/src/bin.ts pair`
-for a fresh one. Keep using the same tab.
+closed. Generate a fresh private pairing URL from the repository root:
+
+```sh
+node apps/server/src/bin.ts pair --base-dir <printed-base-directory>
+```
+
+Navigate to the complete URL once with `preview_navigate`, then use
+`preview_snapshot` and T3's interaction tools. If the token was consumed or
+expired, rerun the command with the same base directory and reuse the tab.
 
 ## Verify and retain
 
@@ -65,6 +72,6 @@ Keep the server, state, and panel available while the user inspects or iterates.
 An assistant turn ending is not teardown. Stop only processes you started,
 using retained terminal sessions or captured PIDs.
 
-When sharing is requested, start with `vp run dev --share` and give the user
-a fresh complete pairing URL that you have not consumed. Keep other credentials
-out of screenshots, commits, and replies.
+When sharing is requested, start with `vp run dev --share` and use the printed
+base directory to generate a fresh complete pairing URL for the user. Keep
+other credentials out of screenshots, commits, and replies.

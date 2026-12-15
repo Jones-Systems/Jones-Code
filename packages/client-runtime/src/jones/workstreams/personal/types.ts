@@ -47,6 +47,7 @@ export interface PersonalEnvironmentState {
   readonly status: PersonalEnvironmentStatus;
   readonly confirmed: boolean; // false while showing a cached snapshot
   readonly supportsRoutedUnseen?: boolean;
+  readonly supportsAlwaysShow?: boolean;
   readonly workstreamCount: number; // live definitions on that environment
   /** Live definitions reported by this environment, including its cached snapshot when offline. */
   readonly workstreams?: readonly PersonalWorkstreamView[];
@@ -66,6 +67,8 @@ export interface PersonalWorkstreamsState {
    */
   readonly autoAssignedThreadKeys?: ReadonlySet<string>;
   readonly routedUnseenByThreadKey?: ReadonlyMap<string, PersonalWorkstreamRoutedArrival>;
+  readonly alwaysShowThreadKeys?: ReadonlySet<string>;
+  readonly pendingAlwaysShowThreadKeys?: ReadonlySet<string>;
   readonly canCreate: boolean; // some environment is writable
   readonly canSetNameIcon?: boolean;
   readonly canSnooze?: boolean;
@@ -110,6 +113,7 @@ export type PersonalWorkstreamsAction =
   | "delete"
   | "assign"
   | "unassign"
+  | "alwaysShow"
   | "cancelOperation"
   | "manageFleet"
   | "resolveOperation";
@@ -170,6 +174,8 @@ export interface PersonalWorkstreamsController {
   ): Promise<PersonalResult<PersonalWorkstreamView>>;
   remove(id: string): Promise<PersonalResult<void>>;
   assign(thread: PersonalThreadRef, workstreamId: string | null): Promise<PersonalResult<void>>;
+  canAlwaysShow?(thread: PersonalThreadRef): boolean;
+  setAlwaysShow?(thread: PersonalThreadRef, alwaysShow: boolean): Promise<PersonalResult<boolean>>;
   acknowledgeRouted?(
     arrivals: readonly PersonalRoutedArrivalRef[],
   ): Promise<PersonalRoutedAcknowledgment>;
