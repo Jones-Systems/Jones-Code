@@ -198,6 +198,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.pullRequestsLabelCandidates]: "pull-requests",
   [WS_METHODS.pullRequestsSetLabels]: "pull-requests",
   [WS_METHODS.issuesList]: "issues",
+  [WS_METHODS.issuesSummaries]: "issues",
   [WS_METHODS.issuesDetail]: "issues",
   [WS_METHODS.issuesComments]: "issues",
   [WS_METHODS.issuesTemplates]: "issues",
@@ -328,13 +329,25 @@ const RPC_AGGREGATES = {
   "jones.historyMirror.setRoute": "historyMirror",
   "attentionInbox.list": "attentionInbox",
   "attentionInbox.subscribe": "attentionInbox",
+  "messageOrigins.list": "ingressProvenance",
+  "messageOrigins.subscribe": "ingressProvenance",
   "guardHold.list": "attentionInbox",
   "guardHold.resolve": "attentionInbox",
+  "threadChecklist.get": "threadChecklist",
+  "threadChecklist.subscribe": "threadChecklist",
+  "threadChecklist.upsert": "threadChecklist",
+  "threadChecklist.addItem": "threadChecklist",
+  "threadChecklist.updateItem": "threadChecklist",
+  "threadChecklist.removeItem": "threadChecklist",
+  "threadChecklist.reorderItems": "threadChecklist",
+  "threadChecklist.setTitle": "threadChecklist",
+  "threadChecklist.clear": "threadChecklist",
   "workstreamsPersonal.subscribe": "workstreamsPersonal",
   "workstreamsPersonal.members": "workstreamsPersonal",
   "workstreamsPersonal.put": "workstreamsPersonal",
   "workstreamsPersonal.assign": "workstreamsPersonal",
   "workstreamsPersonal.acknowledgeRouted": "workstreamsPersonal",
+  "workstreamsPersonal.setAlwaysShow": "workstreamsPersonal",
   "workstreamsPersonal.request": "workstreamsPersonal",
   "workstreamsPersonal.cancel": "workstreamsPersonal",
   "workstreamsPersonal.fleet": "workstreamsPersonal",
@@ -359,36 +372,51 @@ export class RpcInstrumentation extends RpcMiddleware.Service<RpcInstrumentation
   "t3/server/RpcInstrumentation",
 ) {}
 
-export const rpcInstrumentationLayer = Layer.succeed(RpcInstrumentation)((effect, { rpc }) => {
-  const method = rpc._tag;
-  const measured = effect.pipe(
-    withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
-  );
+const MAX_USER_AGENT_LENGTH = 256;
 
-  if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
-    return measured.pipe(Effect.provideService(References.TracerEnabled, false));
-  }
-  // The ambient span is the socket's `GET /ws` request, open for the whole connection. Parenting
-  // every call to it grows one trace past the collector's per-trace limit, which then drops it.
-  return Effect.currentParentSpan.pipe(
-    Effect.option,
-    Effect.flatMap((connection) =>
-      measured.pipe(
-        Effect.withSpan(`${RPC_SPAN_PREFIX}.${method}`, {
-          root: true,
-          links: Option.match(connection, {
-            onNone: () => [],
-            onSome: (span) => [{ span, attributes: {} }],
+/** Built once per socket so every call's span names the client that sent it. */
+export const makeRpcInstrumentationLayer = (client: {
+  readonly userAgent: string | undefined;
+  readonly surface: string | undefined;
+}) => {
+  const connectionAttributes = {
+    ...DEFAULT_RPC_SPAN_ATTRIBUTES,
+    ...(client.userAgent
+      ? { "user_agent.original": client.userAgent.slice(0, MAX_USER_AGENT_LENGTH) }
+      : {}),
+    ...(client.surface === undefined ? {} : { "t3.client.surface": client.surface }),
+  };
+  return Layer.succeed(RpcInstrumentation)((effect, { rpc }) => {
+    const method = rpc._tag;
+    const measured = effect.pipe(
+      withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
+    );
+
+    if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
+      return measured.pipe(Effect.provideService(References.TracerEnabled, false));
+    }
+    // The ambient span is the socket's `GET /ws` request, open for the whole connection. Parenting
+    // every call to it grows one trace past the collector's per-trace limit, which then drops it.
+    return Effect.currentParentSpan.pipe(
+      Effect.option,
+      Effect.flatMap((connection) =>
+        measured.pipe(
+          Effect.withSpan(`${RPC_SPAN_PREFIX}.${method}`, {
+            root: true,
+            links: Option.match(connection, {
+              onNone: () => [],
+              onSome: (span) => [{ span, attributes: {} }],
+            }),
+            attributes: {
+              ...connectionAttributes,
+              "rpc.method": method,
+              "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
+              // Streaming spans last for the subscription. Trace queries can exclude them from latency.
+              "rpc.stream": RpcSchema.isStreamSchema(rpc.successSchema),
+            },
           }),
-          attributes: {
-            ...DEFAULT_RPC_SPAN_ATTRIBUTES,
-            "rpc.method": method,
-            "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
-            // Streaming spans last for the subscription. Trace queries can exclude them from latency.
-            "rpc.stream": RpcSchema.isStreamSchema(rpc.successSchema),
-          },
-        }),
+        ),
       ),
-    ),
-  );
-});
+    );
+  });
+};

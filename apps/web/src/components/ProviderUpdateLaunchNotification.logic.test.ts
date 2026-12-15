@@ -969,9 +969,10 @@ describe("getProviderUpdateRunToastView", () => {
         run("Laptop", "codex", succeeded),
       ]),
     ).toEqual({
+      // One provider updated on two machines counts once.
       type: "success",
-      title: "2 providers updated",
-      description: "New sessions will use the updated providers.",
+      title: "Provider updated",
+      description: "New sessions will use the updated provider.",
     });
     expect(
       getProviderUpdateRunToastView([

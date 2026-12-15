@@ -49,8 +49,14 @@ const QUIET_TURNS = 16;
 
 export interface StoryOptions extends Pick<
   ProviderReplayHarness.ProviderReplayLayerOptions,
-  "threadGroupsEnabled" | "continueThreadsAfterServerUpdate" | "responseStreamingMode"
+  | "threadGroupsEnabled"
+  | "continueThreadsAfterServerUpdate"
+  | "responseStreamingMode"
+  | "startRefusalProbeLayer"
+  | "useProductionThreadManagement"
 > {
+  /** Stop at this event's durable receipt, before claiming its outbox effects. */
+  readonly deferEffectsAfter?: Extract<Step, { _tag: "Emit" }>["event"];
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
 }
@@ -74,6 +80,7 @@ const run = Effect.fn("Story.run")(function* (
   {
     name,
     defaultModel,
+    deferEffectsAfter,
     providers,
     ...harnessOptions
   }: StoryOptions & {
@@ -301,6 +308,7 @@ const run = Effect.fn("Story.run")(function* (
         if (built.end === "eof") yield* Queue.end(turn.session);
         else if (built.end !== undefined) yield* Queue.fail(turn.session, built.end);
         if (built.ingested !== undefined) yield* awaitRecorded(afterSequence, built.ingested);
+        if (built.ingested !== undefined && step.event === deferEffectsAfter) return;
         return yield* settle;
       }
       case "Projection": {
@@ -309,6 +317,28 @@ const run = Effect.fn("Story.run")(function* (
         const projection = yield* projectionOf(orchestrator, threadId);
         return yield* Effect.try({
           try: () => step.check(projection),
+          catch: (cause) =>
+            new StepFailed({
+              message: cause instanceof Error ? cause.message : String(cause),
+              label: threadId,
+            }),
+        });
+      }
+      case "Shell": {
+        const threadId = resolve(step.threadId);
+        touched.add(threadId);
+        const shell = yield* orchestrator
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        if (shell === null) {
+          return yield* new StepFailed({ message: `no shell for ${threadId}`, label: threadId });
+        }
+        const index = yield* orchestrator
+          .listActiveShellIndex()
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        const entry = index.find((candidate) => candidate.id === threadId);
+        return yield* Effect.try({
+          try: () => step.check(shell, entry === undefined ? null : { mayBeLive: entry.mayBeLive }),
           catch: (cause) =>
             new StepFailed({
               message: cause instanceof Error ? cause.message : String(cause),

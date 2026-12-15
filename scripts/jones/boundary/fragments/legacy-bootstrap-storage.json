@@ -3,7 +3,7 @@
   "feature": "legacy-bootstrap-storage",
   "jonesOwnedPaths": [
     "apps/server/src/jones/legacyBootstrap/Decision.ts",
-    "apps/server/src/jones/legacyBootstrap/Decision.test.ts",
+    "apps/server/src/jones/legacyBootstrap/Transaction.test.ts",
     "apps/server/src/jones/legacyBootstrap/Integrity.ts",
     "apps/server/src/jones/legacyBootstrap/Integrity.test.ts",
     "apps/server/src/jones/legacyBootstrap/LegacyBootstrapLaunch.ts",
@@ -15,11 +15,9 @@
     "apps/server/src/jones/legacyBootstrap/Storage.ts",
     "apps/server/src/jones/legacyBootstrap/Storage.test.ts",
     "apps/server/src/jones/legacyBootstrap/StorageSchema.ts",
-    "apps/server/src/jones/legacyBootstrap/StorageSchema.test.ts",
     "apps/server/src/jones/legacyBootstrap/TerminalCleanupWorker.ts",
     "apps/server/src/jones/legacyBootstrap/TerminalCleanupWorker.test.ts",
     "apps/server/src/jones/legacyBootstrap/Transaction.ts",
-    "apps/server/src/jones/legacyBootstrap/Transaction.test.ts",
     "apps/server/src/jones/legacyBootstrap/Transaction.integration.test.ts"
   ],
   "hookPaths": [

@@ -216,6 +216,7 @@ describe("main-owned monitor lifetime and drafts", () => {
     expect(store.register(row.environmentId)).toBeNull();
     ack!();
     await retired;
+    expect(store.register(row.environmentId)).toBeNull();
     store.observeCatalog(new Set());
     const next = store.register(row.environmentId)!;
     expect(next.environmentEpoch).toBe(1);
@@ -230,6 +231,44 @@ describe("main-owned monitor lifetime and drafts", () => {
       reason: null,
     });
     expect(store.results.size).toBe(0);
+  });
+  it.each(["before", "after"])(
+    "re-registers on acknowledgment when the catalog publishes removal %s cleanup and re-adds early",
+    async (order) => {
+      const { store, row } = setup();
+      const id = row.environmentId;
+      const catalog = new Set([id]);
+      store.observeCatalog(catalog);
+      const ack = Promise.withResolvers<void>();
+      const registered: number[] = [];
+      const refresh = () => {
+        const lifetime = store.register(id);
+        if (lifetime) registered.push(lifetime.environmentEpoch);
+      };
+      store.bindInvalidator(async (frame) => {
+        await ack.promise;
+        return { ...frame, type: "environmentInvalidated" };
+      }, refresh);
+      if (order === "before") store.observeCatalog(new Set());
+      const retired = store.retire(id);
+      if (order === "after") store.observeCatalog(new Set());
+      store.observeCatalog(catalog);
+      refresh();
+      expect(registered).toEqual([]);
+      ack.resolve();
+      await retired;
+      expect(registered).toEqual([1]);
+      expect(store.fence.accepts(row)).toBe(false);
+    },
+  );
+  it("remembers catalog removal before cleanup even when the ID returns after the ack", async () => {
+    const { store, row } = setup();
+    store.observeCatalog(new Set([row.environmentId]));
+    store.observeCatalog(new Set());
+    await store.retire(row.environmentId);
+    store.observeCatalog(new Set([row.environmentId]));
+    expect(store.register(row.environmentId)?.environmentEpoch).toBe(1);
+    expect(store.fence.accepts(row)).toBe(false);
   });
   it("keeps registration fenced when native invalidation fails instead of leaking the old account", async () => {
     const { store, row } = setup();

@@ -610,6 +610,16 @@ NodeTest.test("every tracked file a suite transitively imports selects that suit
   );
 });
 
+NodeTest.test("hosted server scheduling changes require full Linux qualification", () => {
+  for (const file of [
+    "server-hosted-lanes.mjs",
+    "server-hosted-parallel.vitest.mjs",
+    "server-hosted-run.mjs",
+  ]) {
+    NodeAssert.ok(isFull(selectOne("scripts/jones/ci/" + file)), file);
+  }
+});
+
 NodeTest.test("root manifests, lockfile, tsconfigs and Vite configs select the full graph", () => {
   const rootConfigs = graph.tracked.filter((file) =>
     /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json|vite\.config\.[cm]?[jt]s|\.pnpmfile\.cjs)$/.test(

@@ -101,6 +101,18 @@ const notificationReasonLabels: Readonly<Record<string, string>> = {
   interrupted: msg("Launch interrupted"),
 };
 
+function formatOutcomeReason(raw: string, resolve: MessageResolver): string {
+  const mapped = Object.hasOwn(notificationReasonLabels, raw)
+    ? notificationReasonLabels[raw]
+    : undefined;
+  if (mapped !== undefined) return resolve(mapped);
+  if (!raw.includes(" ") && raw.includes("_")) {
+    const spaced = raw.replaceAll("_", " ");
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  }
+  return raw;
+}
+
 // A creation receipt confirms the thread exists. It says nothing about delivery of its first message.
 export function notificationResultDetail(item: Item, resolve: MessageResolver = m): string | null {
   if (item.outcome === "created") {
@@ -118,15 +130,35 @@ export function notificationResultDetail(item: Item, resolve: MessageResolver = 
   if (!raw) {
     return item.outcome === "unknown" ? resolve(msg("Outcome unconfirmed · do not resend")) : null;
   }
-  const mapped = Object.hasOwn(notificationReasonLabels, raw)
-    ? notificationReasonLabels[raw]
-    : undefined;
-  if (mapped !== undefined) return resolve(mapped);
-  if (!raw.includes(" ") && raw.includes("_")) {
-    const spaced = raw.replaceAll("_", " ");
-    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  return formatOutcomeReason(raw, resolve);
+}
+
+/**
+ * Supplementary post-decision detail for a resolved notification row. Uses only outcome evidence
+ * so a prior hold reason (such as evaluator unavailability) is never mistaken for a dispatch failure.
+ */
+export function resolvedOutcomeDetail(item: Item, resolve: MessageResolver = m): string | null {
+  if (
+    item.record.status === "held" ||
+    item.record.status === "denied" ||
+    item.record.status === "cancelled"
+  ) {
+    return null;
   }
-  return raw;
+  const unconfirmedFallback = resolve(msg("Outcome unconfirmed · do not resend"));
+  if (isLaunchResultItem(item)) {
+    if (!item.outcome || item.outcome === "awaiting") return null;
+    const detail = notificationResultDetail(item, resolve);
+    if (!detail) return null;
+    if (item.outcome === "unknown" && detail === unconfirmedFallback) return null;
+    return detail;
+  }
+  if (!item.dispatchResult || item.dispatchResult.outcome === "success") return null;
+  const raw = item.dispatchResult.message?.trim() || item.dispatchResult.reasonCode?.trim() || null;
+  if (!raw) return null;
+  const formatted = formatOutcomeReason(raw, resolve);
+  if (item.dispatchResult.outcome === "unknown" && formatted === unconfirmedFallback) return null;
+  return formatted;
 }
 
 const contradictionExplanations: Readonly<Record<string, string>> = {

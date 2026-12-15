@@ -142,7 +142,9 @@ export const makeGraph = Effect.fn("SharedAdmissionFixture.makeGraph")(function*
   };
 });
 
-export const fixture = Effect.fn("SharedAdmissionFixture.fixture")(function* () {
+export const fixture = Effect.fn("SharedAdmissionFixture.fixture")(function* <E = never>(
+  prepareLocalB?: (sql: SqlClient.SqlClient) => Effect.Effect<void, E>,
+) {
   // Exactly this fresh root belongs to this fixture; consumers close first,
   // before its registered release removes synthetic databases and workspaces.
   const directory = yield* Effect.acquireRelease(
@@ -171,6 +173,8 @@ export const fixture = Effect.fn("SharedAdmissionFixture.fixture")(function* () 
   const commonB = yield* openSql(commonPath);
   const localA = yield* openSql(aDb);
   const localB = yield* openSql(bDb);
+  // Prepare the empty app database before the bridge adds its own schema and enrollment.
+  if (prepareLocalB !== undefined) yield* prepareLocalB(localB);
   const observations = Context.get(yield* Layer.build(Physical.layer), Protocol.ScopeObservation);
   const physicalFile = fileIdentity(commonPath);
   const binding: Journal.JournalBinding = {

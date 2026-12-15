@@ -13,6 +13,7 @@
     "apps/web/src/jones/remoteAgentLineage/subagentSummary.ts",
     "apps/web/src/jones/remoteAgentLineage/subagentSummary.test.ts",
     "apps/web/src/jones/remoteAgentLineage/SubagentEnvironmentBadge.tsx",
+    "apps/web/src/jones/remoteAgentLineage/SubagentTag.tsx",
     "apps/web/src/jones/remoteAgentLineage/SubagentHoverTooltip.tsx",
     "apps/web/src/jones/remoteAgentLineage/SubagentGroupHoverCard.tsx",
     "apps/web/src/jones/remoteAgentLineage/SubagentGroupHoverCard.browser.test.tsx"
@@ -26,6 +27,14 @@
     "apps/web/src/components/chat/ThreadRelationshipsControl.agents.browser.test.tsx"
   ],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/ThreadContextChip.tsx",
+      "to": "apps/web/src/jones/remoteAgentLineage/SubagentTag.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/MarkdownThreadLink.tsx",
+      "to": "apps/web/src/jones/remoteAgentLineage/SubagentTag.tsx"
+    },
     {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/remoteAgentLineage/useParentLink.ts"

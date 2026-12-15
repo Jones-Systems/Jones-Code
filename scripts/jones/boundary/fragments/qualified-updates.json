@@ -2,7 +2,6 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "qualified-updates",
   "jonesOwnedPaths": [
-    "apps/server/src/jones/cloud/servicePreflightResult.test.ts",
     "apps/server/src/jones/cli/managedRuntime.ts",
     "apps/server/src/jones/cli/managedRuntime.test.ts",
     "apps/web/src/jones/updates/clientUpdateBanner.tsx",
@@ -69,6 +68,8 @@
     "apps/server/src/jones/updates/http.ts",
     "apps/server/src/jones/updates/migrationPlan.test.ts",
     "apps/server/src/jones/updates/migrationPlan.ts",
+    "apps/server/src/jones/updates/nativeAuthorityTransition.test.ts",
+    "apps/server/src/jones/updates/nativeAuthorityTransition.ts",
     "apps/server/src/jones/updates/nativePreparation.ts",
     "apps/server/src/jones/updates/nativePreparation.test.ts",
     "apps/server/src/jones/updates/nativeWriterStartup.ts",
@@ -117,7 +118,6 @@
     "apps/desktop/src/jones/updates/jonesColdDarwinLayout.ts",
     "apps/desktop/src/jones/updates/jonesColdDarwinLayout.test.ts",
     "apps/server/src/jones/cloud/capturedProcess.ts",
-    "apps/server/src/jones/cloud/capturedProcess.test.ts",
     "apps/server/src/jones/cloud/servicePreflightResult.ts",
     "apps/server/src/jones/cloud/stoppedServerOwnership.ts",
     "apps/server/src/jones/cloud/stoppedServerOwnership.test.ts",
@@ -129,7 +129,6 @@
     "apps/web/src/jones/updates/ProductionExactSourceUpdateAction.tsx",
     "apps/web/src/jones/updates/fixtures/exact-source-fixture.tsx",
     "apps/web/src/jones/updates/installedSourceComparison.ts",
-    "apps/web/src/jones/updates/installedSourceComparison.test.ts",
     "apps/server/src/jones/updates/sourceRelation.ts",
     "apps/server/src/jones/updates/sourceRelation.test.ts",
     "apps/web/src/jones/updates/installedSourceObservation.ts",
@@ -560,6 +559,10 @@
     {
       "from": "apps/server/src/cloud/selfUpdate.ts",
       "to": "apps/server/src/jones/updateContinuity/Runtime.ts"
+    },
+    {
+      "from": "apps/server/src/binMain.ts",
+      "to": "apps/server/src/jones/updates/nativeAuthorityTransition.ts"
     },
     {
       "from": "apps/server/src/bin.ts",

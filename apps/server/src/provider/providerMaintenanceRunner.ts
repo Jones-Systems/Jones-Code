@@ -10,6 +10,7 @@ import {
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { applyHomebrewUpgradeRefreshEnv } from "@t3tools/provider-core/server/jones/homebrewApiLatestVersion";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -126,6 +127,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
           ...stripAppImageRuntimeEnv(yield* HostProcess.Environment),
           ...input.env,
         };
+        if (input.homebrew) applyHomebrewUpgradeRefreshEnv(environment);
         if (input.homebrew && environment.HOMEBREW_CURLRC === undefined) {
           // Let curl fail a stalled fetch while Homebrew still owns the install and its locks.
           environment.HOMEBREW_CURLRC = yield* Effect.gen(function* () {

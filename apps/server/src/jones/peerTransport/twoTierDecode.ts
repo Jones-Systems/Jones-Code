@@ -4,7 +4,7 @@ import {
   type CapabilityGate,
   type DegradedDecodeItem,
   type DegradedDecodeReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/fallback";
 import * as Data from "effect/Data";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";

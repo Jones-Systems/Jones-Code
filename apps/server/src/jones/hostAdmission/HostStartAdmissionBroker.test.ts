@@ -20,6 +20,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -482,9 +483,17 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       assert.isTrue(yield* worker.runOnce(limits));
       const pending = Option.getOrThrow(yield* outbox.get("a"));
       assert.equal(pending.attemptCount, 0);
-      yield* TestClock.adjust("5 seconds");
-      assert.isFalse(yield* worker.runActionOnce(limits));
-      assert.isFalse(yield* worker.runOnce(limits));
+      const sql = yield* SqlClient.SqlClient;
+      const changes = sql<{ readonly count: number }>`SELECT total_changes() AS count`.pipe(
+        Effect.map((rows) => rows[0]!.count),
+      );
+      const before = yield* changes;
+      for (let tick = 0; tick < 20; tick++) {
+        yield* TestClock.adjust("250 millis");
+        assert.isFalse(yield* worker.runActionOnce(limits));
+        assert.isFalse(yield* worker.runOnce(limits));
+      }
+      assert.equal(yield* changes, before);
       assert.deepEqual(Option.getOrThrow(yield* outbox.get("a")), pending);
       const deadline = Option.getOrThrow(yield* worker.nextClaimableAt());
       assert.isAbove(DateTime.toEpochMillis(deadline), 5_000);
@@ -495,6 +504,35 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       assert.isTrue(yield* worker.runOnce(limits));
       assert.deepEqual(started, ["a", "b"]);
       assert.equal((yield* broker.snapshot)?.activeStarts, 0);
+    }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect("recovers at the scheduled deadline if another lane consumes the release wake", () =>
+    Effect.gen(function* () {
+      const { outbox, started, release, makeWorker } = yield* capacityFixture;
+      const worker = yield* makeWorker();
+      yield* outbox.enqueue([pendingStart("missed")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      const deadline = Option.getOrThrow(yield* worker.nextClaimableAt());
+      assert.equal(DateTime.toEpochMillis(deadline), 30_000);
+      const sleeping = yield* Deferred.make<void>();
+      yield* EffectWorker.runDaemonWithOptions({
+        concurrency: 1,
+        livenessPollIntervalMs: 60_000,
+      }).pipe(
+        Effect.provideService(EffectWorker.OrchestrationEffectWorkerV2, {
+          ...worker,
+          awaitWork: Deferred.succeed(sleeping, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(sleeping);
+      yield* release;
+      yield* outbox.awaitAvailable;
+      yield* TestClock.adjust("29999 millis");
+      assert.deepEqual(started, []);
+      yield* TestClock.adjust("1 millis");
+      assert.deepEqual(started, ["missed"]);
     }).pipe(Effect.provide(capacityLayer)),
   );
 

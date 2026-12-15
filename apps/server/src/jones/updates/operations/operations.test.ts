@@ -23,6 +23,7 @@ import {
   type PreparationSupervisor,
 } from "../preparation/supervisor.ts";
 import { preparationLifecycle } from "../preparation/lifecycle.ts";
+import { readReleasedLedger } from "../preparation/releasedLedger.ts";
 import { preparationJobsDirectory } from "../preparation/protocol.ts";
 import { sweepPreparationLeftovers } from "../preparation/sweep.ts";
 import { sourceWorkerCommand } from "../preparation/Preparation.testkit.ts";
@@ -1070,7 +1071,7 @@ describe("target operations", () => {
           // A crash can leave scratch with a reservation and no logical owner. Cleanup still
           // requires the exact job lock and positive release evidence.
           const scratch = NodePath.join(preparationJobsDirectory(f.base), jobId);
-          await NodeFSP.mkdir(scratch, { recursive: true });
+          await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
           const swept = await sweepPreparationLeftovers({
             baseDir: f.base,
             cacheRoot,
@@ -1643,7 +1644,7 @@ it.each(["transfer", "native-effects"] as const)(
         await launch.started({ pid, processGroup: pid });
         await lifecycle.effects(pid, phase);
         const scratch = NodePath.join(preparationJobsDirectory(f.base), jobId);
-        await NodeFSP.mkdir(scratch, { recursive: true });
+        await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
         await f.ledger.accept(input);
         await f.ledger.transition(input.operationId, (r) => ({ ...r, phase: "running", jobId }));
         const supervisor = () =>
@@ -1966,7 +1967,7 @@ it("creates no idle or standing-hold sweep jobs, then coalesces release into one
     await launch.started({ pid, processGroup: pid });
     await lifecycle.effects(pid, "transfer");
     const scratch = NodePath.join(preparationJobsDirectory(f.base), jobId);
-    await NodeFSP.mkdir(scratch, { recursive: true });
+    await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
     const kill = process.kill.bind(process);
     let live = true;
     const probe = vi.spyOn(process, "kill").mockImplementation((requested, signal) => {
@@ -1997,10 +1998,14 @@ it("creates no idle or standing-hold sweep jobs, then coalesces release into one
         });
         await operations.sweep(); // Startup demand, despite the hold.
         const history = NodePath.join(f.base, "runtime", "jones-preparation", "lifecycle");
+        // Every job ever started, whether its tombstone remains or was compacted.
         const names = async () =>
-          (await NodeFSP.readdir(history))
-            .filter((name) => !name.endsWith(".effects.json"))
-            .toSorted();
+          [
+            ...(await NodeFSP.readdir(history))
+              .filter((name) => !name.endsWith(".effects.json"))
+              .map((name) => name.slice(0, -".json".length)),
+            ...(await readReleasedLedger(f.base)),
+          ].toSorted();
         const locks = async () =>
           (await NodeFSP.readdir(NodePath.join(f.base, "runtime", "jones-preparation")))
             .filter((name) => name.startsWith("job-owner-"))
@@ -2019,7 +2024,8 @@ it("creates no idle or standing-hold sweep jobs, then coalesces release into one
       live = false;
       await Promise.all([operations.sweep(), operations.sweep(), operations.sweep()]);
       expect(await names()).toHaveLength(3);
-      expect(await locks()).toHaveLength(3);
+      // The cleanup compacts both released jobs; only its own owner lock remains.
+      expect(await locks()).toHaveLength(1);
       expect(f.updater.admissionHeld()).toBe(false);
       await expect(NodeFSP.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
       const idle = await names();

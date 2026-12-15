@@ -1,10 +1,10 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ProgressTripwire,
-  ThreadId,
   TripwireScopeKey,
   type EvaluateTripwiresInput,
   type TripwireThreadObservations,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 

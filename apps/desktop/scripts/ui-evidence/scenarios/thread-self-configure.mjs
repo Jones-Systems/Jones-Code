@@ -2,11 +2,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
 // The runner stages this entry as /harness/scenario.mjs and stages top-level
-// harness modules alongside it. Source imports retain the same support module.
+// harness modules and the support directory alongside it. Source imports retain the same modules.
+const staged = new URL(import.meta.url).pathname.endsWith("/scenario.mjs");
 const support = new URL(
-  new URL(import.meta.url).pathname.endsWith("/scenario.mjs")
-    ? "./thread-self-configure-support.mjs"
-    : "../thread-self-configure-support.mjs",
+  staged ? "./thread-self-configure-support.mjs" : "../thread-self-configure-support.mjs",
   import.meta.url,
 );
 const {
@@ -20,6 +19,10 @@ const {
   assertContinuity,
   assertFreshAdmission,
 } = await import(support.href);
+
+const { closeSettingsModal, configureFollowUpBehavior, waitForRowToSettle } = await import(
+  new URL(staged ? "./support/native-ui.mjs" : "../support/native-ui.mjs", import.meta.url).href
+);
 
 export default async function threadSelfConfigure(ctx) {
   const id = () => NodeCrypto.randomUUID();
@@ -55,10 +58,9 @@ export default async function threadSelfConfigure(ctx) {
     };
   };
   const open = async (name, target) => {
-    await ctx.page
-      .getByRole("button", { name: new RegExp("^" + name + "(?:,|$)") })
-      .first()
-      .click();
+    const row = ctx.page.getByRole("button", { name: new RegExp("^" + name + "(?:,|$)") }).first();
+    await waitForRowToSettle(row);
+    await row.click();
     await ctx.page.waitForFunction(
       (id) => location.pathname.includes(id) || location.hash.includes(id),
       target,
@@ -100,17 +102,10 @@ export default async function threadSelfConfigure(ctx) {
     );
     await ctx.step("Complete onboarding and register only synthetic A/B", async () => {
       await ctx.completeOnboarding();
-      await ctx.page.getByRole("button", { name: "Settings", exact: true }).click();
-      const followUp = ctx.page.getByRole("combobox", { name: "Follow-up behavior", exact: true });
-      await followUp.click();
-      await ctx.page.getByRole("option", { name: "Steer", exact: true }).click();
-      ctx.assert(
-        (await followUp.textContent()).trim() === "Steer",
-        "Disposable UI follow-up preference is Steer",
-      );
+      const settingsDialog = await configureFollowUpBehavior(ctx, "Steer");
       evidence.composerSubmission = {
         followUpBehavior: "steer",
-        configuredThrough: "native Settings / General / Follow-up behavior",
+        configuredThrough: "native Settings / Chat / Follow-up behavior",
         verifiedBeforeStart: true,
         ordinaryKey: "Enter",
         modelPickerChangedBeforeFollowup: false,
@@ -118,9 +113,7 @@ export default async function threadSelfConfigure(ctx) {
       };
       ctx.fixture.composerSubmission = evidence.composerSubmission;
       await ctx.capture("steer-preference");
-      await ctx.page
-        .getByRole("button", { name: "Back to conversation from Settings", exact: true })
-        .click();
+      await closeSettingsModal(settingsDialog);
       await ctx.registerSyntheticProvider(selectionA.instanceId);
       await ctx.registerSyntheticProvider(selectionB.instanceId);
       await ctx.dispatch({
@@ -150,6 +143,8 @@ export default async function threadSelfConfigure(ctx) {
           worktreePath: evidence.git.worktreePath,
         });
       evidence.controlBefore = await snapshot(controlId);
+      // The picker control is the last arrival; once it shows, seeding moves the target no further.
+      await ctx.page.locator(`li[data-thread-item$=":${pickerId}"]`).waitFor();
       await open(title, threadId);
       await picker().filter({ hasText: "Synthetic model A" }).waitFor();
       await picker().click();

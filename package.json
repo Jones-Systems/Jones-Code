@@ -64,6 +64,16 @@
     "typecheck:incremental": "node scripts/jones/incremental-typecheck/cli.ts",
     "ui:evidence": "node apps/desktop/scripts/ui-evidence.mjs",
     "test:ui-evidence": "node --test --test-concurrency=1 apps/desktop/scripts/ui-evidence/*.test.mjs",
+    "visuals:capture": "node scripts/jones/pr-visuals/cli.mjs capture",
+    "visuals:capture-e2e": "node scripts/jones/pr-visuals/cli.mjs capture-e2e",
+    "visuals:compare-html": "node scripts/jones/pr-visuals/cli.mjs compare-html",
+    "visuals:dispatch": "node scripts/jones/pr-visuals/cli.mjs dispatch",
+    "visuals:doctor": "node scripts/jones/pr-visuals/cli.mjs doctor",
+    "visuals:import": "node scripts/jones/pr-visuals/cli.mjs import",
+    "visuals:plan": "node scripts/jones/pr-visuals/cli.mjs plan",
+    "visuals:publish": "node scripts/jones/pr-visuals/cli.mjs publish",
+    "visuals:pull": "node scripts/jones/pr-visuals/cli.mjs pull",
+    "visuals:verify": "node scripts/jones/pr-visuals/cli.mjs verify",
     "dist:desktop:preview-companion": "node scripts/build-desktop-artifact.ts --variant preview-companion"
   },
   "devDependencies": {

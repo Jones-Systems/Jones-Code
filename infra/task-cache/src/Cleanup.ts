@@ -1,13 +1,19 @@
 import * as Effect from "effect/Effect";
+import { jonesCleanupBudget } from "../jones/cleanupBudget.ts";
 import * as Cache from "./Cache.ts";
 
-export const batchSize = 256;
+const upstreamCleanupBudget = { batchSize: 256, batches: 3 } as const;
 
-export const run = Effect.fn("TaskCache.cleanup")(function* () {
+export const budget = (jonesMode: boolean) =>
+  jonesMode ? jonesCleanupBudget : upstreamCleanupBudget;
+
+export const run = Effect.fn("TaskCache.cleanup")(function* (batches: number) {
   const cache = yield* Cache.Cache;
-  // Three full batches stay below D1’s 1,000-query invocation limit.
-  yield* Effect.all([cache.cleanup, cache.cleanup, cache.cleanup], {
-    concurrency: 3,
-    discard: true,
-  });
+  yield* Effect.all(
+    Array.from({ length: batches }, () => cache.cleanup),
+    {
+      concurrency: batches,
+      discard: true,
+    },
+  );
 });
