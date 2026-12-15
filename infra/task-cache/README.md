@@ -21,6 +21,34 @@ The production database’s `scopes` and `deployment` records control repository
 
 The CI read identity is named `ci-reader`. Its raw token belongs in the GitHub repository secret `T3_TASK_CACHE_READ_TOKEN`; `readers.json` maps that name to the token’s SHA-256 hex digest. To rotate it, replace that digest, deploy, then replace the GitHub secret. Keep the optional private `ci-reader.json` file as `{ "name": "ci-reader", "token": "…" }` for the smoke test to verify read-only restoration; without it, smoke uses the operator’s saved credential. Never commit these files. The read credential cannot upload artifacts or telemetry. Release jobs lack OIDC and their telemetry is not recorded.
 
+## Jones deployment
+
+`JONES_TASK_CACHE_PROFILE=jones` deploys a separate `JonesTaskCache` stack for `Jones-Systems/Jones-Code`: the `jones-task-cache` Worker, D1 databases and R2 buckets, with state in the Cloudflare state store `jones-task-cache-state`. It never shares names, state or credentials with the `T3TaskCache` stack, and unset variables leave the upstream deployment unchanged.
+
+| Input                                           | Meaning                                                                                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Required. The account ID pins the state store and resources to one account.                                                                                                                                                    |
+| `READER_KEYS`                                   | Required. `{"ci-reader":"<sha256 hex of the read token>"}`.                                                                                                                                                                    |
+| `DEVELOPER_KEYS`                                | Required. `{}` is the OIDC-only production setting.                                                                                                                                                                            |
+| `ALLOWED_WRITER_WORKFLOW_REFS`                  | Required. Comma- or space-separated `Jones-Systems/Jones-Code/.github/workflows/<file>.yml@refs/heads/main`.                                                                                                                   |
+| `AXIOM_TOKEN` or `AXIOM_API_KEY`                | Optional. Without one, or with `TASK_CACHE_DISABLE_AXIOM=1`, the Axiom provider, observability resources, dashboard output and Worker exporter are all omitted. D1 savings, cleanup schedules and `/telemetry` are unaffected. |
+
+Jones deployments never read `~/.config/t3-task-cache`, and deployment fails before any Cloudflare call when a registry or the workflow list is missing or malformed. Jones resources are created rather than adopted, and migration `0003` drops the cache tables of whatever database it runs against. The D1 provider still treats an existing database with the same name as ours, so the first deployment must go through a plan that creates both D1 databases and both R2 buckets.
+
+```sh
+cd infra/task-cache
+export JONES_TASK_CACHE_PROFILE=jones CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=…
+export READER_KEYS='{"ci-reader":"…"}' DEVELOPER_KEYS='{}'
+export ALLOWED_WRITER_WORKFLOW_REFS='Jones-Systems/Jones-Code/.github/workflows/ci.yml@refs/heads/main'
+alchemy plan --stage prod
+alchemy deploy --stage prod
+node scripts/seed-jones-scope.mjs --database-id <index database UUID> --worker-url <deployed Worker URL>
+```
+
+The seed script registers the `t3code` scope with endpoint `https://<worker-host>/projects/t3code` (no trailing slash or credentials), repository `Jones-Systems/Jones-Code` (ID `1394424242`, owner `320115260`), branch `refs/heads/main` and `pull_requests = 0`. It checks the database name through the Cloudflare API, inserts only a missing row, leaves a matching row untouched, rejects any identity drift or foreign scope, and reads back both `scopes` and `deployment`. `--dry-run` only reads, and `--print-sql` prints the statement without a network call.
+
+Clients read with the `X-Jones-Task-Cache-Read-Token` header (`VP_REMOTE_CACHE_HEADER_X_JONES_TASK_CACHE_READ_TOKEN`) and a clean endpoint, so the token never appears in a URL or in the OIDC audience. The header authorizes fetches and downloads only; uploads and telemetry need GitHub OIDC or a developer credential. Shared writes accept only a `push` to `refs/heads/main` from the pinned repository whose `workflow_ref` is in the allowlist, and pull requests never write them.
+
 ## Add a contributor or machine
 
 ```sh

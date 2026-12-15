@@ -13,6 +13,7 @@ import * as NativeClients from "./NativeClients.ts";
 import * as Savings from "./Savings.ts";
 import type { ProtocolBindings } from "./protocolTypes.ts";
 import * as Resources from "./resources.ts";
+import * as JonesConfig from "../jones/workerConfig.ts";
 
 export class Worker extends Cloudflare.Worker<Worker, {}>()("Cache") {}
 
@@ -31,6 +32,8 @@ export const layer = Worker.make(
     const nativeClients = yield* Cloudflare.R2.ReadWriteBucket(yield* Resources.NativeClients);
     const developerKeys = yield* Config.Redacted("DEVELOPER_KEYS");
     const readerKeys = yield* Config.Redacted("READER_KEYS");
+    // Jones deployment: pinned repository identity and writer workflow allowlist.
+    const writerPolicy = yield* JonesConfig.writerPolicy;
     const reads = yield* Cloudflare.RateLimit("READ_LIMITER", {
       namespaceId: "1001",
       simple: { limit: 600, period: 60 },
@@ -48,6 +51,7 @@ export const layer = Worker.make(
         readerKeys: Redacted.value(readerKeys),
         readLimit: yield* reads.raw,
         storeLimit: yield* writes.raw,
+        writerPolicy,
       });
     });
     const nativeRuntime = NativeClients.layer.pipe(
@@ -105,10 +109,13 @@ export const layer = Worker.make(
       Cloudflare.R2.ReadWriteBucketBinding,
       Cloudflare.Workers.RateLimitBinding,
       Cloudflare.Workers.CronEventSourceLive,
+      // The deployment profile's single Axiom decision gates the resources and the exporter together.
       Layer.unwrap(
-        Effect.map(Observability, ({ traces, token }) =>
-          Axiom.Telemetry({ serviceName: "t3-task-cache", traces, token }),
-        ),
+        Effect.gen(function* () {
+          if (!(yield* JonesConfig.axiomEnabled)) return Layer.empty;
+          const { traces, token } = yield* Observability;
+          return Axiom.Telemetry({ serviceName: "t3-task-cache", traces, token });
+        }),
       ),
     ]),
   ),

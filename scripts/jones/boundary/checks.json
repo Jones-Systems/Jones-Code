@@ -7959,6 +7959,22 @@
         "vp test run --root apps/web --config vite.config.ts --project browser src/lib/bootError.browser.test.ts --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-task-cache-isolated-deployment",
+      "tests": [
+        "infra/task-cache/jones/cacheAuth.test.ts",
+        "infra/task-cache/jones/clientEndpoint.test.ts",
+        "infra/task-cache/jones/credentials.test.ts",
+        "infra/task-cache/jones/deploymentProfile.test.ts",
+        "infra/task-cache/jones/seedCli.test.ts",
+        "infra/task-cache/jones/seedScope.test.ts",
+        "infra/task-cache/jones/writerAuth.test.ts"
+      ],
+      "commands": [
+        "vp test run --root infra/task-cache jones --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

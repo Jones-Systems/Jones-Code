@@ -4,7 +4,11 @@ import "vite-plus/test/config";
 import packageJson from "./package.json" with { type: "json" };
 
 // Keep the database module mock and fake clock in fresh forks.
-const isolatedTests = ["src/Cache.test.ts", "src/telemetryAuth.test.ts"];
+const isolatedTests = [
+  "src/Cache.test.ts",
+  "src/telemetryAuth.test.ts",
+  "jones/writerAuth.test.ts",
+];
 
 const maxWorkers = 3;
 

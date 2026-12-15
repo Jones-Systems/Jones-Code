@@ -9,6 +9,8 @@ import * as Savings from "./Savings.ts";
 import type { ProtocolBindings } from "./protocolTypes.ts";
 import * as Admission from "./Admission.ts";
 import { developerIdentity } from "./developerAuth.ts";
+import { hasReadToken, readerIdentity } from "../jones/readerAuth.ts";
+import type { WriterPolicy } from "../jones/writerPolicy.ts";
 
 const decodeSummary = Schema.decodeEffect(Schema.fromJsonString(Summary));
 
@@ -27,6 +29,8 @@ export class Bindings extends Context.Service<
     readonly readerKeys: string;
     readonly readLimit: Cloudflare.RateLimit;
     readonly storeLimit: Cloudflare.RateLimit;
+    // Jones deployment only: pinned repository identity and the writer workflow allowlist.
+    readonly writerPolicy?: WriterPolicy | undefined;
   }
 >()("@t3tools/task-cache/Cache/Bindings") {}
 
@@ -102,14 +106,18 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new CacheError({ status: 404, reason: "unknown_route" });
       }
-      if (!request.headers.has("authorization"))
+      // The read-token header can satisfy reads only; uploads and telemetry still need Authorization.
+      if (
+        !request.headers.has("authorization") &&
+        !(hasReadToken(request) && !writing && operation !== "telemetry")
+      )
         return yield* new CacheError({ status: 401, reason: "missing_identity" });
       const developer = yield* developerIdentity(request, bindings.developerKeys);
       if (writing || operation === "telemetry") {
         if (developer === null)
           return yield* new CacheError({ status: 403, reason: "invalid_identity" });
       } else {
-        const reader = developer ?? (yield* developerIdentity(request, bindings.readerKeys));
+        const reader = yield* readerIdentity(request, developer, bindings.readerKeys);
         if (typeof reader !== "string")
           return yield* new CacheError({ status: 403, reason: "read_denied" });
       }
@@ -152,7 +160,7 @@ const make = Effect.gen(function* () {
                 let identity = developer ?? undefined;
                 if (identity === undefined) {
                   identity = yield* protocol("telemetry_auth", () =>
-                    authorizeTelemetry(request, scope, keys),
+                    authorizeTelemetry(request, scope, keys, bindings.writerPolicy),
                   );
                 }
                 yield* checkLimit(operation);
@@ -194,7 +202,9 @@ const make = Effect.gen(function* () {
                 const now = yield* Clock.currentTimeMillis;
                 const identity =
                   developer === undefined
-                    ? yield* protocol("write_auth", () => authorizeCacheWrite(request, scope, keys))
+                    ? yield* protocol("write_auth", () =>
+                        authorizeCacheWrite(request, scope, keys, bindings.writerPolicy),
+                      )
                     : {
                         exp: Math.floor(now / 1000) + 900,
                         repository_id: scope.repository_id,
