@@ -49,6 +49,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  WORKTREE_SETUP_STAGE_ORDER,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -62,6 +63,7 @@ import {
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadLaunchInput,
   type ProviderDriverKind,
   type ProviderInteractionMode,
   type ThreadGroup,
@@ -178,6 +180,7 @@ export interface ThreadLaunchInput {
   readonly runSetupScript?: boolean;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
+  readonly projectCheckStartedAt?: string;
   readonly projectId: ProjectId;
   readonly title: string;
   readonly generateTitle?: boolean;
@@ -225,6 +228,7 @@ type PreparationInput = Pick<
   | "runSetupScript"
   | "syncPrimaryOnFreshFetch"
   | "linkOrigin"
+  | "projectCheckStartedAt"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string | undefined };
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
@@ -312,6 +316,15 @@ export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBas
 ) {
   override get message(): string {
     return `Base ref "${this.baseRef}" does not resolve to a commit in project "${this.projectTitle}" (${this.workspaceRoot}).`;
+  }
+}
+
+export class ThreadLaunchBaseRefRequiredError extends Schema.TaggedError<ThreadLaunchBaseRefRequiredError>()(
+  "ThreadLaunchBaseRefRequiredError",
+  {},
+) {
+  override get message(): string {
+    return "Select a base branch before sending in New worktree mode.";
   }
 }
 
@@ -429,8 +442,11 @@ export class ThreadLaunchService extends Context.Service<
       readonly parentWorktreePath: string | null;
     }) => Effect.Effect<ReadonlyArray<{ readonly path: string }> | undefined, TaskFolderError>;
     readonly resolveClientWorkspaceStrategy: (
-      input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy">,
-    ) => Effect.Effect<ThreadLaunchWorkspaceStrategy>;
+      input: Pick<OrchestrationV2ThreadLaunchInput, "projectId" | "workspaceStrategy"> &
+        Partial<
+          Pick<OrchestrationV2ThreadLaunchInput, "commandId" | "reuseExistingThread" | "threadId">
+        >,
+    ) => Effect.Effect<ThreadLaunchWorkspaceStrategy, ThreadLaunchBaseRefRequiredError>;
     readonly retryPreparation: (
       input: ThreadLaunchPreparationInput,
     ) => Effect.Effect<
@@ -861,18 +877,47 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   const resolveClientWorkspaceStrategy: ThreadLaunchService["Service"]["resolveClientWorkspaceStrategy"] =
     Effect.fn("ThreadLaunchService.resolveClientWorkspaceStrategy")(function* (input) {
       const strategy = input.workspaceStrategy;
-      if (strategy.type !== "worktree" || (strategy.repositories ?? []).length > 0) return strategy;
+      if (strategy.type !== "worktree") return strategy;
+      // The client's plain-project base applies only when the project root is not a Git repository.
+      const { plainProjectBaseRef, ...worktree } = strategy;
+      const plainProjectWorktree =
+        worktree.baseRef === undefined && plainProjectBaseRef !== undefined
+          ? { ...worktree, baseRef: plainProjectBaseRef }
+          : worktree;
       // A missing root reads as "not a Git repository" and would silently downgrade to a root launch.
       const rootProject = yield* projects.getById(input.projectId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
       if (rootProject !== undefined) yield* ensureProjectRoot(rootProject, input.projectId);
-      if (!(yield* isNonGitProject(input.projectId))) return strategy;
+      if (!(yield* isNonGitProject(input.projectId))) {
+        if (worktree.baseRef !== undefined) return worktree;
+        // A retry of a launch that was already accepted keeps going; a new one must name a base.
+        if (input.commandId !== undefined) {
+          const receipt = yield* receipts
+            .getByCommandId(
+              input.reuseExistingThread
+                ? initialMessageCommandId(input.commandId)
+                : input.commandId,
+            )
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (
+            Option.isSome(receipt) &&
+            receipt.value.status === "accepted" &&
+            receipt.value.commandType ===
+              (input.reuseExistingThread ? "message.dispatch" : "thread.create") &&
+            (input.threadId === undefined || receipt.value.threadId === input.threadId)
+          ) {
+            return { ...worktree, baseRef: plainProjectBaseRef ?? "HEAD" };
+          }
+        }
+        return yield* new ThreadLaunchBaseRefRequiredError();
+      }
+      if ((worktree.repositories ?? []).length > 0) return plainProjectWorktree;
       const plan = yield* taskFolders
         .plan({ projectId: input.projectId })
         .pipe(Effect.orElseSucceed(() => undefined));
-      return plan === null ? { type: "root" } : strategy;
+      return plan === null ? { type: "root" } : plainProjectWorktree;
     });
 
   /**
@@ -1005,7 +1050,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
         baseRef: input.workspaceStrategy.baseRef ?? null,
-        stages: ["fetch", "checkout", "submodules", "setup-script", "agent"],
+        stages: WORKTREE_SETUP_STAGE_ORDER,
+        ...(input.projectCheckStartedAt && { projectCheckStartedAt: input.projectCheckStartedAt }),
         fiber: yield* Effect.fiber,
       });
     } else if (reused !== undefined) {
@@ -1120,9 +1166,9 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           Effect.map((settings) => resolveProjectSettings(settings, input.projectId).settings),
           Effect.orElseSucceed(() => null),
         );
-        if (settings?.branchNamingMode === "static") {
+        if (settings?.branchNamingMode === "static" || settings?.branchNamingMode === "custom") {
           branch = formatGeneratedBranchName(branch.slice(-8), {
-            mode: "static",
+            mode: settings.branchNamingMode,
             prefix: settings.branchNamePrefix,
             instructions: "",
           });
@@ -2720,6 +2766,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                   threadId: candidateThreadId,
                   projectId: input.projectId,
                   title: input.title,
+                  ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
                   modelSelection: input.modelSelection,
                   runtimeMode: input.runtimeMode,
                   interactionMode: input.interactionMode,

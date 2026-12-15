@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The harness hashes with node:crypto and observes through node:sqlite, so it adds no dependency.
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeWorkerThreads from "node:worker_threads";
 import * as C from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -14,7 +15,6 @@ import * as Logger from "effect/Logger";
 import * as Random from "effect/Random";
 import * as References from "effect/References";
 import * as Scheduler from "effect/Scheduler";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -108,7 +108,7 @@ const SETTLE_RECEIPTS = `SELECT command_id AS id FROM orchestration_command_rece
   WHERE command_id LIKE 'settle:%' AND status = 'accepted' ORDER BY 1`;
 const HIGH_WATER = "SELECT COALESCE(MAX(sequence), 0) AS n FROM orchestration_events";
 
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = (value: unknown) => JSON.stringify(value);
 const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 
 type Dep = Record<"id" | "state" | "observation", string> & {
@@ -139,9 +139,11 @@ let databases = 0;
 /**
  * One migrated shared-cache in-memory database for a run of histories. This scope keeps it
  * alive, so a simulated restart really closes the server's connection and opens a new one.
+ * Shared cache spans the process, so the name carries the thread that runs the histories.
  */
 export const makeDatabase = Effect.gen(function* () {
-  const database = `file:wake-settle-sim-${++databases}?mode=memory&cache=shared`;
+  const name = `wake-settle-sim-${NodeWorkerThreads.threadId}-${++databases}`;
+  const database = `file:${name}?mode=memory&cache=shared`;
   const keeper = yield* connect(database, yield* Effect.scope);
   yield* withTestMigrationTemplate(runMigrations()).pipe(
     Effect.provideService(SqlClient.SqlClient, keeper),
@@ -658,6 +660,14 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
   return { seed, digest: sha256(encodeJson([trace, deps(), asks(), wakes()])), trace, counts };
 });
 
+/** Sets V8's stack trace depth for this thread and returns the previous depth. */
+const stackDepth = (depth: number) =>
+  Effect.sync(() => {
+    const previous = Error.stackTraceLimit;
+    Error.stackTraceLimit = depth;
+    return previous;
+  });
+
 /** Runs one seeded history and checks every invariant after every step. */
 export const runHistory = (database: Database, seed: number, steps = 16) => {
   // The reactor's message ids and retry jitter stay inside the seeded history.
@@ -677,5 +687,8 @@ export const runHistory = (database: Database, seed: number, steps = 16) => {
     Effect.provide(TestClock.layer()),
     // Fibers resume on microtasks, so a history never waits on the event loop.
     Effect.provideService(Scheduler.Scheduler, new Scheduler.MixedScheduler("sync")),
+    // Effect.fn captures a call-site stack at every definition and call unless the depth is 0.
+    // No history reads one; a violation carries its seed, step and trace instead.
+    (run) => Effect.acquireUseRelease(stackDepth(0), () => run, stackDepth),
   );
 };

@@ -101,6 +101,7 @@ export function bridgeFixture() {
   } satisfies DesktopSuperwhisperBridge;
   return {
     bridge,
+    root,
     emit: (event: SuperwhisperEvent) => {
       for (const listener of listeners) listener(event);
     },

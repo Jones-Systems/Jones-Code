@@ -27,6 +27,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import { useReplayWorkspaceCopies } from "./replayWorkspace.testkit.ts";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -34,6 +35,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { copyReplayDatabase } from "./replayDatabase.testkit.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -55,6 +57,10 @@ import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBound
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+
+useReplayWorkspaceCopies();
+
+const database = copyReplayDatabase(SqlitePersistence.layerMemory, SqlitePersistence.layerFromPath);
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -303,7 +309,7 @@ it.effect("replay start requires the original worker claim and accepted command 
               ProviderReplayHarness.layerWithRegistryAndServices(
                 { name: "queued-start-admission" },
                 ProviderAdapterRegistry.layerFromAdapters([adapter]),
-                { runEffectWorker: false },
+                { runEffectWorker: false, databaseLayer: database },
               ),
             ),
           ),
@@ -750,7 +756,7 @@ it.effect.each([
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: "queue-action-stop" },
             ProviderAdapterRegistry.layerFromAdapters([adapter]),
-            { runEffectWorker: false, databaseLayer: SqlitePersistence.layerMemory },
+            { runEffectWorker: false, databaseLayer: database },
           ),
         ),
       );
@@ -852,7 +858,6 @@ it.effect.each(batchScenarios)(
         });
         let commitTimeStop: Effect.Effect<void> | undefined;
         let recordLateRefusal: Effect.Effect<void> | undefined;
-        const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -1936,7 +1941,6 @@ it.effect.each(["codex", "cursor"] as const)(
         const modelSelection = { instanceId, model: "test-model" };
         const { adapter, emitForThread, started, steered, interrupted } =
           yield* makeQueuedProviderFixture({ driver, modelSelection });
-        const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;

@@ -98,6 +98,7 @@ pnpm exec vp lint \
   apps/desktop/scripts/ui-evidence/scenario-api.test.mjs \
   apps/desktop/scripts/ui-evidence/thread-self-configure-support.mjs \
   apps/desktop/scripts/ui-evidence/thread-self-configure.test.mjs \
+  apps/desktop/scripts/ui-evidence/support/native-ui.mjs \
   apps/desktop/scripts/ui-evidence/scenarios/thread-self-configure.mjs
 node scripts/jones/check-boundary.ts --strict
 ```

@@ -1,0 +1,179 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Persisting the consumed recording ledger uses Node filesystem I/O.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
+type ConsumedSuperwhisperOutcome = "delivered" | "cancelled" | "held" | "expired";
+
+interface ConsumedSuperwhisperRecording {
+  readonly rootDir: string;
+  readonly folderId: string;
+  readonly folderKey: string;
+  readonly metaSha256: string | null;
+  readonly consumedAt: string;
+  readonly outcome: ConsumedSuperwhisperOutcome;
+}
+
+interface PersistedConsumedLedger {
+  readonly version: 1;
+  readonly lastAutoSent: ConsumedSuperwhisperRecording | null;
+  readonly entries: ReadonlyArray<ConsumedSuperwhisperRecording>;
+}
+
+const MAX_CONSUMED_ENTRIES = 128;
+const VALID_OUTCOMES = new Set<string>(["delivered", "cancelled", "held", "expired"]);
+
+function normalizeRoot(rootDir: string): string {
+  return NodePath.resolve(rootDir);
+}
+
+function rootFolderKey(rootDir: string, folderId: string): string {
+  return `${normalizeRoot(rootDir)}\0${folderId}`;
+}
+
+function parseEntry(value: unknown): ConsumedSuperwhisperRecording | null {
+  if (typeof value !== "object" || value === null) return null;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.rootDir !== "string" ||
+    candidate.rootDir.length === 0 ||
+    typeof candidate.folderId !== "string" ||
+    candidate.folderId.length === 0 ||
+    typeof candidate.folderKey !== "string" ||
+    candidate.folderKey.length === 0 ||
+    typeof candidate.consumedAt !== "string" ||
+    candidate.consumedAt.length === 0 ||
+    typeof candidate.outcome !== "string" ||
+    !VALID_OUTCOMES.has(candidate.outcome) ||
+    (candidate.metaSha256 !== null && typeof candidate.metaSha256 !== "string")
+  ) {
+    return null;
+  }
+  return {
+    rootDir: normalizeRoot(candidate.rootDir),
+    folderId: candidate.folderId,
+    folderKey: candidate.folderKey,
+    metaSha256: candidate.metaSha256,
+    consumedAt: candidate.consumedAt,
+    outcome: candidate.outcome as ConsumedSuperwhisperOutcome,
+  };
+}
+
+function matchesEntry(
+  entry: ConsumedSuperwhisperRecording,
+  rootDir: string,
+  folderId: string,
+  key?: string,
+): boolean {
+  return (
+    (entry.rootDir === rootDir && entry.folderId === folderId) ||
+    (key !== undefined && entry.folderKey === key)
+  );
+}
+
+export async function loadConsumedLedger(stateFilePath?: string) {
+  const entries: ConsumedSuperwhisperRecording[] = [];
+  const byFolderKey = new Map<string, ConsumedSuperwhisperRecording>();
+  const byRootFolder = new Map<string, ConsumedSuperwhisperRecording>();
+  let lastAutoSent: ConsumedSuperwhisperRecording | null = null;
+
+  const rebuildIndexes = () => {
+    byFolderKey.clear();
+    byRootFolder.clear();
+    for (const entry of entries) {
+      byFolderKey.set(entry.folderKey, entry);
+      byRootFolder.set(rootFolderKey(entry.rootDir, entry.folderId), entry);
+    }
+  };
+
+  const upsert = (raw: ConsumedSuperwhisperRecording) => {
+    const entry: ConsumedSuperwhisperRecording = {
+      ...raw,
+      rootDir: normalizeRoot(raw.rootDir),
+    };
+    const existingIndex = entries.findIndex(
+      (item) =>
+        item.folderKey === entry.folderKey ||
+        (item.rootDir === entry.rootDir && item.folderId === entry.folderId),
+    );
+    if (existingIndex !== -1) entries.splice(existingIndex, 1);
+    entries.push(entry);
+    while (entries.length > MAX_CONSUMED_ENTRIES) {
+      entries.shift();
+    }
+    if (entry.outcome === "delivered") {
+      lastAutoSent = entry;
+    }
+    rebuildIndexes();
+  };
+
+  if (stateFilePath !== undefined) {
+    try {
+      const raw = await NodeFSP.readFile(stateFilePath, "utf8");
+      const parsed = JSON.parse(raw) as Partial<PersistedConsumedLedger> | null;
+      if (parsed && parsed.version === 1) {
+        if (Array.isArray(parsed.entries)) {
+          for (const item of parsed.entries) {
+            const entry = parseEntry(item);
+            if (entry) upsert(entry);
+          }
+        }
+        const persistedLast = parseEntry(parsed.lastAutoSent);
+        if (persistedLast && persistedLast.outcome === "delivered") {
+          lastAutoSent = persistedLast;
+        }
+      }
+    } catch {
+      // Missing or corrupted ledger files start cleanly without blocking capture.
+    }
+  }
+
+  let writeChain = Promise.resolve();
+  let writeSeq = 0;
+  let dirty = false;
+
+  const writeSnapshot = async () => {
+    if (stateFilePath === undefined || !dirty) return;
+    dirty = false;
+    const payload: PersistedConsumedLedger = {
+      version: 1,
+      lastAutoSent,
+      entries: [...entries],
+    };
+    const temporary = `${stateFilePath}.${process.pid}.${++writeSeq}.tmp`;
+    try {
+      await NodeFSP.mkdir(NodePath.dirname(stateFilePath), { recursive: true });
+      await NodeFSP.writeFile(temporary, JSON.stringify(payload, null, 2), "utf8");
+      await NodeFSP.rename(temporary, stateFilePath);
+    } catch {
+      await NodeFSP.rm(temporary, { force: true }).catch(() => undefined);
+    }
+  };
+
+  const scheduleWrite = () => {
+    if (stateFilePath === undefined) return;
+    dirty = true;
+    writeChain = writeChain.then(writeSnapshot);
+  };
+
+  return {
+    isFolderIdConsumed(rootDir: string, folderId: string): boolean {
+      const normalized = normalizeRoot(rootDir);
+      if (byRootFolder.has(rootFolderKey(normalized, folderId))) return true;
+      return lastAutoSent !== null && matchesEntry(lastAutoSent, normalized, folderId);
+    },
+    isConsumed(rootDir: string, folderId: string, key: string): boolean {
+      const normalized = normalizeRoot(rootDir);
+      if (byFolderKey.has(key) || byRootFolder.has(rootFolderKey(normalized, folderId))) {
+        return true;
+      }
+      return lastAutoSent !== null && matchesEntry(lastAutoSent, normalized, folderId, key);
+    },
+    record(entry: ConsumedSuperwhisperRecording): void {
+      upsert(entry);
+      scheduleWrite();
+    },
+    flush(): Promise<void> {
+      return writeChain;
+    },
+  };
+}

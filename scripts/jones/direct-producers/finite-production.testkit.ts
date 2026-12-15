@@ -888,9 +888,11 @@ export const resolveCases: Record<string, () => Promise<void>> = {
       }),
 };
 
-async function padRecords(directory: string, count: number, prefix = "zz-pad") {
-  for (let n = 0; n < count; n++)
-    await NodeFSP.writeFile(
+// This is serial setup in the capacity suite's own process. Avoid three async
+// filesystem round trips per tiny file while keeping a distinct inode for each.
+function padRecords(directory: string, count: number, prefix = "zz-pad", start = 0) {
+  for (let n = start; n < start + count; n++)
+    NodeFS.writeFileSync(
       NodePath.join(directory, prefix + "-" + n.toString(16).padStart(32, "0") + ".json"),
       "{}",
     );
@@ -946,7 +948,7 @@ export const capacityCases: Record<string, () => Promise<void>> = {
             NodePath.join(directory, "aa-poison-" + n.toString(16).padStart(32, "0") + ".json"),
             "{}",
           );
-        await padRecords(directory, 9983);
+        padRecords(directory, 9983);
         NodeAssert.equal((await NodeFSP.readdir(directory)).length, 10001);
         await NodeAssert.rejects(beginProduction(worktree, "bb-recovery", [root]), {
           message: `capacity_unrecoverable; path=${directory}; count=10001`,
@@ -1057,7 +1059,7 @@ export const capacityCases: Record<string, () => Promise<void>> = {
           const prior = await beginProduction(worktree, "aa-capacity", [root]);
           await finishProduction(prior, "succeeded");
           const directory = NodePath.dirname(prior.path);
-          await padRecords(directory, total - 1);
+          padRecords(directory, total - 1);
           const next = await beginProduction(worktree, "aa-capacity", [root]);
           NodeAssert.equal((await NodeFSP.readdir(directory)).length, total);
           NodeAssert.equal(next.record.supersedes?.id, prior.record.id);
@@ -1071,17 +1073,13 @@ export const capacityCases: Record<string, () => Promise<void>> = {
         const bound = await binding(worktree);
         const directory = NodePath.join(bound.git_dir, "workspace-output-obligations");
         await NodeFSP.mkdir(directory);
-        await padRecords(directory, 10000);
+        padRecords(directory, 10000);
         await NodeAssert.rejects(
           beginProduction(worktree, "fixture-capacity", [root]),
           /count=10000; no_supersession_candidate/,
         );
         NodeAssert.equal((await NodeFSP.readdir(directory)).length, 10000);
-        for (let n = 10000; n < 10064; n++)
-          await NodeFSP.writeFile(
-            NodePath.join(directory, "zz-pad-" + n.toString(16).padStart(32, "0") + ".json"),
-            "{}",
-          );
+        padRecords(directory, 64, "zz-pad", 10000);
         const temporary = NodePath.join(
           directory,
           ".fixture-capacity-" + "0".repeat(32) + "-" + "1".repeat(16),
@@ -1106,11 +1104,7 @@ export const capacityCases: Record<string, () => Promise<void>> = {
         prior.path = NodePath.join(directory, oldId + ".json");
         await rewrite(prior);
         await NodeFSP.unlink(oldPath);
-        for (let n = 1; n < 10001; n++)
-          await NodeFSP.writeFile(
-            NodePath.join(directory, "aa-pad-" + n.toString(16).padStart(32, "0") + ".json"),
-            "{}",
-          );
+        padRecords(directory, 10000, "aa-pad", 1);
         const successor = structuredClone(prior);
         successor.record.id = "aa-pad-" + (16).toString(16).padStart(32, "0");
         successor.path = NodePath.join(directory, successor.record.id + ".json");

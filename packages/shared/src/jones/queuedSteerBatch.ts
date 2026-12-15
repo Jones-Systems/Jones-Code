@@ -15,6 +15,7 @@ export interface QueuedSteerBatchMessage {
   readonly senderThreadId?: ThreadId | undefined;
   readonly createdBy: string;
   readonly creationSource: string;
+  readonly originNote?: string | undefined;
 }
 export interface QueuedSteerBatchLimits {
   readonly maxInputChars: number;
@@ -53,7 +54,9 @@ export function formatQueuedSteerBatch(messages: ReadonlyArray<QueuedSteerBatchM
         message.senderThreadId === undefined
           ? message.createdBy
           : `thread ${message.senderThreadId}`;
-      return `[Queued message ${index + 1}/${messages.length}; sender: ${sender}; source: ${message.creationSource}]\n${projected}`;
+      const body =
+        message.originNote === undefined ? projected : `${message.originNote}\n\n${projected}`;
+      return `[Queued message ${index + 1}/${messages.length}; sender: ${sender}; source: ${message.creationSource}]\n${body}`;
     })
     .join("\n\n");
   return { text, attachments: messages.flatMap((message) => message.attachments) };
