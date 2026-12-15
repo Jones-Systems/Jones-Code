@@ -5181,7 +5181,7 @@
     {
       "id": "cgroup-ancestor-memory",
       "tests": [
-        "apps/server/src/jones/resourceTelemetry/CgroupMemory.test.ts",
+        "apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts",
         "apps/server/src/resourceTelemetry/HostResources.test.ts"
       ],
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
