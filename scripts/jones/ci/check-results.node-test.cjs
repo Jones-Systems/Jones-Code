@@ -94,6 +94,21 @@ test("the Darwin server job is required when selected and may skip only when sel
   assert.deepEqual(failures(unexplained), [job]);
 });
 
+test("Check requires the active Typecheck route and authorizes a skip from the classifier", () => {
+  for (const [active, inactive] of [
+    ["typecheck", "typecheck_writer"],
+    ["typecheck_writer", "typecheck"],
+  ]) {
+    const results = green();
+    results.linux_changes.outputs[inactive] = "false";
+    results[inactive].result = "skipped";
+    assert.deepEqual(failures(results), []);
+
+    results[active].result = "skipped";
+    assert.deepEqual(failures(results), [active]);
+  }
+});
+
 function workflowJobs() {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
@@ -137,8 +152,10 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     /else\n +echo "Running the server shard fresh\."\n +\$\{\{ env\.TEST_COMMAND \}\}/,
   );
   assert.doesNotMatch(jobs.server_timings, /vars\.JONES_SERVER_RESULT_CACHE/);
-  for (const [job, output] of Object.entries(LINUX_GATES))
-    assert.ok(jobs[job].includes(`needs.linux_changes.outputs.${output} != 'false'`), job);
+  for (const [job, output] of Object.entries(LINUX_GATES)) {
+    const gate = job === "typecheck_writer" ? "== 'true'" : "!= 'false'";
+    assert.ok(jobs[job].includes(`needs.linux_changes.outputs.${output} ${gate}`), job);
+  }
   for (const [job, output] of Object.entries(NATIVE_GATES))
     assert.ok(jobs[job].includes(`needs.native_changes.outputs.${output} != 'false'`), job);
   assert.match(
@@ -169,6 +186,48 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
   for (const node of ["24.22.1", "26.8.2"]) {
     assert.ok(jobs.native_enrollment_qualification.includes(node));
     assert.ok(jobs.native_enrollment_qualification_macos.includes(node));
+  }
+});
+
+test("Typecheck grants OIDC only to the canonical writer and shares one checkout bootstrap", () => {
+  const jobs = workflowJobs();
+  const mainPush =
+    /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' &&\s+github\.repository == 'Jones-Systems\/Jones-Code'/;
+  assert.match(jobs.typecheck_writer, mainPush);
+  assert.match(jobs.linux_changes, mainPush);
+  assert.match(jobs.linux_changes, /vars\.JONES_TASK_CACHE_URL != ''/);
+  assert.match(
+    jobs.linux_changes,
+    /secrets\.T3_TASK_CACHE_READ_TOKEN != '' && 'true' \|\| 'false'/,
+  );
+  assert.match(
+    jobs.typecheck_writer,
+    /\n    permissions:\n      contents: read\n      id-token: write\n/,
+  );
+  assert.match(jobs.typecheck_writer, /mode: read-write/);
+  assert.doesNotMatch(jobs.typecheck, /id-token:|mode: read-write/);
+  assert.match(jobs.typecheck, /github\.event_name == 'pull_request'/);
+  assert.match(
+    jobs.typecheck,
+    /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  );
+  assert.match(
+    jobs.typecheck,
+    /github\.actor != 'dependabot\[bot\]' && github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'/,
+  );
+  assert.match(
+    jobs.typecheck,
+    /vars\.JONES_TASK_CACHE_URL != '' && secrets\.T3_TASK_CACHE_READ_TOKEN \|\| ''/,
+  );
+  assert.match(jobs.typecheck, /- &typecheck_checkout\n        name: Checkout/);
+  assert.match(jobs.typecheck_writer, /- \*typecheck_checkout\n/);
+  assert.doesNotMatch(jobs.typecheck_writer, /JONES_CHECKOUT_DEPTH:/);
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === "typecheck" || name === "typecheck_writer") {
+      assert.match(job, /uses: \.\/\.github\/actions\/jones-setup-task-cache/);
+    } else {
+      assert.doesNotMatch(job, /uses: \.\/\.github\/actions\/jones-setup-task-cache/);
+    }
   }
 });
 

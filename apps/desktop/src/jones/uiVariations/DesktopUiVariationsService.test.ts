@@ -121,6 +121,15 @@ describe("DesktopUiVariationsService", () => {
 
           yield* service.openFolder;
           assert.deepStrictEqual(yield* Ref.get(openedFolders), [variationsRoot]);
+
+          // Removing an active variation restores bundled UI and deletes its directory.
+          yield* service.select("composer-1709");
+          yield* service.remove("composer-1709");
+          const afterRemove = yield* service.list;
+          assert.strictEqual(afterRemove.activeVariationId, null);
+          assert.strictEqual(afterRemove.activeCustomFrontend, null);
+          assert.strictEqual(afterRemove.variations.length, 0);
+          assert.strictEqual(yield* realFs.exists(composerDir), false);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

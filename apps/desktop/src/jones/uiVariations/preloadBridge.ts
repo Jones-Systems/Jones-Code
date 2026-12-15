@@ -5,6 +5,7 @@ import type { DesktopUiVariationsBridge, UiVariationId } from "@t3tools/contract
 const PRELOAD_UI_VARIATIONS_CHANNELS = {
   list: "desktop:ui-variations:list",
   select: "desktop:ui-variations:select",
+  remove: "desktop:ui-variations:remove",
   openFolder: "desktop:ui-variations:open-folder",
   changed: "desktop:ui-variations:changed",
 } as const;
@@ -16,6 +17,8 @@ export function createUiVariationsBridge(
     list: () => ipc.invoke(PRELOAD_UI_VARIATIONS_CHANNELS.list),
     select: (variationId: UiVariationId | null) =>
       ipc.invoke(PRELOAD_UI_VARIATIONS_CHANNELS.select, variationId),
+    remove: (variationId: UiVariationId) =>
+      ipc.invoke(PRELOAD_UI_VARIATIONS_CHANNELS.remove, variationId),
     openFolder: () => ipc.invoke(PRELOAD_UI_VARIATIONS_CHANNELS.openFolder),
     onChange: (listener) => {
       const handler = () => listener();

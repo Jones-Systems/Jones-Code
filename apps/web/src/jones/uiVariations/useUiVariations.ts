@@ -1,23 +1,54 @@
-import type { UiVariationId, UiVariationsSnapshot } from "@t3tools/contracts";
+import type { UiVariationEntry, UiVariationId, UiVariationsSnapshot } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import type { MutableRefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  canRemoveUiVariations,
   loadUiVariations,
   openUiVariationsFolder,
+  removeUiVariation,
   selectUiVariation,
   subscribeUiVariationsChange,
   type UiVariationsTransport,
 } from "./client";
+import {
+  forgetSeenUiVariation,
+  hasUnseenUiVariationUpdate,
+  markUiVariationSeen,
+  readSeenUiVariations,
+  subscribeSeenUiVariations,
+} from "./seenState";
 
 export interface UseUiVariationsResult {
   readonly loading: boolean;
   readonly transport: UiVariationsTransport;
   readonly snapshot: UiVariationsSnapshot | null;
   readonly selectingId: UiVariationId | "default" | null;
+  readonly removingId: UiVariationId | null;
+  readonly canRemove: boolean;
   readonly error: string | null;
+  readonly isUnseenUpdate: (entry: UiVariationEntry) => boolean;
   readonly refresh: () => Promise<void>;
   readonly select: (variationId: UiVariationId | null) => Promise<void>;
+  readonly remove: (variationId: UiVariationId) => Promise<void>;
   readonly openFolder: () => Promise<void>;
+}
+
+function recordInitialActiveSeen(
+  nextSnapshot: UiVariationsSnapshot | null,
+  recordedActiveIdRef: MutableRefObject<UiVariationId | null>,
+): void {
+  const activeId = nextSnapshot?.activeVariationId ?? null;
+  if (activeId === null) {
+    recordedActiveIdRef.current = null;
+    return;
+  }
+  if (recordedActiveIdRef.current === activeId) return;
+  const activeEntry = nextSnapshot?.variations.find((entry) => entry.id === activeId);
+  if (activeEntry) {
+    recordedActiveIdRef.current = activeId;
+    markUiVariationSeen(activeEntry.id, activeEntry.updatedAt);
+  }
 }
 
 export function useUiVariations(): UseUiVariationsResult {
@@ -26,7 +57,12 @@ export function useUiVariations(): UseUiVariationsResult {
   const [transport, setTransport] = useState<UiVariationsTransport>("unsupported");
   const [snapshot, setSnapshot] = useState<UiVariationsSnapshot | null>(null);
   const [selectingId, setSelectingId] = useState<UiVariationId | "default" | null>(null);
+  const [removingId, setRemovingId] = useState<UiVariationId | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [seenMap, setSeenMap] = useState<Readonly<Record<string, string>>>(() =>
+    readSeenUiVariations(),
+  );
+  const recordedActiveIdRef = useRef<UiVariationId | null>(null);
 
   const loadErrorFallback = gt`Could not load UI variations.`;
 
@@ -36,13 +72,14 @@ export function useUiVariations(): UseUiVariationsResult {
       const result = await loadUiVariations();
       setTransport(result.transport);
       setSnapshot(result.snapshot);
+      recordInitialActiveSeen(result.snapshot, recordedActiveIdRef);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : loadErrorFallback);
     }
     setLoading(false);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial variations snapshot and subscribes to host folder updates
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial variations snapshot and subscribes to host folder and seen-state updates
   useEffect(() => {
     const controller = new AbortController();
     const runRefresh = () => {
@@ -51,6 +88,7 @@ export function useUiVariations(): UseUiVariationsResult {
           if (controller.signal.aborted) return;
           setTransport(result.transport);
           setSnapshot(result.snapshot);
+          recordInitialActiveSeen(result.snapshot, recordedActiveIdRef);
           setError(null);
         })
         .catch((cause) => {
@@ -62,10 +100,14 @@ export function useUiVariations(): UseUiVariationsResult {
         });
     };
     runRefresh();
-    const unsubscribe = subscribeUiVariationsChange(runRefresh);
+    const unsubscribeHost = subscribeUiVariationsChange(runRefresh);
+    const unsubscribeSeen = subscribeSeenUiVariations(() => {
+      setSeenMap(readSeenUiVariations());
+    });
     return () => {
       controller.abort();
-      unsubscribe();
+      unsubscribeHost();
+      unsubscribeSeen();
     };
   }, [loadErrorFallback]);
 
@@ -73,12 +115,32 @@ export function useUiVariations(): UseUiVariationsResult {
     setSelectingId(variationId ?? "default");
     setError(null);
     try {
+      if (variationId !== null) {
+        const entry = snapshot?.variations.find((item) => item.id === variationId);
+        if (entry) {
+          markUiVariationSeen(entry.id, entry.updatedAt);
+        }
+      }
       await selectUiVariation(variationId);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt`Could not switch UI variation.`);
     }
     setSelectingId(null);
+  };
+
+  const remove = async (variationId: UiVariationId) => {
+    setRemovingId(variationId);
+    setError(null);
+    try {
+      const isActive = snapshot?.activeVariationId === variationId;
+      await removeUiVariation(variationId, { isActive });
+      forgetSeenUiVariation(variationId);
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : gt`Could not remove UI variation.`);
+    }
+    setRemovingId(null);
   };
 
   const openFolder = async () => {
@@ -89,14 +151,20 @@ export function useUiVariations(): UseUiVariationsResult {
     }
   };
 
+  const isUnseenUpdate = (entry: UiVariationEntry) => hasUnseenUiVariationUpdate(entry, seenMap);
+
   return {
     loading,
     transport,
     snapshot,
     selectingId,
+    removingId,
+    canRemove: canRemoveUiVariations(transport),
     error,
+    isUnseenUpdate,
     refresh,
     select,
+    remove,
     openFolder,
   };
 }
