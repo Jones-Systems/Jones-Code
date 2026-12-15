@@ -461,19 +461,19 @@ it("keeps sidebar drafts visible across every status filter without showing an e
 
     // Single-click cycles: working -> needs input -> done -> all.
     await clickPillAt(1000);
-    await expect.element(pill).toHaveAttribute("aria-label", /Showing working\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing working\./);
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
 
     await clickPillAt(2000);
-    await expect.element(pill).toHaveAttribute("aria-label", /Showing needs input\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing needs input\./);
     await vi.waitFor(() => expect(rows()).toEqual([]));
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
 
     await clickPillAt(3000);
-    await expect.element(pill).toHaveAttribute("aria-label", /Showing done\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing done\./);
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
@@ -481,14 +481,14 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     // Double-click switches to Hide working; triple-click switches to pinned.
     await clickPillAt(4000);
     await clickPillAt(4100);
-    await expect.element(pill).toHaveAttribute("aria-label", /Showing Hide working\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
     await vi.waitFor(() => expect(rows()).toEqual([]));
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
 
     await clickPillAt(4200);
-    await expect.element(pill).toHaveAttribute("aria-label", /Showing pinned\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing pinned\./);
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
@@ -496,7 +496,7 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     // Return to Hide working and confirm clicking a draft row still navigates to it.
     await clickPillAt(5000);
     await clickPillAt(5100);
-    await expect.element(pill).toHaveAttribute("aria-label", /Showing Hide working\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
     await userEvent.click(draftRows.nth(1));
     await vi.waitFor(() =>
       expect(router.history.location.pathname).toBe(`/draft/${promptDraftId}`),
