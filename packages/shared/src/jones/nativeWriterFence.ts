@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synchronous native admission precedes the desktop and server runtimes.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous native admission precedes the desktop and server runtimes.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -17,6 +17,7 @@ export type JonesNativeStartupRefusalCode =
   | "writer-mismatch"
   | "foreign-state";
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesNativeStartupRefusal extends Error {
   override readonly name = "JonesNativeStartupRefusal";
   readonly code: JonesNativeStartupRefusalCode;

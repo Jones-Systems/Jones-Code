@@ -38,13 +38,23 @@ function escapeAttributeValue(value: string): string {
     : value.replace(/["\\]/g, "\\$&");
 }
 
+export function workstreamSidebarButtonSelector(workstreamId: string): string {
+  const escaped = escapeAttributeValue(workstreamId);
+  return `[data-workstream-group-slot="${escaped}"] [data-workstream-header] button, [data-snoozed-workstream-id="${escaped}"] button`;
+}
+
 function findWorkstreamSidebarTarget(root: ParentNode, workstreamId: string): HTMLElement | null {
   const escaped = escapeAttributeValue(workstreamId);
-  return (
-    root.querySelector<HTMLElement>(
-      `[data-workstream-group-slot="${escaped}"] [data-workstream-header]`,
-    ) ?? root.querySelector<HTMLElement>(`[data-snoozed-workstream-id="${escaped}"]`)
+  // Focus Mode gutters also render a Workstream card; keep sidebar focus inside the main sidebar.
+  const headers = root.querySelectorAll<HTMLElement>(
+    `[data-workstream-group-slot="${escaped}"] [data-workstream-header]`,
   );
+  for (const header of headers) {
+    if (header.closest("[data-jones-popout-workstream-sidebar]") === null) {
+      return header;
+    }
+  }
+  return root.querySelector<HTMLElement>(`[data-snoozed-workstream-id="${escaped}"]`);
 }
 
 const HIGHLIGHT_ATTRIBUTE = "data-workstream-focus-highlight";

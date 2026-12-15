@@ -25,14 +25,6 @@
       "to": "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
-      "to": "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
-      "to": "apps/server/src/jones/persistence/JonesTablePresence.ts"
-    },
-    {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/threadTimelineMetadata.ts"
     },

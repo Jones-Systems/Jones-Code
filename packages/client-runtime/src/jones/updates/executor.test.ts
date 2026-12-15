@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Fixed timestamps and injected clocks exercise receipt, lease and review behavior.
+// oxlint-disable effecttsgo/global-date -- Fixed timestamps and injected clocks exercise receipt, lease and review behavior.
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";

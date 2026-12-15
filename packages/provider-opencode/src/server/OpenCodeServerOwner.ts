@@ -47,6 +47,8 @@ export class OpenCodeServerOwner extends Context.Service<
       creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks,
       consumerKind?: "models" | "inventory" | "session" | "other",
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
+    /** Stops a server no one is borrowing now instead of waiting out its idle TTL. */
+    readonly closeIdle: Effect.Effect<void>;
   }
 >()("@t3tools/provider-opencode/server/OpenCodeServerOwner") {}
 
@@ -55,7 +57,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly binaryPath: string;
   readonly directory: string;
   readonly serverPassword?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment?: NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv>;
   readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntime.OpenCodeRuntimeError>;
   /**
    * Owners that replace one another, such as one provider instance rebuilt by the registry, or
@@ -197,6 +199,10 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   const startServer = (creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        // Read at each spawn so a setting change reaches the next server without a rebuild.
+        const environment = Effect.isEffect(input.environment)
+          ? yield* input.environment
+          : input.environment;
         const serverScope = yield* Scope.make();
         const hooks = input.authority?.creationHooks ?? creationHooks;
         const failed: { attempt?: OpenCodeRuntime.FailedOpenCodeServerAttempt } = {};
@@ -210,7 +216,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
                 ...(input.serverPassword !== undefined
                   ? { serverPassword: input.serverPassword }
                   : {}),
-                ...(input.environment ? { environment: input.environment } : {}),
+                ...(environment ? { environment } : {}),
                 ...(input.verify ? { verify: input.verify } : {}),
                 // The runtime leaves the attempt's cleanup to the retirement below, so a stalled
                 // finalizer never holds the owner lock.
@@ -374,7 +380,31 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
       ),
   );
 
+  // Retires a server no one is borrowing now instead of waiting out its idle TTL, then waits,
+  // within the retirement bound, for it to settle. An unconfirmed exit stays fenced.
+  const closeIdle = mutex
+    .withPermit(
+      Effect.gen(function* () {
+        if (state.borrowers > 0) {
+          return undefined;
+        }
+        yield* cancelIdleClose();
+        return yield* retireActive(undefined);
+      }).pipe(Effect.uninterruptible),
+    )
+    .pipe(
+      Effect.flatMap((retirement) =>
+        retirement === undefined
+          ? Effect.void
+          : Deferred.await(retirement.settled).pipe(
+              Effect.timeoutOption(OPENCODE_SERVER_RETIREMENT_TIMEOUT),
+              Effect.ignore,
+            ),
+      ),
+    );
+
   const service = OpenCodeServerOwner.of({
+    closeIdle,
     withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (
       use,
       creationHooks,

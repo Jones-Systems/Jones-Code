@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -48,6 +49,11 @@ import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "../../threadConfiguration/testkit.ts";
 import type { ManagedHandoffAccess } from "./ManagedSourceHandoffs.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const decodeSettings = Schema.decodeSync(CodexSettings);
 const claude = ProviderDriverKind.make("claudeAgent");
@@ -923,7 +929,7 @@ const scenario = (
       Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         ControlAdmission.layer,
         ProcessAttribution.layer,
       ),

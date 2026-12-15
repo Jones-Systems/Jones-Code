@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   BearerConnectionTarget,
@@ -167,6 +168,7 @@ const environments: ReturnType<
   displayLabel: environmentId,
   displayUrl: null,
   relayManaged: false,
+  pinned: false,
   entry: {
     target:
       environmentId === primaryId

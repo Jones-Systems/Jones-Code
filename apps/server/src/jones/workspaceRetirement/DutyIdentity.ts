@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real duty admission uses native metadata, independently of optional provenance capture.
+// oxlint-disable effecttsgo/node-builtin-import -- Real duty admission uses native metadata, independently of optional provenance capture.
 import * as NodeFSP from "node:fs/promises";
 import * as Context from "effect/Context";
 import * as NodePath from "node:path";

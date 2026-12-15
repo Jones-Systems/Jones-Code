@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// This native journal is outside the application profile restored by an update rollback.
+// oxlint-disable effecttsgo/node-builtin-import -- This native journal is outside the application profile restored by an update rollback.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

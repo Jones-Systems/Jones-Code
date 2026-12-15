@@ -113,7 +113,7 @@ NodeTest.test("native route readback matches exact hash/browser routes, not stra
     NodeAssert.equal(monitorRouteMatches(href, "env:one", "thread:two"), false);
 });
 
-function onboardingFixture(failAt) {
+function onboardingFixture({ failAt, signIn = false, browserRoute = false, importChecked } = {}) {
   const error = new Error("private page text https://example.invalid/?token=synthetic thread:123");
   error.name = "SmokeFailure";
   const calls = [];
@@ -127,16 +127,87 @@ function onboardingFixture(failAt) {
     httpBaseUrl: "http://127.0.0.1:3773",
     wsBaseUrl: "ws://127.0.0.1:3773",
   };
-  const heading = {
-    isVisible: async () => read("heading", true),
-    waitFor: async () => read("hide"),
+  const agentReady = importChecked !== undefined;
+  const base = browserRoute ? "http://127.0.0.1:3773" : "t3code://app/#";
+  const welcome = `${base}/welcome`;
+  const landing = `${base}/`;
+  let url = welcome;
+  const button = (name, enabled, click) => ({ role: "button", name, enabled, click });
+  const skip = button("Skip for now", true, () => {
+    read("skip");
+    signIn = false;
+  });
+  const finish = (name) => {
+    read("click");
+    calls.push(name);
+    url = landing;
   };
-  const start = { isVisible: async () => true, click: async () => read("click") };
-  const checkbox = { count: async () => read("count", 0) };
+  const checkbox = {
+    role: "checkbox",
+    click: () => {
+      read("opt-out");
+      importChecked = false;
+    },
+  };
+  const visibleControls = () =>
+    signIn
+      ? [skip]
+      : [
+          ...(!agentReady
+            ? [button("Start without an agent", true, () => finish("Start without an agent"))]
+            : [checkbox]),
+          button(importChecked ? "Import 1 project and start" : "Start", agentReady, () =>
+            finish("Start"),
+          ),
+        ];
+  function control(matches) {
+    const visible = () => visibleControls().filter(matches);
+    return {
+      matches,
+      and: (other) => control((entry) => matches(entry) && other.matches(entry)),
+      or: (other) => control((entry) => matches(entry) || other.matches(entry)),
+      first: () => ({
+        waitFor: async () => {
+          read("controls");
+          NodeAssert.ok(visible().length > 0);
+        },
+      }),
+      isVisible: async () => visible().length > 0,
+      count: async () => read("count", visible().length),
+      isChecked: async () => importChecked,
+      click: async () => {
+        const entries = visible();
+        NodeAssert.equal(entries.length, 1);
+        entries[0].click();
+      },
+    };
+  }
   const page = {
-    getByRole: (role) => (role === "heading" ? heading : start),
-    locator: () => ({ getByRole: () => checkbox }),
-    waitForFunction: async () => read(calls.length === 0 ? "ready" : "navigate"),
+    url: () => url,
+    getByRole: (role, { name }) =>
+      control(
+        (entry) =>
+          entry.role === role &&
+          (typeof name === "string" ? name === entry.name : name.test(entry.name)),
+      ),
+    locator: (selector, options) =>
+      selector === "button:enabled"
+        ? control((entry) => entry.role === "button" && entry.enabled)
+        : {
+            getByRole: (role) =>
+              control((entry) => {
+                const label = importChecked
+                  ? "Import 1 project and its threads"
+                  : "Import projects and their threads";
+                return selector === "label" && entry.role === role && options.hasText.test(label);
+              }),
+          },
+    waitForURL: async (matches) => {
+      const ready = calls.length === 0;
+      read(ready ? "ready" : "navigate");
+      NodeAssert.equal(matches(new URL(url)), true);
+      NodeAssert.equal(matches(new URL(ready ? landing : welcome)), false);
+    },
     evaluate: async (_, base) =>
       base ? read("fetch", "synthetic-environment") : read("bridge", [endpoint]),
   };
@@ -155,7 +226,7 @@ function onboardingFixture(failAt) {
       read("dock");
     },
   };
-  return { options, progress, heading, checkbox, calls, endpoint, error };
+  return { options, progress, checkbox, calls, endpoint, error };
 }
 
 NodeTest.test(
@@ -166,17 +237,20 @@ NodeTest.test(
       "Failed during Provider-free onboarding; prerequisite/behavior not proved (raw error suppressed)";
     for (const [operation, stage] of [
       ["ready", "renderer-readiness"],
-      ["heading", "welcome-heading"],
+      ["controls", "welcome-controls"],
+      ["skip", "skip-sign-in"],
       ["count", "project-import-opt-out"],
       ["click", "start-action"],
-      ["hide", "welcome-dismissal"],
       ["navigate", "welcome-route-exit"],
       ["bridge", "backend-topology"],
       ["fetch", "environment-descriptor"],
       ["stat", "database-file"],
       ["dock", "dock-presence"],
     ]) {
-      const { options, progress, error, calls } = onboardingFixture(operation);
+      const { options, progress, error, calls } = onboardingFixture({
+        failAt: operation,
+        signIn: true,
+      });
       await NodeAssert.rejects(runOnboardingStep(options), (failure) => failure === error);
       NodeAssert.equal(calls.at(-1), operation);
       NodeAssert.deepEqual(describeSmokeFailure(progress.phase, error, progress.stage), {
@@ -214,12 +288,20 @@ NodeTest.test("onboarding still enforces loopback and private database prerequis
 });
 
 NodeTest.test(
+  "fresh-profile smoke requires the first-run helper to complete onboarding",
+  async () => {
+    const { options, calls } = onboardingFixture();
+    options.ctx.completeOnboarding = async () => false;
+    await NodeAssert.rejects(runOnboardingStep(options), /First-run onboarding did not complete/);
+    NodeAssert.equal(calls.includes("bridge"), false);
+  },
+);
+
+NodeTest.test(
   "callers without diagnostics still require the project import to be declined",
   async () => {
-    const { options, checkbox, calls } = onboardingFixture();
-    checkbox.count = async () => 1;
-    checkbox.isChecked = async () => true;
-    checkbox.click = async () => {};
+    const { options, checkbox, calls } = onboardingFixture({ importChecked: true });
+    checkbox.click = () => {};
     await NodeAssert.rejects(
       options.ctx.completeOnboarding(),
       /First-run project import was declined/,
@@ -229,14 +311,29 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "successful onboarding clears its stage even if Welcome was already dismissed",
+  "fresh-profile smoke completes browser and Electron welcome routes with the available actions",
   async () => {
-    for (const visible of [true, false]) {
-      const { options, progress, heading, calls } = onboardingFixture();
-      heading.isVisible = async () => visible;
+    for (const fixture of [
+      { browserRoute: true, actions: ["Start without an agent"] },
+      { signIn: true, actions: ["skip", "Start without an agent"] },
+      { signIn: true, importChecked: true, actions: ["skip", "opt-out", "Start"] },
+    ]) {
+      const { options, progress, calls } = onboardingFixture(fixture);
       NodeAssert.equal(await runOnboardingStep(options), "synthetic-environment");
-      NodeAssert.equal(calls.includes("click"), visible);
+      NodeAssert.deepEqual(
+        calls.filter((call) =>
+          ["skip", "opt-out", "Start", "Start without an agent"].includes(call),
+        ),
+        fixture.actions,
+      );
       NodeAssert.equal(progress.stage, undefined);
     }
   },
 );
+
+NodeTest.test("shared onboarding helper permits an already-open workspace", async () => {
+  const { options, calls } = onboardingFixture();
+  options.main.url = () => "t3code://app/#/";
+  NodeAssert.equal(await options.ctx.completeOnboarding(), false);
+  NodeAssert.deepEqual(calls, []);
+});

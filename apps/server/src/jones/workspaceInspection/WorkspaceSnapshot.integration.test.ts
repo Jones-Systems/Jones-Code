@@ -1,4 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic source and destination Git repositories.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
+/* oxlint-disable effecttsgo/node-builtin-import -- synthetic source and destination Git repositories. */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -204,7 +206,6 @@ it.effect(
       const settings = Layer.mock(Settings.ServerSettingsService)({
         getSettings: Effect.succeed({
           ...DEFAULT_SERVER_SETTINGS,
-          linkedEnvironmentsEnabled: true,
           worktreesDirectory: NodePath.join(scratch, "worktrees"),
         }),
       });
@@ -421,6 +422,7 @@ it.effect(
       const corrupt = Buffer.from(packed.bundle);
       corrupt[corrupt.length - 1] = corrupt[corrupt.length - 1]! ^ 1;
       const attempt = (branch: string, snapshot = packed) =>
+        // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- the test asserts only that applying fails; the failure value is unused.
         Effect.tryPromise(() =>
           applySnapshot(gitForTest(), fixture.target, parent, branch, snapshot, []),
         ).pipe(Effect.flip);

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 import "../../jones/sidebarAppearance/sidebarAppearance.cards.css";
 import type { ComponentProps } from "react";

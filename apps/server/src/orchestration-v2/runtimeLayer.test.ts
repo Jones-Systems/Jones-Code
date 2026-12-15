@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+import { FetchHttpClient } from "effect/http";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -126,7 +128,8 @@ const layerPlatformTest = Layer.mergeAll(
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
   }),
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  // Upstream provides HttpClient at the entry point; the runtime's text generators need one.
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
@@ -6892,7 +6895,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         dispatchMode: { type: "start_immediately" },
       });
       const wakeMessageId = MessageId.make(`${threadId}-wake`);
-      const recordedWatch = { ...watch, headSha: "abc123", wakes: 1 };
+      // A read records its checks answer. Without one, the wake would wait for the read of a
+      // pushed head instead of starting.
+      const recordedWatch = { ...watch, headSha: "abc123", checksPending: false, wakes: 1 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request-watch.sync",
         commandId: CommandId.make(`${threadId}-wake`),

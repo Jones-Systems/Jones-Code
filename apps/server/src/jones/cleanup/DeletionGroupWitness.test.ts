@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { CheckoutTargetObservation } from "../ordinaryCheckout/CheckoutTarget.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -49,7 +50,7 @@ const dependencies = Layer.mergeAll(
   IdAllocator.layer,
   ThreadCommands.layer,
   Layer.mock(Instances.ProviderInstanceRegistry)({
-    getInstance: () => Effect.sync(() => undefined),
+    getInstance: () => Effect.undefined,
     getCatalogSource: () => undefined,
   }),
   Layer.mock(Git.GitVcsDriver)({

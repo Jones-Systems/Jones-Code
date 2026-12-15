@@ -116,7 +116,7 @@ const probeOverlappingCheck = (input: { readonly newer: ServerProvider; readonly
       ),
       refreshOnInterval: false,
     });
-    const usage = yield* provider.refreshUsage!.pipe(Effect.forkChild);
+    const usage = yield* provider.refreshUsage!().pipe(Effect.forkChild);
     yield* Deferred.await(probeStarted);
     yield* provider.refresh;
     yield* Deferred.succeed(releaseProbe, undefined);
@@ -236,7 +236,7 @@ describe("usage identity fence", () => {
 
       const fullCheck = yield* provider.refresh.pipe(Effect.forkChild);
       yield* Deferred.await(checkStarted);
-      yield* provider.refreshUsage!;
+      yield* provider.refreshUsage!();
       const published = yield* provider.getSnapshot;
       assert.deepStrictEqual(published.auth, b.auth);
       assert.deepStrictEqual(published.usageLimits, freshLimits);
@@ -341,7 +341,7 @@ describe("usage identity fence", () => {
       });
       const check = yield* provider.refresh.pipe(Effect.forkChild);
       yield* Deferred.await(checking);
-      yield* provider.refreshUsage!;
+      yield* provider.refreshUsage!();
       assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, freshLimits);
       yield* Deferred.succeed(finish, undefined);
       assert.deepStrictEqual(yield* Fiber.join(check), signedOut);

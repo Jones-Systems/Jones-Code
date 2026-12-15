@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Server-only configuration must validate absolute paths using the same native path semantics as the artifact reader.
-import { WorkQueueMetadataSource } from "@t3tools/contracts";
+// oxlint-disable effecttsgo/node-builtin-import -- Server-only configuration must validate absolute paths using the same native path semantics as the artifact reader.
+import { WorkQueueMetadataSource } from "@t3tools/contracts/jones/workQueueMetadata";
 import * as Schema from "effect/Schema";
 import * as NodePath from "node:path";
 

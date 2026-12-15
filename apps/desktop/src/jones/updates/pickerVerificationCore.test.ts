@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic source integration, no packaged/native claim.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic source integration, no packaged/native claim.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

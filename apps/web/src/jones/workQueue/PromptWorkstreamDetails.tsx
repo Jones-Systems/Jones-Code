@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import { T } from "gt-react";
 import type { CSSProperties, ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -68,14 +69,21 @@ export function PromptWorkstreams({
 }: {
   readonly environmentId: EnvironmentId;
   readonly lines: readonly PromptWorkstreamLine[];
-  readonly namesUnavailable?: boolean;
+  /** "refused" when the prompt source denied the read, so a permission failure stays visible. */
+  readonly namesUnavailable?: boolean | "refused";
   readonly corrections?: ReactNode;
 }) {
   const shown = corrections ? lines.filter((line) => line.provenance !== "suggested") : lines;
   return (
     <div className="min-w-0 space-y-2 border-t pt-3 text-xs">
       <h4 className="font-medium">Workstream</h4>
-      {namesUnavailable ? (
+      {namesUnavailable === "refused" ? (
+        <p className="text-muted-foreground">
+          <T>
+            Workstream names unavailable: the prompt source does not allow this server to read them.
+          </T>
+        </p>
+      ) : namesUnavailable ? (
         <p className="text-muted-foreground">Workstream names unavailable.</p>
       ) : null}
       {shown.length > 0 ? (

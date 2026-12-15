@@ -40,7 +40,7 @@ export const promptFilterOptions: Readonly<Record<PromptStage, readonly PromptFi
 const bandOrder: readonly PromptBand[] = ["needs-you", "releasing", "paused", "waiting", "other"];
 const bandLabels: Readonly<Record<PromptBand, string>> = {
   "needs-you": "Needs you",
-  releasing: "Releasing",
+  releasing: "In review",
   paused: "Paused",
   waiting: "Waiting",
   other: "Other",
@@ -59,7 +59,7 @@ function compareItems(stage: PromptStage, context: PromptOrganizeContext) {
       const leftBand = context.attention(left).band;
       const rightBand = context.attention(right).band;
       if (leftBand !== rightBand) return bandOrder.indexOf(leftBand) - bandOrder.indexOf(rightBand);
-      // Soonest release first; items needing the person are oldest first.
+      // Least review time left first; items needing the person are oldest first.
       if (leftBand === "releasing") {
         const order = byNumber(
           left.draft?.remaining_ms ?? null,

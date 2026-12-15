@@ -1,23 +1,31 @@
 import { classifiedCheckFeedback } from "../../jones/installStatus/checkFeedback";
 import {
+  JonesInstallChoices,
+  useJonesBulkReview,
+} from "../../jones/installStatus/BulkInstallChoices";
+import {
   canOpenInstallStatusPill,
   routeInstallStatusPill,
   targetForDesktop,
 } from "../../jones/installStatus/entrypoints";
 import { useInstallPlan } from "../../jones/installStatus/useInstallPlan";
+import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import type {
   JonesUpdateBuildList,
   JonesUpdateProvenance,
 } from "@t3tools/contracts/jones/jonesUpdates";
-import { TriangleAlertIcon } from "lucide-react";
+import * as Schema from "effect/Schema";
+import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../../env";
 import { m } from "../../i18n/messages";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
@@ -29,11 +37,13 @@ import {
   getArm64IntelBuildWarningDescription,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
+  getDesktopUpdateDisabledReason,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
+  manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
   shouldToastDesktopUpdateActionResult,
@@ -43,9 +53,16 @@ import {
   installLocalDesktopUpdate,
 } from "../../jones/updates/localDesktopUpdate";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
-import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
+import { providerUpdateCheckFailedAtom, useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
-import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Button } from "../ui/button";
+import {
+  Popover,
+  PopoverCreateHandle,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+} from "../ui/popover";
 import { SidebarMenuItem } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -291,6 +308,52 @@ export async function installLocalUpdate(
   }
 }
 
+function ManualUpdateNotice({
+  version,
+  currentVersion,
+}: {
+  version: string;
+  currentVersion: string;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const [dismissed, dismiss] = useLocalStorage("t3code:dismissed-manual-update", "", Schema.String);
+  if (dismissed === version) return null;
+  const title = gt`Update ${{ version }} available`;
+  return (
+    <SidebarMenuItem data-sidebar-update="" className="ms-auto shrink-0">
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              variant="warning-outline"
+              size="icon-sm-pill"
+              aria-label={gt`Manual update required`}
+            />
+          }
+        >
+          <ArrowUpCircleIcon />
+        </PopoverTrigger>
+        <PopoverPopup side="top" align="end" width="md">
+          <PopoverTitle>{title}</PopoverTitle>
+          <p className="mt-2 text-sm text-muted-foreground">{messages(manualUpdateGuidance)}</p>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => dismiss(version)}>
+              <T>Dismiss</T>
+            </Button>
+            {/* Jones: no public download page; copy Jones update help instead of upstream's. */}
+            <CopyManualUpdateHelpButton
+              size="sm"
+              appVersion={currentVersion}
+              availableVersion={version}
+            />
+          </div>
+        </PopoverPopup>
+      </Popover>
+    </SidebarMenuItem>
+  );
+}
+
 export function SidebarUpdatePill() {
   return <SidebarUpdateControl />;
 }
@@ -299,15 +362,17 @@ export function JonesBuildReview({
   build,
   list,
   onSelect,
+  review,
 }: {
   readonly build: JonesUpdateProvenance;
   readonly list: JonesUpdateBuildList | undefined;
   readonly onSelect: (build: JonesUpdateProvenance) => void;
+  readonly review?: ReturnType<typeof useJonesBulkReview>;
 }) {
   const selectId = useId();
   const available = list?.builds ?? [];
   const choices = available.some((item) => item.artifactId === build.artifactId)
-    ? available
+    ? available.map((item) => (item.artifactId === build.artifactId ? build : item))
     : [build, ...available];
   return (
     <div className="flex flex-col gap-1.5 rounded-md border p-3">
@@ -326,6 +391,14 @@ export function JonesBuildReview({
         {choices.map((item) => (
           <option key={item.artifactId} value={item.artifactId}>
             {item.version ?? item.sourceSha} · {item.sourceSha.slice(0, 8)}
+            {choices.some(
+              (other) =>
+                other.artifactId !== item.artifactId &&
+                other.version === item.version &&
+                other.sourceSha === item.sourceSha,
+            )
+              ? ` · #${item.artifactId}`
+              : ""}
           </option>
         ))}
       </select>
@@ -337,8 +410,9 @@ export function JonesBuildReview({
             : choices.length === 1
               ? "No other qualified builds found."
               : "Recent qualified builds."}
-        {" Download prepares the Laptop. Installation is reviewed separately."}
+        {!review && <T> Download prepares the Laptop. Installation is reviewed separately.</T>}
       </p>
+      {review && <JonesInstallChoices review={review} />}
     </div>
   );
 }
@@ -365,7 +439,7 @@ function SidebarUpdateControl() {
   const releaseNotesTriggerId = useId();
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
-  const updateStatus = state?.status;
+  const updateStatus = state?.enabled ? state.status : undefined;
   const [isCheckAnimationLatched, setIsCheckAnimationLatched] = useState(
     () => !prefersReducedMotion && updateStatus === "checking",
   );
@@ -397,7 +471,13 @@ function SidebarUpdateControl() {
       desktopJonesTarget?.sourceSha,
     isConfirmingEverything,
   );
+  const review = useJonesBulkReview(
+    isConfirmingEverything ? reviewedBuild : undefined,
+    installPlan,
+    everything.rows,
+  );
   const checkProviderUpdates = useCheckProviderUpdates();
+  const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
   const offeredBuild =
     action === "download" &&
@@ -419,7 +499,7 @@ function SidebarUpdateControl() {
   const isRunningEverything = run !== null;
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
     isAnimationLatched: isCheckAnimationLatched,
-    isChecking: state?.status === "checking" || isCheckingProviders,
+    isChecking: updateStatus === "checking" || isCheckingProviders,
     prefersReducedMotion,
   });
   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
@@ -580,7 +660,7 @@ function SidebarUpdateControl() {
   };
 
   const runEverything = async (providersOnly: boolean) => {
-    if (confirmationInFlight.current) return;
+    if (confirmationInFlight.current || (!providersOnly && review?.invalidMigration)) return;
     if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
     const runCombined = async () => {
@@ -589,7 +669,7 @@ function SidebarUpdateControl() {
           throw new Error(
             "The reviewed build could not be reverified. Open Updates and review again.",
           );
-        await everything.run({ reviewedBuild });
+        await everything.run({ reviewedBuild, ...(review && { installOptions: review.options }) });
         return;
       }
       await everything.run({
@@ -626,12 +706,14 @@ function SidebarUpdateControl() {
   const handleCheckAnimationIteration = () => {
     setIsCheckAnimationLatched(
       shouldContinueDesktopUpdateCheckAnimation({
-        isChecking: state?.status === "checking" || isCheckingProviders,
+        isChecking: updateStatus === "checking" || isCheckingProviders,
         prefersReducedMotion,
       }),
     );
   };
 
+  const manualVersion =
+    state?.status === "manual" && !updatesDenial ? state.availableVersion : null;
   const confirmDialog = (
     <UpdateEverythingDialog
       open={isConfirmingEverything}
@@ -642,20 +724,31 @@ function SidebarUpdateControl() {
       version={everything.version}
       serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
-      rows={everything.rows}
+      rows={review?.remainingRows ?? everything.rows}
+      notes={
+        manualVersion
+          ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
+          : []
+      }
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}
+      disabledReason={
+        review?.invalidMigration ? gt`Correct the Laptop migration limit to continue.` : null
+      }
       onConfirm={() => void runEverything(false)}
       {...(reviewedBuild === undefined
         ? {}
         : {
-            title: "Review updates",
-            confirmLabel: "Download selected build",
+            title: gt`Review updates`,
+            confirmLabel: review?.options.autoInstall.size
+              ? gt`Download and auto-install`
+              : gt`Download selected build`,
             buildReview: (
               <JonesBuildReview
                 build={reviewedBuild}
                 list={buildList}
                 onSelect={setReviewedBuild}
+                review={review}
               />
             ),
           })}
@@ -665,8 +758,15 @@ function SidebarUpdateControl() {
     />
   );
 
+  const canRetryUpdateCheck =
+    isElectron &&
+    state?.enabled === true &&
+    (state.status === "error" || providerCheckFailed) &&
+    getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
+
   let control: ReactNode = null;
-  if (isElectron || runsEverything || isRunningEverything) {
+  // Jones: an open, held or completed install plan keeps its Install status entrypoint.
+  if (canRetryUpdateCheck || opensInstallStatus || showUpdateDetails || showCheckIcon) {
     const statusIcon = (
       <DesktopUpdateStatusIcon
         key={showCheckIcon ? checkAnimationKey : iconStatus}
@@ -685,7 +785,10 @@ function SidebarUpdateControl() {
             ? { status: "downloading", percent: state.downloadPercent }
             : { status: "waiting" };
       control = (
-        <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
+        <SidebarMenuItem
+          data-sidebar-update=""
+          className="@container/sidebar-update ms-auto flex min-w-8 flex-1"
+        >
           <SidebarUpdateCapsule
             run={run}
             current={everything.machines}
@@ -762,7 +865,10 @@ function SidebarUpdateControl() {
       );
 
       control = (
-        <SidebarMenuItem className="ml-auto shrink-0">
+        <SidebarMenuItem
+          data-sidebar-update=""
+          className="ms-auto shrink-0 [[data-sidebar-update]+&]:ms-0"
+        >
           <Popover
             handle={releaseNotesPopoverHandle}
             open={releaseNotesOpen && showReleaseNotesPopover}
@@ -841,6 +947,9 @@ function SidebarUpdateControl() {
 
   return (
     <>
+      {manualVersion && state && !run ? (
+        <ManualUpdateNotice version={manualVersion} currentVersion={state.currentVersion} />
+      ) : null}
       {control}
       {confirmDialog}
     </>

@@ -3,7 +3,7 @@
  * accepted only while every table stays monotone, so rising CPU or falling available RAM
  * can never raise a ceiling.
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A policy digest needs a synchronous SHA-256.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A policy digest needs a synchronous SHA-256.
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -11,7 +11,7 @@ import {
   HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_BATCH_CAP,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/hostStartAdmission";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";

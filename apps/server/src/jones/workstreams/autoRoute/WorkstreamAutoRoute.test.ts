@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -644,6 +645,7 @@ it.effect("a group deleted during classification is not assigned", () =>
       const target = yield* f.thread("target", "Deleted");
       const router = yield* route;
       f.model.next = () =>
+        // oxlint-disable-next-line effecttsgo/redundant-or-die -- legacy Jones generator dies per step
         Effect.gen(function* () {
           const [voice] = yield* s.readDefinitions(["voice"]).pipe(Effect.orDie);
           yield* s

@@ -137,6 +137,7 @@ let managedBundleExitCode: number | undefined;
 
 const buildBundleCmd = Command.make("build-bundle", {}, () =>
   Effect.gen(function* () {
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the build CLI reads the pack mode its parent vp process sets.
     assertManagedServerBundle([], process.env.T3CODE_PACK_EXE);
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;

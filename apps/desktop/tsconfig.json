@@ -1,7 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "composite": true,
     "types": ["node", "electron"],
     "lib": ["ESNext", "DOM", "esnext.disposable"]
   },
@@ -9,6 +8,7 @@
     "src",
     "vite.config.ts",
     "../../scripts/lib",
+    "../../scripts/jones/laptop-test-guard.ts",
     "../../scripts/jones/tsrs/task-cache.ts",
     "../../scripts/jones/serverParallelism/seaAssets.ts"
   ]

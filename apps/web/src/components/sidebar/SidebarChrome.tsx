@@ -30,8 +30,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarFooter, SidebarTrigger } from "../ui/sidebar";
-import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
-import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
+import { JonesSidebarProviderUpdatePill } from "../../jones/updates/JonesSidebarProviderUpdatePill";
 export { JonesSidebarUtilityMenu as SidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
@@ -76,7 +75,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       )}
     >
       {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
-      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
+      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
         <SidebarTrigger
           variant={backdropVariant ? "media-navigation" : "ghost"}
           className="relative top-auto translate-y-0"
@@ -226,18 +225,23 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  isElectron = false,
+}: {
+  readonly isElectron?: boolean;
+}) {
   return (
-    <SidebarFooter>
+    <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
-        <SidebarHostPressureWarning />
-        <SidebarProviderUpdatePill />
+        <JonesSidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>
       <InstallStatusSidebar />
       <SidebarEnvironmentFilters />
-      <JonesSidebarUtilityMenu />
+      <div className={cn(isElectron && "drag-region")}>
+        <JonesSidebarUtilityMenu />
+      </div>
     </SidebarFooter>
   );
 });

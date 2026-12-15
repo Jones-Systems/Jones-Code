@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Tests create a real temporary Unix control socket.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests create a real temporary Unix control socket.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";

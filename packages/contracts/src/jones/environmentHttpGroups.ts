@@ -63,6 +63,9 @@ import {
   VoiceReviewSendOptions,
   VoiceReviewSendReviewedPayload,
   VoiceReviewSendReviewedResult,
+  VoiceReviewHoldSettings,
+  VoiceReviewHoldSettingsPayload,
+  VOICE_REVIEW_SETTINGS_PATH,
 } from "../voiceReview.ts";
 import {
   ThreadRegistryComposedSnapshot,
@@ -344,6 +347,22 @@ export const makeJonesHttpGroups = ({
         params: VoiceReviewParams,
         payload: VoiceReviewSendReviewedPayload,
         success: VoiceReviewSendReviewedResult,
+        error: VoiceReviewErrors,
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      // Null when the source's broker has no review-time route.
+      HttpApiEndpoint.get("holdSettings", VOICE_REVIEW_SETTINGS_PATH, {
+        headers: VoiceReviewHeaders,
+        success: Schema.NullOr(VoiceReviewHoldSettings),
+        error: VoiceReviewErrors,
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.put("updateHoldSettings", VOICE_REVIEW_SETTINGS_PATH, {
+        headers: VoiceReviewHeaders,
+        payload: VoiceReviewHoldSettingsPayload,
+        success: VoiceReviewHoldSettings,
         error: VoiceReviewErrors,
       }).middleware(EnvironmentAuthenticatedAuth),
     )

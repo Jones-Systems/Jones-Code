@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded read-only candidate-stack adapter; no Git execution or scratch state.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded read-only candidate-stack adapter; no Git execution or scratch state.
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { openAbsolute, sha256, snapshot } from "./Filesystem.ts";
@@ -13,6 +13,7 @@ const limits = {
   records: 100000,
 };
 type Failure = "bounds" | "timeout" | "malformed" | "native_read";
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class ReadFailure extends Error {
   readonly kind: Failure;
   constructor(kind: Failure) {
@@ -176,7 +177,7 @@ export async function observeReftable(
 ): Promise<ReftableObservation> {
   const started = performance.now();
   const controller = new AbortController();
-  // @effect-diagnostics-next-line globalTimers:off -- This native Promise adapter owns and clears its inflater cancellation timer in finally.
+  // oxlint-disable-next-line effecttsgo/global-timers -- This native Promise adapter owns and clears its inflater cancellation timer in finally.
   const timer = setTimeout(
     () => controller.abort(),
     Math.max(1, Math.min(10000, options.remaining?.() ?? 10000)),

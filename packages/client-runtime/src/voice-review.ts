@@ -7,6 +7,7 @@ import {
   VoiceReviewEditSavePayload,
   VoiceReviewEditCancelPayload,
   VoiceReviewSendReviewedPayload,
+  VoiceReviewHoldSettingsPayload,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -50,6 +51,25 @@ const decodeSendOptions = HttpApiClient.decodeResponse(EnvironmentHttpApi, {
   group: "voiceReview",
   endpoint: "sendOptions",
 });
+const decodeHoldSettings = HttpApiClient.decodeResponse(EnvironmentHttpApi, {
+  group: "voiceReview",
+  endpoint: "holdSettings",
+});
+const decodeHoldSettingsPayload = Schema.decodeUnknownEffect(VoiceReviewHoldSettingsPayload);
+/** An old server answers an unmatched GET with a bare 404 or its no-store web shell. */
+const isMissingServerRoute = (response: {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string | undefined>>;
+}) => {
+  const contentType = response.headers["content-type"]?.split(";", 1)[0];
+  return (
+    (response.status === 404 && (contentType === undefined || contentType === "text/plain")) ||
+    (response.status === 200 &&
+      contentType === "text/html" &&
+      response.headers["cache-control"] === "no-store" &&
+      response.headers["x-content-type-options"] === "nosniff")
+  );
+};
 const unwrapReviewError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.mapError((error) => {
@@ -164,24 +184,13 @@ export const fetchVoiceReviewSendOptions = Effect.fn("clientRuntime.voiceReview.
         requestInit: { redirect: "error" },
         url: (urls) => urls.sendOptions({ params }),
         request: ({ client, headers }) =>
-          client.sendOptions({ params, headers, responseMode: "response-only" }).pipe(
-            Effect.flatMap((response) => {
-              const headers = response.headers;
-              const contentType = headers["content-type"]?.split(";", 1)[0];
-              // An old server can answer an unmatched GET with a bare 404 or its web shell.
-              if (
-                (response.status === 404 &&
-                  (contentType === undefined || contentType === "text/plain")) ||
-                (response.status === 200 &&
-                  contentType === "text/html" &&
-                  headers["cache-control"] === "no-store" &&
-                  headers["x-content-type-options"] === "nosniff")
-              ) {
-                return Effect.succeed(null);
-              }
-              return decodeSendOptions(response);
-            }),
-          ),
+          client
+            .sendOptions({ params, headers, responseMode: "response-only" })
+            .pipe(
+              Effect.flatMap((response) =>
+                isMissingServerRoute(response) ? Effect.succeed(null) : decodeSendOptions(response),
+              ),
+            ),
       }),
     );
   },
@@ -210,6 +219,59 @@ export const sendReviewedVoiceDraft = Effect.fn("clientRuntime.voiceReview.sendR
     );
   },
 );
+
+/**
+ * The source's review time. Null when this server or its broker has no review-time route, so a
+ * caller can say the setting is unavailable instead of showing a value it never read.
+ */
+export const fetchVoiceReviewHoldSettings = Effect.fn("clientRuntime.voiceReview.holdSettings")(
+  function* (input: VoiceReviewClientOptions) {
+    return yield* unwrapReviewError(
+      executeAuthenticatedEnvironmentHttpRequest({
+        ...input,
+        remoteAuthorization: yield* authorization(input),
+        group: "voiceReview",
+        method: "GET",
+        timeoutMs: input.timeoutMs ?? 15_000,
+        requestInit: { redirect: "error" },
+        url: (urls) => urls.holdSettings(),
+        request: ({ client, headers }) =>
+          client
+            .holdSettings({ headers, responseMode: "response-only" })
+            .pipe(
+              Effect.flatMap((response) =>
+                isMissingServerRoute(response)
+                  ? Effect.succeed(null)
+                  : decodeHoldSettings(response),
+              ),
+            ),
+      }),
+    );
+  },
+);
+
+/** Changes the review time for new prompts. A stale `expected_revision` fails as a conflict. */
+export const updateVoiceReviewHoldSettings = Effect.fn(
+  "clientRuntime.voiceReview.updateHoldSettings",
+)(function* (
+  input: VoiceReviewClientOptions & { readonly payload: VoiceReviewHoldSettingsPayload },
+) {
+  const payload = yield* decodeHoldSettingsPayload(input.payload).pipe(
+    Effect.mapError(invalidPayload),
+  );
+  return yield* unwrapReviewError(
+    executeAuthenticatedEnvironmentHttpRequest({
+      ...input,
+      remoteAuthorization: yield* authorization(input),
+      group: "voiceReview",
+      method: "PUT",
+      timeoutMs: input.timeoutMs ?? 25_000,
+      requestInit: { redirect: "error" },
+      url: (urls) => urls.updateHoldSettings(),
+      request: ({ client, headers }) => client.updateHoldSettings({ headers, payload }),
+    }),
+  );
+});
 
 export const fetchVoiceReviewRecent = Effect.fn("clientRuntime.voiceReview.recent")(function* (
   input: VoiceReviewClientOptions & { readonly limit?: number },
@@ -345,7 +407,7 @@ export const correctThreadRegistryAssociation = Effect.fn(
   "clientRuntime.voiceReview.correctAssociation",
 )(function* (
   input: VoiceReviewClientOptions & {
-    readonly payload: typeof ThreadRegistryAssociationPayload.Type;
+    readonly payload: ThreadRegistryAssociationPayload;
   },
 ) {
   const payload = yield* decodeThreadRegistryAssociation(input.payload).pipe(

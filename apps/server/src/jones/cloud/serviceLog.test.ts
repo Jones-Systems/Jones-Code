@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic launcher fixtures use native files and append descriptors.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic launcher fixtures use native files and append descriptors.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";

@@ -75,7 +75,7 @@ interface Call {
 const peer = (
   answers: Record<string, ReadonlyArray<unknown>>,
   options: {
-    readonly enabled?: boolean;
+    readonly disabled?: string;
     readonly prepared?: boolean;
     readonly structuredOutput?: boolean;
     readonly beforeAnswer?: (tool: string) => Effect.Effect<void>;
@@ -121,7 +121,9 @@ const peer = (
       }),
     ),
     Layer.mock(PeerLinks.PeerLinks)({
-      enabled: Effect.succeed(options.enabled ?? true),
+      // Linked environments are always on unless a managed policy turns them off.
+      disabled: options.disabled,
+      enabled: Effect.succeed(options.disabled === undefined),
       currentGeneration: () => Effect.sync(() => Option.some(generation)),
     }),
     Digest.layerWebCrypto,
@@ -318,16 +320,16 @@ it.effect("registers a folder that is not a project there yet", () =>
   }),
 );
 
-it.effect("does not start anything while linked environments is off", () =>
+it.effect("does not start anything while a policy turns links off", () =>
   Effect.gen(function* () {
-    const there = peer({}, { enabled: false });
+    const there = peer({}, { disabled: "A managed policy turns off Linked environments." });
     const error = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.start(input, "env-b", "workflow:k", EnvironmentId.make("env-a")),
       ),
       there.layer,
     ).pipe(Effect.flip);
-    assert.match(error.message, /Linked environments is off/);
+    assert.match(error.message, /managed policy turns off Linked environments/);
     assert.deepStrictEqual(there.calls, []);
   }),
 );
@@ -733,7 +735,13 @@ it.effect("returns the whole last reply from an older page of a linked thread", 
       messageRead,
       { ...messageRead, beforePosition: 9 },
       { ...messageRead, beforePosition: 6 },
-      { threadId: "thread-1", itemId: "item-4", textOffset: 7, maxCharsPerItem: 50_000 },
+      {
+        threadId: "thread-1",
+        itemId: "item-4",
+        textOffset: 7,
+        maxCharsPerItem: 50_000,
+        runLimit: 1,
+      },
     ]);
   }),
 );
@@ -852,8 +860,8 @@ it.effect("a turn that ended without its result is waited past until a later tur
       t3_thread_wait: [
         // The turn ended. The agent is waiting to be woken, and has submitted nothing.
         { ...waited, timedOut: false },
-        // Quiet for five minutes, in pieces. A turn that woke in between is under way...
-        ...Array.from({ length: 6 }, () => ({ ...waited, timedOut: true })),
+        // Quiet for five minutes, in 45 s pieces. A turn that woke in between is under way...
+        ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
         // ...so the wait starts over, and that turn submits.
         { ...waited, timedOut: false, output: { head: "abc" } },
       ],
@@ -871,6 +879,7 @@ it.effect("a turn that ended without its result is waited past until a later tur
     const waits = there.calls.filter((call) => call.tool === "t3_thread_wait");
     assert.isTrue(waits.slice(1).every((call) => call.arguments.untilOutput === true));
     assert.isTrue(there.calls.every((call) => call.expectedGeneration === "generation-1"));
+    assert.isTrue(waits.every((call) => Number(call.arguments.timeoutMs) <= 45_000));
   }),
 );
 
@@ -880,7 +889,7 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
       t3_thread_launch: [launched],
       t3_thread_wait: [
         { ...waited, timedOut: false },
-        ...Array.from({ length: 6 }, () => ({ ...waited, timedOut: true })),
+        ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
       ],
       t3_thread_read: [
         run("completed"),

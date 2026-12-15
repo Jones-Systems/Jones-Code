@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic directory and symlink fixtures exercise native root resolution.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic directory and symlink fixtures exercise native root resolution.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

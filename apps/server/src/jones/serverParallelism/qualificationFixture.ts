@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixed synthetic qualification identity, not provider data.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixed synthetic qualification identity, not provider data.
 import * as NodeCrypto from "node:crypto";
 import type { WorkspaceIndexVariant } from "./computeContract.ts";
 

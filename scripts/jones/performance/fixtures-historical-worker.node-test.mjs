@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -143,7 +144,9 @@ async function withInvocation(body) {
         ) ||
         roots.some((root) => NodeFS.existsSync(root))
       )
-        throw new Error(`Fixture scratch retained at ${outer}; closure or cleanup is unproved`);
+        throw new Error(`Fixture scratch retained at ${outer}; closure or cleanup is unproved`, {
+          cause: failure,
+        });
       if (canaryReady)
         NodeAssert.equal(await NodeFSP.readFile(canary, "utf8"), "synthetic protected canary\n");
       const entries = await NodeFSP.readdir(outer);

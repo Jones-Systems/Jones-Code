@@ -183,10 +183,7 @@ export const makeDeletionGroupEvidence = Effect.fn("DeletionGroupWitness.makeEvi
     if (deletion.length !== 1) return yield* fail("original_group_deletion_boundary_unavailable");
     const births =
       yield* sql<EventRow>`SELECT sequence,event_id,stream_id,event_type,actor_kind,payload_json,metadata_json FROM orchestration_events WHERE application_event_version=2 AND aggregate_kind='thread' AND event_type='thread.created' AND sequence<${deletionSequence} AND json_extract(payload_json,'$.projectId')=${target.projectId} ORDER BY sequence`;
-    const original = new Map<
-      string,
-      { row: EventRow; thread: typeof OrchestrationV2AppThread.Type }
-    >();
+    const original = new Map<string, { row: EventRow; thread: OrchestrationV2AppThread }>();
     for (const row of births) {
       const thread = yield* decodeThreadJson(row.payload_json);
       if (thread.worktreePath === null || !overlaps(thread.worktreePath, target.path, path.sep))

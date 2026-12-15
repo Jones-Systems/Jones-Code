@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import { ImportedHistoryStart, CommandId, ThreadId, MessageId } from "@t3tools/contracts";

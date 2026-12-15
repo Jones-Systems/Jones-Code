@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -193,6 +194,9 @@ it.effect("registers the device tools and returns the screenshot as image conten
       });
       expect(openedContent.quickStart).toContain(
         `${openedContent.agentDevice.command} snapshot -i`,
+      );
+      expect(openedContent.quickStart).toContain(
+        `${openedContent.agentDevice.command} screenshot /tmp/shot.png --pixel-density <native-density> --scale 1 --json`,
       );
       // The launcher selects the device by agent-device's id for it, not T3's.
       expect(openedContent.agentDevice.command).toBe(
@@ -530,6 +534,23 @@ describe("device targeting across hosts", () => {
     },
   );
 
+  it.effect("writes a Windows launcher path as a PowerShell command", () =>
+    run(
+      [],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_open", { platform: "android", hostId: "local" });
+          const { quickStart } = result.structuredContent as { quickStart: string };
+          expect(quickStart).toContain(
+            "  & 'C:\\Users\\O''Neil\\T3 Code\\agent-device.cmd' snapshot -i  #",
+          );
+        }),
+      {
+        agentLauncher: () => Effect.succeedSome("C:\\Users\\O'Neil\\T3 Code\\agent-device.cmd"),
+      },
+    ).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+  );
+
   it.effect("binds the launcher to the id the device booted with", () => {
     const targets: Array<string> = [];
     return run(
@@ -612,6 +633,22 @@ describe("device targeting across hosts", () => {
       }),
     ),
   );
+
+  it.effect("reports a screenshot failure when the PNG has no valid pixel dimensions", () => {
+    const invalidPng = png.slice();
+    new DataView(invalidPng.buffer).setUint32(16, 0);
+    return run(
+      [openSession],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_screenshot", {});
+          expect(result.isError).toBe(true);
+          expect(text(result)).toContain("invalid pixel dimensions");
+          expect(result.content.map((entry) => entry.type)).toEqual(["text"]);
+        }),
+      { screenshot: () => Effect.succeed({ device, png: invalidPng }) },
+    );
+  });
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>
     run([session("mac-mini", "MAC-UDID", "ios")], ({ closed, call }) =>

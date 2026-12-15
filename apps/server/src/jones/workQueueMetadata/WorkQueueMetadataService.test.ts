@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Synthetic native JSON fixtures exercise malformed shapes, exact digest bytes, descriptor permissions, symlink rejection, and scoped cleanup at the reader boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native JSON fixtures exercise malformed shapes, exact digest bytes, descriptor permissions, symlink rejection, and scoped cleanup at the reader boundary.
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
@@ -10,7 +10,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { WorkQueueMetadata, WORK_QUEUE_METADATA_MAX_BYTES } from "@t3tools/contracts";
+import {
+  WorkQueueMetadata,
+  WORK_QUEUE_METADATA_MAX_BYTES,
+} from "@t3tools/contracts/jones/workQueueMetadata";
 import * as Service from "./WorkQueueMetadataService.ts";
 import { workQueueMetadataConfig, type WorkQueueMetadataConfig } from "./config.ts";
 

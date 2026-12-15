@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reporter fixtures own a per-test temporary directory and read the checkout's Git commit.
+// oxlint-disable effecttsgo/node-builtin-import -- Reporter fixtures own a per-test temporary directory and read the checkout's Git commit.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

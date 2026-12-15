@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Task-isolated native owner, directory and shared-database fixtures; no provider turns.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-isolated native owner, directory and shared-database fixtures; no provider turns.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as ConversationPolicy from "../conversationWorkspace/ConversationPolicy.ts";
@@ -41,6 +42,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
+import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -53,6 +56,7 @@ import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExec
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import * as Ownership from "../../serverOwnership.ts";
@@ -237,7 +241,7 @@ const fixture = <A, E>(
         const persistence = Layer.effectDiscard(
           Effect.gen(function* () {
             yield* Incarnation.bindOpen(open);
-            yield* runMigrations();
+            yield* withTestMigrationTemplate(runMigrations());
             yield* Incarnation.revalidateOpen(open);
           }),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })));
@@ -245,6 +249,9 @@ const fixture = <A, E>(
           EventStore.layer,
           ProjectionStore.layer,
           ProjectStore.layer,
+          // Upstream: the sink and manager track thread viewers and prepared compactions.
+          ThreadViewers.layer,
+          BackgroundCompactionService.layer,
         ).pipe(Layer.provideMerge(persistence));
         const sink = EventSink.layer.pipe(Layer.provideMerge(stores));
         let calls = 0;
@@ -444,6 +451,7 @@ const fixture = <A, E>(
             Layer.succeed(AgentScope, {
               wrap: ({ command, args }) => Effect.succeed({ command, args }),
               oomKilled: () => Effect.succeed(false),
+              hold: () => Effect.void,
               controlGroups: Effect.undefined,
               stop: () => Effect.void,
               kill: () => Effect.succeed(false),
@@ -540,6 +548,7 @@ const fixture = <A, E>(
           // Direct native-load calls below inherit that same revalidation port.
           const revalidateFixtureStart = Effect.fn("RuntimeUseManager.testRevalidateStart")(
             function* (id: ThreadId) {
+              // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
               yield* Effect.try(() => inspectHeldDatabaseOwner(owner.heldRuntimeOwner));
               const current = yield* projections.getThread(id);
               if (

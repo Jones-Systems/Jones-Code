@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owns the synthetic driver, cancellation and closure receipt under the supplied scratch root.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns the synthetic driver, cancellation and closure receipt under the supplied scratch root.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";

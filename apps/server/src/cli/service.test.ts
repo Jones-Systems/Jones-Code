@@ -13,6 +13,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { HttpClient } from "effect/http";
@@ -81,7 +82,9 @@ function makeTestService(
   return { service, installOptions, restarts, uninstalls };
 }
 
-it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands", (it) => {
+const layerTest = Layer.mergeAll(NodeServices.layer, NetService.layer, FetchHttpClient.layer);
+
+it.layer(layerTest)("service commands", (it) => {
   it.effect.each(
     (["install", "update"] as const).flatMap((command) => [
       {

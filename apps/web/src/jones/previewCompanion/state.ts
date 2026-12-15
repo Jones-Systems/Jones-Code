@@ -29,6 +29,7 @@ export const companionStateAtom = Atom.make<DesktopCompanionState | null>(null).
   Atom.keepAlive,
 );
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- Jones boundary error with an established tag and field contract; migrating it is outside this upstream sync.
 class CompanionEnvironmentUnavailable extends Data.TaggedError("CompanionEnvironmentUnavailable") {}
 
 const preparedConnection = Effect.gen(function* () {

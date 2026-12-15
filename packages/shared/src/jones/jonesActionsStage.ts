@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Immutable updater staging and exclusive completion publication.
+// oxlint-disable effecttsgo/node-builtin-import -- Immutable updater staging and exclusive completion publication.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { makePrivateDirectory, makePrivateTempDirectory } from "./privateUpdateDirectory.ts";
@@ -42,15 +42,13 @@ export async function requireJonesStageDirectory(
   requireHandle(handle);
   const canonicalRoot = await directory(root);
   const relative = NodePath.relative(canonicalRoot, path).split(NodePath.sep);
-  if (
-    !(
-      (relative.length === 1 && relative[0] === handle) ||
-      (relative.length === 3 &&
-        relative[0] === "attempts" &&
-        ATTEMPT.test(relative[1] ?? "") &&
-        relative[2] === handle)
-    )
-  )
+  if (!(
+    (relative.length === 1 && relative[0] === handle) ||
+    (relative.length === 3 &&
+      relative[0] === "attempts" &&
+      ATTEMPT.test(relative[1] ?? "") &&
+      relative[2] === handle)
+  ))
     throw new Error("The Jones stage is outside its qualified root.");
   return directory(path);
 }
@@ -111,7 +109,9 @@ export async function createJonesStageAttempt(root: string, handle: string) {
     try {
       await NodeFSP.rmdir(attemptRoot);
     } catch (cleanup) {
-      throw new AggregateError([cause, cleanup], "Stage creation and cleanup failed.");
+      throw new AggregateError([cause, cleanup], "Stage creation and cleanup failed.", {
+        cause: cleanup,
+      });
     }
     throw cause;
   }

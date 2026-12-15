@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -29,6 +30,7 @@ import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -36,7 +38,12 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type {
   captureRootRunTermination,
   rootTerminalEvent,
-} from "../../orchestration-v2/RunExecutionService.test.ts";
+} from "../orchestration-sync-53b686f2/RunExecutionService.test.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const admission = () => new SqliteReaderAdmissionError({ reason: "queue-timeout" });
 const busyWrite = () =>
@@ -56,23 +63,19 @@ function assertCheckpointWork(
   assert.equal(run.status, status);
   assert.deepEqual(run.completedAt, completedAt);
   assert.isNull(run.checkpointId);
-  assert.deepEqual(
-    result.committedEffects,
-    status === "completed"
-      ? [
-          {
-            id: `effect:checkpoint.capture:${run.id}`,
-            commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
-            threadId: run.threadId,
-            request: {
-              type: "checkpoint.capture",
-              runId: run.id,
-              scopeId: CheckpointScopeId.make(`checkpoint-scope:${key}`),
-            },
-          },
-        ]
-      : [],
-  );
+  // Upstream: failed runs keep a rollback checkpoint too.
+  assert.deepEqual(result.committedEffects, [
+    {
+      id: `effect:checkpoint.capture:${run.id}`,
+      commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+      threadId: run.threadId,
+      request: {
+        type: "checkpoint.capture",
+        runId: run.id,
+        scopeId: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+      },
+    },
+  ]);
 }
 
 // The upstream harness owns its consumer lifetime; registration avoids copying it.
@@ -211,8 +214,9 @@ export function registerAcceptedTerminalRecoveryTests(
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getCatalogSource: () => undefined,
         }),
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         ThreadCommandExecutor.layer,
+        ThreadViewers.layer,
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       );
       return Effect.gen(function* () {

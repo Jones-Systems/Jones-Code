@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded, killed-and-reaped Git object reader; no checkout or shell is used.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded, killed-and-reaped Git object reader; no checkout or shell is used.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
@@ -14,6 +14,7 @@ export type SourceRequest =
   | { readonly operation: "diff"; readonly from: string };
 export const SOURCE_LIMITS = { bytes: 256 * 1024, timeoutMs: 3000, entries: 2000 } as const;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class SourceReadError extends Error {
   readonly reason: "invalid_request" | "limit" | "git_failed";
   constructor(reason: "invalid_request" | "limit" | "git_failed") {

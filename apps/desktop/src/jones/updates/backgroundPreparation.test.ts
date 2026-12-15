@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic settings files under the user's cache.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic settings files under the user's cache.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

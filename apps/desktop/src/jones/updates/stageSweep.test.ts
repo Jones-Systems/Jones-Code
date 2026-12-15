@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic staging trees in a temporary directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic staging trees in a temporary directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

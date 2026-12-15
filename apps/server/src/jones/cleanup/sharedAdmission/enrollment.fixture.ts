@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- This synthetic native SQLite fixture keeps its synchronous main-filename coordinate check and existing service context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- This synthetic native SQLite fixture keeps its synchronous main-filename coordinate check and existing service context.
 import * as NodePath from "node:path";
 // Synthetic foundation stores have exactly one managed domain: LocalBridge rows.
 // Its existing durable shared reservations already represent every historical commitment.

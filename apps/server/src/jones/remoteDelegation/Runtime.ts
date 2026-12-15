@@ -338,6 +338,7 @@ export const make = Effect.gen(function* () {
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "thread_not_found",
               message: "The calling thread was not found.",
@@ -369,6 +370,7 @@ export const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "orchestration_error",
               message: "Unable to capture the destination link.",
@@ -379,6 +381,7 @@ export const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "orchestration_error",
               message: "Unable to read the destination link.",
@@ -1088,6 +1091,7 @@ export const make = Effect.gen(function* () {
           NodeSqliteClient.readOnly,
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message: "Unable to read the remote cancellation receipt.",
@@ -1119,6 +1123,7 @@ export const make = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message: "Unable to record the remote cancellation.",

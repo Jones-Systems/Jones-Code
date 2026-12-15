@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -812,7 +813,12 @@ it.effect(
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const listed = yield* service.listThreads(scope, {});
-          const detail = yield* service.readThread(scope, { threadId, beforePosition: 3 });
+          // Upstream lists runs only on the first page by default; ask for them here.
+          const detail = yield* service.readThread(scope, {
+            threadId,
+            beforePosition: 3,
+            runLimit: 2,
+          });
           assert.equal(listed.threads[0]?.threadMessagesBlocked, blocked ?? false);
           assert.equal(listed.threads[0]?.status, shell.activityRunStatus ?? shell.status);
           assert.equal(
@@ -827,15 +833,19 @@ it.effect(
           assert.deepEqual(
             detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
             [
-              ["test-model", null],
+              ["test-model", undefined],
               ["test-model", "native-model"],
             ],
           );
+          // Upstream omits an unknown executed model from the wire shape.
+          assert.isFalse(Object.hasOwn(detail.recentRuns[0]!, "executedModel"));
           assert.equal(detail.items[0]?.visibility, "inherited");
           assert.deepEqual(detail.items[0]?.attachments, [file]);
           assert.deepEqual(detail.items[1]?.attachments, [image]);
           assert.isUndefined(detail.items[2]?.attachments);
           const bounded = yield* service.readThread(scope, { threadId });
+          // The default first page lists only the newest run.
+          assert.deepEqual(bounded.recentRuns, detail.recentRuns.slice(0, 1));
           assert.isNotNull(bounded.earlierPosition);
           assert.isBelow(Buffer.byteLength(JSON.stringify(bounded), "utf8"), 30_000);
           assert.isTrue(bounded.items.at(-1)?.attachmentsTruncated);

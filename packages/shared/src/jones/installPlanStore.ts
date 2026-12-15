@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Durable native plan CAS storage, outside rollback-restored profile data.
+// oxlint-disable effecttsgo/node-builtin-import -- Durable native plan CAS storage, outside rollback-restored profile data.
 // The desktop coordinator and the headless `t3 jones install closeout` share this journal.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import {
   JonesInstallPlan,
   JonesInstallPlanCommandReceipt,
+  JonesPendingMigration,
   JONES_INSTALL_PLAN_HISTORY_LIMIT,
   JONES_INSTALL_PLAN_COMMAND_LIMIT,
   type JonesInstallPlanState,
@@ -32,6 +33,7 @@ export const MAX_PLAN_DISPOSITIONS = 2048;
 const slots = {
   current: Schema.NullOr(JonesInstallPlan),
   last: Schema.NullOr(JonesInstallPlan),
+  pendingMigration: Schema.optionalKey(JonesPendingMigration),
 };
 const Commands = Schema.Array(
   Schema.Struct({
@@ -140,6 +142,7 @@ export interface InstallPlanStore {
     }>,
   ) => Promise<T>;
 }
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class PlanStorageError extends Error {
   readonly code: "bounds" | "storage";
   constructor(code: "bounds" | "storage", message: string) {
@@ -245,10 +248,7 @@ export function commitRevision(previous: PlanDocument, next: PlanDocument): Plan
   return { ...recovery, schema, documentRevision: documentRevision(previous) + 1 };
 }
 
-export function archiveCurrent(
-  document: PlanDocument,
-  closed: typeof JonesInstallPlan.Type,
-): PlanDocument {
+export function archiveCurrent(document: PlanDocument, closed: JonesInstallPlan): PlanDocument {
   return {
     ...asRecoveryDocument(document),
     current: null,

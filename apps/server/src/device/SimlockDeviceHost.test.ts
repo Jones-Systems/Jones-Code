@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { SecretProviderId, type SimlockDeviceHostConfig } from "@t3tools/contracts";
+import {
+  DeviceId,
+  SecretProviderId,
+  ThreadId,
+  type SimlockDeviceHostConfig,
+} from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -9,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
@@ -17,6 +24,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as DeviceService from "./DeviceService.ts";
 import * as SimlockDeviceHost from "./SimlockDeviceHost.ts";
 
 const GATEWAY = "https://simlock.test:4700";
@@ -190,11 +199,13 @@ const makeHost = (
   hostConfig: SimlockDeviceHostConfig,
   scope: Scope.Scope,
   savedConfig: Effect.Effect<SimlockDeviceHostConfig | undefined> = Effect.succeed(hostConfig),
+  onLeaseEnded: Effect.Effect<void> = Effect.void,
 ) =>
   SimlockDeviceHost.make(
     hostConfig,
     Effect.succeed({ nodePath: "node", entryPath: "/tools/agent-device.mjs" }),
     savedConfig,
+    onLeaseEnded,
   ).pipe(
     Effect.provideService(HttpClient.HttpClient, pool.http),
     Effect.provideService(ProcessRunner.ProcessRunner, pool.runner),
@@ -277,12 +288,35 @@ describe("Simlock device host", () => {
       expect([...(yield* ready.devices.screenshot({ ...catalog[1]!, id: leaseId }))]).toEqual([
         1, 2, 3,
       ]);
+      expect(pool.ran("screenshot")[0]?.args[2]).toBe("--session");
 
       yield* ready.devices.shutdown({ id: leaseId, platform: "android" });
       expect(pool.ran("close")).toHaveLength(1);
       expect((yield* ready.devices.list).devices.some((device) => device.booted)).toBe(false);
       yield* Scope.close(scope, Exit.void);
       expect(pool.ran("close")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("requests native XCTest pixels for iOS simulator screenshots", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const scope = yield* Effect.scope;
+      const host = yield* makeHost(pool, config(), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const simulator = (yield* ready.devices.list).devices.find(
+        (device) => device.platform === "ios",
+      )!;
+      const id = yield* ready.devices.boot(simulator);
+
+      yield* ready.devices.screenshot({ ...simulator, id });
+      expect(pool.ran("screenshot")[0]?.args.slice(2, 7)).toEqual([
+        "--capture-backend",
+        "runner",
+        "--scale",
+        "1",
+        "--session",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
@@ -332,7 +366,8 @@ describe("Simlock device host", () => {
         "iPhone 15 iOS 18.6:beta",
       ]);
 
-      yield* ready.devices.boot(devices.find((device) => device.physical)!);
+      const physical = devices.find((device) => device.physical)!;
+      const id = yield* ready.devices.boot(physical);
       expect(pool.ran("open")[0]?.args.slice(0, 8)).toEqual([
         "open",
         "--platform",
@@ -347,6 +382,8 @@ describe("Simlock device host", () => {
         name: "iPhone 15",
         physical: true,
       });
+      yield* ready.devices.screenshot({ ...physical, id });
+      expect(pool.ran("screenshot")[0]?.args[2]).toBe("--session");
       yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
@@ -494,18 +531,61 @@ describe("Simlock device host", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
-  it.effect("holds a lease for its full maximum age, then returns it", () =>
+  it.effect("holds a lease for its full maximum age, then returns it and reports it ended", () =>
     Effect.gen(function* () {
       const pool = yield* fakePool();
-      const host = yield* makeHost(pool, config({ maxLeaseMinutes: 5 }), yield* Scope.make());
+      const ended = yield* Deferred.make<void>();
+      const host = yield* makeHost(
+        pool,
+        config({ maxLeaseMinutes: 5 }),
+        yield* Scope.make(),
+        undefined,
+        Deferred.succeed(ended, undefined),
+      );
       const ready = yield* host.ensureReady(() => Effect.void);
       const [iphone] = (yield* ready.devices.list).devices;
       yield* ready.devices.boot(iphone!);
 
       yield* TestClock.adjust("299 seconds");
       expect(pool.ran("close")).toHaveLength(0);
+      expect(yield* Deferred.isDone(ended)).toBe(false);
       yield* TestClock.adjust("1 second");
       expect(pool.ran("close")).toHaveLength(1);
+      yield* Deferred.await(ended);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("finds a lease by the pool model it was opened as, unless two leases share it", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const host = yield* makeHost(pool, config(), yield* Scope.make());
+      const service = yield* DeviceService.makeWithHosts(new Map([["pool", host]]));
+      const threadId = ThreadId.make("thread");
+      const deviceId = DeviceId.make("simlock:ios:iPhone 17 Pro");
+      const open = { threadId, hostId: "pool", deviceId, platform: "ios" } as const;
+      expect((yield* service.open(open)).deviceId).toBe("lease-1");
+      expect((yield* service.open(open)).deviceId).toBe("lease-2");
+
+      expect(Option.isNone(yield* service.locateSession({ threadId, deviceId }))).toBe(true);
+      yield* service.close({ threadId, deviceId, shutdown: true });
+      expect((yield* service.state).sessions).toHaveLength(2);
+
+      yield* service.close({ threadId, deviceId: DeviceId.make("lease-2"), shutdown: true });
+      yield* service.open({ ...open, deviceId: DeviceId.make("lease-1") });
+      const located = yield* service.locateSession({ threadId, deviceId });
+      expect(Option.getOrUndefined(located)?.deviceId).toBe("lease-1");
+      yield* service.close({ threadId, deviceId, shutdown: true });
+      expect((yield* service.state).sessions).toEqual([]);
+      expect(pool.ran("close")).toHaveLength(2);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+        ),
+      ),
+    ),
   );
 });

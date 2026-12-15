@@ -49,6 +49,7 @@ export const make = Effect.gen(function* () {
   const getGeneration = (id: EnvironmentId) =>
     links
       .currentGeneration(id)
+      // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       .pipe(Effect.mapError(() => new WorkstreamsPersonalError({ code: "storage_unavailable" })));
   const requireMember = Effect.fn("WorkstreamFleet.requireMember")(function* (
     environmentId: EnvironmentId,

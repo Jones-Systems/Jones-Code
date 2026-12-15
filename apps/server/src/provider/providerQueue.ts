@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Inventory hashing is synchronous and queue attempt IDs share this module boundary.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Inventory hashing is synchronous and queue attempt IDs share this module boundary.
 import * as NodeCrypto from "node:crypto";
 import {
   QualifiedQuota,

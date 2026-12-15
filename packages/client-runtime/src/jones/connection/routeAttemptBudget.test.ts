@@ -4,7 +4,6 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -91,7 +90,7 @@ const makeHarness = Effect.fn("RouteBudgetTest.makeHarness")(function* (options?
               maxActive = Math.max(maxActive, active);
             });
             yield* (options?.prepare?.(target) ?? Effect.void).pipe(
-              Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : release(target))),
+              Effect.onError(() => release(target)),
             );
             return {
               environmentId,
@@ -111,9 +110,7 @@ const makeHarness = Effect.fn("RouteBudgetTest.makeHarness")(function* (options?
         connect: (prepared) =>
           Effect.gen(function* () {
             yield* (options?.open?.(prepared.target) ?? Effect.void).pipe(
-              Effect.onExit((exit) =>
-                Exit.isSuccess(exit) ? Effect.void : release(prepared.target),
-              ),
+              Effect.onError(() => release(prepared.target)),
             );
             return yield* Effect.acquireRelease(
               Effect.sync(() => {

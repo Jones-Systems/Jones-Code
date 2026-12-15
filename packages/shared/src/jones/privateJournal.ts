@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Private native journals use ordinary-UID filesystem operations.
+// oxlint-disable effecttsgo/node-builtin-import -- Private native journals use ordinary-UID filesystem operations.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

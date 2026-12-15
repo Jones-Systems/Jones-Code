@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Electron lifecycle adapter owns its bounded geometry preference file.
-// @effect-diagnostics globalTimers:off - Task-owned timers are cancelled by dispose and broker retirement.
+// oxlint-disable effecttsgo/node-builtin-import -- Electron lifecycle adapter owns its bounded geometry preference file.
+// oxlint-disable effecttsgo/global-timers -- Task-owned timers are cancelled by dispose and broker retirement.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

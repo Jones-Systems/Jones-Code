@@ -14,6 +14,7 @@ import type { LibraryReaderBinding } from "./model.ts";
 export type ConversationImportFileErrorCode = "invalid" | "too-large";
 const decodeLibraryRequest = Schema.decodeUnknownSync(LibraryRequestSchema);
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class ConversationImportFileError extends Error {
   override readonly name = "ConversationImportFileError";
   readonly code: ConversationImportFileErrorCode;

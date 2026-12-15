@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import * as DateTime from "effect/DateTime";
 import "~/index.css";
 import { useAtomValue } from "@effect/atom-react";
@@ -82,7 +83,7 @@ vi.mock(
     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
   },
 );
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
@@ -745,11 +746,12 @@ it("offers single-thread actions from the header even when Workstream filters hi
           filter,
           Schema.Literals(["working", "hide-working"]),
         );
-      const assignToBeta = async (trigger: typeof header) => {
+      // A single-thread menu offers Rename: the header labels it "Rename thread", a row "Rename…".
+      const assignToBeta = async (trigger: typeof header, renameLabel = "Rename thread") => {
         const previousCalls = assign.mock.calls.length;
         await userEvent.click(trigger, { button: "right", timeout: 3000 });
         await expect
-          .element(page.getByRole("menuitem", { name: "Rename thread", exact: true }), {
+          .element(page.getByRole("menuitem", { name: renameLabel, exact: true }), {
             timeout: 3000,
           })
           .toBeVisible();
@@ -776,7 +778,7 @@ it("offers single-thread actions from the header even when Workstream filters hi
           page.getByRole("list", { name: "alpha threads" }).getByTestId("sidebar-row-card").first(),
         )
         .toHaveAccessibleName(new RegExp(`^Thread ${threadId}, Working`));
-      await assignToBeta(row);
+      await assignToBeta(row, "Rename…");
       await userEvent.click(row, { modifiers: ["Meta"] });
       await userEvent.click(row, { button: "right" });
       await expect

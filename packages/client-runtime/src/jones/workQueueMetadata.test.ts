@@ -1,3 +1,4 @@
+// oxlint-disable-next-line typescript/triple-slash-reference -- The shared fixture declarations are an ambient script with no module to import.
 /// <reference path="../../../contracts/src/jones/fixtureModules.d.ts" />
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts";

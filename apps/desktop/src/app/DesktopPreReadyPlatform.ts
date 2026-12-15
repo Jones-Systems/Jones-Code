@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - pre-ready Electron setup reads settings, prepares the Linux desktop entry, and asks Hyprland for its version synchronously before app services are available.
+// oxlint-disable effecttsgo/node-builtin-import -- pre-ready Electron setup reads settings, prepares the Linux desktop entry, and asks Hyprland for its version synchronously before app services are available.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -76,6 +76,7 @@ export const make = Effect.gen(function* () {
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
         : null;
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- The pre-ready platform probe reads the launch flag before desktop config services exist.
     const companion = process.env.JONES_PREVIEW_COMPANION_PRODUCT === "true";
     const linux = companionLinuxIdentity(
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null,

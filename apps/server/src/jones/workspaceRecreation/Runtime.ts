@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads bounded native recreation breadcrumbs and chooses a fresh sibling managed path.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads bounded native recreation breadcrumbs and chooses a fresh sibling managed path.
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";

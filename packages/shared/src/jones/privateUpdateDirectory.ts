@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native update state also runs in the launcher.
+// oxlint-disable effecttsgo/node-builtin-import -- Native update state also runs in the launcher.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

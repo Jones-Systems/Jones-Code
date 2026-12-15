@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The callback boundary owns real-time admission and retirement deadlines independently of caller interruption and the Effect test clock.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The callback boundary owns real-time admission and retirement deadlines independently of caller interruption and the Effect test clock.
 import * as NodeTimers from "node:timers";
 
 import * as Clock from "effect/Clock";
@@ -350,7 +350,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           };
           waiting = waiter;
           queues[priority].push(waiter);
-          // @effect-diagnostics-next-line globalTimersInEffect:off -- This queue-owned real-time deadline outlives caller masking and is cleared on election, cancellation or shutdown.
+          // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- This queue-owned real-time deadline outlives caller masking and is cleared on election, cancellation or shutdown.
           waiter.timer = NodeTimers.setTimeout(() => expire(waiter), timeout);
           dispatch();
           return Effect.sync(cancelWait);
@@ -433,7 +433,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           if (connection === undefined) return yield* admissionError("reader-unavailable");
           if (!active) return yield* admissionError("generation-retired");
           mark(slotId, "leased");
-          // @effect-diagnostics-next-line globalTimersInEffect:off -- A real-time watchdog must initiate native worker retirement even when its owner fiber is uninterruptible; release clears it.
+          // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- A real-time watchdog must initiate native worker retirement even when its owner fiber is uninterruptible; release clears it.
           watchdog = NodeTimers.setTimeout(
             () => {
               timedOut = true;
@@ -468,7 +468,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
               Stream.unwrap(guard(() => Effect.succeed(connection.executeStream(...args)))),
           };
           return { slotId, generation, connection: scopedConnection } satisfies ReaderLease;
-        }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? release(exit) : Effect.void)));
+        }).pipe(Effect.onError((cause) => release(Exit.failCause(cause))));
       }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
     );
   return { acquire };

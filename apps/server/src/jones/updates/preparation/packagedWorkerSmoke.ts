@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Packaging smoke drives the packaged executable through native Node adapters.
+// oxlint-disable effecttsgo/node-builtin-import -- Packaging smoke drives the packaged executable through native Node adapters.
 // Usage: node apps/server/src/jones/updates/preparation/packagedWorkerSmoke.ts --worker <executable> [--worker-entry <entry>]
 // Proves a packaged server can run its own off-process update preparation worker: the protocol
 // probe that staging requires of every Linux candidate, then real sweep and verify jobs and the

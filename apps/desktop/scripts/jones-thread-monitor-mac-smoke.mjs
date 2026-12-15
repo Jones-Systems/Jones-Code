@@ -8,7 +8,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeTimersPromises from "node:timers/promises";
-import { createScenarioContext, assertLoopbackEndpoint } from "./ui-evidence/scenario-api.mjs";
+import { guardLaptopTests } from "../../../scripts/jones/laptop-test-guard.ts";
+import {
+  createScenarioContext,
+  assertLoopbackEndpoint,
+  isWelcomeRoute,
+} from "./ui-evidence/scenario-api.mjs";
 import { waitForMainPage } from "./ui-evidence/main-window.mjs";
 const repo = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
 const require = NodeModule.createRequire(import.meta.url);
@@ -65,10 +70,10 @@ export function monitorRouteMatches(href, environmentId, threadId) {
 const onboardingPhase = "Provider-free onboarding";
 const onboardingStages = new Set([
   "renderer-readiness",
-  "welcome-heading",
+  "welcome-controls",
+  "skip-sign-in",
   "project-import-opt-out",
   "start-action",
-  "welcome-dismissal",
   "welcome-route-exit",
   "backend-topology",
   "environment-descriptor",
@@ -95,13 +100,8 @@ export async function runOnboardingStep({ main, ctx, root, step, onStage, stat =
     "Existing first-run UI helper; one private loopback backend",
     async () => {
       onStage("renderer-readiness");
-      await main.waitForFunction(
-        () =>
-          /^Welcome to /.test(document.querySelector("h1")?.textContent ?? "") ||
-          !!document.querySelector('[data-testid="composer-editor"]') ||
-          document.querySelector("aside"),
-      );
-      await ctx.completeOnboarding(onStage);
+      await main.waitForURL(isWelcomeRoute, { waitUntil: "commit" });
+      check(await ctx.completeOnboarding(onStage), "First-run onboarding did not complete");
       onStage("backend-topology");
       const endpoint = await ctx.topology();
       assertLoopbackEndpoint(endpoint.httpBaseUrl, ["http:"]);
@@ -180,6 +180,7 @@ async function nativeState(handle) {
   }));
 }
 export async function runSmoke() {
+  guardLaptopTests("playwright");
   const evidenceRoot = NodePath.join(repo, "artifacts/thread-monitor-mac");
   await NodeFSP.mkdir(evidenceRoot, {
     recursive: true,

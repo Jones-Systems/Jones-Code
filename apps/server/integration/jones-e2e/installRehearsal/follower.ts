@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Test-owned loopback followers with isolated synthetic homes.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Test-owned loopback followers with isolated synthetic homes.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";

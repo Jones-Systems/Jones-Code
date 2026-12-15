@@ -44,6 +44,8 @@ export class OpenCode2Server extends Context.Service<
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
     /** Drops a configured server's verified connection, so the next use reads its version again. */
     readonly forget: Effect.Effect<void>;
+    /** Stops an owned server no one is borrowing; a configured server is not T3's to stop. */
+    readonly closeIdle: Effect.Effect<void>;
     /** Each newly verified connection; borrowing a running server publishes nothing. */
     readonly connections: Stream.Stream<OpenCode2Connection>;
   }
@@ -63,9 +65,29 @@ const generatePassword = Effect.gen(function* () {
 const serverEnvironment = (
   environment: NodeJS.ProcessEnv,
   password: Redacted.Redacted,
+  disableBackgroundCompaction: boolean,
 ): NodeJS.ProcessEnv => {
   const { OPENCODE_SERVER_PASSWORD: _inherited, ...rest } = environment;
-  return { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
+  const env: NodeJS.ProcessEnv = { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
+  // OpenCode 2.3.1+ precomputes by default. When enabled, leave its own config
+  // (including explicit opt-outs) alone. Never replace unrecognized inline config.
+  if (disableBackgroundCompaction) {
+    try {
+      const config: unknown = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}");
+      if (
+        P.isReadonlyObject(config) &&
+        (config.compaction === undefined || P.isReadonlyObject(config.compaction))
+      ) {
+        env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+          ...config,
+          compaction: { ...config.compaction, background: false },
+        });
+      }
+    } catch {
+      // OpenCode also accepts JSONC and substitutions. Let it parse those.
+    }
+  }
+  return env;
 };
 
 export const httpFailureOf = (cause: unknown): HttpClientError.HttpClientError | undefined => {
@@ -138,6 +160,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly environment: NodeJS.ProcessEnv;
   /** Shared by owners that replace one another or share files; see `OpenCodeServerOwner.make`. */
   readonly retirementKeys?: ReadonlyArray<string>;
+  readonly disableBackgroundCompaction?: Effect.Effect<boolean>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;
   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
@@ -185,6 +208,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       forget: Effect.sync(() => {
         latest = undefined;
       }),
+      closeIdle: Effect.void,
       connections,
     });
   }
@@ -194,7 +218,9 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     ...(input.authority !== undefined ? { authority: input.authority } : {}),
     binaryPath: input.binaryPath,
     directory: input.directory,
-    environment: serverEnvironment(input.environment, password),
+    environment: Effect.map(input.disableBackgroundCompaction ?? Effect.succeed(false), (disable) =>
+      serverEnvironment(input.environment, password, disable),
+    ),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
     ...(input.retirementKeys !== undefined ? { retirementKeys: input.retirementKeys } : {}),
   });
@@ -234,6 +260,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       },
     ),
     forget: Effect.void,
+    closeIdle: owner.closeIdle,
     connections,
   });
 });

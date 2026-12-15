@@ -62,11 +62,9 @@ const authenticate = Effect.gen(function* () {
   if (!client.value.peerLink)
     return refuse(403, "not_peer_link", "A linked environment session is required.");
   const settings = yield* ServerSettings.ServerSettingsService;
-  const enabled = yield* settings.getSettings.pipe(
-    Effect.map((current) => current.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!enabled) return refuse(403, "links_disabled", "Linked environments is disabled here.");
+  // Linked environments are always on unless a managed policy turns them off.
+  if (settings.managedPolicy?.limits?.linkedEnvironments === false)
+    return refuse(403, "links_disabled", "Linked environments is disabled here.");
   return client.value;
 });
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- HMAC-SHA256 reader tickets with constant-time comparison.
+// oxlint-disable effecttsgo/node-builtin-import -- HMAC-SHA256 reader tickets with constant-time comparison.
 import * as NodeCrypto from "node:crypto";
 import {
   HistoryMirrorTicketClaims,

@@ -1,5 +1,5 @@
 import type { PtyExitEvent } from "@t3tools/shared/PtyAdapter";
-// @effect-diagnostics nodeBuiltinImport:off -- Controlled native-terminal seams execute the real optional observer; no live terminals or private state.
+// oxlint-disable effecttsgo/node-builtin-import -- Controlled native-terminal seams execute the real optional observer; no live terminals or private state.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import { makeProjectScriptObserver } from "./ProjectScriptObservation.ts";

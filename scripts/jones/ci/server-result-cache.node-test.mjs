@@ -7,12 +7,21 @@ import * as NodeTest from "node:test";
 import {
   caseResults,
   combineCaseReports,
+  finishMainSeed,
   pilotCacheIdentity,
   rolloutCacheKeys,
   seedFiles,
   validateArchive,
   verifyCases,
 } from "./server-result-cache.mjs";
+
+import { serverLanes } from "./server-hosted-lanes.mjs";
+import { receipt } from "./test-evidence.cjs";
+import {
+  decideAggregate,
+  readCaptures,
+  captureArtifactName,
+} from "../server-shard-weights/aggregate-cli.ts";
 
 const root = "/workspace/apps/server";
 
@@ -128,6 +137,10 @@ NodeTest.test(
       path("node_modules/vite-plus"),
       "dir",
     );
+    NodeFS.copyFileSync(
+      new URL("./server-hosted-lanes.mjs", import.meta.url),
+      path("scripts/jones/ci/server-hosted-lanes.mjs"),
+    );
     const driver = "scripts/jones/ci/server-result-cache.mjs";
     NodeFS.copyFileSync(new URL("./server-result-cache.mjs", import.meta.url), path(driver));
     NodeFS.copyFileSync(
@@ -137,6 +150,11 @@ NodeTest.test(
     NodeFS.copyFileSync(
       new URL("../../lib/cached-tests.ts", import.meta.url),
       path("scripts/lib/cached-tests.ts"),
+    );
+    // cached-tests.ts loads this lazily, but bundling the fixture's Vite config still resolves it.
+    NodeFS.copyFileSync(
+      new URL("../../lib/cli-test-files.ts", import.meta.url),
+      path("scripts/lib/cli-test-files.ts"),
     );
     write("package.json", '{"type":"module"}');
     write("pnpm-workspace.yaml", "packages: ['apps/*']\n");
@@ -172,6 +190,9 @@ NodeTest.test(
       const env = {
         ...process.env,
         ...runner,
+        GITHUB_JOB: "test_server",
+        RUNNER_ENVIRONMENT: "github-hosted",
+        ImageOS: "ubuntu24",
         GITHUB_RUN_ID: id,
         GITHUB_OUTPUT: path(id, "output"),
         GITHUB_STEP_SUMMARY: path(id, "summary"),
@@ -244,10 +265,20 @@ NodeTest.test(
 );
 
 NodeTest.test("only a canonical main push produces the one shared sample for this platform", () => {
-  const main = { ...runner, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  const main = {
+    ...runner,
+    JONES_RESULT_CACHE_SHARDS: "8",
+    GITHUB_EVENT_NAME: "push",
+    GITHUB_REF: "refs/heads/main",
+  };
   const seed = rolloutCacheKeys("1/8", toolchain, main);
   const pr = rolloutCacheKeys("4/8", toolchain, runner);
   NodeAssert.deepEqual(seed, { key: pr.seedKey });
+  NodeAssert.deepEqual(
+    rolloutCacheKeys("1/6", toolchain, { ...main, JONES_RESULT_CACHE_SHARDS: "6" }),
+    seed,
+  );
+  NodeAssert.throws(() => rolloutCacheKeys("1/6", toolchain, main), /identity/);
   NodeAssert.equal(
     seed.key,
     rolloutCacheKeys("1/8", toolchain, { ...main, GITHUB_RUN_ID: "456" }).key,
@@ -283,7 +314,7 @@ NodeTest.test("only a canonical main push produces the one shared sample for thi
   );
 });
 
-NodeTest.test("seed selection bounds extra work and excludes fresh-only and slow files", () => {
+NodeTest.test("main seeds keep the shortest passing tasks within the replay budget", () => {
   const sample = (ms) => {
     const paths = [
       "integration/transferBudgetV2.integration.test.ts",
@@ -301,10 +332,41 @@ NodeTest.test("seed selection bounds extra work and excludes fresh-only and slow
       })),
     ]);
   };
-  NodeAssert.equal(sample(300).length, 48);
-  NodeAssert.equal(sample(1000).length, 30);
+  NodeAssert.equal(sample(300).length, 22);
+  NodeAssert.equal(sample(1000).length, 22);
   NodeAssert.deepEqual(sample(1001), []);
   NodeAssert.ok(sample(300).every((file) => /^\d+\.test\.ts$/.test(file)));
+  const events = [
+    { type: "module", event: "queued", elapsedMs: 0 },
+    { type: "module", event: "end", path: "failed.test.ts", state: "failed", elapsedMs: 1 },
+    { type: "module", event: "end", path: "slower.test.ts", state: "passed", elapsedMs: 901 },
+    ...Array.from({ length: 22 }, (_, i) => ({
+      type: "module",
+      event: "end",
+      path: `${i}.test.ts`,
+      state: "passed",
+      elapsedMs: 902 + i,
+    })),
+  ];
+  NodeAssert.deepEqual(seedFiles(events), sample(300));
+});
+
+NodeTest.test("main seed saves count all raw bytes and refuse even one byte over 4 MiB", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "main-seed-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true }));
+  const cache = NodePath.join(dir, "cache");
+  const nested = NodePath.join(cache, "nested");
+  NodeFS.mkdirSync(nested, { recursive: true });
+  const payload = NodePath.join(nested, "payload");
+  NodeFS.writeFileSync(payload, "");
+  const env = { VITE_CACHE_PATH: cache, GITHUB_OUTPUT: NodePath.join(dir, "output") };
+  const available = 4 * 1024 * 1024 - NodeFS.lstatSync(nested).size;
+  NodeFS.truncateSync(payload, available + 1);
+  finishMainSeed(env, 22);
+  NodeAssert.equal(NodeFS.existsSync(env.GITHUB_OUTPUT), false);
+  NodeFS.truncateSync(payload, available);
+  finishMainSeed(env, 22);
+  NodeAssert.equal(NodeFS.readFileSync(env.GITHUB_OUTPUT, "utf8"), "save_cache=true\n");
 });
 
 NodeTest.test("PR pushes share candidates, isolated by PR, shard and runner identity", () => {
@@ -386,3 +448,172 @@ NodeTest.test("combined shard cases retain counts, identity and outcome from eac
   NodeAssert.equal(combined.numPendingTests, 1);
   NodeAssert.throws(() => combineCaseReports([report(moduleReport("a.test.ts"))]), /totals/);
 });
+
+const hosted = {
+  GITHUB_JOB: "test_server",
+  RUNNER_ENVIRONMENT: "github-hosted",
+  RUNNER_OS: "Linux",
+  ImageOS: "ubuntu24",
+  GITHUB_EVENT_NAME: "pull_request",
+};
+
+function temporary(t) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hosted-server-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true }));
+  return dir;
+}
+
+NodeTest.test("unverified files and dependencies stay out of the pure lane", (t) => {
+  const root = temporary(t);
+  NodeFS.mkdirSync(NodePath.join(root, "src"));
+  const inputs = {
+    "pure.test.ts": 'import {it} from "vite-plus/test"; import "./logic.ts"; it("adds", () => {});',
+    "helper.test.ts": 'import "./reexport.ts";',
+    "config.test.ts": "process.env.DEBUG = '1';",
+    "mutation.test.ts": "globalThis.x = 1;",
+    "net.test.ts": 'import {createServer} from "node:net";',
+    "browser.test.ts": 'import {chromium} from "playwright";',
+    "sql.test.ts": 'import "node:sqlite";',
+    "db.test.ts": 'import "./migration.ts";',
+    "git.test.ts": 'import "node:child_process";',
+    "spawn.test.ts": 'import "node:child_process";',
+    "mock.test.ts": 'vi.mock("some-module");',
+    "unknown.test.ts": 'import "unreviewed";',
+    "lazy.test.ts": "import(variable);",
+    "broken.test.ts": "import {",
+    "cycle.test.ts": 'import "./cycle.test.ts";',
+  };
+  for (const [file, source] of Object.entries({
+    ...inputs,
+    "logic.ts": "export const n=1;",
+    "reexport.ts": 'export * from "./io.ts";',
+    "io.ts": 'import "node:fs";',
+    "migration.ts": "export const schema = 1;",
+  }))
+    NodeFS.writeFileSync(NodePath.join(root, "src", file), source);
+  const files = [...Object.keys(inputs), "missing.test.ts"].map((file) => "src/" + file);
+  const [pure, stateful] = serverLanes(files, root, hosted);
+  NodeAssert.deepEqual(pure, { name: "pure", workers: 4, files: files.slice(0, 1) });
+  NodeAssert.deepEqual(stateful.files, files.slice(1));
+  NodeAssert.throws(() => serverLanes([...files, files[0]], root, hosted), /duplicate/);
+  NodeAssert.throws(() => serverLanes([], root, hosted), /nonempty/);
+  for (const override of [
+    { RUNNER_ENVIRONMENT: undefined },
+    { RUNNER_ENVIRONMENT: "self-hosted" },
+    { RUNNER_OS: "macOS" },
+    { GITHUB_JOB: "server_cache_cold" },
+    { ImageOS: "ubuntu22" },
+    { GITHUB_EVENT_NAME: "push" },
+  ]) {
+    NodeAssert.deepEqual(serverLanes(files, root, { ...hosted, ...override }), [
+      { name: "stateful", workers: 1, files },
+    ]);
+  }
+});
+
+NodeTest.test(
+  "a hosted shard reports failures in both groups and fresh receipts after repair",
+  (t) => {
+    const dir = temporary(t);
+    const root = NodePath.resolve(import.meta.dirname, "../../..");
+    const server = NodePath.join(dir, "apps/server");
+    NodeFS.mkdirSync(NodePath.join(server, "src"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(dir, "scripts/jones/ci"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(dir, "scripts/lib"));
+    NodeFS.symlinkSync(
+      NodePath.join(root, "node_modules"),
+      NodePath.join(dir, "node_modules"),
+      "dir",
+    );
+    for (const file of [
+      "server-hosted-lanes.mjs",
+      "server-hosted-parallel.vitest.mjs",
+      "server-hosted-run.mjs",
+      "server-result-cache.mjs",
+      "../../lib/sharded-tests.ts",
+      "../../lib/cached-tests.ts",
+    ]) {
+      NodeFS.copyFileSync(
+        NodePath.resolve(import.meta.dirname, file),
+        NodePath.resolve(dir, "scripts/jones/ci", file),
+      );
+    }
+    NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"type":"module"}');
+    NodeFS.writeFileSync(
+      NodePath.join(server, "vite.config.ts"),
+      'export default {test:{fileParallelism:false,include:["src/**/*.test.ts"],globals:true}};',
+    );
+    const files = ["src/logic.test.ts", "src/migration.test.ts"];
+    for (const failed of [true, false]) {
+      for (const file of files)
+        NodeFS.writeFileSync(
+          NodePath.join(server, file),
+          'test("case",()=>expect(1).toBe(' + (failed ? 0 : 1) + '));test.skip("pending",()=>{});',
+        );
+      const captures = NodePath.join(dir, failed ? "failed" : "passing");
+      const work = NodePath.join(captures, captureArtifactName(1, 1, 1));
+      NodeFS.mkdirSync(work, { recursive: true });
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/jones/ci/server-hosted-run.mjs", "--shard", "1/1"],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ...hosted,
+            RUNNER_TEMP: work,
+            GITHUB_RUN_ID: "123",
+            GITHUB_RUN_ATTEMPT: "1",
+            GITHUB_SHA: "a".repeat(40),
+            JONES_SERVER_SHARD_WEIGHTS_DIGEST: "",
+          },
+        },
+      );
+      const log = result.stdout + result.stderr;
+      NodeAssert.equal(result.status, failed ? 1 : 0, log);
+      NodeAssert.ok(NodeFS.existsSync(NodePath.join(work, "test-results.json")), log);
+      const report = NodeFS.readFileSync(NodePath.join(work, "test-results.json"), "utf8");
+      const summary = receipt(report, { outcome: failed ? "failure" : "success" });
+      NodeAssert.equal(summary.totalTests, 4);
+      NodeAssert.equal(summary.failedTests, failed ? 2 : 0);
+      NodeAssert.equal(summary.pendingTests, 2);
+      const events = NodeFS.readFileSync(
+        NodePath.join(work, "hosted/server-timings.ndjson"),
+        "utf8",
+      )
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      NodeAssert.deepEqual(
+        events.filter((e) => e.event === "end").map((e) => e.path),
+        files,
+      );
+      NodeAssert.deepEqual(
+        events[0].lanes.map((lane) => lane.name),
+        ["pure", "stateful"],
+      );
+      NodeAssert.ok(
+        events.findIndex((e) => e.event === "end") <
+          events.findIndex((e) => e.event === "start" && e.path === files[1]),
+      );
+      NodeAssert.equal(events.at(-1).reason, failed ? "failed" : "passed");
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(work, "server-result-cache.json")), !failed);
+      if (failed) continue;
+      NodeAssert.equal(caseResults(JSON.parse(report), server).size, 2);
+      const attempt = { attempt: 1, shardCount: 1 };
+      const outcome = decideAggregate({
+        testResult: "success",
+        shardCount: 1,
+        runAttempt: 1,
+        runId: "123",
+        sha: "a".repeat(40),
+        selection: { mode: "checked-in", digest: "", sourceRunId: "" },
+        captures: readCaptures(captures, attempt),
+        cacheReceipts: readCaptures(captures, attempt, "server-result-cache.json"),
+      });
+      NodeAssert.equal(outcome.status, "ineligible", outcome.reason);
+      NodeAssert.match(outcome.reason, /per-file/);
+    }
+  },
+);

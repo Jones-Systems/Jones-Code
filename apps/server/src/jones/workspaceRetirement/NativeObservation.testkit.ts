@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Isolated native subprocess fixtures never contact a real service manager.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated native subprocess fixtures never contact a real service manager.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Isolated synthetic homes; no real install, DMG or desktop state is read.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated synthetic homes; no real install, DMG or desktop state is read.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

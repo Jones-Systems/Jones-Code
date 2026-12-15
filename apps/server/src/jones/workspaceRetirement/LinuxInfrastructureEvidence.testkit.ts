@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic Python kernel/bus/filesystem projections; no host process or manager queries.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic Python kernel/bus/filesystem projections; no host process or manager queries.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import { linuxInfrastructureHelper } from "./LinuxInfrastructureHelper.ts";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Exercises real Node archive/cache I/O with a fixed injected qualification clock.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Exercises real Node archive/cache I/O with a fixed injected qualification clock.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

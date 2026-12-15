@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Pure report presentation cases also run without installed dependencies.
 import * as NodeAssert from "node:assert/strict";
 import type { StorageCleanupReport } from "@t3tools/contracts";
 import {

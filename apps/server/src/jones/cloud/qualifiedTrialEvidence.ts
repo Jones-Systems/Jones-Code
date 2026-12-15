@@ -1,6 +1,6 @@
 // The detached launcher loads this recovery boundary with Node built-ins only.
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
+// oxlint-disable effecttsgo/global-date -- reads the host wall clock deliberately
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

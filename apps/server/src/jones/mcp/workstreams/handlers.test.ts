@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -238,6 +239,7 @@ const routingFixture = (callerThreads = threads) =>
           decode(result).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 new OrchestratorMcpFailure({
                   code: "orchestration_error",
                   message: "The peer refused or returned an invalid result.",
@@ -249,7 +251,9 @@ const routingFixture = (callerThreads = threads) =>
     });
     const forwarding = PeerForwarding.layer.pipe(
       Layer.provide(Layer.succeed(PeerMcpClient.PeerMcpClient, { call })),
-      Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) })),
+      Layer.provide(
+        Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true), disabled: undefined }),
+      ),
       Layer.provide(
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
       ),

@@ -81,6 +81,7 @@ export function SettlementNotificationCoordinator() {
             collapsedIds={collapsedIds.current}
             onCollapsedChange={onCollapsedChange}
             onOpen={onOpen}
+            onDismiss={(entry) => controller.dismiss([entry.id])}
           />
         ) : undefined;
       const singleBody =

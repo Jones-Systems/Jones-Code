@@ -27,6 +27,7 @@ export interface EnvironmentPresentation extends BaseEnvironmentPresentation {
   readonly displayLabel: string;
   readonly displayUrl: string | null;
   readonly relayManaged: boolean;
+  readonly pinned: boolean;
 }
 
 function projectEnvironmentPresentation(
@@ -44,6 +45,7 @@ function projectEnvironmentPresentation(
     ),
     displayUrl: connectionCatalogDisplayUrl(presentation.entry),
     relayManaged: hasRelayRoute(presentation.entry),
+    pinned: presentation.entry.pinned === true,
   };
 }
 

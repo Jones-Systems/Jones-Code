@@ -48,6 +48,26 @@ export const JonesInstallPlanTarget = Schema.Struct({
 });
 export type JonesInstallPlanTarget = typeof JonesInstallPlanTarget.Type;
 
+// This covers startup through proof of readiness, including any database work.
+export const JonesMigrationSeconds = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(1_800),
+);
+export const JonesPendingMigration = Schema.Struct({
+  environmentId: EnvironmentId,
+  generation: TrimmedNonEmptyString,
+  target: JonesInstallPlanTarget,
+  migrationSeconds: JonesMigrationSeconds,
+});
+const SetMigrationLimit = Schema.Struct({
+  type: Schema.Literal("set-migration-limit"),
+  environmentId: EnvironmentId,
+  expectedGeneration: TrimmedNonEmptyString,
+  expectedDocumentRevision: Revision,
+  target: JonesInstallPlanTarget,
+  migrationSeconds: JonesMigrationSeconds,
+});
+
 export const JonesInstallPlanRoute = Schema.Literals(["operations", "follower-operations"]);
 export type JonesInstallPlanRoute = typeof JonesInstallPlanRoute.Type;
 
@@ -184,6 +204,8 @@ export const JonesInstallPlanLaptopOperation = Schema.Struct({
   createdStagedHandle: Schema.optionalKey(TrimmedNonEmptyString),
   of: Schema.optionalKey(JonesOperationId), // stop: the download it stops
   review: Schema.optionalKey(JonesInstallPlanReview), // install
+  extendedMigration: Schema.optionalKey(Schema.Boolean), // only this activation
+  migrationSeconds: Schema.optionalKey(JonesMigrationSeconds),
   // Reserved before native binding. The coordinator consumes this marker when it commits the binding.
   prebinding: Schema.optionalKey(
     Schema.Struct({
@@ -224,7 +246,16 @@ const OrdinaryRecovery = Schema.Struct({
   receiptSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
 
+const LaptopInstallOptions = {
+  autoInstall: Schema.optionalKey(Schema.Boolean),
+  extendedMigration: Schema.optionalKey(Schema.Boolean),
+  migrationSeconds: Schema.optionalKey(JonesMigrationSeconds),
+};
+
 export const JonesInstallPlanLaptop = Schema.Struct({
+  ...LaptopInstallOptions,
+  migrationGeneration: Schema.optionalKey(TrimmedNonEmptyString),
+  autoInstallHold: Schema.optionalKey(Bounded(1024)),
   environmentId: EnvironmentId,
   operations: Schema.Array(JonesInstallPlanLaptopOperation).check(Schema.isMaxLength(16)),
   stageAbandonment: Schema.optionalKey(
@@ -434,6 +465,11 @@ export const JonesInstallPlanState = Schema.Struct({
     boundAdmission: Schema.optionalKey(Schema.Literal(1)),
     matchRunningLaptop: Schema.optionalKey(Schema.Literal(1)),
     autoInstall: Schema.optionalKey(Schema.Literal(1)),
+    // Older bridges support server auto-install only.
+    laptopAutoInstall: Schema.optionalKey(Schema.Literal(1)),
+    migrationLimit: Schema.optionalKey(Schema.Literal(1)),
+    migrationTarget: Schema.optionalKey(JonesInstallPlanTarget),
+    pendingMigration: Schema.optionalKey(JonesPendingMigration),
     manualClose: Schema.optionalKey(
       Schema.Struct({
         laptop: RunningBuild,
@@ -468,6 +504,7 @@ const Evidence = Schema.Union([
   }),
 ]);
 export const JonesInstallPlanRequest = Schema.Union([
+  SetMigrationLimit,
   Schema.Struct({ type: Schema.Literal("read"), commandId: Schema.optionalKey(JonesOperationId) }),
   Schema.Struct({ type: Schema.Literal("read-history"), planId: JonesOperationId }),
   Schema.Struct({
@@ -489,8 +526,12 @@ export const JonesInstallPlanRequest = Schema.Union([
     target: JonesInstallPlanTarget,
     select: Schema.Array(JonesInstallPlanSelection).check(Schema.isMaxLength(16)),
     expectedRunningGeneration: Schema.optionalKey(TrimmedNonEmptyString),
+    migrationBinding: Schema.optionalKey(
+      Schema.Struct({ generation: TrimmedNonEmptyString, documentRevision: Revision }),
+    ),
     laptop: Schema.optionalKey(
       Schema.Struct({
+        ...LaptopInstallOptions,
         action: Schema.Literals(["download", "install"]),
         review: Schema.optionalKey(JonesInstallPlanReview),
       }),
@@ -498,6 +539,7 @@ export const JonesInstallPlanRequest = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("edit"),
+    laptop: Schema.optionalKey(Schema.Struct(LaptopInstallOptions)),
     command: Schema.optionalKey(JonesInstallPlanClientCommand),
     planId: JonesOperationId,
     expectedRevision: Schema.Number,
@@ -514,6 +556,7 @@ export const JonesInstallPlanRequest = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("laptop"),
+    ...LaptopInstallOptions,
     command: Schema.optionalKey(JonesInstallPlanClientCommand),
     planId: JonesOperationId,
     action: Schema.Literals(["download", "stop", "install", "preflight", "abandon-stage"]),
@@ -701,6 +744,7 @@ export const JonesInstallPlanCliRequest = Schema.Struct({
   requestId: JonesOperationId,
   type: Schema.Literal("jones-install-plan"),
   action: Schema.Union([
+    SetMigrationLimit,
     Schema.Struct({ type: Schema.Literal("read"), planId: Schema.optionalKey(JonesOperationId) }),
     Schema.Struct({
       type: Schema.Literal("inspect-status"),

@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import { ServerCompute } from "../serverCompute/ServerCompute.ts";
 import { ComputeFailure, computeFailure } from "../serverCompute/failure.ts";
 import { WorkspaceSearchProbe } from "../serverCompute/searchProbeClient.ts";
-import { probeCommand } from "../workspace/SearchGitProbe.ts";
+import { runProbeCommand } from "../workspace/SearchGitProbe.ts";
 import { probeFailure } from "../serverCompute/searchProbeProtocol.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as NativeSearchRuntime from "../workspace/nativeSearchRuntime.ts";
@@ -24,25 +24,22 @@ export const nativeSearchProbeTestLayer = (cwd: string, wholeWord = false) =>
       let epoch = 0;
       return WorkspaceSearchProbe.of({
         run: (input) =>
-          vcs
-            .run(
-              probeCommand(
-                input,
-                input.kind === "ignoredCandidates" || input.kind === "repositoryPresence"
-                  ? `${cwd}${input.repository ? `/${input.repository}` : ""}`
-                  : cwd,
-                30_000,
-                wholeWord,
-              ),
-            )
-            .pipe(
-              Effect.map((output) => ({
-                ...output,
-                stdoutInvalidUtf8: output.stdoutInvalidUtf8 ?? false,
-                stderrInvalidUtf8: output.stderrInvalidUtf8 ?? false,
-              })),
-              Effect.mapError((cause) => probeFailure("process-failed", cause)),
-            ),
+          runProbeCommand(
+            vcs,
+            input,
+            input.kind === "ignoredCandidates" || input.kind === "repositoryPresence"
+              ? `${cwd}${input.repository ? `/${input.repository}` : ""}`
+              : cwd,
+            () => 30_000,
+            wholeWord,
+          ).pipe(
+            Effect.map(({ output }) => ({
+              ...output,
+              stdoutInvalidUtf8: output.stdoutInvalidUtf8 ?? false,
+              stderrInvalidUtf8: output.stderrInvalidUtf8 ?? false,
+            })),
+            Effect.mapError((cause) => probeFailure("process-failed", cause)),
+          ),
         beginScan: Effect.sync(() => ({
           owner: { kind: "scan" as const, epoch: ++epoch },
           end: Effect.void,

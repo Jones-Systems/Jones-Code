@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Target-local read-only service manager metadata; raw argv/definitions are transient and never logged or persisted.
+// oxlint-disable effecttsgo/node-builtin-import -- Target-local read-only service manager metadata; raw argv/definitions are transient and never logged or persisted.
 import * as NodeChildProcess from "node:child_process";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

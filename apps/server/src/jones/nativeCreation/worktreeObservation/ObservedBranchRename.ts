@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- physical custody requires lstat device/inode and gitdir-link witnesses.
+// oxlint-disable effecttsgo/node-builtin-import -- physical custody requires lstat device/inode and gitdir-link witnesses.
 import * as NodeFSP from "node:fs/promises";
 
 import { GitCommandError } from "@t3tools/contracts";

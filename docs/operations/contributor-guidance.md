@@ -314,8 +314,10 @@ covers browser and native app verification with isolated synthetic test state.
 Do not request per-task reconfirmation for covered testing.
 
 Use [test-t3-app](../../.agents/skills/test-t3-app/SKILL.md) and T3's Browser panel
-for seeing, clicking, typing, and inspecting the shared web/desktop renderer.
-Unavailable Preview tools do not authorize switching to a standalone browser.
+for live inspection and interaction with the shared web/desktop renderer. Use
+[Tier 1 PR screenshots](#tier-1-pr-screenshots) for automated comparisons of
+exact source revisions and [full-app and imported PR visuals](#full-app-and-imported-pr-visuals)
+when the flow needs the running app or another client.
 
 Renderer checks do not establish desktop-shell or packaged-build behavior.
 When those are affected, record the native platform and packaging coverage
@@ -420,7 +422,8 @@ and blocker owner), or **No visible change** (reason). Omit the section when
 there is nothing to see; record that decision in task-local notes. If applicability
 is unclear, say so in Verification. UI changes need before/after images; motion,
 timing or sequence claims need a recording and words saying what to watch for.
-Stills never prove motion. Use a two-column table for one before/after pair;
+Stills never prove motion. Use the composed sheet for Tier 1 evidence. For
+other static evidence, use a two-column table for one before/after pair and
 stack larger sets. Phone rendering of fixed-width tables remains unverified.
 
 The body keeps one capture identity line stating its relation to the PR head,
@@ -447,6 +450,65 @@ as `.github/pr-assets/`. A chat attachment, localhost link or expiring artifact
 is not published PR evidence. Use the
 [CLI attachment workflow](../../.agents/skills/capture-ui-evidence/references/runner-output-and-limits.md#sharing-evidence)
 with existing GitHub CLI authentication before requesting browser sign-in.
+
+### Tier 1 PR screenshots
+
+[Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml) runs on
+non-draft, same-repository PRs. It plans against the exact merge base and PR
+head, then captures selected scenes with synthetic state and Chromium in both
+source revisions. The camera overlay provides the same scene to each revision.
+The bundle records the before, after and camera SHAs, frame outcomes (`paired`,
+`anchored`, `head-only`, `unchanged`), pixel deltas and coverage limits. Review
+unmapped UI warnings before drawing conclusions from the selected scenes.
+
+- Use `vp run visuals:plan --base <ref> --head <ref>` to see which scenes cover
+  a change. Use `vp run visuals:dispatch --pr <N>` to request an advisory run
+  explicitly. Add `--scenarios` or `--themes` to narrow the run.
+- For work coordinated from a laptop, use the advisory workflow or run
+  `vp run visuals:capture --before <SHA> --after <SHA> --camera <SHA> --out <dir>`
+  on a linked remote host. A laptop restriction alone does not make the PR
+  visuals **Blocked**.
+- Use `vp run visuals:pull --run <run-id>` to fetch and validate a CI bundle
+  for inspection.
+- Publish from the laptop with `vp run visuals:publish --from-run <run-id> --pr <N>`.
+  For a bundle transferred from a linked host, use `--bundle <dir>` in place
+  of `--from-run <run-id>`. CI captures and uploads the artifact only.
+
+### Full-app and imported PR visuals
+
+- **Tier 2 full-app web E2E.** On a linked host, run
+  `vp run visuals:capture-e2e --scenario <path> --mode diff --before <SHA> --after <SHA> --out <dir>`.
+  In `diff`, both revisions pass the same scenario and produce matching
+  screenshot labels. For `bug-proof`, supply `--expected-assertion <text>` and
+  `--proof-labels <csv>` to check for the expected assertion failure on the base
+  and a pass on the candidate. Add `--video` for an optional H.264 MP4 clip.
+  `vp run visuals:doctor` reports whether FFmpeg and FFprobe are available.
+- **Tiers 3 and 4.** Normalize existing captures with `vp run visuals:import`.
+  Pass `--source` with `preview`, `electron`, `mobile-showcase`, `mobile-audit`,
+  `agent-device` or `scenario-proof` and supply `--out <dir>`. Use
+  `--mode source-diff` with paired inputs from separately captured revisions,
+  or `--mode single-revision` to show states from one build. Record coverage
+  limits and supply the full source SHAs when capture metadata omits them.
+
+Each route writes a bundle with `compare.html` for inspection. Regenerate it
+with `vp run visuals:compare-html --bundle <dir>`. Use `html_preview` and then
+`html_render` for in-thread review. **Visuals: Captured** is a claim about the
+published PR evidence.
+
+### Publish and verify PR visuals
+
+Use `vp run visuals:publish --bundle <dir> --pr <N>` for any local or transferred
+bundle. Publish in two phases. First, upload the PNGs and any MP4 clips with
+`gh pr comment --attach` under existing user authentication and read back the
+hosted links from the evidence comments. GitHub rejects the Actions
+`GITHUB_TOKEN` for `--attach`.
+Second, update the current PR description using those hosted URLs after
+rechecking the PR head and body. Put the composed sheet PNG first, show the
+raw captures in a collapsed `<details>` table, and link the evidence comment.
+Run `vp run visuals:verify --pr <N> --bundle <dir>` to check the live PR head,
+rendered media and hosted asset responses, including the MP4s. Open every
+published image and play every clip in the reader's view before calling the
+evidence **Captured**.
 
 ### Editing a published description
 
@@ -507,6 +569,7 @@ protection or ruleset enforces it today; this contract does.
 
 Every other check is advisory:
 
+- [Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml);
 - `Jones update qualification`;
 - `Server parallel qualification` (serial Linux/macOS source, bundle, Electron Node
   and installed SEA measurements; failed or unknown evidence is not qualification);
@@ -550,18 +613,24 @@ the cache path do not contribute timings.
 Main pushes always run the full fresh command and supply the shard weights.
 Main never downloads test results. When the sample is absent for the current
 toolchain and runner image, the first Linux shard can spend up to two extra
-minutes replaying up to 48 short files as individual tasks. It saves at most
-4 MiB and only if every case agrees with the fresh run. The sample is reused
-until the key changes or GitHub evicts it. Manual, stacked, fork and
-unknown-scope runs stay fresh and cannot produce this sample.
+minutes replaying 16 to 22 short files as individual tasks. It skips the
+save if any case differs from the fresh run or the raw cache exceeds 4 MiB.
+The sample is reused until the key changes or GitHub evicts it. Manual,
+stacked, fork and unknown-scope runs stay fresh and cannot produce this sample.
 
 New archives require headroom within GitHub's included cache allowance. The
 [Jones PR cache capacity workflow](../../.github/workflows/jones-pr-cache-capacity.yml)
-checks usage after each CI run completes. Above 9 GiB, it deletes PR-scoped
-archives in order of oldest access until usage returns to 9 GiB or the PR
-archives run out. Shared branch caches stay outside this cleanup. GitHub's own
-repository-wide eviction still applies at its limit. When headroom is low or
-unknown and there is no usable archive, the shard runs fresh.
+checks usage after each CI run completes. Above 9 GiB, it lists open PRs and
+reclaims closed or merged PR archives in oldest-accessed order. If that leaves
+a shortfall, it prefers redundant open PR archives over unique ones. A newer
+server result must share the same PR ref, restore prefix and cache version to
+supersede an older one. When those older results cannot cover the remaining
+shortfall, the workflow first removes open PR copies of Linux Vite+ pnpm stores
+with the exact key and version on `main`. It uses oldest access first within
+each group and stops at 9 GiB or when PR archives run out. A failed open PR
+lookup skips cleanup. Shared branch caches stay outside this cleanup. GitHub's
+own repository-wide eviction still applies at its limit. When headroom is low
+or unknown and there is no usable archive, the shard runs fresh.
 
 For a rollback, go to **Settings → Secrets and variables → Actions → Variables**
 and set `JONES_SERVER_RESULT_CACHE` to `off` or remove it. Re-run the affected
@@ -615,6 +684,12 @@ new per-PR merge request. It does not extend to other repositories or bases.
   of its current tip. A failed or lost response with an unknown effect requires
   read-only reconciliation before any retry. Report publication, CI, merge,
   and operational results separately.
+- **Clean up published UI variations.** If the task published a preview build
+  into `~/.t3/ui-variations/<slug>/`, remove it with
+  `node scripts/jones/publish-ui-variation.ts --remove <slug>` once the PR is
+  merged or abandoned (unless the owner is actively keeping that variation open
+  to compare), following
+  [publishing UI variations](./development.md#publishing-ui-variations).
 
 This contract excludes release, deployment, installation, sudo or equivalent
 elevation, credential/private-state access, branch or worktree deletion,

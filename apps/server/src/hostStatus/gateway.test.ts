@@ -566,7 +566,88 @@ describe("Netdata host status", () => {
       expect(() => decode({ ...host, occupiedMemoryBytes })).toThrow();
     const { cpuUsagePercent: _cpu, occupiedMemoryBytes: _ram, ...legacy } = host;
     expect(() => decode({ ...legacy, load1: 1, availableMemoryBytes: 1024 })).toThrow();
+    for (const cpuDemandPercent of [0, 42.5, 140, 350])
+      expect(decode({ ...host, cpuDemandPercent })).toMatchObject({ cpuDemandPercent });
+    for (const cpuDemandPercent of [-1, NaN, Infinity, null, "140"])
+      expect(() => decode({ ...host, cpuDemandPercent })).toThrow();
+    for (const cpuWaitPercent of [0, 44.2, 100])
+      expect(decode({ ...host, cpuWaitPercent })).toMatchObject({ cpuWaitPercent });
+    for (const cpuWaitPercent of [-1, 100.1, NaN, Infinity, null, "44"])
+      expect(() => decode({ ...host, cpuWaitPercent })).toThrow();
   });
+
+  it("normalizes load1 demand above 100% on Linux and macOS and queries CPU PSI wait on Linux only", async () => {
+    const linuxFallback = fixtureFetch();
+    const linuxFetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const ctx = new URL(String(input)).searchParams.get("contexts");
+      if (ctx === "system.load") return Response.json(data("load1", 11.2, "load", now / 1000 - 4));
+      if (ctx === "system.cpu_some_pressure")
+        return Response.json(data("some 10", 44, "percentage", now / 1000 - 4));
+      return linuxFallback(input, init);
+    });
+    const linuxHost = (await readHostStatus(config, linuxFetcher, () => now)).hosts[0];
+    expect(linuxHost).toMatchObject({
+      status: "available",
+      cpuUsagePercent: 16,
+      cpuDemandPercent: 140,
+      cpuWaitPercent: 44,
+      sampledAt: "2027-01-15T08:00:00.000Z",
+    });
+
+    const macFallback = fixtureFetch(macCpu());
+    const macFetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const ctx = new URL(String(input)).searchParams.get("contexts");
+      if (ctx === "system.load") return Response.json(data("load1", 11.2, "load", now / 1000 - 4));
+      return macFallback(input, init);
+    });
+    const macHost = (await readHostStatus({ mini: config.vps }, macFetcher, () => now)).hosts[2];
+    expect(macHost).toMatchObject({
+      status: "available",
+      cpuUsagePercent: 20,
+      cpuDemandPercent: 140,
+    });
+    expect(macHost).not.toHaveProperty("cpuWaitPercent");
+    expect(
+      macFetcher.mock.calls.filter(
+        ([input]) =>
+          new URL(String(input)).searchParams.get("contexts") === "system.cpu_some_pressure",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it.each([
+    ["wrong load units", data("load1", 4, "percentage"), data("some 10", 20, "percentage")],
+    ["wrong load dimension", data("load5", 4, "load"), data("some 10", 20, "percentage")],
+    ["stale load", data("load1", 4, "load", now / 1000 - 31), data("some 10", 20, "percentage")],
+    ["negative load", data("load1", -1, "load"), data("some 10", 20, "percentage")],
+    ["over-100 wait", data("load1", 4, "load"), data("some 10", 101, "percentage")],
+    ["wrong wait units", data("load1", 4, "load"), data("some 10", 20, "ms")],
+    ["stale wait", data("load1", 4, "load"), data("some 10", 20, "percentage", now / 1000 - 31)],
+  ])(
+    "omits invalid or stale optional demand/wait (%s) without losing CPU or RAM",
+    async (label, loadPayload, waitPayload) => {
+      const fallback = fixtureFetch();
+      const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+        const ctx = new URL(String(input)).searchParams.get("contexts");
+        if (ctx === "system.load") return Response.json(loadPayload);
+        if (ctx === "system.cpu_some_pressure") return Response.json(waitPayload);
+        return fallback(input, init);
+      });
+      const host = (await readHostStatus(config, fetcher, () => now)).hosts[0];
+      expect(host).toMatchObject({
+        status: "available",
+        cpuUsagePercent: 16,
+        sampledAt: "2027-01-15T08:00:00.000Z",
+      });
+      if (label.includes("load")) {
+        expect(host).not.toHaveProperty("cpuDemandPercent");
+        expect(host).toMatchObject({ cpuWaitPercent: 20 });
+      } else {
+        expect(host).toMatchObject({ cpuDemandPercent: 50 });
+        expect(host).not.toHaveProperty("cpuWaitPercent");
+      }
+    },
+  );
 
   it("reads available Linux RAM separately from free RAM and retains legacy occupied semantics", async () => {
     const fallback = fixtureFetch();
@@ -685,7 +766,7 @@ describe("Netdata host status", () => {
       sampledAt: "2027-01-15T07:59:58.000Z",
     });
     const calls = fetcher.mock.calls;
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(7);
     for (const [input, init] of calls) {
       expect(init?.redirect).toBe("error");
       expect(init?.headers).toMatchObject({ authorization: "Bearer test-only-secret" });
@@ -833,26 +914,29 @@ describe("Netdata host status", () => {
       { id: "mini", status: "unavailable", reason: "not_configured" },
       { id: "home", status: "unavailable", reason: "not_configured" },
     ]);
-    expect(fetcher).toHaveBeenCalledTimes(10);
+    expect(fetcher).toHaveBeenCalledTimes(14);
     const queries = fetcher.mock.calls
       .map(([input]) => new URL(String(input)))
       .filter((url) => url.pathname.endsWith("data"));
     for (const selected of [guid, testGuid]) {
       const scoped = queries.filter((url) => url.searchParams.get("nodes") === selected);
-      expect(scoped).toHaveLength(4);
+      expect(scoped).toHaveLength(6);
       expect(scoped.map((url) => url.searchParams.get("contexts")).sort()).toEqual([
         "disk.space",
         "mem.available",
         "system.cpu",
+        "system.cpu_some_pressure",
+        "system.load",
         "system.ram",
       ]);
       for (const url of scoped) {
         expect(url.origin).toBe("http://127.0.0.1:19999");
-        const storage = url.searchParams.get("contexts") === "disk.space";
+        const context = url.searchParams.get("contexts");
+        const storage = context === "disk.space";
         expect(Object.fromEntries(url.searchParams)).toEqual({
           scope_nodes: selected,
           nodes: selected,
-          contexts: url.searchParams.get("contexts"),
+          contexts: context,
           ...(storage
             ? {
                 scope_contexts: "disk.space",
@@ -860,7 +944,14 @@ describe("Netdata host status", () => {
                 labels: "mount_point:/",
               }
             : {}),
-          dimensions: url.searchParams.get("contexts") === "mem.available" ? "avail" : "*",
+          dimensions:
+            context === "mem.available"
+              ? "avail"
+              : context === "system.load"
+                ? "load1"
+                : context === "system.cpu_some_pressure"
+                  ? "some 10"
+                  : "*",
           after: "-5",
           points: "1",
           format: "json",
@@ -1042,27 +1133,27 @@ describe("Netdata host status", () => {
     const fetcher = fixtureFetch();
     const result = await readHostStatus(shared, fetcher, () => now);
     expect(result.hosts.every((host) => host.status === "available")).toBe(true);
-    expect(fetcher).toHaveBeenCalledTimes(22);
+    expect(fetcher).toHaveBeenCalledTimes(30);
     const credentials = fetcher.mock.calls.map(([input, init]) => ({
       origin: new URL(String(input)).origin,
       authorization: new Headers(init?.headers).get("authorization"),
     }));
     expect(credentials.filter(({ origin }) => origin === "https://override.example")).toEqual(
-      Array.from({ length: 5 }, () => ({
+      Array.from({ length: 7 }, () => ({
         origin: "https://override.example",
         authorization: null,
       })),
     );
     for (const authorization of ["Bearer shared-test-token", "Bearer mini-test-token"]) {
       expect(credentials.filter((call) => call.authorization === authorization)).toEqual(
-        Array.from({ length: authorization === "Bearer mini-test-token" ? 6 : 5 }, () => ({
+        Array.from({ length: authorization === "Bearer mini-test-token" ? 8 : 7 }, () => ({
           origin: "https://collector.example",
           authorization,
         })),
       );
     }
     expect(credentials.filter(({ origin }) => origin === "https://home.example")).toEqual(
-      Array.from({ length: 6 }, () => ({
+      Array.from({ length: 8 }, () => ({
         origin: "https://home.example",
         authorization: "Bearer home-test-token",
       })),

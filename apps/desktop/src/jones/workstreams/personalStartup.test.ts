@@ -1,9 +1,11 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as NetService from "@t3tools/shared/Net";
 import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { runBackendProcess } from "../../backend/DesktopBackendManager.ts";
@@ -76,12 +78,13 @@ it.effect(
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          Layer.merge(
+          Layer.mergeAll(
             spawner,
             Layer.succeed(
               HttpClient.HttpClient,
               HttpClient.make(() => Effect.never),
             ),
+            Layer.mock(NetService.NetService, {}),
           ),
         ),
       );

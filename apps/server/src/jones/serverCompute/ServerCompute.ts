@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Node supervisor is a scoped server capability; no native package loads here.
+// oxlint-disable effecttsgo/node-builtin-import -- Node supervisor is a scoped server capability; no native package loads here.
 import * as NodePath from "node:path";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";

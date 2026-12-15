@@ -25,6 +25,7 @@ const MAX_PATCH_BYTES = 12 * 1024;
 const HISTORY_LIMIT = 500;
 const byteSize = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class InspectionInputError extends Error {}
 
 export async function status(

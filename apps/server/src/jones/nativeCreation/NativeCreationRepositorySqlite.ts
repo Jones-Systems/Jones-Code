@@ -71,6 +71,7 @@ const make = Effect.gen(function* () {
       },
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new Repository.NativeCreationRepositoryError({
             code: "unresolved_claim",
             message: "Native automation enrollment membership is unavailable or malformed",

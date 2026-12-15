@@ -22,6 +22,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -53,6 +54,9 @@ export const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
 
 // Replay composition supplies real durable admission; only workspace setup is synthetic.
 export const layerWorkspace = Layer.mergeAll(
+  BackgroundCompactionService.layer,
+  // Memoized with the event sink's copy, so viewers share one registry.
+  ThreadViewers.layer,
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
   }),
@@ -246,7 +250,7 @@ export const layerRealGit = GitWorkflow.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-        resolveLink: () => undefined,
+        resolveLink: () => Effect.undefined,
         resolve: ({ cwd }) =>
           Effect.fail(
             new SourceControlProviderError({

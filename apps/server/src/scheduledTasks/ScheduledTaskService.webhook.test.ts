@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createHmac.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no createHmac.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
@@ -1448,9 +1448,15 @@ it.effect("removes a window with a render defect and dispatches the task's next 
             headers: { "delivery-id": id, group: id },
             relayDeliveryId: id,
           });
+        // The body parses, but its indented copy runs past V8's string length limit. A deeper body
+        // no longer reaches the renderer: the parser's integer-preserving reviver refuses it first.
         const bad = request(
           "bad-render",
-          '{"deep":' + "[".repeat(20000) + "0" + "]".repeat(20000) + "}",
+          '{"deep":' +
+            "[".repeat(1000) +
+            Array.from({ length: 300_000 }, () => "0").join(",") +
+            "]".repeat(1000) +
+            "}",
         );
         assert.throws(() => renderWebhookPrompt(task.prompt, bad, "frame"), RangeError);
         const accepted = yield* service.triggerWebhook(bad);

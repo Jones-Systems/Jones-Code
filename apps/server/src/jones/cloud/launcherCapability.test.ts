@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Synthetic receipts exercise ownership and exact process bindings without starting a host service.
 import { assert, it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";

@@ -24,7 +24,9 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         const path = yield* Path.Path;
         const environment = { HOME: "/synthetic/provider-home" };
         const original = {
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           HOME: process.env.HOME,
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
         };
         const config = { binaryPath: "claude", homePath: "" };
@@ -53,7 +55,9 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         const absent = yield* makeClaudeEnvironment(config, environment);
         expect(Object.hasOwn(absent, "CLAUDE_CONFIG_DIR")).toBe(false);
         expect({
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           HOME: process.env.HOME,
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
         }).toEqual(original);
       }).pipe(Effect.provideService(HostProcess.HomeDirectory, "/synthetic/server-home")),

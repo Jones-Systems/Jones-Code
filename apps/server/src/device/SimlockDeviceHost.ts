@@ -244,6 +244,8 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   agentDeviceCli: AgentDeviceCli,
   /** This host as settings save it now, which may be newer than `config`. */
   savedConfig: Effect.Effect<SimlockDeviceHostConfig | undefined, ServerSettingsError>,
+  /** Runs after a lease ends without a close, so sessions on it stop being listed. */
+  onLeaseEnded: Effect.Effect<void>,
 ) {
   const http = yield* HttpClient.HttpClient;
   const fs = yield* FileSystem.FileSystem;
@@ -519,7 +521,8 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         error.reason._tag === "StatusCodeError" &&
         error.reason.response.status === 404
       ) {
-        return yield* forget(lease);
+        yield* forget(lease);
+        return yield* onLeaseEnded;
       }
       yield* Effect.logWarning("Could not renew Simlock lease", { leaseId: lease.leaseId, error });
     }
@@ -527,6 +530,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       leaseId: lease.leaseId,
     });
     yield* release(lease);
+    yield* onLeaseEnded;
   });
 
   const reserveSlot = slotLock.withPermit(
@@ -616,13 +620,11 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       return opened.leaseId;
     }).pipe(
       // A failed or interrupted open may still hold a lease: close the session either way.
-      Effect.onExit((exit) =>
-        exit._tag === "Success"
-          ? Effect.void
-          : agentDevice(pending, ["close"]).pipe(
-              Effect.ignore,
-              Effect.andThen(fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore)),
-            ),
+      Effect.onError(() =>
+        agentDevice(pending, ["close"]).pipe(
+          Effect.ignore,
+          Effect.andThen(fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore)),
+        ),
       ),
       Effect.mapError((error) =>
         error._tag === "DeviceHostUnavailableError"
@@ -648,10 +650,15 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         lease.dir,
         `screenshot-${(yield* Random.nextIntBetween(0, 0xffffff)).toString(16)}.png`,
       );
-      yield* agentDevice(lease, ["screenshot", file]);
-      return yield* fs
-        .readFile(file)
-        .pipe(Effect.ensuring(fs.remove(file, { force: true }).pipe(Effect.ignore)));
+      // The default iOS simulator capture is normalized to points. XCTest keeps its source pixels.
+      const options =
+        lease.platform === "ios" && !lease.physical
+          ? ["--capture-backend", "runner", "--scale", "1"]
+          : [];
+      return yield* agentDevice(lease, ["screenshot", file, ...options]).pipe(
+        Effect.andThen(fs.readFile(file)),
+        Effect.ensuring(fs.remove(file, { force: true }).pipe(Effect.ignore)),
+      );
     },
     Effect.mapError(operationError("screenshot")),
   );

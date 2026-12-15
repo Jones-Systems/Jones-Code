@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Reviews use the client clock; host receipts remain the authority for operation outcomes.
 import {
   createJonesUpdateAtoms,
   resolveJonesAlternativeAction,

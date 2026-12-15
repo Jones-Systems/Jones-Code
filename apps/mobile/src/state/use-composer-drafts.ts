@@ -8,6 +8,7 @@ import {
   type ImportedHistoryCorrelation,
   type ImportedHistoryCorrelationStorage,
 } from "@t3tools/client-runtime/jones/imported-history/continuation";
+import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
@@ -58,6 +59,7 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { imageMimeType } from "@t3tools/shared/image";
+import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import {
@@ -87,7 +89,10 @@ import {
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 import { flushThreadOutbox, threadOutboxManager } from "./thread-outbox";
-import { composerDraftEnvironmentId } from "../lib/composerAttachmentUploadQueue";
+import {
+  composerAttachmentUploadKey,
+  composerDraftEnvironmentId,
+} from "../lib/composerAttachmentUploadQueue";
 import {
   cloudOutboxArchiveFencesAtom,
   type ArchivedOutboxRow,
@@ -296,6 +301,29 @@ export function getComposerDraftAfterSelection(
   return draftWithoutInsertionSelection(draftKey, getComposerDraftSnapshot(draftKey), target);
 }
 
+/**
+ * Cutting a photo chip keeps the photo in the draft, so a paste that names it reuses it instead of
+ * copying it. Maps each id a copied chip can carry for such a photo to its draft attachment id.
+ */
+export function cutComposerDraftImageIds(
+  draft: ComposerDraft,
+  environmentId: EnvironmentId | undefined,
+): ReadonlyMap<string, string> {
+  const referencedIds = new Set(
+    draft.context?.records.flatMap((record) =>
+      "attachmentId" in record ? [record.attachmentId] : [],
+    ),
+  );
+  const ids = new Map<string, string>();
+  for (const attachment of draft.attachments) {
+    if (attachment.type !== "image" || referencedIds.has(attachment.id)) continue;
+    ids.set(attachment.id, attachment.id);
+    if (attachment.uploadedAttachmentId && attachment.uploadEnvironmentId === environmentId)
+      ids.set(attachment.uploadedAttachmentId, attachment.id);
+  }
+  return ids;
+}
+
 function withReferencedContextFiles(
   draft: ComposerDraft,
   text: string,
@@ -326,7 +354,7 @@ function withReferencedContextFiles(
 
 type ComposerDraftContextHistoryFiles = Map<
   string,
-  { attachment: FileBackedComposerAttachment; release: () => void }
+  { attachment: FileBackedComposerAttachment; uploads: Set<string>; release: () => void }
 >;
 // A native cut leaves its file only in undo history; a paste must still find it there.
 const contextHistoryFiles = new Set<ComposerDraftContextHistoryFiles>();
@@ -342,16 +370,27 @@ export function createComposerDraftContextHistory() {
         if (attachment.type !== "file") continue;
         const previous = files.get(attachment.id);
         files.delete(attachment.id);
-        if (previous?.attachment.fileUri === attachment.fileUri) {
-          previous.attachment = attachment;
-          files.set(attachment.id, previous);
+        let entry = previous;
+        if (entry?.attachment.fileUri === attachment.fileUri) {
+          entry.attachment = attachment;
         } else {
           previous?.release();
-          files.set(attachment.id, {
+          entry = {
             attachment,
+            uploads: new Set(),
             release: retainComposerAttachmentFileForPreview(attachment),
-          });
+          };
         }
+        files.set(attachment.id, entry);
+        // A chip on the clipboard keeps its upload id after undo restores the file without it,
+        // and the file may upload again under a new id before the paste.
+        if (attachment.uploadedAttachmentId && attachment.uploadEnvironmentId)
+          entry.uploads.add(
+            composerAttachmentUploadKey(
+              attachment.uploadEnvironmentId,
+              attachment.uploadedAttachmentId,
+            ),
+          );
       }
       const limit = Math.max(COMPOSER_CONTEXT_MAX_RECORDS, draft.attachments.length);
       while (files.size > limit) {
@@ -733,20 +772,22 @@ function restoreMissingComposerFileReferences(
   draft: ComposerDraft,
   attachments = draft.attachments,
 ): ComposerDraft {
-  const records = [...(draft.context?.records ?? [])];
+  let text = withoutVoiceReferences(draft.text, draft.context, draft.attachments);
+  let changed = text !== draft.text;
+  const context = changed ? referencedComposerContext(text, draft.context) : draft.context;
+  const records = [...(context?.records ?? [])];
   const usedIds = new Set<string>(records.map((record) => record.contextId));
   const referenced = new Set(
-    collectComposerContextReferences(draft.text).map(
+    collectComposerContextReferences(text).map(
       (reference) => `${reference.kind}:${reference.contextId}`,
     ),
   );
-  let text = draft.text;
-  let changed = false;
   for (const attachment of attachments) {
     if (
       attachment.type === "image" ||
       imageMimeType(attachment) !== null ||
-      videoMimeType(attachment) !== null
+      videoMimeType(attachment) !== null ||
+      voiceMessageDuration(attachment) !== null
     )
       continue;
     let record = records.find(
@@ -770,7 +811,9 @@ function restoreMissingComposerFileReferences(
     referenced.add(key);
     changed = true;
   }
-  return changed ? { ...draft, text, context: { version: 1, records } } : draft;
+  return changed
+    ? { ...draft, text, context: records.length ? { version: 1, records } : undefined }
+    : draft;
 }
 
 function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft {
@@ -1130,13 +1173,10 @@ export function findLocalComposerClipboardAttachment(
     .flatMap((message) => message.attachments)
     .find((attachment) => attachment.id === id);
   if (queued) return queued;
+  const uploadKey = composerAttachmentUploadKey(environmentId, id);
   for (const files of contextHistoryFiles) {
-    for (const { attachment } of files.values()) {
-      if (
-        attachment.id === id ||
-        (attachment.uploadEnvironmentId === environmentId && attachment.uploadedAttachmentId === id)
-      )
-        return attachment;
+    for (const { attachment, uploads } of files.values()) {
+      if (attachment.id === id || uploads.has(uploadKey)) return attachment;
     }
   }
   return undefined;
@@ -1991,6 +2031,7 @@ export function appendComposerDraftAttachments(
       replaceComposerContextReferences(existing.text, () => "").trim().length === 0;
     const needsReference = (attachment: DraftComposerAttachment) =>
       options?.appendReference === true &&
+      voiceMessageDuration(attachment) === null &&
       !(skipImageReferences && isImageDraftAttachment(attachment));
     const plan = (retained: ComposerDraft, allowReferences: boolean) => {
       const seen = [...retained.attachments];
@@ -2359,7 +2400,7 @@ export function mergeComposerDraftContentState(
   }
   return {
     ...current,
-    // The composer shows non-image files only as inline chips, so a shared file
+    // The composer shows documents only as inline chips, so a shared file
     // merged without one would be attached but invisible until sent. Other
     // merges carry their own text, and appending chips to it would defeat
     // mergeComposerDraftText's duplicate check on a retried merge.
@@ -2595,10 +2636,19 @@ export function createNewTaskDraft(project: {
   return draftKey;
 }
 
+/** The branch a new worktree starts from, when the draft chose one. */
+export function newWorktreeBase(selection: ComposerDraftWorkspaceSelection | undefined) {
+  return selection?.mode === "worktree" &&
+    selection.worktreePath === null &&
+    selection.pullRequestReference === undefined
+    ? selection.branch
+    : null;
+}
+
 export function retargetNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
-  options?: { readonly keepPullRequestWorkspace?: boolean },
+  options?: { readonly keepPullRequestWorkspace?: boolean; readonly keepWorktreeBase?: boolean },
 ): void {
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
@@ -2612,10 +2662,21 @@ export function retargetNewTaskDraft(
     }
     const { workspaceSelection, ...retained } = normalizeDraft(existing);
     // The PR checkout is recreated on the target machine, so only the old local path is dropped.
+    const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =
       options?.keepPullRequestWorkspace && workspaceSelection?.pullRequestReference !== undefined
         ? { ...workspaceSelection, worktreePath: null }
-        : undefined;
+        : base !== null
+          ? // Tracked repositories are paths on the old machine, so only the base goes along.
+            {
+              mode: "worktree" as const,
+              branch: base,
+              worktreePath: null,
+              ...(workspaceSelection?.startFromOrigin !== undefined
+                ? { startFromOrigin: workspaceSelection.startFromOrigin }
+                : {}),
+            }
+          : undefined;
     // Keep bytes across environment moves but drop server-specific upload stamps.
     const attachments = retained.attachments.map((attachment) =>
       attachment.uploadEnvironmentId !== undefined &&

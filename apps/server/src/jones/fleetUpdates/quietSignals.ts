@@ -77,11 +77,10 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
     runningTerminals: Effect.sync(() => [...running.values()].filter(Boolean).length),
     work: readHostWork.pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
-      Effect.flatMap((work) =>
-        providerUpdates.pipe(
-          Effect.map((activeProviderUpdates) => ({ ...work, activeProviderUpdates })),
-        ),
-      ),
+      Effect.zipWith(providerUpdates, (work, activeProviderUpdates) => ({
+        ...work,
+        activeProviderUpdates,
+      })),
       Effect.orElseSucceed(() => "unavailable" as const),
     ),
   } satisfies FleetQuietSignals;

@@ -8,6 +8,7 @@ import {
   ScheduledTaskId,
   ScheduledTask,
   ScheduledTaskUpsertInput,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   changeDraftProject,
@@ -350,9 +351,19 @@ describe("scheduled fresh project allocation inheritance", () => {
       ...legacyTask,
       workspaceStrategy: { type: "existing_worktree", worktreePath: "/work/project-a" },
     });
-    expect(changeDraftProject(checkout, other)).toMatchObject({
-      workspace: "existing_worktree",
-      checkoutPath: "",
+    const movedCheckout = changeDraftProject(checkout, other);
+    expect(movedCheckout).toMatchObject({ workspace: "existing_worktree", checkoutPath: "" });
+    expect(changeDraftProject(movedCheckout, legacyTask.projectId).checkoutPath).toBe(
+      "/work/project-a",
+    );
+    const bound = editDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "root" },
+      threadId: ThreadId.make("thread-bound"),
+      threadMode: "continue",
     });
+    const moved = changeDraftProject(bound, other);
+    expect(moved.threadId).toBeNull();
+    expect(changeDraftProject(moved, legacyTask.projectId).threadId).toBe("thread-bound");
   });
 });

@@ -1,4 +1,3 @@
-// @effect-diagnostics preferSchemaOverJson:off - Fixed messages are embedded as string literals in standalone SSH JavaScript.
 import type { DevicePlatformAvailability } from "@t3tools/contracts";
 import { isCommandAvailable } from "@t3tools/shared/shell";
 import * as HostProcess from "@t3tools/shared/HostProcess";

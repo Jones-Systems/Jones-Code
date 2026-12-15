@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Fake timers prove the native Promise queue deadline and permit lifecycle.
+// oxlint-disable effecttsgo/global-date -- Fake timers prove the native Promise queue deadline and permit lifecycle.
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {

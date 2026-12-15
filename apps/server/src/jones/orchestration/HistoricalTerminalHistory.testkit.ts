@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -53,11 +54,17 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderControlTerminalDrain } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const isProviderEventPublishError = Schema.is(ProviderEventIngestor.ProviderEventPublishError);
 const isProviderEventNormalizeError = Schema.is(ProviderEventIngestor.ProviderEventNormalizeError);
@@ -261,8 +268,9 @@ export const historyScenario = ({
     }),
     stores,
     sinkLayer,
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     ThreadCommandExecutor.layer,
+    ThreadViewers.layer,
     Layer.mock(GitVcsDriver.GitVcsDriver)({
       resolveBranchName: () => Effect.die("Unexpected Git access"),
     }),
@@ -272,10 +280,10 @@ export const historyScenario = ({
     ProviderEventIngestor.layer.pipe(
       Layer.updateService(ProjectionStore.ProjectionStoreV2, (projections) => ({
         ...projections,
-        getPendingNativeUserInputs: (threadId, turnId) =>
+        getPendingNativeRequests: (threadId, turnId, retained) =>
           Effect.suspend(() => {
             if (pendingReadFailures === 0)
-              return projections.getPendingNativeUserInputs(threadId, turnId);
+              return projections.getPendingNativeRequests(threadId, turnId, retained);
             pendingReadFailures--;
             return Deferred.succeed(ordinaryObserved, undefined).pipe(
               Effect.andThen(Deferred.await(releaseOrdinary)),
@@ -875,17 +883,22 @@ export const historyScenario = ({
           driver,
           instanceId: providerInstanceId,
           providerSessionId,
+          // One provider thread per session: the run subscribes without a snapshot filter.
+          providerSession: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          },
           eventOriginMode: "captured",
           events: Stream.empty,
-          subscribeEvents: Effect.succeed({
-            events: (ordinaryRace
-              ? Stream.empty
-              : Stream.fromEffect(Deferred.await(releaseOrdinary)).pipe(Stream.drain)
-            ).pipe(
-              Stream.concat(Stream.fromIterable([terminalEvent, logicalTerminalForIngestion])),
-            ),
-            close: Deferred.succeed(consumerClosed, undefined).pipe(Effect.asVoid),
-          }),
+          subscribeEvents: () =>
+            Effect.succeed({
+              events: (ordinaryRace
+                ? Stream.empty
+                : Stream.fromEffect(Deferred.await(releaseOrdinary)).pipe(Stream.drain)
+              ).pipe(
+                Stream.concat(Stream.fromIterable([terminalEvent, logicalTerminalForIngestion])),
+              ),
+              close: Deferred.succeed(consumerClosed, undefined).pipe(Effect.asVoid),
+            }),
           startTurn: () =>
             Effect.sync(() => {
               starts++;

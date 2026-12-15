@@ -148,6 +148,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 auth session list",
   "t3 auth session revoke",
   "t3 environment",
+  "t3 environment name",
   "t3 environment link",
   "t3 environment list",
   "t3 environment unlink",
@@ -162,6 +163,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 thread start",
   "t3 thread send",
   "t3 thread show",
+  "t3 thread configure",
   "t3 routing",
   "t3 routing status",
   "t3 routing burn",
@@ -210,6 +212,11 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 workstream assign",
   "t3 workstream unassign",
   "t3 workstream read",
+  "t3 settings",
+  "t3 settings list",
+  "t3 settings get",
+  "t3 settings set",
+  "t3 settings reset",
   "t3 update",
   "t3 install",
   "t3 uninstall",
@@ -229,6 +236,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 jones",
   "t3 jones updates",
   "t3 jones updates status",
+  "t3 jones updates inspect",
   "t3 jones updates operation",
   "t3 jones updates refresh-outcome",
   "t3 jones updates inspect-cleanup",
@@ -237,6 +245,12 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 jones updates plan",
   "t3 jones updates plan status",
   "t3 jones updates plan cancel",
+  "t3 jones updates migration",
+  "t3 jones updates migration set",
+  "t3 jones updates migration status",
+  "t3 jones updates migration extend",
+  "t3 jones updates migration stop",
+  "t3 jones updates migration history",
   "t3 jones install",
   "t3 jones install closeout",
   "t3 jones install doctor",
@@ -252,6 +266,9 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 connect login",
   "t3 connect logout",
   "t3 connect publish",
+  "t3 connect request",
+  "t3 connect request status",
+  "t3 connect request cancel",
   "t3 connect status",
   "t3 connect unlink",
 ];
@@ -261,7 +278,7 @@ export type FeedbackReport = typeof FeedbackReport.Type;
 
 // The shared resolver knows the presented tools; the prefix covers the rest, such as these.
 // Codex also registers `t3-code-direct` for T3 tools it keeps out of Code Mode.
-const T3_PREFIX = /^(?:mcp__t3[-_]?code(?:[-_]direct)?__|t3[-_]?code(?:[-_]direct)?[.:/])/iu;
+const T3_PREFIX = /^(?:mcp[-_]{1,2})?t3[-_]?code(?:[-_]direct)?(?:_{1,2}|[.:/])/iu;
 
 /** The bare name of a registered T3 tool however a provider prefixed it, else undefined. */
 export const resolveT3ToolName = (name: string, toolNames: ReadonlyArray<string>) => {

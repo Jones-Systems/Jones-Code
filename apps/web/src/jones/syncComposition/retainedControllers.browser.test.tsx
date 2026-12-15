@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { createMemoryHistory, createRootRoute, createRouter } from "@tanstack/react-router";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";

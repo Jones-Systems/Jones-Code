@@ -174,7 +174,7 @@ describe("voice queue delivery links", () => {
       { status: "ready", reason: "forbidden", deliveries: [] },
       { status: "unavailable", reason: null, deliveries: [] },
       { status: "unavailable", reason: "forbidden", deliveries: [delivery] },
-      { status: "ready", reason: null, deliveries: Array(201).fill(delivery) },
+      { status: "ready", reason: null, deliveries: Array.from({ length: 201 }, () => delivery) },
       { status: "ready", reason: null, deliveries: [{ ...delivery, payload_sha256: "invalid" }] },
       { status: "later", reason: null, deliveries: [] },
       { status: "unavailable", reason: "later", deliveries: [] },

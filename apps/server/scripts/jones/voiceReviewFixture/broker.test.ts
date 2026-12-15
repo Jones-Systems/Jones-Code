@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off preferSchemaOverJson:off -- Native fixtures prove loopback binding, token and artifact modes, and exact-root cleanup; the bridge takes the global fetch as its transport and JSON reads exercise raw wire bodies.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Native fixtures prove loopback binding, token and artifact modes, and exact-root cleanup; the bridge takes the global fetch as its transport and JSON reads exercise raw wire bodies.
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -195,19 +195,24 @@ describe("voice review fixture against the real bridge", () => {
       expect(diagnostics.unavailable).toEqual(["manifest_detail", "usage_detail"]);
     }));
 
-  it("runs the generic mutation handler and auto-releases a held draft on the injected clock", async () =>
+  it("runs the generic mutation handler and keeps a held draft after its countdown ends", async () =>
     withHarness(async (harness) => {
       const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
       const paused = await bridge.mutate(principal, "fx-held", "pause", { expected_revision: 1 });
       expect(paused.draft).toMatchObject({ state: "paused", revision: 2, due_at: null });
       const resumed = await bridge.mutate(principal, "fx-held", "play", { expected_revision: 2 });
       expect(resumed.draft).toMatchObject({ state: "held", revision: 3 });
-      expect(resumed.draft.remaining_ms).toBe(150_000);
-      await harness.control({ advance_ms: 150_000 });
+      expect(resumed.draft.remaining_ms).toBe(24_000);
+      // The countdown only displays review time; when it ends the draft waits for a send.
+      await harness.control({ advance_ms: 60_000 });
       expect(await bridge.get(principal, "fx-held")).toMatchObject({
-        state: "released",
-        command_id: "fx-held",
+        state: "held",
+        revision: 3,
+        remaining_ms: 0,
+        command_id: null,
       });
+      const sent = await bridge.mutate(principal, "fx-held", "send-now", { expected_revision: 3 });
+      expect(sent.draft).toMatchObject({ state: "released", command_id: "fx-held" });
       await expect(
         bridge.mutate(principal, "fx-blocked", "delete", { expected_revision: 9 }),
       ).rejects.toThrow();
@@ -215,6 +220,80 @@ describe("voice review fixture against the real bridge", () => {
         expected_revision: 1,
       });
       expect(deleted.draft).toMatchObject({ state: "deleted", text: null });
+    }));
+
+  it("serves review time through the real bridge and applies it to newly captured prompts", async () =>
+    withHarness(async (harness) => {
+      const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
+      expect(await bridge.holdSettings(principal)).toEqual({
+        source_id: FIXTURE_SOURCE_ID,
+        hold_seconds: 30,
+        revision: 1,
+      });
+      await harness.control({ capture: `${FIXTURE_TEXT_PREFIX}Captured at 30 s.` });
+      expect(await bridge.get(principal, "fx-new-1")).toMatchObject({
+        state: "held",
+        remaining_ms: 30_000,
+      });
+      expect(
+        await bridge.updateHoldSettings(principal, { hold_seconds: 0, expected_revision: 1 }),
+      ).toEqual({ source_id: FIXTURE_SOURCE_ID, hold_seconds: 0, revision: 2 });
+      await harness.control({ capture: `${FIXTURE_TEXT_PREFIX}Captured with review time off.` });
+      // Existing timers keep running after the change.
+      expect(await bridge.get(principal, "fx-new-1")).toMatchObject({ remaining_ms: 30_000 });
+
+      // Off and elapsed differ only in their timing fields; neither sends by itself.
+      await harness.control({ advance_ms: 3_600_000 });
+      const off = await bridge.get(principal, "fx-new-2");
+      const elapsed = await bridge.get(principal, "fx-new-1");
+      expect(off).toMatchObject({ state: "held", revision: 1, due_at: null, remaining_ms: null });
+      expect(elapsed).toMatchObject({
+        state: "held",
+        revision: 1,
+        remaining_ms: 0,
+        command_id: null,
+      });
+      expect(elapsed.due_at).not.toBeNull();
+
+      // Pause and play keep an Off draft Off.
+      const paused = await bridge.mutate(principal, "fx-new-2", "pause", { expected_revision: 1 });
+      expect(paused.draft).toMatchObject({ state: "paused", remaining_ms: null });
+      const resumed = await bridge.mutate(principal, "fx-new-2", "play", { expected_revision: 2 });
+      expect(resumed.draft).toMatchObject({ state: "held", due_at: null, remaining_ms: null });
+
+      // Editing after the countdown ended works and leaves the draft paused with nothing left.
+      const begun = await bridge.mutate(principal, "fx-new-1", "edit-begin", {
+        expected_revision: 1,
+      });
+      expect(begun.draft).toMatchObject({ state: "editing", revision: 2, remaining_ms: 0 });
+      const text = `${FIXTURE_TEXT_PREFIX}Edited after review time ended.`;
+      const saved = await bridge.mutate(principal, "fx-new-1", "edit-save", {
+        expected_revision: 2,
+        edit_handle: begun.edit_handle!,
+        text,
+      });
+      expect(saved.draft).toMatchObject({ state: "paused", revision: 3, text, remaining_ms: 0 });
+
+      // A stale revision is a conflict that leaves the draft exactly as it was.
+      const before = await bridge.get(principal, "fx-new-1");
+      await expect(
+        bridge.mutate(principal, "fx-new-1", "play", { expected_revision: 2 }),
+      ).rejects.toMatchObject({ _tag: "VoiceReviewConflictError" });
+      expect(await bridge.get(principal, "fx-new-1")).toEqual(before);
+
+      // Another reviewer changes review time; the stale save conflicts and changes nothing.
+      await harness.control({ hold: 10 });
+      await expect(
+        bridge.updateHoldSettings(principal, { hold_seconds: 5, expected_revision: 2 }),
+      ).rejects.toMatchObject({ _tag: "VoiceReviewConflictError" });
+      expect(await bridge.holdSettings(principal)).toMatchObject({ hold_seconds: 10, revision: 3 });
+      // A foreign or repeated source is outside the reviewer's scope.
+      for (const query of ["source_id=fx-other", `source_id=${FIXTURE_SOURCE_ID}&source_id=x`, ""])
+        expect(
+          (await harness.call(`/v1/prompt-review/settings?${query}`, { method: "GET" })).status,
+        ).toBe(403);
+      await harness.control({ profile: "legacy" });
+      expect(await bridge.holdSettings(principal)).toBeNull();
     }));
 
   it("looks commands up for the legacy profile and reports send-options as absent", async () =>
@@ -511,6 +590,8 @@ describe("safety guards", () => {
         { advance_ms: -1 },
         { queue: "x" },
         { delay_ms: 1.5 },
+        { hold: 31 },
+        { capture: "not synthetic" },
       ]) {
         expect((await harness.call("/__fixture/control", { body })).status).toBe(422);
       }
@@ -557,13 +638,13 @@ describe("fixture clock", () => {
     await withHarness(
       async (harness) => {
         // The wall clock moves on every read; frozen broker time does not.
-        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(150_000);
-        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(150_000);
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(24_000);
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(24_000);
         expect(await harness.control({ advance_ms: 1_000 })).toMatchObject({
           offset_ms: 1_000,
           realtime: false,
         });
-        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(149_000);
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(23_000);
       },
       { clock: () => (wall += 7) },
     );
@@ -575,9 +656,7 @@ describe("fixture clock", () => {
       await withHarness(
         async (harness) => {
           wall += 5_000;
-          expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(
-            realtime ? 145_000 : 150_000,
-          );
+          expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(realtime ? 19_000 : 24_000);
         },
         { clock: () => wall, realtime },
       );
@@ -589,12 +668,12 @@ describe("fixture clock", () => {
     await withHarness(
       async (harness) => {
         await harness.control({
-          advance_ms: 150_000,
+          advance_ms: 24_000,
           profile: "legacy",
           delay_ms: 5,
           queue: "stale",
         });
-        expect((await draftOf(harness, "fx-held")).state).toBe("released");
+        expect(await draftOf(harness, "fx-held")).toMatchObject({ state: "held", remaining_ms: 0 });
         await harness.call("/v1/prompt-review/drafts/fx-blocked/delete", {
           body: { expected_revision: 1 },
         });
@@ -611,14 +690,14 @@ describe("fixture clock", () => {
         expect(await draftOf(harness, "fx-held")).toMatchObject({
           state: "held",
           revision: 1,
-          remaining_ms: 150_000,
+          remaining_ms: 24_000,
         });
         expect(await draftOf(harness, "fx-blocked")).toMatchObject({ state: "blocked" });
         // Other keys in the same body apply after the reset.
         expect(await harness.control({ reset: true, advance_ms: 10_000 })).toMatchObject({
           offset_ms: 10_000,
         });
-        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(140_000);
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(14_000);
       },
       { clock: () => wall, realtime: true },
     );
@@ -671,7 +750,7 @@ describe("blocked, reviewed-send and edit rules", () => {
       const begun = await bridge.mutate(principal, "fx-held", "edit-begin", {
         expected_revision: 1,
       });
-      expect(begun.draft).toMatchObject({ state: "editing", revision: 2, remaining_ms: 150_000 });
+      expect(begun.draft).toMatchObject({ state: "editing", revision: 2, remaining_ms: 24_000 });
       const handle = begun.edit_handle;
       expect(handle).toMatch(/^fx-edit-/);
       expect((await bridge.list(principal, "pending", 50)).drafts.map((d) => d.id)).toContain(
@@ -692,7 +771,7 @@ describe("blocked, reviewed-send and edit rules", () => {
       });
       expect(saved).toMatchObject({
         edit_handle: null,
-        draft: { state: "paused", revision: 3, text, edited: true, remaining_ms: 150_000 },
+        draft: { state: "paused", revision: 3, text, edited: true, remaining_ms: 24_000 },
       });
 
       const again = await bridge.mutate(principal, "fx-held", "edit-begin", {
@@ -806,7 +885,7 @@ describe("blocked edit and abandoned leases", () => {
       const paused = await bridge.mutate(principal, "fx-held", "pause", { expected_revision: 2 });
       expect(paused).toMatchObject({
         edit_handle: null,
-        draft: { state: "paused", revision: 3, remaining_ms: 150_000 },
+        draft: { state: "paused", revision: 3, remaining_ms: 24_000 },
       });
       await expect(
         bridge.mutate(principal, "fx-held", "edit-save", {
@@ -816,7 +895,7 @@ describe("blocked edit and abandoned leases", () => {
         }),
       ).rejects.toMatchObject(conflict);
       const resumed = await bridge.mutate(principal, "fx-held", "play", { expected_revision: 3 });
-      expect(resumed.draft).toMatchObject({ state: "held", remaining_ms: 150_000 });
+      expect(resumed.draft).toMatchObject({ state: "held", remaining_ms: 24_000 });
     }));
 });
 

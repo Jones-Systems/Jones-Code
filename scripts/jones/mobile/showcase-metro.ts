@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalFetch:off - This standalone Node showcase runner owns its abortable HTTP probes, local sockets, child listeners and bounded startup timers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-fetch -- This standalone Node showcase runner owns its abortable HTTP probes, local sockets, child listeners and bounded startup timers.
 import type * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";

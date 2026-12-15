@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a sync probe decides which real-shell suites run.
+import * as NodeChildProcess from "node:child_process";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -216,6 +219,16 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
+  it.effect("pastes a one-line command so line-editor plugins cannot edit it", () =>
+    Effect.gen(function* () {
+      const { writes, emit } = yield* setup({ command: "skillshare sync -p" });
+      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
+      const submitted = yield* Queue.take(writes);
+      expect(submitted).toContain("skillshare sync -p");
+      expect(submitted.startsWith("\x1b[200~")).toBe(true);
+    }),
+  );
+
   it.effect("skips the setup command if permission changes while the shell starts", () =>
     Effect.gen(function* () {
       let permitted = true;
@@ -394,6 +407,7 @@ const makeOwnedHarness = Effect.fn(function* (
     }).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new TerminalManager.LegacyTerminalControlError({
             operation: "open",
             detail: "synthetic open guard failed",
@@ -420,6 +434,7 @@ const makeOwnedHarness = Effect.fn(function* (
     }).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new TerminalManager.LegacyTerminalControlError({
             operation: "write",
             detail: "synthetic write guard or readback failed",
@@ -451,6 +466,7 @@ const makeOwnedHarness = Effect.fn(function* (
       }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeSetup.NativeSetupControlError({
               operation: "open",
               message: "synthetic native open guard failed",
@@ -463,6 +479,7 @@ const makeOwnedHarness = Effect.fn(function* (
         Effect.andThen(acknowledge),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new NativeSetup.NativeSetupControlError({
               operation: "write",
               message: "synthetic native write failed",
@@ -761,16 +778,24 @@ describe("owned setup write milestones", () => {
 // The terminal reports the shell that runs the submitted wrapper.
 const observedShell = "/bin/bash";
 
-const runObservedShell = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
+const runObservedShell = Effect.fnUntraced(function* (
+  args: ReadonlyArray<string>,
+  shell: "bash" | "pwsh" = "bash",
+) {
   const cwd = yield* HostProcess.WorkingDirectory;
   const env = yield* HostProcess.Environment;
   return yield* Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const handle = yield* spawner.spawn(
-      ChildProcess.make(observedShell, ["--noprofile", "--norc", ...args], {
-        cwd,
-        env: { PATH: env.PATH },
-      }),
+      shell === "pwsh"
+        ? ChildProcess.make("pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", ...args], {
+            cwd,
+            env: { PATH: env.PATH },
+          })
+        : ChildProcess.make(observedShell, ["--noprofile", "--norc", ...args], {
+            cwd,
+            env: { PATH: env.PATH },
+          }),
     );
     return yield* Effect.all(
       {
@@ -783,15 +808,24 @@ const runObservedShell = Effect.fnUntraced(function* (args: ReadonlyArray<string
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 });
 
-const runObservedSetup = Effect.fnUntraced(function* (command: string) {
-  const { writes, outputLines, emit, completion } = yield* setup({ command, shell: observedShell });
+const runObservedSetup = Effect.fnUntraced(function* (
+  command: string,
+  shell: "bash" | "pwsh" = "bash",
+) {
+  const { writes, outputLines, emit, completion } = yield* setup({
+    command,
+    shell: shell === "pwsh" ? "pwsh" : observedShell,
+  });
   yield* emit({ ...event, type: "output", data: "\x1b[?2004h" });
   const submitted = yield* Queue.take(writes);
   const shellInput = submitted.replace("\x1b[200~", "").replace("\x1b[201~", "");
 
   // Enter becomes a newline at the terminal boundary; transport assertions below
   // cover line-editor submissions and canonical TTY limits that bash -c bypasses.
-  const child = yield* runObservedShell(["-c", shellInput.replaceAll("\r", "\n")]);
+  const child = yield* runObservedShell(
+    [shell === "pwsh" ? "-Command" : "-c", shellInput.replaceAll("\r", "\n")],
+    shell,
+  );
   yield* emit({ ...event, type: "output", data: submitted + "\n" });
   yield* emit({ ...event, type: "output", data: child.stdout + child.stderr });
   yield* emit({ ...event, type: "closed" });
@@ -843,7 +877,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
       assert.deepEqual(result.lines, expected);
       assert.equal(result.exitCode, 0);
       assert.equal(result.submitted.at(-1), "\r");
-      assert.isTrue(result.submitted.startsWith(" \x1b[200~"));
+      // A line editor receives one paste; its leading space still suppresses history.
+      assert.isTrue(result.submitted.startsWith("\x1b[200~ "));
       assert.isTrue(result.submitted.endsWith("\x1b[201~\r"));
       assert.notInclude(result.submitted.slice(0, -1), "\r");
       for (const line of result.shellInput.slice(0, -1).split("\n")) {
@@ -872,6 +907,51 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
       if (exitCode !== null) assert.equal(reference.exitCode, exitCode);
       const result = yield* runObservedSetup(command);
       assert.equal(result.exitCode, reference.exitCode);
+    }),
+  );
+});
+
+const pwshAvailable =
+  NodeChildProcess.spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0;
+
+describe.skipIf(!pwshAvailable)("PowerShell setup completion", () => {
+  it.live.each([
+    { name: "a failed cmdlet", command: "Get-Item ./.t3-missing-path", exitCode: 1 },
+    { name: "a missing command", command: "t3-missing-command", exitCode: 1 },
+    { name: "a throw", command: "Write-Output started\r\nthrow 'boom'", exitCode: 1 },
+    { name: "a syntax error", command: "if (", exitCode: 1 },
+    { name: "a native exit code", command: "pwsh -NoProfile -Command 'exit 7'", exitCode: 7 },
+    {
+      name: "a failed cmdlet after a native success",
+      command: "pwsh -NoProfile -Command 'exit 0'\r\nGet-Item ./.t3-missing-path",
+      exitCode: 1,
+    },
+    {
+      name: "a successful statement after a native failure",
+      command: "pwsh -NoProfile -Command 'exit 3'\r\nWrite-Output ok",
+      exitCode: 3,
+    },
+    {
+      name: "a failed cmdlet in a named block",
+      command: "end {\r\n  Get-Item ./.t3-missing-path\r\n}",
+      exitCode: 1,
+    },
+    { name: "a script of named blocks", command: "end {\r\n  Write-Output ok\r\n}", exitCode: 0 },
+  ])("reports $exitCode for $name", ({ command, exitCode }) =>
+    Effect.gen(function* () {
+      const result = yield* runObservedSetup(command, "pwsh");
+      assert.equal(result.exitCode, exitCode);
+    }),
+  );
+
+  it.live("runs a multiline script with literal apostrophes", () =>
+    Effect.gen(function* () {
+      const result = yield* runObservedSetup(
+        ['Write-Output "it\'s ready"', "Write-Output 'it\u2019\u2019s $literal'"].join("\r\n"),
+        "pwsh",
+      );
+      assert.deepEqual(result.lines, ["it's ready", "it\u2019s $literal"]);
+      assert.equal(result.exitCode, 0);
     }),
   );
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Jones-owned settings file beside the desktop settings.
+// oxlint-disable effecttsgo/node-builtin-import -- Jones-owned settings file beside the desktop settings.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

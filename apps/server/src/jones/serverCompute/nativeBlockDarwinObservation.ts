@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- The synthetic blocked-open observer must run in the compute child's own address space.
+// oxlint-disable effecttsgo/node-builtin-import -- The synthetic blocked-open observer must run in the compute child's own address space.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

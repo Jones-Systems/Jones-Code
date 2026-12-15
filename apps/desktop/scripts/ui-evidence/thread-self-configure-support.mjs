@@ -125,8 +125,72 @@ export function assertFreshAdmission({ projection, trace, nativeThreadId, priorR
   return run;
 }
 
+// Codex acknowledges the RPC separately from recording the steer as a user message.
+// Without the matching clientId the server recovers the unread steer as another turn.
+export function respondToSteer({ id, params, threadId, turn, itemId, write }) {
+  if (
+    !threadId ||
+    params.threadId !== threadId ||
+    turn?.status !== "inProgress" ||
+    params.expectedTurnId !== turn.id ||
+    turn.items.length !== 0 ||
+    typeof params.clientUserMessageId !== "string" ||
+    !params.clientUserMessageId.trim() ||
+    params.input?.length !== 1 ||
+    params.input[0].type !== "text" ||
+    params.input[0].text !== "NATIVE_ORDINARY_FOLLOWUP"
+  )
+    throw new Error("Unexpected or duplicate synthetic steer");
+
+  const item = {
+    type: "userMessage",
+    id: itemId,
+    clientId: params.clientUserMessageId,
+    content: params.input,
+  };
+  turn.items.push(item);
+  const event = { threadId, turnId: turn.id, item };
+  write({ id, result: { turnId: turn.id } });
+  write({ method: "item/started", params: { ...event, startedAtMs: 1000 } });
+  write({ method: "item/completed", params: { ...event, completedAtMs: 1000 } });
+}
+
+// A read can inspect shared history without loading it into this peer.
+export function syntheticThreadLoads(write, activeThreadId) {
+  const loaded = new Set();
+  return {
+    load(threadId) {
+      loaded.add(threadId);
+    },
+    status(threadId) {
+      if (!loaded.has(threadId)) return { type: "notLoaded" };
+      return threadId === activeThreadId() ? { type: "active", activeFlags: [] } : { type: "idle" };
+    },
+    list(id) {
+      write({ id, result: { data: [...loaded], nextCursor: null } });
+    },
+    listTerminals(id, threadId) {
+      if (!loaded.has(threadId)) throw new Error("Unexpected synthetic terminal query");
+      write({ id, result: { data: [], nextCursor: null } });
+    },
+    unsubscribe(id, threadId) {
+      if (!loaded.has(threadId)) return write({ id, result: { status: "notLoaded" } });
+      if (threadId === activeThreadId()) throw new Error("Unexpected active synthetic unsubscribe");
+      write({ id, result: { status: "unsubscribed" } });
+      // The transfer waits for the original writer to close, even after the acknowledgement.
+      loaded.delete(threadId);
+      write({ method: "thread/closed", params: { threadId } });
+    },
+  };
+}
+
 // Serialized into a disposable executable. Nothing reads ambient account state.
-export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
+export async function syntheticCodexPeer(
+  connectionFromStart,
+  decodeResponse,
+  respondToSteer,
+  syntheticThreadLoads,
+) {
   const fs = await import("node:fs");
   const readline = await import("node:readline");
   const { randomUUID } = await import("node:crypto");
@@ -185,6 +249,9 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
   };
   const write = (value) => process.stdout.write(JSON.stringify(value) + "\n");
   const notify = (method, params) => write({ method, params });
+  const loads = syntheticThreadLoads(write, () =>
+    activeTurn?.status === "inProgress" ? nativeThreadId : undefined,
+  );
   const rpc = async (method, params, notification = false) => {
     const id = notification ? undefined : ++mcpId;
     const response = await fetch(connection.url, {
@@ -231,9 +298,9 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
     await rpc("notifications/initialized", {}, true);
   };
   const read = async () => content(await tool("t3_thread_configure"));
-  const thread = () => ({
-    id: nativeThreadId,
-    sessionId: nativeThreadId,
+  const thread = (threadId) => ({
+    id: threadId,
+    sessionId: threadId,
     environments: [],
     extra: null,
     forkedFromId: null,
@@ -250,7 +317,7 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
     createdAt: 1,
     updatedAt: 1,
     recencyAt: 1,
-    status: { type: "idle" },
+    status: loads.status(threadId),
     path: root + "/account/fixture.jsonl",
     cwd: issuedCwd,
     cliVersion: "0.162.0",
@@ -266,7 +333,7 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
     turns: [],
   });
   const threadResult = () => ({
-    thread: thread(),
+    thread: thread(nativeThreadId),
     model,
     modelProvider: "openai",
     serviceTier: null,
@@ -309,10 +376,14 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
       completedAtMs: 2000,
       item,
     });
-    notify("turn/completed", {
-      threadId: nativeThreadId,
-      turn: { ...activeTurn, items: [item], status, completedAt: 2, durationMs: 1 },
-    });
+    activeTurn = {
+      ...activeTurn,
+      items: [...activeTurn.items, item],
+      status,
+      completedAt: 2,
+      durationMs: 1,
+    };
+    notify("turn/completed", { threadId: nativeThreadId, turn: activeTurn });
     trace({ method: "synthetic/completed", status, marker: text });
   };
   const journey = async (input) => {
@@ -407,6 +478,7 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
         },
       });
     } else if (method === "thread/start" || method === "thread/resume") {
+      if (activeTurn?.status === "inProgress") throw new Error("Unexpected load during a turn");
       nativeThreadId = params.threadId ?? randomUUID();
       if (params.cwd !== "/scratch/workspace/native-self-config-execution")
         throw new Error("Unexpected app-issued fixture cwd");
@@ -436,12 +508,21 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
         commonDir,
         head: gitIdentity("HEAD"),
       });
+      loads.load(nativeThreadId);
       write({ id, result: threadResult() });
+    } else if (method === "thread/loaded/list") {
+      trace({ method });
+      loads.list(id);
     } else if (method === "thread/read") {
-      nativeThreadId = params.threadId;
-      write({ id, result: { thread: thread() } });
+      write({ id, result: { thread: thread(params.threadId) } });
     } else if (method === "thread/goal/get") {
       write({ id, result: { goal: null } });
+    } else if (method === "thread/backgroundTerminals/list") {
+      trace({ method });
+      loads.listTerminals(id, params.threadId);
+    } else if (method === "thread/unsubscribe") {
+      trace({ method });
+      loads.unsubscribe(id, params.threadId);
     } else if (method === "turn/start") {
       const input = params.input
         ?.filter((p) => p.type === "text")
@@ -488,7 +569,14 @@ export async function syntheticCodexPeer(connectionFromStart, decodeResponse) {
         input: input === "NATIVE_ORDINARY_FOLLOWUP" ? input : "unexpected",
         expectedTurnId: params.expectedTurnId ?? null,
       });
-      write({ id, result: { turnId: activeTurn.id } });
+      respondToSteer({
+        id,
+        params,
+        threadId: nativeThreadId,
+        turn: activeTurn,
+        itemId: randomUUID(),
+        write,
+      });
       save("after-steer", { observation: await read(), processId, nativeThreadId });
     } else if (method === "turn/interrupt") {
       trace({
@@ -540,6 +628,10 @@ export async function installFixture(workspace) {
     issuedConnection.toString() +
     "," +
     decodeMcpResponse.toString() +
+    "," +
+    respondToSteer.toString() +
+    "," +
+    syntheticThreadLoads.toString() +
     ").catch(() => { process.exitCode = 1; });\n";
   await NodeFSP.writeFile(fixtureRoot + "/peer.mjs", source, { flag: "wx", mode: 0o600 });
   for (const letter of ["A", "B"])

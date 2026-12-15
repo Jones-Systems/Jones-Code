@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -28,9 +29,10 @@ import { Atom, AsyncResult } from "effect/reactivity";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import type {
-  EnvironmentProject,
-  EnvironmentShellState,
+import {
+  scopeThreadShell,
+  type EnvironmentProject,
+  type EnvironmentShellState,
 } from "@t3tools/client-runtime/state/shell";
 import { createLocalStorageSettlementStore, SETTLEMENT_STORAGE_PREFIX } from "./localStorageStore";
 
@@ -46,10 +48,7 @@ const state = vi.hoisted(() => ({
   workstreams: [] as PersonalWorkstreamView[],
   assignments: new Map<string, string>(),
   projects: new Map<ProjectId, EnvironmentProject>(),
-  threadShells: new Map<
-    string,
-    Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath" | "title">
-  >(),
+  threadShells: new Map<ThreadId, OrchestrationV2ThreadShell>(),
   threadMetadata: {} as Record<string, OrchestrationV2ThreadLinkMetadata>,
   lookupMetadata: vi.fn(),
   environmentIds: [] as EnvironmentId[],
@@ -76,12 +75,17 @@ vi.mock(import("../../state/shell"), async (original) => {
 });
 vi.mock(import("../../state/threads"), async (original) => {
   const actual = await original();
+  const threadShellAtom = ({ environmentId, threadId }: ScopedThreadRef) => {
+    const source = state.threadShells.get(threadId);
+    return Atom.make(source ? scopeThreadShell(environmentId, source) : null);
+  };
   return {
     ...actual,
     environmentThreadShells: {
       ...actual.environmentThreadShells,
-      threadShellAtom: ({ threadId }) =>
-        Atom.make(state.threadShells.get(threadId) ?? null) as never,
+      threadShellAtom,
+      // Thread links and chips read the quiet shell, which ignores streaming ticks.
+      quietThreadShellAtom: threadShellAtom,
     },
     threadFamilies: { ...actual.threadFamilies, familyAtom: () => state.familyAtom! },
   };
@@ -762,7 +766,7 @@ describe("persistent settlement notification", () => {
       createdAt: workstreamTime,
       updatedAt: workstreamTime,
     });
-    state.threadShells.set(a.threadId, { projectId, title: a.title, worktreePath: null });
+    state.threadShells.set(a.threadId, thread(a.threadId, null, { projectId, title: a.title }));
     state.threadMetadata[b.threadId] = { title: b.title, projectId };
     state.workstreams = [
       {
@@ -802,12 +806,18 @@ describe("persistent settlement notification", () => {
     expect(workstream.getBoundingClientRect().left).toBeGreaterThan(
       button(a.title).getBoundingClientRect().right,
     );
+    const dismiss = button(`Clear ${a.title} from settled threads`);
     expect(workstream.nextElementSibling).toBe(chevron);
-    expect(chevron.getBoundingClientRect().right).toBeCloseTo(
+    expect(chevron.nextElementSibling).toBe(dismiss);
+    expect(chevron.getBoundingClientRect().right).toBeLessThanOrEqual(
+      dismiss.getBoundingClientRect().left,
+    );
+    expect(dismiss.getBoundingClientRect().right).toBeCloseTo(
       button(a.title).parentElement!.getBoundingClientRect().right,
       0,
     );
-    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(1);
+    // Only the title button and the row's far-right dismiss X: no Workstream or chevron.
+    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(2);
     await act(async () => workstream.click());
     expect(state.focusWorkstream).toHaveBeenCalledExactlyOnceWith("saved-workstream");
     expect(chevron.getAttribute("aria-expanded")).toBe("true");
@@ -822,12 +832,14 @@ describe("persistent settlement notification", () => {
       const ref = { environmentId: a.environmentId, threadId: a.threadId };
       const related = { ...ref, threadId: ThreadId.make("related-thread") };
       const projectId = ProjectId.make("settlement-project");
-      state.threadShells.set(a.threadId, { projectId, title: a.title, worktreePath: "/worktree" });
-      state.threadShells.set(related.threadId, {
-        projectId,
-        title: "Related thread",
-        worktreePath: null,
-      });
+      state.threadShells.set(
+        a.threadId,
+        thread(a.threadId, null, { projectId, title: a.title, worktreePath: "/worktree" }),
+      );
+      state.threadShells.set(
+        related.threadId,
+        thread(related.threadId, null, { projectId, title: "Related thread" }),
+      );
       state.route = alreadyOnThread ? ref : { ...ref, threadId: ThreadId.make("other-thread") };
       const panelBefore = useRightPanelStore.getState().byThreadKey;
       storage.clear();
@@ -858,12 +870,14 @@ describe("persistent settlement notification", () => {
           'a[aria-label="Thread, Related thread"]',
         )!;
         expect(threadLink).not.toBeNull();
+        expect(threadLink.textContent).toBe("Related thread");
         threadLink.addEventListener("click", (event) => event.preventDefault(), { once: true });
         await act(async () => threadLink.click());
         expect(chevron.getAttribute("aria-expanded")).toBe("true");
 
+        // A descriptive label renders as the file link itself rather than a chip.
         const file = row.querySelector<HTMLAnchorElement>(
-          'a.chat-markdown-file-link[href*="view.md"]',
+          'a[data-markdown-copy][href*="view.md"]:not([target])',
         )!;
         expect(file).not.toBeNull();
         await act(async () => file.click());
@@ -949,6 +963,49 @@ describe("persistent settlement notification", () => {
     await render();
     await expect.poll(() => document.body.textContent).toContain("Thread b");
     expect(document.body.textContent).not.toContain("Thread a");
+  });
+
+  it("clears one aggregate row from its hover X and acknowledges only that entry", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    await publish([entry("a"), { ...entry("b"), projectRemaining: ["Second task"] }, entry("c")]);
+    await render();
+    await act(async () => button("Show settled threads").click());
+    const rowB = button("Thread b").closest<HTMLElement>('[data-slot="settlement-row"]')!;
+    const dismissB = button("Clear Thread b from settled threads");
+    expect(rowB.contains(dismissB)).toBe(true);
+    expect(rowB.lastElementChild).not.toBe(dismissB);
+    expect(dismissB.parentElement!.lastElementChild).toBe(dismissB);
+    expect(getComputedStyle(dismissB).opacity).toBe("0");
+    await userEvent.hover(rowB);
+    await expect.poll(() => getComputedStyle(dismissB).opacity).toBe("1");
+    await act(async () => dismissB.click());
+    expect(document.body.textContent).not.toContain("Thread b");
+    expect(button("Thread a")).toBeTruthy();
+    expect(button("Thread c")).toBeTruthy();
+    expect(notices()).toHaveLength(1);
+    expect(toastTitles("2 threads settled")).toHaveLength(1);
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(
+      state
+        .controller!.getSnapshot()
+        .visible.map(({ id }) => id)
+        .sort(),
+    ).toEqual([entry("a").id, entry("c").id].sort());
+    const other = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+    await expect
+      .poll(async () => JSON.parse((await other.loadInbox())!).acknowledged)
+      .toContain(entry("b").id);
+    const saved = JSON.parse((await other.loadInbox())!);
+    expect(saved.acknowledged).not.toContain(entry("a").id);
+    expect(saved.acknowledged).not.toContain(entry("c").id);
+    await act(async () => button("Clear Thread a from settled threads").click());
+    expect(toastTitles("Thread settled")).toHaveLength(1);
+    expect(button("Thread c")).toBeTruthy();
+    expect(
+      document.querySelector('[data-slot="settlement-row-dismiss"]'),
+      "a single notice keeps its own close button instead of a row X",
+    ).toBeNull();
   });
 
   it("recreates externally removed toasts without acknowledging entries", async () => {

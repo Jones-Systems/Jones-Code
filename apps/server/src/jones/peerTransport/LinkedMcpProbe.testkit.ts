@@ -48,11 +48,11 @@ export const serveLinkedMcpProbe = <E, R>(
       }),
     );
     const routes = McpHttpServer.layerMcpTransport(registration).pipe(
-      Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(intakeLayer),
       Layer.provide(
         Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+          // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
           resolve: () => Effect.succeed(undefined),
         }),
       ),

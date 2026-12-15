@@ -64,6 +64,7 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
   snapshotSequence: number,
   policy: ThreadHistoryPagePolicy,
 ) {
+  // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
   const parsed = yield* Effect.try(() => decodeThreadHistoryCursor(cursor)).pipe(Effect.option);
   if (Option.isNone(parsed)) return null;
   const decoded = parsed.value;

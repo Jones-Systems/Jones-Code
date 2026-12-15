@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -29,8 +30,8 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   prefix: "claude-driver-evaluator-capability-",
 }).pipe(
   Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(IdAllocator.layer),
+  Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(McpProviderSessions.layer),
   Layer.provideMerge(Layer.mock(ClaudeAdapterV2.ClaudeAgentSdkQueryRunner)({})),
   Layer.provideMerge(Layer.mock(ServerSecretStore.ServerSecretStore)({})),
@@ -63,7 +64,9 @@ it.layer(layerTest)("ClaudeDriver evaluator capability", (it) => {
   it.effect("binds a default native account to provider HOME without changing server HOME", () =>
     Effect.gen(function* () {
       const original = {
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
         HOME: process.env.HOME,
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
         CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
       };
       const fs = yield* FileSystem.FileSystem;
@@ -83,6 +86,7 @@ it.layer(layerTest)("ClaudeDriver evaluator capability", (it) => {
       expect(instance.continuationIdentity.continuationKey).toBe(
         `claude:home:${providerHome}/.claude`,
       );
+      // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
       expect({ HOME: process.env.HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }).toEqual(
         original,
       );

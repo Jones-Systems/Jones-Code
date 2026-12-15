@@ -3,6 +3,7 @@ import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
 import type { ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 
+import { cn } from "~/lib/utils";
 import { markdownTree } from "~/markdown/wordsHast";
 
 const allowedElements = new Set([
@@ -95,12 +96,24 @@ const components: Partial<Components> = {
   code: ({ children: text }) => <code>{text}</code>,
 };
 
-export function RequestMarkdown({ children }: { readonly children: string }) {
+export function RequestMarkdown({
+  children,
+  className,
+}: {
+  readonly children: string;
+  /** Presentation only, such as a taller scroll limit in a roomy detail pane. */
+  readonly className?: string;
+}) {
   // Review shows authored destinations and raw HTML as text.
   const tree = markdownTree(children, { escapeHtml: true });
   tree.children = previewChildren(tree.children);
   return (
-    <div className="chat-markdown max-h-60 min-w-0 overflow-auto overscroll-contain wrap-anywhere [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere [&_table]:table-fixed [&_table]:w-full">
+    <div
+      className={cn(
+        "chat-markdown max-h-60 min-w-0 overflow-auto overscroll-contain wrap-anywhere [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere [&_table]:table-fixed [&_table]:w-full",
+        className,
+      )}
+    >
       {toJsxRuntime(tree, { Fragment, jsx, jsxs, components })}
     </div>
   );

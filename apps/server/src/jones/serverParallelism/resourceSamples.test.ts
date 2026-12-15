@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Controlled proc fixtures, paired clocks and one explicit captured-own-thread Linux readback.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Controlled proc fixtures, paired clocks and one explicit captured-own-thread Linux readback.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as NodeChildProcess from "node:child_process";

@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import {
   resolveInitialThreadSidebarWidth,
@@ -16,10 +22,15 @@ import {
   type FocusModeLayoutContextValue,
   type FocusRightPanelPlacement,
 } from "./FocusModeLayoutContext";
+import { useFocusDisplayInfo } from "./focusDisplayBridge";
 import { useFocusModePreferences } from "./focusModePreferences";
-import { resolveFocusModeWanted, useFocusModeSessionStore } from "./focusModeSession";
+import {
+  resolveFocusModeWanted,
+  setActiveFocusArrangement,
+  useFocusModeSessionStore,
+} from "./focusModeSession";
 import { useMainWorkspaceInsets } from "./mainWorkspaceInsets";
-import { fullWidthLayout, resolveFocusLayout } from "./resolveFocusLayout";
+import { fullWidthLayout, resolveFocusArrangement, resolveFocusLayout } from "./resolveFocusLayout";
 import { useFullscreenFocusState } from "./useFullscreenFocusState";
 import "./focusShell.css";
 
@@ -47,14 +58,14 @@ export interface FocusShellProps {
 }
 
 /**
- * Wraps the app shell. Inactive it is `display: contents`, so toggling never remounts the app.
- * Active it is a three-track grid with no `transform`, `filter` or `contain`, which would capture
- * fixed descendants. The right panel spans into the gutter's track; a gutter it covers holds
- * nothing, so a pop-out there is unmounted. The gutters otherwise hold the pop-out threads.
+ * Wraps the app shell. Inactive it is `display: contents` so toggling never remounts the app.
+ * Active it uses a three-track (centered) or two-track (left-aligned) grid with no `transform`,
+ * `filter`, or `contain`; the right panel spans into the right gutter, unmounting its pop-out.
  */
 export function FocusShell({ children }: FocusShellProps) {
   useFullscreenFocusState();
   const preferences = useFocusModePreferences();
+  const displayInfo = useFocusDisplayInfo();
   const windowFullscreen = useFocusModeSessionStore((state) => state.windowFullscreen);
   const fullscreenOverride = useFocusModeSessionStore((state) => state.fullscreenOverride);
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
@@ -64,19 +75,38 @@ export function FocusShell({ children }: FocusShellProps) {
   );
 
   const wanted = resolveFocusModeWanted({ preferences, windowFullscreen, fullscreenOverride });
+  const arrangement = resolveFocusArrangement({
+    preference: preferences.focusModeLayout,
+    viewportWidth,
+    isLaptopDisplay: displayInfo?.isLaptopDisplay === true,
+  });
+  const widthPercent =
+    arrangement === "left-aligned"
+      ? preferences.focusModeSingleGutterWidthPercent
+      : preferences.focusModeWidthPercent;
   // The core is sized as though the sidebar were open, so toggling the sidebar never moves a gutter.
   const focusLayout = resolveFocusLayout({
     viewportWidth,
-    widthPercent: preferences.focusModeWidthPercent,
+    widthPercent,
+    arrangement,
     sidebarOpen: true,
     savedSidebarWidth: readSavedSidebarWidth(),
     minSidebarWidth: resolveThreadSidebarMinimumWidth(0, interfaceFontSize),
   });
   const active = wanted && focusLayout.active;
+  const activeArrangement = active ? focusLayout.arrangement : null;
   const maximized = active && rightPanelPlacement?.maximized === true;
   const occupied = active && rightPanelPlacement?.occupied === true && !maximized;
-  const layout = active ? focusLayout : fullWidthLayout(viewportWidth);
+  const layout = active ? focusLayout : fullWidthLayout(viewportWidth, 0, arrangement);
+  const hasLeftGutter = active && layout.leftGutterWidth > 0;
   const coreLeft = active && !maximized ? layout.leftGutterWidth : 0;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the active arrangement before paint so menus and the command palette match the rendered gutters
+  useLayoutEffect(() => {
+    setActiveFocusArrangement(activeArrangement);
+    return () => setActiveFocusArrangement(null);
+  }, [activeArrangement]);
+
   // Toasts and input requests stay over the core column, even where the right panel spans the
   // right gutter, so they never jump as the panel opens or float over a pop-out.
   useMainWorkspaceInsets(
@@ -95,7 +125,9 @@ export function FocusShell({ children }: FocusShellProps) {
 
   const shellStyle: CSSProperties | undefined = active
     ? ({
-        gridTemplateColumns: `${layout.leftGutterWidth}px ${layout.coreWidth}px ${layout.rightGutterWidth}px`,
+        gridTemplateColumns: hasLeftGutter
+          ? `${layout.leftGutterWidth}px ${layout.coreWidth}px ${layout.rightGutterWidth}px`
+          : `${layout.coreWidth}px ${layout.rightGutterWidth}px`,
         "--jones-focus-core-left": `${coreLeft}px`,
         "--jones-focus-left-gutter-width": `${layout.leftGutterWidth}px`,
         "--jones-focus-core-width": `${layout.coreWidth}px`,
@@ -111,7 +143,18 @@ export function FocusShell({ children }: FocusShellProps) {
       } as CSSProperties)
     : undefined;
   const coreStyle: CSSProperties | undefined = active
-    ? { gridColumn: maximized ? "1 / 4" : occupied ? "2 / 4" : "2 / 3", gridRow: 1 }
+    ? {
+        gridColumn: hasLeftGutter
+          ? maximized
+            ? "1 / 4"
+            : occupied
+              ? "2 / 4"
+              : "2 / 3"
+          : maximized || occupied
+            ? "1 / 3"
+            : "1 / 2",
+        gridRow: 1,
+      }
     : undefined;
 
   return (
@@ -121,10 +164,11 @@ export function FocusShell({ children }: FocusShellProps) {
           active ? "grid h-dvh w-screen grid-rows-1 overflow-hidden bg-black" : "contents",
         )}
         data-focus-mode={active ? "active" : "off"}
+        data-focus-arrangement={activeArrangement ?? "off"}
         data-focus-shell=""
         style={shellStyle}
       >
-        {active ? (
+        {hasLeftGutter ? (
           <FocusGutter
             side="left"
             hidden={maximized}
@@ -143,7 +187,11 @@ export function FocusShell({ children }: FocusShellProps) {
           {children}
         </div>
         {active ? (
-          <FocusGutter side="right" hidden={occupied || maximized} column="3 / 4">
+          <FocusGutter
+            side="right"
+            hidden={occupied || maximized}
+            column={hasLeftGutter ? "3 / 4" : "2 / 3"}
+          >
             <PopoutGutterSlot slot="right" />
           </FocusGutter>
         ) : null}

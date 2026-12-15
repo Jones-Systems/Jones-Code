@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- Standalone build diagnostics expose durable duties independently of optional capture.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone build diagnostics expose durable duties independently of optional capture.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Cause from "effect/Cause";

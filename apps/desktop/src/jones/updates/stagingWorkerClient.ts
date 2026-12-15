@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Owns forked preparation processes outside Effect fibers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns forked preparation processes outside Effect fibers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import { JonesActionsError } from "@t3tools/shared/jones/jonesActions";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as AttachmentUpload from "../../assets/AttachmentUpload.ts";

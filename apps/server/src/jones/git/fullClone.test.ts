@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The fixture runs plain Git, without the server's Git environment.
+// oxlint-disable effecttsgo/node-builtin-import -- The fixture runs plain Git, without the server's Git environment.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

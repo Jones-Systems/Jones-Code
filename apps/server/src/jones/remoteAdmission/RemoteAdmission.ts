@@ -10,7 +10,7 @@ import {
 } from "./ReceiverAccess.ts";
 import { makeReviewProjection } from "./ReviewProjection.ts";
 import { ownerRequestPredicate } from "./peerBookkeeping.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Canonical binding hashes and opaque IDs are synchronous server-local primitives.
+// oxlint-disable effecttsgo/node-builtin-import -- Canonical binding hashes and opaque IDs are synchronous server-local primitives.
 import { admissionOperation } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 import { makeDependencyStore } from "../threadResultDependencies/DependencyStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";

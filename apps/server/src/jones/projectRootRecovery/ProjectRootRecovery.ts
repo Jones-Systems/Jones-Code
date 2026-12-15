@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Resolves one registered project root path; Git and filesystem work stays in Checkout.ts.
+// oxlint-disable effecttsgo/node-builtin-import -- Resolves one registered project root path; Git and filesystem work stays in Checkout.ts.
 import * as NodePath from "node:path";
 import type {
   NodeId,

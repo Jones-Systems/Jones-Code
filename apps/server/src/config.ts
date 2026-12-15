@@ -133,6 +133,9 @@ export class ServerConfig extends Context.Service<
   ) => layerTest(cwd, baseDirOrPrefix);
 }
 
+export const sampleRoutineSpans = (config: ServerConfig["Service"]) =>
+  config.traceTimingEnabled && LogLevel.isGreaterThanOrEqualTo(config.traceMinLevel, "Info");
+
 // Standalone CLI clients construct configuration without starting server pools.
 export const make = (
   config: Omit<ServerConfig["Service"], "serverParallelism"> &

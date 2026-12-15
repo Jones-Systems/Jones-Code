@@ -57,7 +57,7 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const present = (target: string) =>
     fileSystem.lstat(target).pipe(
-      Effect.map(() => true),
+      Effect.as(true),
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
       Effect.mapError(ownerChanged),
     );

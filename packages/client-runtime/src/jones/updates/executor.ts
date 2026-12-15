@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Promise entrypoints use injected clocks for reviews and native lease admission; Date only parses/formats those clocks.
+// oxlint-disable effecttsgo/global-date -- Promise entrypoints use injected clocks for reviews and native lease admission; Date only parses/formats those clocks.
 import { mFallback, msg } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {

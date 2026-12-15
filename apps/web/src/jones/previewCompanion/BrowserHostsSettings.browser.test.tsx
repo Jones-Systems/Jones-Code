@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, type DesktopCompanionState } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";

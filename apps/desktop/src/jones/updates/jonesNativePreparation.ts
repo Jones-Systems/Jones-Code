@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bounded loopback-only native preparation transport.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded loopback-only native preparation transport.
 import * as NodeHttp from "node:http";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

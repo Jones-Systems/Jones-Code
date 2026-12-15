@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off preferSchemaOverJson:off -- Synthetic Laptop manifests in test-owned homes; receipt polling waits on a plain timer.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Synthetic Laptop manifests in test-owned homes; receipt polling waits on a plain timer.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

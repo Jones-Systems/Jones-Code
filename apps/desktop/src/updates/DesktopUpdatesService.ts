@@ -86,7 +86,7 @@ export class DesktopUpdates extends Context.Service<
       stagedHandle?: string,
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
-  // @effect-diagnostics-next-line deterministicKeys:off - Preserve the production service key across extraction.
+  // oxlint-disable-next-line effecttsgo/deterministic-keys -- Preserve the production service key across extraction.
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
 
 export const makeDesktopUpdateStateCell = Effect.fn("DesktopUpdates.stateCell")(function* (

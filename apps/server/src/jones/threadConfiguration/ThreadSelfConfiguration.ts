@@ -186,6 +186,7 @@ const make = Effect.gen(function* () {
   const read = (threadId: ThreadId, scope: McpInvocationScope) =>
     snapshot(threadId, scope).pipe(
       Effect.map(({ evidence }) => evidence),
+      // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       Effect.mapError(() => new ThreadSelfConfigurationError({ reason: "state_unavailable" })),
     );
   const save = Effect.fn("ThreadSelfConfiguration.save")(
@@ -267,6 +268,7 @@ const make = Effect.gen(function* () {
             .plan({ projection: initial.projection, targetModelSelection: input.modelSelection })
             .pipe(
               Effect.mapError(
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 () => new ThreadSelfConfigurationError({ reason: "continuation_rejected" }),
               ),
             );
@@ -342,6 +344,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(
               Effect.mapError(
+                // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                 () => refusal ?? new ThreadSelfConfigurationError({ reason: "state_unavailable" }),
               ),
             );

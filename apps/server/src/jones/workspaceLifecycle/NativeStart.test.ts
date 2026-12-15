@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -27,7 +28,7 @@ import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testk
 import * as StartRefusals from "../startRefusal/Store.ts";
 import { withActiveEffectClaim } from "./ActiveEffectClaim.ts";
 import * as Boundary from "./NativeBoundary.ts";
-import { fixture } from "./ManagedConsumer.testkit.ts";
+import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 import { nativeStartFixture } from "./NativeStart.testkit.ts";
 
 it.effect.each(["current", "revoked", "retired"] as const)(

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off globalTimers:off - Framework-free browser transport.
+// oxlint-disable effecttsgo/global-timers -- Framework-free browser transport.
 import { type DeviceHubAccess, withDeviceHubQuery } from "../../device/hubAccess.ts";
 
 export interface DeviceMediaTunnelBridge {
@@ -53,7 +53,9 @@ function parseGrant(value: unknown, now: number): DirectGrant {
   return grant as DirectGrant;
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 class AccessDenied extends Error {}
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 class DirectUnavailable extends Error {}
 
 /** Stop the old stream synchronously in retire; no input is retained across routes. */

@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Every fixture owns its exact temporary home.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Every fixture owns its exact temporary home.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

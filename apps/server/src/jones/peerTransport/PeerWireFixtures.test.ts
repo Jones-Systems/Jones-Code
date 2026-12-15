@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the pinned fixture directory; capture writes it.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the pinned fixture directory; capture writes it.
 import * as NodeFS from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -247,6 +247,7 @@ describe.skipIf(capturing)("pinned peer MCP wire fixtures", () => {
 describe.runIf(capturing)("capture peer MCP wire fixtures", () => {
   it.effect("writes every scenario and SHA256SUMS", () =>
     Effect.gen(function* () {
+      // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
       if (inCi) return yield* Effect.die(`${CAPTURE_ENV} refuses to run when CI=${process.env.CI}`);
       const files = new Map<string, string>();
       for (const scenario of scenarios)

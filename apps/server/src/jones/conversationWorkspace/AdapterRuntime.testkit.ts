@@ -1,5 +1,4 @@
 import * as Digest from "effect/crypto/Digest";
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic provider transport, no provider process or user configuration.
 import {
   ClaudeSettings,
   CodexSettings,

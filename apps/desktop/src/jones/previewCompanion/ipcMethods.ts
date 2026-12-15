@@ -100,6 +100,7 @@ export const completeTicket = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("CompanionIpc.completeTicket")(function* (raw, event) {
     yield* mainRenderer(event);
     const response = yield* compiledDecodeUnknownEffect1(raw).pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- Renderer payload decode details are collapsed on purpose into a fieldless IPC error.
       Effect.mapError(() => new CompanionIpcPayloadError()),
     );
     yield* (yield* CompanionUplink.CompanionUplink).completeTicket(response);

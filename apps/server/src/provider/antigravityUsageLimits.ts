@@ -1,6 +1,12 @@
-import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { sortUsageWindows } from "@t3tools/shared/usageLimits";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,7 +22,6 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import {
   clampPercent,
   makeUnavailableUsageLimits,
-  makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 
 import {
@@ -31,6 +36,9 @@ import type { AntigravityInstallationError } from "./AntigravityInstallation.ts"
 
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
+
+const PROBE_TIMEOUT_MS = 30_000;
+const STATUS_TIMEOUT_MS = 5_000;
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
@@ -59,12 +67,15 @@ const UsageOutput = Schema.Struct({
   }),
 });
 const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
+const decodeTokenEmail = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
+);
 
 const WINDOWS: Record<
   string,
   { kind: ServerProviderUsageWindow["kind"]; label: string; mins: number }
 > = {
-  "5h": { kind: "session", label: "5-hour", mins: 5 * 60 },
+  "5h": { kind: "session", label: "Session", mins: 5 * 60 },
   weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
 };
 
@@ -83,10 +94,18 @@ function antigravityUsageOutputToLimits(
   }
   const windows: ServerProviderUsageWindow[] = [];
   for (const group of decoded.value.command.data.groups) {
+    const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
       if (fraction === undefined || !Number.isFinite(fraction)) continue;
       const window = WINDOWS[bucket.window ?? ""];
+      const family =
+        name ||
+        (bucket.id.startsWith("gemini-")
+          ? "Gemini"
+          : bucket.id.startsWith("3p-")
+            ? "Claude and GPT"
+            : "Antigravity");
       const reset = DateTime.make(bucket.reset_time ?? "");
       // An untouched bucket reports the Unix epoch: its window has not started.
       const resetsAt =
@@ -96,7 +115,10 @@ function antigravityUsageOutputToLimits(
       windows.push({
         id: bucket.id,
         kind: window?.kind ?? "other",
-        label: `${group.name?.trim() || "Antigravity"} · ${window?.label ?? (bucket.name?.trim() || "Quota")}`,
+        label:
+          window && family.toLowerCase() === "gemini"
+            ? window.label
+            : `${family} ${window?.kind ?? (bucket.name?.trim() || "quota")}`,
         usedPercent: clampPercent((1 - fraction) * 100),
         ...(resetsAt ? { resetsAt } : {}),
         ...(window ? { windowDurationMins: window.mins } : {}),
@@ -104,7 +126,7 @@ function antigravityUsageOutputToLimits(
     }
   }
   return windows.length > 0
-    ? makeUsageLimits({ checkedAt, windows })
+    ? { checkedAt, windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows) }
     : makeUnavailableUsageLimits({
         checkedAt,
         reason: "probeFailed",
@@ -136,18 +158,54 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const usageTokenPath = (home: string) =>
     path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
   const clear = fs.remove(usageTokenPath(usageHome), { force: true }).pipe(Effect.ignore);
+  // The account a CLI-managed (Keychain) read verified, when the app has no token to decode.
+  let cliEmail: string | undefined;
+
+  // Status verifies the login online. Keep it off the session and health check paths.
+  const statusEmail = Effect.fn("AntigravityUsage.statusEmail")(
+    function* (executablePath: string) {
+      const env = antigravityUsageEnvironment(input.environment, undefined, caBundlePath);
+      const resolved = yield* resolveSpawnCommand(executablePath, ["login", "--status"], { env });
+      const child = yield* spawner.spawn(
+        ChildProcess.make(resolved.command, resolved.args, {
+          cwd: usageHome,
+          env,
+          extendEnv: false,
+          shell: resolved.shell,
+          stdin: "ignore",
+        }),
+      );
+      const [status, , exitCode] = yield* Effect.all(
+        [
+          collectUint8StreamText({ stream: child.stdout, maxBytes: 16 * 1024 }),
+          collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
+          child.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      return Number(exitCode) === 0
+        ? /^Signed in as ([^\s@]+@[^\s@]+) \(Google OAuth\)\.$/u.exec(status.text.trim())?.[1]
+        : undefined;
+    },
+    Effect.scoped,
+    Effect.timeout(STATUS_TIMEOUT_MS),
+    Effect.orElseSucceed(() => undefined),
+  );
 
   const runUsage = Effect.fn("AntigravityUsage.run")(function* (
     executablePath: string,
-    home: string,
+    home: string | undefined,
     checkedAt: string,
   ) {
+    // Without a home the CLI reads its own sign-in from the real home (see the Keychain read below).
+    const env = antigravityUsageEnvironment(input.environment, home, caBundlePath);
+    const resolved = yield* resolveSpawnCommand(executablePath, ["usage", "--json"], { env });
     const child = yield* spawner.spawn(
-      ChildProcess.make(executablePath, ["usage", "--json"], {
-        cwd: home,
-        env: antigravityUsageEnvironment(input.environment, home, caBundlePath),
+      ChildProcess.make(resolved.command, resolved.args, {
+        cwd: home ?? usageHome,
+        env,
         extendEnv: false,
-        shell: false,
+        shell: resolved.shell,
         stdin: "ignore",
       }),
     );
@@ -171,7 +229,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
     if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
-    // A PATH or custom executable has no known version until it rejects the subcommand.
+    // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
       return makeUnavailableUsageLimits({
         checkedAt,
@@ -189,7 +247,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   });
 
   const read = Effect.gen(function* () {
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const started = yield* DateTime.now;
+    const checkedAt = DateTime.formatIso(started);
     const signInRequired = makeUnavailableUsageLimits({
       checkedAt,
       reason: "unsupported",
@@ -204,7 +263,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
     yield* clear;
-    if (!(yield* fs.exists(tokenPath))) return signInRequired;
+    const hasToken = yield* fs.exists(tokenPath);
+    // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
+    if (!hasToken && input.auth.authMethod !== "oauth-personal") return signInRequired;
     const executable = yield* input.executable;
     if (
       executable.version !== null &&
@@ -216,8 +277,30 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    // Each CLI gets a private copy that it may refresh without changing the account sampled by another probe.
     yield* fs.makeDirectory(usageHome, { recursive: true, mode: 0o700 });
+    // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
+    // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in". The
+    // app cannot see that credential, so the read carries no credential fingerprint.
+    if (!hasToken) {
+      const before = yield* statusEmail(executable.executablePath);
+      const limits = yield* runUsage(executable.executablePath, undefined, checkedAt).pipe(
+        Effect.orElseSucceed(() => failed),
+      );
+      if (limits.unavailable?.message === SIGN_IN_MESSAGE) cliEmail = undefined;
+      if (limits.unavailable !== undefined || !limits.windows.length) return limits;
+      // A shared Keychain login can change outside T3 during the quota read. Only name the
+      // account when both checks agree, and never let the last check time out the quota.
+      const elapsed = DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(started);
+      cliEmail =
+        before &&
+        elapsed + STATUS_TIMEOUT_MS < PROBE_TIMEOUT_MS &&
+        (yield* statusEmail(executable.executablePath)) === before
+          ? before
+          : undefined;
+      return { ...limits, cliEmail };
+    }
+    cliEmail = undefined;
+    // Each CLI gets a private copy that it may refresh without changing the account sampled by another probe.
     const home = yield* fs.makeTempDirectoryScoped({ directory: usageHome, prefix: "probe-" });
     const copyPath = usageTokenPath(home);
     yield* fs.makeDirectory(path.dirname(copyPath), { recursive: true, mode: 0o700 });
@@ -246,7 +329,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   return {
     probe: read.pipe(
       Effect.scoped,
-      Effect.timeout("30 seconds"),
+      Effect.timeout(PROBE_TIMEOUT_MS),
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>
           makeUnavailableUsageLimits({
@@ -258,7 +341,24 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ),
       Effect.provideService(Digest.Digest, digest),
     ),
-    // Remove copies left by versions that put the token directly in usage-home.
-    clear,
+    // Only the address is decoded. It names the account and tells a switched sign-in apart;
+    // usage limits still group by credential fingerprint.
+    accountEmail:
+      input.auth.authMethod === "oauth-personal" || input.auth.authMethod === "oauth-business"
+        ? fs.readFileString(tokenPath).pipe(
+            Effect.map(
+              (text) =>
+                Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined,
+            ),
+            // Without a token file the CLI keeps the sign-in; use the account its read verified.
+            Effect.orElseSucceed((error) =>
+              error.reason._tag === "NotFound" ? cliEmail : undefined,
+            ),
+          )
+        : Effect.undefined,
+    // Sign-out also removes copies left by versions that put the token directly in usage-home.
+    clear: Effect.sync(() => {
+      cliEmail = undefined;
+    }).pipe(Effect.andThen(clear)),
   };
 });

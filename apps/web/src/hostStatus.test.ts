@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, type HostStatus, type HostStatusSnapshot } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -173,6 +174,84 @@ describe("host status metrics", () => {
     expect(metrics.detail).toContain("CPU 23% of total cores");
     expect(metrics.detail).toContain("RAM 4 GB available of 16 GB");
     expect(hostStatusMetrics({ ...available, logicalCpuCount: 128 }).cpu).toBe("23%");
+  });
+  it("switches the pill to overloaded demand above 100% and shows demand and Linux CPU wait in the tooltip", () => {
+    const calm = hostStatusMetrics({
+      ...available,
+      id: "mini",
+      cpuUsagePercent: 28,
+      cpuDemandPercent: 22.4,
+      logicalCpuCount: 12,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0.1 * 1024 ** 2,
+    });
+    expect(calm).toMatchObject({ cpu: "28%", cpuHealth: "healthy", health: "healthy" });
+    expect(calm.tooltipLines[0]).toBe("CPU 28% busy · 22% demand (12 cores)");
+    expect(calm.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
+
+    // Demand rounding to 100% does not switch the pill or render +0% over.
+    const boundary = hostStatusMetrics({
+      ...available,
+      cpuUsagePercent: 60,
+      cpuDemandPercent: 100.4,
+      logicalCpuCount: 16,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(boundary).toMatchObject({ cpu: "60%", cpuHealth: "warning", health: "warning" });
+    expect(boundary.tooltipLines[0]).toBe("CPU 60% busy · 100% demand (16 cores)");
+
+    // Demand rounding to 101%+ flips the pill to demand% and raises health to critical.
+    const overloadedLinux = hostStatusMetrics({
+      ...available,
+      id: "vps",
+      cpuUsagePercent: 100,
+      cpuDemandPercent: 140.2,
+      cpuWaitPercent: 44,
+      logicalCpuCount: 16,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(overloadedLinux).toMatchObject({
+      cpu: "140%",
+      cpuHealth: "critical",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(overloadedLinux.tooltipLines.slice(0, 2)).toEqual([
+      "CPU 100% busy · 140% demand (+40% over 16 cores)",
+      "CPU wait 4.4s / 10s (44%)",
+    ]);
+
+    const overloadedMac = hostStatusMetrics({
+      ...available,
+      id: "mini",
+      cpuUsagePercent: 72,
+      cpuDemandPercent: 140,
+      logicalCpuCount: 12,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0,
+    });
+    expect(overloadedMac).toMatchObject({
+      cpu: "140%",
+      cpuHealth: "critical",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(overloadedMac.tooltipLines[0]).toBe("CPU 72% busy · 140% demand (+40% over 12 cores)");
+    expect(overloadedMac.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
+
+    const singleCore = hostStatusMetrics({
+      ...available,
+      cpuUsagePercent: 50,
+      cpuDemandPercent: 100.6,
+      cpuWaitPercent: 0,
+      logicalCpuCount: 1,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(singleCore.cpu).toBe("101%");
+    expect(singleCore.tooltipLines.slice(0, 2)).toEqual([
+      "CPU 50% busy · 101% demand (+1% over 1 core)",
+      "CPU wait 0.0s / 10s (0%)",
+    ]);
   });
   it.each([
     [0, "healthy"],

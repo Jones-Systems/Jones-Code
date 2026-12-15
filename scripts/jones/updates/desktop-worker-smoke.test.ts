@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Portable harness checks; packaged Electron proof runs only in hosted macOS CI.
+// oxlint-disable effecttsgo/node-builtin-import -- Portable harness checks; packaged Electron proof runs only in hosted macOS CI.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

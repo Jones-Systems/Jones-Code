@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The physical pin fixtures compare bigint inode identity and mutate exact owned files, links and durability state.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The physical pin fixtures compare bigint inode identity and mutate exact owned files, links and durability state.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -132,20 +132,28 @@ describe("fixed native account journal adapter", () => {
         const f = yield* fixture();
         const before = NodeFS.readFileSync(f.path);
         const original = {
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           HOME: process.env.HOME,
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           XDG_DATA_HOME: process.env.XDG_DATA_HOME,
         };
         yield* Effect.acquireRelease(
           Effect.sync(() => {
+            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
             process.env.HOME = f.home;
+            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
             process.env.XDG_STATE_HOME = NodePath.dirname(f.path);
+            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
             process.env.XDG_DATA_HOME = f.home;
           }),
           () =>
             Effect.sync(() => {
               for (const key of ["HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"] as const) {
+                // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
                 if (original[key] === undefined) delete process.env[key];
+                // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
                 else process.env[key] = original[key];
               }
             }),

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
@@ -493,6 +494,93 @@ it("keeps long labels in compact rows and brings selected details into view on n
   await expect.element(screen.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
   await screen.getByRole("button", { name: "Back to requests" }).click();
   expect(titleButton.getBoundingClientRect().width).toBeGreaterThan(0);
+});
+
+it("keeps an empty inbox to one message instead of an empty selection pane", async () => {
+  const f = setup("review-browser-empty-pane");
+  vi.mocked(f.client.page).mockResolvedValue({ ...f.page, records: [], access: [] });
+  const container = document.createElement("div");
+  container.style.width = "1000px";
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+    { container },
+  );
+  await expect.element(screen.getByText("No requests need review.")).toBeVisible();
+  expect(screen.getByRole("region", { name: "Request details" }).query()).toBeNull();
+  vi.mocked(f.client.page).mockResolvedValue(f.page);
+  await act(() => reviewControllerFor(f.environmentId)!.load());
+  await expect.element(screen.getByRole("region", { name: "Request details" })).toBeVisible();
+  await expect.element(screen.getByText("Select a request or access record.")).toBeVisible();
+});
+
+it("never presents an unreadable receiver as an empty inbox", async () => {
+  const f = setup("review-browser-unreadable");
+  vi.mocked(f.client.page).mockRejectedValue(new Error("synthetic transport failure"));
+  const container = document.createElement("div");
+  container.style.width = "1000px";
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+    { container },
+  );
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  expect(screen.getByText("No requests need review.").query()).toBeNull();
+  // The selection pane is not rendered visibly, so nothing invites selecting from an unknown list.
+  const pane = screen.container.querySelector('[aria-label="Request details"]')!;
+  expect(pane.getClientRects()).toHaveLength(0);
+  expect(screen.getByRole("region", { name: "Request details" }).query()).toBeNull();
+  expect(f.client.mutate).not.toHaveBeenCalled();
+});
+
+it("frames a long multiline sender message with its source, destination and one status at 320px", async () => {
+  const f = setup("review-browser-long-message");
+  const message = [
+    "## Synthetic heading",
+    "",
+    `Unbroken ${"x".repeat(240)}`,
+    "",
+    "| Column | Value |",
+    "| --- | --- |",
+    `| alpha | ${"long cell ".repeat(20)} |`,
+    "",
+    "<b>raw html</b> [link](https://example.invalid/)",
+  ].join("\n");
+  f.item.record = admissionFixture({
+    envelope: {
+      ...f.item.record.envelope,
+      payload: { params: { title: "Long synthetic request", message } },
+    },
+  });
+  const container = document.createElement("div");
+  container.style.width = "320px";
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+    { container },
+  );
+  await act(() => cardFor(screen.container, "Long synthetic request").click());
+  const details = screen.container.querySelector<HTMLElement>('[aria-label="Request details"]')!;
+  const body = details.querySelector<HTMLElement>('[aria-label="Message"]')!;
+  expect(body.textContent).toContain("Sender-provided · links and HTML are not active");
+  // Authored HTML and destinations stay text inside the framed message.
+  expect(body.querySelector("b, a")).toBeNull();
+  expect(body.textContent).toContain("<b>raw html</b>");
+  expect(body.textContent).toContain("(https://example.invalid/)");
+  const facts = [...details.querySelectorAll("header dt")].map((node) => node.textContent);
+  expect(facts).toEqual(["From", "To", "Operation", "Received"]);
+  expect(details.querySelector("header")!.textContent).toContain("synthetic-project");
+  // The held status reads once in the detail pane; color never replaces its label.
+  expect(details.querySelectorAll("[data-request-tone]")).toHaveLength(1);
+  expect(details.querySelector("[data-request-tone]")!.textContent).toBe("Request review");
+  expect(details.scrollWidth).toBeLessThanOrEqual(details.clientWidth);
+  expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+  await expect.element(screen.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
+  expect(f.client.mutate).not.toHaveBeenCalled();
 });
 
 it("opens Access at zero active scopes and keeps pending and revoked grants across pages", async () => {
@@ -1141,4 +1229,67 @@ it("reads a selected request again after it leaves the tab and names where it mo
   await expect.element(details.getByText("Message not delivered")).toBeVisible();
   expect(screen.container.textContent).not.toContain("Moved to");
   expect(f.client.mutate).not.toHaveBeenCalled();
+});
+
+it("shows the observed outcome on a pinned Current inbox row after approval removes it from held", async () => {
+  const f = setup("review-browser-pinned-outcome");
+  const sendItem: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "pinned-send",
+      envelope: {
+        ...f.item.record.envelope,
+        operation: "t3_thread_send",
+        payload: {
+          params: {
+            title: "Deliver pinned inbox message",
+            message: "Deliver pinned inbox message",
+          },
+        },
+      },
+    }),
+  };
+  const delivered: Item = {
+    ...sendItem,
+    record: { ...sendItem.record, status: "dispatched", updatedAt: "2026-11-17T13:02:00Z" },
+    outcome: "succeeded",
+    dispatchResult: {
+      outcome: "success",
+      reasonCode: "dispatched",
+      errorCode: null,
+      message: null,
+    },
+  };
+  let heldRecords = [sendItem];
+  f.client.page = vi.fn(async (view) => ({
+    ...f.page,
+    records: view === "current" ? heldRecords : [],
+    counts: { ...f.page.counts, currentHeldAdmissions: heldRecords.length },
+  }));
+  f.client.mutate = vi.fn(async () => {
+    heldRecords = [];
+    return { item: delivered };
+  });
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  const rowButton = cardFor(screen.container, "Deliver pinned inbox message");
+  await act(() => rowButton.focus());
+  await act(() =>
+    reviewControllerFor(f.environmentId)!.mutate({
+      action: "decide",
+      input: {
+        id: sendItem.record.id,
+        bindingDigest: sendItem.record.bindingDigest,
+        decision: "approve",
+      },
+    }),
+  );
+  const rowArticle = rowButton.closest("article")!;
+  expect(rowArticle.querySelector('[data-request-tone="success"]')?.textContent).toBe(
+    "Message delivered",
+  );
+  expect(rowArticle.textContent).not.toContain("Resolved · refresh for current state");
 });

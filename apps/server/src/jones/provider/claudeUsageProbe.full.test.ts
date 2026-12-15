@@ -388,7 +388,7 @@ describe("Claude full provider refresh", () => {
         });
         const stale = yield* provider.refresh.pipe(Effect.forkChild);
         yield* Deferred.await(staged);
-        yield* provider.refreshUsage!;
+        yield* provider.refreshUsage!();
         const published = yield* provider.getSnapshot;
         assert.strictEqual(published.auth.email, b.email);
         assert.strictEqual(published.auth.workspaceId, first.snapshot.auth.workspaceId);
@@ -495,7 +495,7 @@ describe("Claude full provider refresh", () => {
       readCurrentSnapshot = provider.getSnapshot;
 
       yield* Ref.set(test.organization, "org-b");
-      yield* provider.refreshUsage!;
+      yield* provider.refreshUsage!();
       const published = yield* provider.getSnapshot;
       assert.strictEqual(published.auth.workspaceId, "org-b");
       assert.isUndefined(published.auth.email);

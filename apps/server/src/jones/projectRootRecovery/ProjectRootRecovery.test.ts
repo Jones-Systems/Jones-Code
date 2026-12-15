@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable repositories and an in-memory database exercise the turn-start recovery path.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable repositories and an in-memory database exercise the turn-start recovery path.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {

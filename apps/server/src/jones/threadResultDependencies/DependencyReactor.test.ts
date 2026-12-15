@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Check the server composition without starting a runtime.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Check the server composition without starting a runtime.
 import * as NodeFS from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

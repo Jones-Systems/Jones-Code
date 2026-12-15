@@ -1,5 +1,5 @@
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
-// @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - verifies generated remote scripts using real shell and Node processes.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- verifies generated remote scripts using real shell and Node processes.
 import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it, describe } from "@effect/vitest";
@@ -312,6 +312,7 @@ describe("remote helper lifecycle", () => {
               env: {
                 ...process.env,
                 HOME: home,
+                // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
                 PATH: `${bin}:${process.env.PATH}`,
                 ANDROID_HOME: sdk,
               },
