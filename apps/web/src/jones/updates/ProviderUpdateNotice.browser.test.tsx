@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { act, render, fakeTimers } from "../../../test/render";
+import { act, render as renderTest, fakeTimers } from "../../../test/render";
 import "~/index.css";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -17,6 +17,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import { createContext, useContext } from "react";
 import type { useJonesProviderUpdates } from "./useProviderUpdates";
+import { SharedTooltipProvider } from "~/components/ui/shared-tooltip";
 import { ToastProvider, toastManager } from "~/components/ui/toast";
 
 const state = vi.hoisted(() => ({
@@ -83,6 +84,8 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
     }) as typeof actual.useAtomCommand,
   };
 });
+import { JonesSidebarProviderUpdatePill } from "./JonesSidebarProviderUpdatePill";
+import { providerUpdateNoticeUi } from "./providerUpdateNoticeStore";
 import { ProviderUpdateEnvironmentRows, ProviderUpdateNotice } from "./ProviderUpdateNotice";
 import { UpdateEverythingDialog } from "~/components/sidebar/UpdateEverythingDialog";
 import { JonesBuildReview } from "~/components/sidebar/SidebarUpdatePill";
@@ -91,12 +94,63 @@ import { describeUpdateEverything } from "~/components/sidebar/updateEverything.
 const wsl = EnvironmentId.make("ui-update-wsl");
 const laptop = EnvironmentId.make("ui-update-laptop");
 
+// Toast and dialog enter/resize/exit CSS transitions (500ms) stall Playwright actionability
+// checks without testing transition duration; leave animations intact for spinner play-state checks.
+async function render(
+  ui: Parameters<typeof renderTest>[0],
+  options?: Parameters<typeof renderTest>[1],
+) {
+  providerUpdateNoticeUi.resetForTests();
+  const style = document.createElement("style");
+  style.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(style);
+  try {
+    const screen = await renderTest(ui, options);
+    return {
+      ...screen,
+      async [Symbol.asyncDispose]() {
+        try {
+          await screen[Symbol.asyncDispose]();
+        } finally {
+          providerUpdateNoticeUi.resetForTests();
+          style.remove();
+        }
+      },
+    };
+  } catch (error) {
+    providerUpdateNoticeUi.resetForTests();
+    style.remove();
+    throw error;
+  }
+}
+
+let actualProviderUpdatesPromise: Promise<typeof import("./useProviderUpdates")> | undefined;
+function getActualProviderUpdates() {
+  return (actualProviderUpdatesPromise ??=
+    vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates"));
+}
+
 function notice() {
   return (
-    <ToastProvider>
-      <ProviderUpdateNotice />
-    </ToastProvider>
+    <SharedTooltipProvider>
+      <ToastProvider>
+        <JonesSidebarProviderUpdatePill />
+        <ProviderUpdateNotice />
+      </ToastProvider>
+    </SharedTooltipProvider>
   );
+}
+
+function sidebarPillButton() {
+  return page.elementLocator(document.querySelector("button[data-provider-update-main]")!);
+}
+
+async function openNoticeDetailsFromPill() {
+  await expect
+    .poll(() => document.querySelector("button[data-provider-update-main]"))
+    .not.toBeNull();
+  await sidebarPillButton().click();
 }
 
 function noticeWithUpdates(updates = state.updates) {
@@ -142,6 +196,7 @@ describe("Jones install handoff in the composed update dialog", () => {
         list={{ builds: [build, other], unavailable: false }}
         onSelect={choose}
       />,
+      { router: false },
     );
     const picker = page.getByRole("combobox", { name: "Jones Code build" });
     await expect.element(picker).toHaveValue("201");
@@ -165,7 +220,13 @@ describe("Jones install handoff in the composed update dialog", () => {
       servers: [],
       jonesMachines: [{ environmentId: laptop, label: "Laptop" }],
       providerMachines: mixed
-        ? [{ environmentId: laptop, label: "Laptop", providers: ["Codex · personal"] }]
+        ? [
+            {
+              environmentId: laptop,
+              label: "Laptop",
+              candidates: [{ driver: ProviderDriverKind.make("codex") }],
+            },
+          ]
         : [],
       skipped: [],
     });
@@ -178,6 +239,7 @@ describe("Jones install handoff in the composed update dialog", () => {
         onConfirm={confirm}
         {...(mixed ? { onProvidersOnly: updateProviders } : {})}
       />,
+      { router: false },
     );
     const dialog = page.getByRole("alertdialog");
     await expect.element(dialog.getByRole("heading", { name: "Update 1 machine?" })).toBeVisible();
@@ -189,14 +251,12 @@ describe("Jones install handoff in the composed update dialog", () => {
       )
       .toBeVisible();
     if (mixed) {
-      await expect.element(dialog.getByText("Codex · personal", { exact: true })).toBeVisible();
+      await expect.element(dialog.getByText("Codex", { exact: true })).toBeVisible();
       await expect.element(dialog.getByText("1 provider update", { exact: true })).toBeVisible();
       await dialog.getByRole("button", { name: "Update providers only" }).click();
       expect(updateProviders).toHaveBeenCalledOnce();
     } else {
-      await expect
-        .element(dialog.getByText("Codex · personal", { exact: true }))
-        .not.toBeInTheDocument();
+      await expect.element(dialog.getByText("Codex", { exact: true })).not.toBeInTheDocument();
       await expect
         .element(dialog.getByRole("button", { name: "Update providers only" }))
         .not.toBeInTheDocument();
@@ -330,25 +390,29 @@ describe("current provider update notice rows", () => {
           : [provider(entry.label.toLowerCase().replaceAll(" ", "-"))],
       ]),
     );
-    const { useJonesProviderUpdates: useFleetUpdates } =
-      await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
+    const { useJonesProviderUpdates: useFleetUpdates } = await getActualProviderUpdates();
     function Notice() {
       return noticeWithUpdates(useFleetUpdates());
     }
     await using _screen = await render(<Notice />);
+    await expect
+      .element(page.getByText("Codex · external", { exact: true }))
+      .not.toBeInTheDocument();
+    await openNoticeDetailsFromPill();
     await expect.element(page.getByText("Codex · silent", { exact: true })).not.toBeInTheDocument();
     await expect.element(page.getByText("Codex · external", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Codex · opted-out", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Codex · older", { exact: true })).toBeVisible();
   });
 
-  it("collapses a silent install, counts shared accounts once, and auto-dismisses the same toast", async () => {
+  it("shows silent installs in the sidebar pill, transitions to green success with sweep bar, and opens details only on click", async () => {
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
     const base = updates();
     const group = { ...base.groups[0]!, availableCandidates: [] };
     const stateAt = (status: "queued" | "running" | "succeeded", updateId: string) =>
       group.providers.map((entry): ServerProvider => ({
         ...entry,
+        version: status === "succeeded" ? "2.0.0" : entry.version,
         updateState: {
           updateId,
           status,
@@ -364,30 +428,56 @@ describe("current provider update notice rows", () => {
       groups: [{ ...group, providers: stateAt("succeeded", "historical") }],
     };
     await using screen = await render(noticeWithUpdates());
-    const success = page.getByText("Provider installed successfully", { exact: true });
-    await expect.element(success).not.toBeInTheDocument();
+    expect(document.querySelector('[data-slot="provider-update-sidebar-pill"]')).toBeNull();
     publishGroups({ ...group, providers: stateAt("queued", "one") });
     await screen.rerender(noticeWithUpdates());
+    await expect
+      .element(page.getByRole("button", { name: "Updating Codex", exact: true }))
+      .toBeVisible();
+    // Large floating toast does NOT auto-open on its own.
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(
+      document.querySelector('[data-slot="provider-update-sidebar-pill"] .lucide-loader-circle'),
+    ).not.toBeNull();
+
+    // Clicking the sidebar pill opens the expanded details notification (does not navigate to Settings).
+    state.navigate.mockReset();
+    await openNoticeDetailsFromPill();
+    expect(state.navigate).not.toHaveBeenCalled();
     const installing = page.getByRole("button", {
       name: "Installing provider update…",
       exact: true,
     });
-    await expect.element(installing).toHaveAttribute("aria-expanded", "false");
-    expect(installing.element().querySelector(".lucide-loader-circle")).not.toBeNull();
-    const toast = installing.element().closest('[role="dialog"]');
-    expect(toast).not.toBeNull();
-    await installing.click();
+    await expect.element(installing).toHaveAttribute("aria-expanded", "true");
     await expect
       .element(page.getByText("Codex · personal · queued", { exact: true }))
       .toBeVisible();
+    const toast = installing.element().closest('[role="dialog"]');
+    expect(toast).not.toBeNull();
+
     publishGroups({ ...group, providers: stateAt("running", "one") });
     await screen.rerender(noticeWithUpdates());
     using _timers = fakeTimers();
     publishGroups({ ...group, providers: stateAt("succeeded", "one") });
     await screen.rerender(noticeWithUpdates());
+
+    // Both the green sidebar pill with progress bar and the already-open toast update to success.
+    const successPill = page.getByRole("button", { name: "Codex updated: v2.0.0", exact: true });
+    await expect.element(successPill).toBeVisible();
+    expect(
+      document
+        .querySelector('[data-slot="provider-update-sidebar-pill"]')
+        ?.getAttribute("data-tone"),
+    ).toBe("success");
+    expect(
+      document.querySelector('[data-slot="provider-update-sidebar-pill-progress"]'),
+    ).not.toBeNull();
+    const success = page.getByText("Provider installed successfully", { exact: true });
     await expect.element(success).toBeVisible();
     expect(success.element().closest('[role="dialog"]')).toBe(toast);
     expect(toast?.querySelector(".lucide-circle-check.text-success")).not.toBeNull();
+
+    // A second silent update interrupts success and returns to the spinner.
     publishGroups({ ...group, providers: stateAt("running", "two") });
     await screen.rerender(noticeWithUpdates());
     await expect.element(installing).toBeVisible();
@@ -395,9 +485,11 @@ describe("current provider update notice rows", () => {
     await screen.rerender(noticeWithUpdates());
     await expect.element(success).toBeVisible();
     await expectSuccessToExpire(success);
+    await act(() => vi.advanceTimersByTimeAsync(180));
+    await expect.element(successPill).not.toBeInTheDocument();
   });
 
-  it("shows a reconnect failure, retries it, and remembers dismissal until a new version", async () => {
+  it("shows a reconnect failure in the sidebar pill, opens details on click, retries, and remembers pill dismissal until a new version", async () => {
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
     state.updateEnvironment.mockClear();
     const base = updates();
@@ -420,11 +512,16 @@ describe("current provider update notice rows", () => {
       availableCandidates: [],
     });
     state.updates = { ...base, noticeKey: "", groups: [withFailure(failed("2.0.0"))] };
+    const pillButton = page.getByRole("button", { name: "Codex update failed", exact: true });
     const attention = page.getByRole("button", {
       name: "Provider updates need attention",
       exact: true,
     });
     await using screen = await render(noticeWithUpdates());
+    await expect.element(pillButton).toBeVisible();
+    await expect.element(attention).not.toBeInTheDocument();
+
+    await pillButton.click();
     await expect.element(attention).toHaveAttribute("aria-expanded", "true");
     const wslRow = page.getByRole("region", { name: "Provider updates on WSL" });
     await expect
@@ -434,17 +531,70 @@ describe("current provider update notice rows", () => {
       .toBeVisible();
     await wslRow.getByRole("button", { name: "Retry", exact: true }).click();
     expect(state.updateEnvironment).toHaveBeenCalledExactlyOnceWith(wsl);
+
+    // Closing the details toast closes only the details toast; the sidebar pill remains.
     await page.getByRole("button", { name: "Dismiss notification", exact: true }).click();
     await expect.element(attention).not.toBeInTheDocument();
+    await expect.element(pillButton).toBeVisible();
+
+    // Dismissing the sidebar pill remembers dismissal until a newer version arrives.
+    await page.getByRole("button", { name: "Dismiss provider update notice", exact: true }).click();
+    await expect.element(pillButton).not.toBeInTheDocument();
     publishGroups(withFailure(failed("2.0.0")));
     await screen.rerender(noticeWithUpdates());
-    await expect.element(attention).not.toBeInTheDocument();
+    await expect.element(pillButton).not.toBeInTheDocument();
     publishGroups(withFailure(failed("1.9.0")));
     await screen.rerender(noticeWithUpdates());
-    await expect.element(attention).not.toBeInTheDocument();
+    await expect.element(pillButton).not.toBeInTheDocument();
     publishGroups(withFailure(failed("3.0.0")));
     await screen.rerender(noticeWithUpdates());
-    await expect.element(attention).toBeVisible();
+    await expect.element(pillButton).toBeVisible();
+  });
+
+  it("omits unrelated non-failing candidates in attention details and formats unchanged issues cleanly", async () => {
+    localStorage.removeItem("t3code:provider-update-dismissals:v1");
+    state.updateEnvironment.mockClear();
+    const base = updates();
+    const codexCandidate = provider("codex");
+    const claudeFailed: ServerProvider = {
+      ...provider("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      updateState: {
+        updateId: "claude-unverified",
+        status: "unchanged",
+        startedAt: "2026-12-14T20:00:00.000Z",
+        finishedAt: "2026-12-14T20:01:00.000Z",
+        message:
+          "Update command completed, but the provider cannot start: Claude Agent CLI is installed but failed to run.",
+        output: null,
+      },
+    };
+    const group = {
+      ...base.groups[0]!,
+      providers: [codexCandidate, claudeFailed],
+      allCandidates: collectProviderUpdateCandidates([codexCandidate, claudeFailed]),
+      availableCandidates: [],
+    };
+    state.updates = { ...base, noticeKey: "", groups: [group] };
+    await using _screen = await render(noticeWithUpdates());
+    const pillButton = page.getByRole("button", {
+      name: "Claude update could not be verified",
+      exact: true,
+    });
+    await expect.element(pillButton).toBeVisible();
+    await pillButton.click();
+
+    await expect
+      .element(
+        page.getByText("Claude · claudeAgent · update could not be verified", { exact: true }),
+      )
+      .toBeVisible();
+    await expect.element(page.getByText("Codex · codex", { exact: true })).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(state.updateEnvironment).toHaveBeenCalledExactlyOnceWith(
+      wsl,
+      new Set([ProviderInstanceId.make("claudeAgent")]),
+    );
   });
 
   it("offers fleet-wide provider updates and dispatches each instance without refreshing", async () => {
@@ -486,12 +636,12 @@ describe("current provider update notice rows", () => {
     fleet.updateProvider.mockImplementation(async ({ environmentId }) =>
       AsyncResult.success({ providers: fleet.providers.get(environmentId) ?? [] }),
     );
-    const { useJonesProviderUpdates: useFleetProviderUpdates } =
-      await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
+    const { useJonesProviderUpdates: useFleetProviderUpdates } = await getActualProviderUpdates();
     function FleetUpdateNotice() {
       return noticeWithUpdates(useFleetProviderUpdates());
     }
     await using _screen = await render(<FleetUpdateNotice />);
+    await openNoticeDetailsFromPill();
 
     await expect
       .element(page.getByRole("button", { name: "Provider updates available", exact: true }))
@@ -532,6 +682,7 @@ describe("current provider update notice rows", () => {
     state.updateAll.mockReset();
     state.updateAll.mockReturnValueOnce(finished);
     await using screen = await render(noticeWithUpdates());
+    await openNoticeDetailsFromPill();
     const all = page.getByRole("button", { name: "Update All", exact: true });
     await expect.element(all).toBeVisible();
     const footer = all.element().parentElement!;
@@ -616,6 +767,7 @@ describe("current provider update notice rows", () => {
     state.updateAll.mockReturnValueOnce(promise);
     state.updates = { ...base, groups, machines: groups, noticeKey: "clean-completion" };
     await using screen = await render(noticeWithUpdates());
+    await openNoticeDetailsFromPill();
 
     await page.getByRole("button", { name: "Update All", exact: true }).click();
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
@@ -688,6 +840,10 @@ describe("current provider update notice rows", () => {
     });
     state.updates = { ...state.updates, noticeKey: "new-offer" };
     await screen.rerender(noticeWithUpdates());
+    await expect
+      .element(page.getByRole("button", { name: "Codex update available", exact: true }))
+      .toBeVisible();
+    await openNoticeDetailsFromPill();
     await expect.element(toggle).toBeVisible();
     await expect.element(page.getByText("Codex · new", { exact: true })).toBeVisible();
   });
@@ -709,6 +865,7 @@ describe("current provider update notice rows", () => {
     state.updateAll.mockReset();
     state.updateAll.mockReturnValueOnce(promise);
     await using screen = await render(noticeWithUpdates());
+    await openNoticeDetailsFromPill();
     await page.getByRole("button", { name: "Update All", exact: true }).click();
     const runs = [completedRun(group, candidates[0]!, "succeeded", true)];
     await act(async () => {
@@ -767,11 +924,7 @@ describe("current provider update notice rows", () => {
       }
       state.navigate.mockReset();
       await using _screen = await render(notice());
-      if (reason === "running") {
-        await page
-          .getByRole("button", { name: "Installing provider updates…", exact: true })
-          .click();
-      }
+      await openNoticeDetailsFromPill();
       await expect
         .element(
           page.getByRole("button", {
@@ -840,6 +993,7 @@ describe("current provider update notice rows", () => {
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
     state.updates = { ...updates(), noticeKey: "collapse-first" };
     await using screen = await render(notice());
+    await openNoticeDetailsFromPill();
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
     const device = page.getByRole("button", { name: "Provider updates on WSL", exact: true });
     await expect.element(toggle).toBeVisible();
@@ -902,6 +1056,7 @@ describe("current provider update notice rows", () => {
     state.updates.noticeKey = "collapse-primary";
     state.navigate.mockReset();
     await using _screen = await render(notice());
+    await openNoticeDetailsFromPill();
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
     await toggle.click();
     await expect.element(page.getByText("Codex · personal", { exact: true })).not.toBeVisible();
@@ -914,25 +1069,23 @@ describe("current provider update notice rows", () => {
   it("gives each new settling period its own grace timer and retires the old timer", async () => {
     using _timers = fakeTimers();
     using addToast = vi.spyOn(toastManager, "add").mockReturnValue("provider-update-toast");
-    using updateToast = vi.spyOn(toastManager, "update").mockImplementation(() => {});
-    using closeToast = vi.spyOn(toastManager, "close").mockImplementation(() => {});
     state.updates = { ...updates(), noticeKey: "grace-first", isAnySettling: true };
     {
-      await using screen = await render(<ProviderUpdateNotice />);
+      await using screen = await render(<ProviderUpdateNotice />, { router: false });
       await act(() => vi.advanceTimersByTimeAsync(29_999));
-      expect(addToast).not.toHaveBeenCalled();
+      expect(providerUpdateNoticeUi.getSnapshot().pill).toBeNull();
       await act(() => vi.advanceTimersByTimeAsync(1));
-      expect(addToast).toHaveBeenCalledTimes(1);
+      expect(providerUpdateNoticeUi.getSnapshot().pill?.phase).toBe("available");
 
       state.updates = { ...state.updates!, noticeKey: "", isAnySettling: false };
       await screen.rerender(<ProviderUpdateNotice />);
+      expect(providerUpdateNoticeUi.getSnapshot().pill).toBeNull();
       state.updates = { ...state.updates!, noticeKey: "grace-second", isAnySettling: true };
       await screen.rerender(<ProviderUpdateNotice />);
       await act(() => vi.advanceTimersByTimeAsync(29_999));
-      expect(addToast).toHaveBeenCalledTimes(1);
+      expect(providerUpdateNoticeUi.getSnapshot().pill).toBeNull();
       await act(() => vi.advanceTimersByTimeAsync(1));
-      expect(addToast).toHaveBeenCalledTimes(2);
-      expect(updateToast).not.toHaveBeenCalled();
+      expect(providerUpdateNoticeUi.getSnapshot().pill?.phase).toBe("available");
 
       state.updates = { ...state.updates!, noticeKey: "", isAnySettling: false };
       await screen.rerender(<ProviderUpdateNotice />);
@@ -942,10 +1095,11 @@ describe("current provider update notice rows", () => {
       state.updates = { ...state.updates!, noticeKey: "", isAnySettling: false };
       await screen.rerender(<ProviderUpdateNotice />);
       await act(() => vi.advanceTimersByTimeAsync(30_000));
-      expect(addToast).toHaveBeenCalledTimes(2);
-      expect(updateToast).not.toHaveBeenCalled();
+      expect(providerUpdateNoticeUi.getSnapshot().pill).toBeNull();
+      // Settling never auto-opens the details toast without a click.
+      expect(addToast).not.toHaveBeenCalled();
     }
-    expect(closeToast).toHaveBeenCalled();
+    expect(providerUpdateNoticeUi.getSnapshot().pill).toBeNull();
   });
 
   it.each(["instance", "version"])(

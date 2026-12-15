@@ -1,5 +1,6 @@
 const LINUX_GATES = {
   typecheck: "typecheck",
+  typecheck_writer: "typecheck_writer",
   build: "build",
   test_web: "test_web",
   test_desktop: "test_desktop",

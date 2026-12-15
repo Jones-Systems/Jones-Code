@@ -38,6 +38,11 @@ describe("mobile dispatcher envelope", () => {
     expect(fallback).toContain("Launch a new independent thread only when the owner requests one");
     expect(fallback).toContain("reconcile routing under the original request ID");
     expect(fallback).toContain("Use clientRequestId <request-id>:<action>");
+    expect(fallback).toContain("[Jones Code message origin: ...]");
+    expect(fallback).toContain("specifically from Jarvis");
+    expect(fallback).toContain("channel=mobile_ui");
+    expect(fallback).toContain("misrecording");
+    expect(fallback).toContain("double-check via t3_request_user_response");
   });
 
   it.each([undefined, verified])("keeps the v1 envelope and answer protocol (%j)", (guidance) => {

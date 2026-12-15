@@ -360,7 +360,8 @@ it.effect("released schema 63 keeps its rows and Jones links through upstream ca
     assert.deepInclude(refused, {
       _tag: "MigrationError",
       kind: "BadState",
-      message: `Candidate older than this database (upstream migration ${lastUpstreamId + 1}).`,
+      // Upstream's refusal names the newest migration this build does not know.
+      message: `This T3 Code build does not support database migration ${lastUpstreamId + 2}_SyntheticFuture${lastUpstreamId + 2}. Its latest migration is ${lastUpstreamId}. Start the build that wrote the database or update to a release that includes this migration.`,
     });
     assert.deepStrictEqual(yield* jonesLedger, jonesBefore);
     assert.deepStrictEqual(yield* sql`SELECT command_id FROM orchestration_command_receipts`, [

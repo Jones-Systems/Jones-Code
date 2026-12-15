@@ -1,20 +1,25 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Link } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { ThreadId, type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import {
   attentionKey,
   bindingKey,
   type Item,
   type ReviewState,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import {
   ArrowRightIcon,
   ArrowUpRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
+  CornerDownRightIcon,
   FolderCodeIcon,
+  InfoIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   ShieldAlertIcon,
   TriangleAlertIcon,
   XIcon,
@@ -26,9 +31,13 @@ import { Button } from "../../components/ui/button";
 import { toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { m } from "../../i18n/messages";
+import { cn } from "../../lib/utils";
 import { useProject, useThreadShell } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
+import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { resolveMachineIdentity } from "../remoteAgentLineage/model";
+import { SubagentTag } from "../remoteAgentLineage/SubagentTag";
+import { requestWorkstreamSidebarFocus } from "../workstreams/workstreamSidebarFocus";
 import { WorktreePublishNotifications } from "../worktreePublish/WorktreePublishNotifications";
 import {
   attentionRevision,
@@ -38,10 +47,16 @@ import {
   subscribeAttention,
 } from "./attentionPersistence";
 import { requestLink, threadLink } from "./navigation";
-import { notificationResultDetail } from "./outcomePresentation";
+import {
+  notificationResultDetail,
+  requestOutcomeLabel,
+  resolvedOutcomeDetail,
+} from "./outcomePresentation";
 import { admissionPresentation } from "./presentation";
 import { RequestReviewRow } from "./RequestReviewRow";
+import { RequestStatusBadge } from "./RequestStatusBadge";
 import { RequestThreadStatus, RequestThreadTitle } from "./RequestThreadStatus";
+import { requestTone } from "./requestTone";
 import { ReviewControls } from "./ReviewControls";
 import { useFrozenRows, useReview } from "./reviewHooks";
 import { reviewSupportKnownMissing, useReviewController } from "./reviewRuntime";
@@ -49,8 +64,10 @@ import { SenderProjectIcon } from "./SenderProjectIcon";
 import { actionableAdmissions, admissionBindingKey } from "./store";
 import { useAdmission } from "./useAdmission";
 
-const NOTIFICATION_CLASS =
-  "@container/notification flex max-h-[calc(100dvh-var(--toast-header-offset)-5rem)] min-w-0 flex-1 items-start gap-2.5 overflow-y-auto overscroll-contain";
+const NOTIFICATION_BASE_CLASS =
+  "flex max-h-[calc(100dvh-var(--toast-header-offset)-5rem)] min-w-0 flex-1 items-start gap-2.5 overflow-y-auto overscroll-contain";
+
+const NOTIFICATION_CLASS = `@container/notification ${NOTIFICATION_BASE_CLASS}`;
 
 const REQUEST_LINK_CLASS =
   "inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
@@ -188,6 +205,7 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
+          expandableFitWidth: true,
           onClose: () => {
             for (const item of state.controller.getSnapshot().results)
               dismissedResults.add(attentionKey(receiver, item));
@@ -251,72 +269,136 @@ function NotificationProjectIcon({
   const targetProject = useProject(
     shell?.projectId ? scopeProjectRef(environmentId, shell.projectId) : null,
   );
+  const projectLabel = targetProject?.title ?? project?.label ?? null;
+  const icon = targetProject ? (
+    <ProjectFavicon project={targetProject} className="size-3.5 shrink-0" />
+  ) : project ? (
+    <SenderProjectIcon icon={project.icon} title={project.title} />
+  ) : (
+    <FolderCodeIcon className="size-3 shrink-0" />
+  );
+  const frameClass =
+    "mt-0.5 inline-flex size-4 shrink-0 @max-[13rem]/notification:hidden items-center justify-center rounded-xs bg-muted/70 text-muted-foreground";
+  if (!projectLabel) {
+    return (
+      <span aria-hidden="true" className={frameClass}>
+        {icon}
+      </span>
+    );
+  }
   return (
-    <span
-      aria-hidden="true"
-      className="mt-0.5 inline-flex size-4 shrink-0 @max-[13rem]/notification:hidden items-center justify-center rounded-xs bg-muted/70 text-muted-foreground"
-    >
-      {targetProject ? (
-        <ProjectFavicon project={targetProject} className="size-3.5 shrink-0" />
-      ) : project ? (
-        <SenderProjectIcon icon={project.icon} title={project.title} />
-      ) : (
-        <FolderCodeIcon className="size-3 shrink-0" />
-      )}
-    </span>
+    <Tooltip>
+      <TooltipTrigger render={<span data-project-label={projectLabel} className={frameClass} />}>
+        <span aria-hidden="true" className="inline-flex items-center justify-center">
+          {icon}
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup>{projectLabel}</TooltipPopup>
+    </Tooltip>
   );
 }
 
-function ResolvedProjectLabel({
-  environmentId,
-  threadId,
-  fallback,
-}: {
-  environmentId: EnvironmentId;
-  threadId: string | null;
-  fallback: string | null;
-}) {
-  const gt = useGT();
-  const shell = useThreadShell(
-    threadId ? scopeThreadRef(environmentId, ThreadId.make(threadId)) : null,
-  );
-  const targetProject = useProject(
-    shell?.projectId ? scopeProjectRef(environmentId, shell.projectId) : null,
-  );
-  return <>{targetProject?.title ?? fallback ?? gt`No project`}</>;
+function resolveEnvironmentMachine(
+  environments: readonly EnvironmentPresentation[],
+  environmentId: string | null | undefined,
+  fallbackLabel: string,
+): { readonly label: string; readonly kind: EnvironmentMachineKind } {
+  const match = environmentId
+    ? environments.find((entry) => entry.environmentId === environmentId)
+    : undefined;
+  if (match) {
+    const label = match.displayLabel;
+    const kind =
+      match.serverConfig?.environment.platform.machine ?? resolveMachineIdentity(label).kind;
+    return { label, kind };
+  }
+  const machine = resolveMachineIdentity(fallbackLabel);
+  return { label: machine.shortLabel, kind: machine.kind };
 }
 
 function MachineRoute({
+  sourceEnvironmentId,
   source,
+  targetEnvironmentId,
   target,
   showIcon = true,
 }: {
+  sourceEnvironmentId?: string | null | undefined;
   source: string;
+  targetEnvironmentId?: EnvironmentId | null | undefined;
   target: string;
   showIcon?: boolean;
 }) {
-  const machine = resolveMachineIdentity(target);
-  const same = !source || source === target;
+  const { environments } = useEnvironments();
+  const from = resolveEnvironmentMachine(environments, sourceEnvironmentId, source);
+  const to = resolveEnvironmentMachine(environments, targetEnvironmentId, target);
+  const same = !source || from.label === to.label;
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
-      {showIcon ? (
-        <EnvironmentMachineIcon
-          kind={machine.kind}
-          label={target}
-          aria-hidden="true"
-          className="size-3 shrink-0"
-        />
-      ) : null}
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
       {same ? (
-        <span className="wrap-anywhere">{target}</span>
+        <span className="inline-flex items-center gap-1 font-medium text-foreground/85">
+          {showIcon ? (
+            <EnvironmentMachineIcon
+              kind={to.kind}
+              label={to.label}
+              aria-hidden="true"
+              className="size-3 shrink-0"
+            />
+          ) : null}
+          <span>{to.label}</span>
+        </span>
       ) : (
         <>
-          <span className="wrap-anywhere">{source}</span>
-          <ArrowRightIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-60" />
-          <span className="wrap-anywhere">{target}</span>
+          <span className="inline-flex items-center gap-1 font-medium text-foreground/85">
+            {showIcon ? (
+              <EnvironmentMachineIcon
+                kind={from.kind}
+                label={from.label}
+                aria-hidden="true"
+                className="size-3 shrink-0"
+              />
+            ) : null}
+            <span>{from.label}</span>
+          </span>
+          <ArrowRightIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-55" />
+          <span className="inline-flex items-center gap-1 font-medium text-foreground/85">
+            {showIcon ? (
+              <EnvironmentMachineIcon
+                kind={to.kind}
+                label={to.label}
+                aria-hidden="true"
+                className="size-3 shrink-0"
+              />
+            ) : null}
+            <span>{to.label}</span>
+          </span>
         </>
       )}
     </span>
+  );
+}
+
+function ExpandWidthButton({ wide, onToggle }: { wide: boolean; onToggle: () => void }) {
+  const gt = useGT();
+  const label = wide ? gt`Collapse notification width` : gt`Expand notification width`;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label={label}
+            aria-expanded={wide}
+            onClick={onToggle}
+          />
+        }
+      >
+        {wide ? <Minimize2Icon aria-hidden="true" /> : <Maximize2Icon aria-hidden="true" />}
+      </TooltipTrigger>
+      <TooltipPopup>{wide ? <T>Collapse</T> : <T>Expand</T>}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -353,6 +435,62 @@ function useMultiRowLayout(count: number, frozen: boolean) {
   return multi;
 }
 
+function IncomingStatusIcon({
+  hasPending,
+  hasUncertain,
+  resolvedItems,
+}: {
+  hasPending: boolean;
+  hasUncertain: boolean;
+  resolvedItems: readonly (Item | null)[];
+}) {
+  if (hasPending) {
+    return (
+      <ShieldAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      />
+    );
+  }
+  const tones = resolvedItems
+    .filter((item): item is Item => item !== null)
+    .map((item) => requestTone(item));
+  if (tones.includes("error")) {
+    return (
+      <CircleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-destructive"
+      />
+    );
+  }
+  if (hasUncertain || tones.includes("warning")) {
+    return (
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      />
+    );
+  }
+  if (
+    resolvedItems.length > 0 &&
+    tones.length === resolvedItems.length &&
+    tones.every((tone) => tone === "success")
+  ) {
+    return (
+      <CircleCheckIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-success"
+      />
+    );
+  }
+  return (
+    <InfoIcon
+      aria-hidden="true"
+      className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-muted-foreground"
+    />
+  );
+}
+
 function IncomingStack({
   receiver,
   label,
@@ -363,6 +501,7 @@ function IncomingStack({
   dismiss: () => void;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const visible = canShowOwnerAttention(state);
@@ -383,18 +522,50 @@ function IncomingStack({
   if (!visible || empty) return null;
 
   const soloItem = !isMulti ? frozen.rows[0] : null;
+  const soloKey = soloItem ? bindingKey(soloItem.record) : null;
+  const soloCurrent = soloKey
+    ? (records.find((entry) => bindingKey(entry.record) === soloKey) ?? null)
+    : null;
+  const soloResolved = soloKey && !soloCurrent ? (state.resolvedItems[soloKey] ?? null) : null;
+  const soloUncertain =
+    soloKey !== null && !soloCurrent && !soloResolved && state.uncertain.has(soloKey);
+  const resolvedPinned = frozen.rows
+    .filter(
+      (item) => !records.some((entry) => bindingKey(entry.record) === bindingKey(item.record)),
+    )
+    .map((item) => state.resolvedItems[bindingKey(item.record)] ?? null);
+  const hasPending = isMulti ? count > 0 : Boolean(soloCurrent);
+  const hasUncertain = frozen.rows.some((item) => {
+    const key = bindingKey(item.record);
+    return (
+      !records.some((entry) => bindingKey(entry.record) === key) &&
+      !state.resolvedItems[key] &&
+      state.uncertain.has(key)
+    );
+  });
   const headerTitle = !isMulti
-    ? gt`Approval requested`
-    : count === 1
-      ? gt`1 approval requested`
-      : gt`${{ count }} approvals requested`;
+    ? soloCurrent
+      ? gt`Approval requested`
+      : soloResolved
+        ? requestOutcomeLabel(soloResolved, resolveMessage)
+        : soloUncertain
+          ? gt`Outcome unknown`
+          : gt`Request updated`
+    : count === 0
+      ? hasUncertain
+        ? gt`Outcome unknown`
+        : gt`Requests updated`
+      : count === 1
+        ? gt`1 approval requested`
+        : gt`${{ count }} approvals requested`;
   const receiverMachine = resolveMachineIdentity(label);
 
   return (
     <section aria-label={`Incoming approval requests on ${label}`} className={NOTIFICATION_CLASS}>
-      <ShieldAlertIcon
-        aria-hidden="true"
-        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
+      <IncomingStatusIcon
+        hasPending={hasPending}
+        hasUncertain={hasUncertain}
+        resolvedItems={resolvedPinned}
       />
       <div className="min-w-0 flex-1">
         <NotificationHeader receiver={receiver} item={soloItem} title={headerTitle} />
@@ -415,28 +586,35 @@ function IncomingStack({
               (entry) => bindingKey(entry.record) === bindingKey(item.record),
             );
             const key = bindingKey(item.record);
+            const resolved = !current ? (state.resolvedItems[key] ?? null) : null;
             const currentPolicyRevision = state.policyRevision ?? state.page?.policyRevision;
             const blocked = !current
-              ? "Resolved · controls disabled"
+              ? resolved
+                ? requestOutcomeLabel(resolved, resolveMessage)
+                : state.uncertain.has(key)
+                  ? gt`Outcome unknown · do not resend`
+                  : gt`Resolved · open Request for outcome`
               : state.loadFailed
-                ? "Review unavailable; refresh Requests."
+                ? gt`Review unavailable; refresh Requests.`
                 : state.policyBarrier
-                  ? "Evaluator settings are changing."
+                  ? gt`Evaluator settings are changing.`
                   : state.pending.has(key)
-                    ? "Recording this decision…"
+                    ? gt`Recording this decision…`
                     : state.uncertain.has(key)
-                      ? "Outcome unknown · do not resend"
+                      ? gt`Outcome unknown · do not resend`
                       : null;
             const approveBlocked =
               !blocked &&
               currentPolicyRevision !== undefined &&
               item.record.envelope.receiverPolicy.revision !== currentPolicyRevision
-                ? "Evaluator settings changed. Review in Requests."
+                ? gt`Evaluator settings changed. Review in Requests.`
                 : null;
             return (
               <IncomingRow
                 key={key}
                 item={item}
+                resolved={resolved}
+                isResolved={!current}
                 receiver={receiver}
                 label={label}
                 multi={isMulti}
@@ -472,6 +650,8 @@ function IncomingStack({
 
 function IncomingRow({
   item,
+  resolved,
+  isResolved,
   receiver,
   label,
   multi,
@@ -482,6 +662,8 @@ function IncomingRow({
   decide,
 }: {
   item: Item;
+  resolved: Item | null;
+  isResolved: boolean;
   receiver: EnvironmentId;
   label: string;
   multi: boolean;
@@ -492,16 +674,37 @@ function IncomingRow({
   decide: ComponentProps<typeof ReviewControls>["mutate"];
 }) {
   const gt = useGT();
-  const view = admissionPresentation(item.record);
+  const resolveMessage = useMessages();
+  const { environments } = useEnvironments();
+  const activeItem = resolved ?? item;
+  const view = admissionPresentation(activeItem.record);
+  const resolvedSource = resolveEnvironmentMachine(
+    environments,
+    view.sourceEnvironmentId,
+    view.source,
+  );
   const failure =
-    item.record.category === "evaluation_unavailable" ||
-    item.record.category === "evaluation_interrupted";
+    !isResolved &&
+    (item.record.category === "evaluation_unavailable" ||
+      item.record.category === "evaluation_interrupted");
+  const showRowDismiss = multi && failure;
+  const outcomeDetail = resolved ? resolvedOutcomeDetail(resolved, resolveMessage) : null;
+  const statusContent = resolved ? (
+    <div className="space-y-1">
+      <RequestStatusBadge tone={requestTone(resolved)}>
+        {requestOutcomeLabel(resolved, resolveMessage)}
+      </RequestStatusBadge>
+      {outcomeDetail ? (
+        <p className="text-xs text-muted-foreground wrap-anywhere">{outcomeDetail}</p>
+      ) : null}
+    </div>
+  ) : undefined;
   return (
     <article className="min-w-0 py-2.5 first:pt-0 last:pb-0">
       <div className="flex min-w-0 items-start gap-2">
         <NotificationProjectIcon
           environmentId={receiver}
-          threadId={item.threadId}
+          threadId={activeItem.threadId}
           project={view.project}
         />
         <div className="min-w-0 flex-1">
@@ -511,23 +714,28 @@ function IncomingRow({
           >
             <RequestThreadTitle
               environmentId={receiver}
-              threadId={item.threadId}
+              threadId={activeItem.threadId}
               fallback={view.title ?? gt`Incoming request`}
             />
           </Link>
           <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
             <span className="flex min-w-0 flex-wrap items-center gap-1">
               {multi ? (
-                <span className="wrap-anywhere">{view.source}</span>
+                <span className="wrap-anywhere">{resolvedSource.label}</span>
               ) : (
-                <MachineRoute source={view.source} target={label} />
+                <MachineRoute
+                  sourceEnvironmentId={view.sourceEnvironmentId}
+                  source={view.source}
+                  targetEnvironmentId={receiver}
+                  target={label}
+                />
               )}
               <span aria-hidden="true" className="opacity-50">
                 ·
               </span>
               <span className="wrap-anywhere">{view.operation}</span>
             </span>
-            {multi || failure ? (
+            {multi || showRowDismiss ? (
               <span className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
                 {multi ? (
                   <Link
@@ -541,7 +749,7 @@ function IncomingRow({
                     <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
                   </Link>
                 ) : null}
-                {failure ? (
+                {showRowDismiss ? (
                   <Tooltip>
                     <TooltipTrigger
                       render={
@@ -580,6 +788,7 @@ function IncomingRow({
           approveDisabled={approveDisabled}
           grantSupported={grants}
           reserveStatusSpace={false}
+          statusContent={statusContent}
           mutate={decide}
         />
       </div>
@@ -627,17 +836,27 @@ function creationOutcomeBadge(item: Item): {
   return { label: m(msg("Failed")), variant: "error" };
 }
 
-function CreationStatusIcon({ items }: { items: readonly Item[] }) {
+function isHealthyStarted(item: Item) {
+  return (
+    item.outcome === "created" &&
+    item.availability === "available" &&
+    Boolean(item.threadId) &&
+    notificationResultDetail(item) === null
+  );
+}
+
+function CreationStatusIcon({
+  items,
+  className = "size-3.5 shrink-0 @max-[13rem]/notification:hidden",
+}: {
+  items: readonly Item[];
+  className?: string;
+}) {
   const hasFailure = items.some(
     (item) => item.outcome === "failed" || item.outcome === "not_created",
   );
   if (hasFailure) {
-    return (
-      <CircleAlertIcon
-        aria-hidden="true"
-        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-destructive"
-      />
-    );
+    return <CircleAlertIcon aria-hidden="true" className={cn(className, "text-destructive")} />;
   }
   const hasWarning = items.some(
     (item) =>
@@ -645,18 +864,76 @@ function CreationStatusIcon({ items }: { items: readonly Item[] }) {
       (item.outcome === "created" && notificationResultDetail(item) !== null),
   );
   if (hasWarning) {
+    return <TriangleAlertIcon aria-hidden="true" className={cn(className, "text-warning")} />;
+  }
+  return <CircleCheckIcon aria-hidden="true" className={cn(className, "text-success")} />;
+}
+
+function CreatedWorkstream({
+  environmentId,
+  threadId,
+  parentRef,
+}: {
+  environmentId: EnvironmentId;
+  threadId: string;
+  parentRef: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
+}) {
+  const gt = useGT();
+  const { state } = usePersonalWorkstreams();
+  const ownWorkstreamId = state.assignmentsByThreadKey.get(
+    personalThreadKey({ environmentId, id: ThreadId.make(threadId) }),
+  )?.workstreamId;
+  const parentWorkstreamId =
+    ownWorkstreamId === undefined && parentRef !== null
+      ? state.assignmentsByThreadKey.get(
+          personalThreadKey({ environmentId: parentRef.environmentId, id: parentRef.threadId }),
+        )?.workstreamId
+      : undefined;
+  const workstreamId = ownWorkstreamId ?? parentWorkstreamId;
+  const workstream = workstreamId
+    ? state.workstreams.find((candidate) => candidate.id === workstreamId)
+    : undefined;
+
+  if (!workstream) {
     return (
-      <TriangleAlertIcon
-        aria-hidden="true"
-        className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-warning"
-      />
+      <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full border border-muted-foreground/65"
+        />
+        <span className="truncate">
+          <T>Unassigned</T>
+        </span>
+      </span>
     );
   }
+
+  const label = gt`Focus workstream ${{ name: workstream.name }} in sidebar`;
   return (
-    <CircleCheckIcon
-      aria-hidden="true"
-      className="mt-0.5 size-4 shrink-0 @max-[13rem]/notification:hidden text-success"
-    />
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-slot="remote-toast-workstream"
+            aria-label={label}
+            className="inline-flex min-w-0 items-center gap-1 font-medium text-foreground/85 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={(event) => {
+              event.stopPropagation();
+              requestWorkstreamSidebarFocus(workstream.id);
+            }}
+          />
+        }
+      >
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
+          style={workstream.color ? { backgroundColor: workstream.color } : undefined}
+        />
+        <span className="truncate">{workstream.name}</span>
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -672,6 +949,7 @@ function CreatedStack({
   const gt = useGT();
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
+  const [wide, setWide] = useState(false);
   const visible = canShowOwnerAttention(state);
   const rows = undismissedResults(receiver, state.results, attention);
   const frozen = useFrozenRows(rows, (item) => attentionKey(receiver, item));
@@ -684,43 +962,80 @@ function CreatedStack({
   if (!visible || empty) return null;
 
   const soloItem = !isMulti ? frozen.rows[0] : null;
+  const soloHealthy = soloItem !== null && soloItem !== undefined && isHealthyStarted(soloItem);
   const summarySource = rows.length > 0 ? rows : frozen.rows;
+  const toggleWide = () => setWide((current) => !current);
 
-  return (
-    <section aria-label={`Thread creation results on ${label}`} className={NOTIFICATION_CLASS}>
-      <CreationStatusIcon items={summarySource} />
-      <div className="min-w-0 flex-1">
-        <NotificationHeader
+  const sectionClass = wide ? NOTIFICATION_BASE_CLASS : NOTIFICATION_CLASS;
+
+  if (soloHealthy) {
+    return (
+      <section
+        aria-label={gt`Remote thread started on ${{ label }}`}
+        data-slot={wide ? "toast-expandable-panel" : undefined}
+        className={sectionClass}
+        {...frozen.handlers}
+      >
+        <CreatedRow
           receiver={receiver}
           item={soloItem}
-          title={soloItem ? creationTitle(soloItem) : gt`Remote thread results`}
+          label={label}
+          wide={wide}
+          inlineRequestLink
+          onToggleWide={toggleWide}
+          dismiss={null}
         />
-        {isMulti ? (
-          <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">
-            {creationSummary(summarySource)}
-          </p>
-        ) : null}
-        <div {...frozen.handlers} className="mt-2 divide-y divide-border/70">
-          {frozen.rows.map((item) => {
-            const key = attentionKey(receiver, item);
-            return (
-              <CreatedRow
-                key={key}
-                receiver={receiver}
-                item={item}
-                label={label}
-                dismiss={
-                  isMulti
-                    ? () => {
-                        dismissedResults.add(key);
-                        frozen.evict(key);
-                      }
-                    : null
-                }
-              />
-            );
-          })}
+      </section>
+    );
+  }
+
+  return (
+    <section
+      aria-label={`Thread creation results on ${label}`}
+      data-slot={wide ? "toast-expandable-panel" : undefined}
+      className={cn(sectionClass, "flex-col gap-0")}
+    >
+      <div className="flex w-full min-w-0 items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <CreationStatusIcon items={summarySource} />
+          <h3 className="min-w-0 text-xs font-semibold text-foreground wrap-anywhere">
+            {soloItem ? creationTitle(soloItem) : creationSummary(summarySource)}
+          </h3>
         </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <ExpandWidthButton wide={wide} onToggle={toggleWide} />
+          <Link
+            className={REQUEST_LINK_CLASS}
+            aria-label={soloItem ? gt`Open exact request` : gt`Open Requests`}
+            {...requestLink(receiver, soloItem?.record.id, soloItem?.record.bindingDigest)}
+          >
+            {soloItem ? <T>Request</T> : <T>Requests</T>}
+            <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
+          </Link>
+        </div>
+      </div>
+      <div {...frozen.handlers} className="mt-1.5 w-full min-w-0 divide-y divide-border/60">
+        {frozen.rows.map((item) => {
+          const key = attentionKey(receiver, item);
+          return (
+            <CreatedRow
+              key={key}
+              receiver={receiver}
+              item={item}
+              label={label}
+              wide={wide}
+              inlineRequestLink={isMulti}
+              dismiss={
+                isMulti
+                  ? () => {
+                      dismissedResults.add(key);
+                      frozen.evict(key);
+                    }
+                  : null
+              }
+            />
+          );
+        })}
       </div>
     </section>
   );
@@ -730,123 +1045,176 @@ function CreatedRow({
   receiver,
   item,
   label,
+  wide,
+  inlineRequestLink,
+  onToggleWide,
   dismiss,
 }: {
   receiver: EnvironmentId;
   item: Item;
   label: string;
+  wide: boolean;
+  inlineRequestLink: boolean;
+  onToggleWide?: (() => void) | undefined;
   dismiss: (() => void) | null;
 }) {
   const gt = useGT();
   const view = admissionPresentation(item.record);
   const available =
     item.outcome === "created" && item.availability === "available" && item.threadId;
+  const shell = useThreadShell(
+    available ? scopeThreadRef(receiver, ThreadId.make(available)) : null,
+  );
+  const delegated = shell?.delegatedFrom ?? view.delegatedFrom;
+  const isSubagent = Boolean(delegated || shell?.lineage.relationshipToParent === "subagent");
+  const parentRef = delegated
+    ? scopeThreadRef(delegated.environmentId, delegated.threadId)
+    : shell?.lineage.parentThreadId
+      ? scopeThreadRef(receiver, shell.lineage.parentThreadId)
+      : null;
+  const parentShell = useThreadShell(parentRef);
+  const parentTitle = isSubagent
+    ? parentShell?.title || delegated?.title || (parentRef ? gt`Parent thread` : null)
+    : null;
+  const sourceEnvironmentId = view.sourceEnvironmentId ?? delegated?.environmentId ?? null;
   const badge = creationOutcomeBadge(item);
   const detail = notificationResultDetail(item);
 
   return (
-    <article className="flex min-w-0 items-start gap-2 py-2 first:pt-0 last:pb-0">
-      <NotificationProjectIcon
-        environmentId={receiver}
-        threadId={available || null}
-        project={view.project}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-start justify-between gap-2 @max-[13rem]/notification:flex-wrap">
-          <Link
-            className={
-              dismiss
-                ? "min-w-0 text-xs/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
-                : "min-w-0 text-sm/5 font-medium text-foreground underline-offset-2 wrap-anywhere hover:underline"
-            }
-            aria-label={available ? gt`Open exact thread` : undefined}
-            {...(available
-              ? threadLink(receiver, available)
-              : requestLink(receiver, item.record.id, item.record.bindingDigest))}
-          >
-            <RequestThreadTitle
-              environmentId={receiver}
-              threadId={available || null}
-              fallback={view.title ?? gt`Remote thread`}
-            />
-          </Link>
-          {dismiss ? (
-            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="icon-micro"
-                      variant="ghost-muted"
-                      aria-label={gt`Open exact request`}
+    <article className="w-full min-w-0 py-1.5 first:pt-0 last:pb-0">
+      <div className="flex min-w-0 items-start gap-2">
+        <NotificationProjectIcon
+          environmentId={receiver}
+          threadId={available || null}
+          project={view.project}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center justify-between gap-1.5 @max-[13rem]/notification:flex-wrap">
+            <Link
+              className={cn(
+                "min-w-0 flex-1 font-medium text-foreground underline-offset-2 hover:underline",
+                dismiss ? "text-xs/5" : "text-sm/5",
+                wide ? "wrap-anywhere" : "truncate",
+              )}
+              aria-label={available ? gt`Open exact thread` : undefined}
+              {...(available
+                ? threadLink(receiver, available)
+                : requestLink(receiver, item.record.id, item.record.bindingDigest))}
+            >
+              <RequestThreadTitle
+                environmentId={receiver}
+                threadId={available || null}
+                fallback={view.title ?? gt`Remote thread`}
+              />
+            </Link>
+            {onToggleWide || inlineRequestLink || dismiss ? (
+              <div className="flex max-w-full shrink-0 items-center gap-0.5">
+                {onToggleWide ? <ExpandWidthButton wide={wide} onToggle={onToggleWide} /> : null}
+                {inlineRequestLink ? (
+                  <Tooltip>
+                    <TooltipTrigger
                       render={
-                        <Link
-                          {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+                        <Button
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={gt`Open exact request`}
+                          render={
+                            <Link
+                              {...requestLink(receiver, item.record.id, item.record.bindingDigest)}
+                            />
+                          }
                         />
                       }
-                    />
-                  }
-                >
-                  <ArrowUpRightIcon aria-hidden="true" />
-                </TooltipTrigger>
-                <TooltipPopup>
-                  <T>Open request</T>
-                </TooltipPopup>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="icon-micro"
-                      variant="ghost-muted"
-                      aria-label={gt`Dismiss result attention`}
-                      onClick={(event) => dismissRow(event.currentTarget, dismiss)}
-                    />
-                  }
-                >
-                  <XIcon aria-hidden="true" />
-                </TooltipTrigger>
-                <TooltipPopup>
-                  <T>Dismiss</T>
-                </TooltipPopup>
-              </Tooltip>
+                    >
+                      <ArrowUpRightIcon aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      <T>Open request</T>
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+                {dismiss ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={gt`Dismiss result attention`}
+                          onClick={(event) => dismissRow(event.currentTarget, dismiss)}
+                        />
+                      }
+                    >
+                      <XIcon aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      <T>Dismiss</T>
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-1 overflow-hidden">
+              <MachineRoute
+                sourceEnvironmentId={sourceEnvironmentId}
+                source={view.source}
+                targetEnvironmentId={receiver}
+                target={label}
+                showIcon={!dismiss}
+              />
+              {available ? (
+                <>
+                  <span aria-hidden="true" className="shrink-0 opacity-50">
+                    ·
+                  </span>
+                  <CreatedWorkstream
+                    environmentId={receiver}
+                    threadId={available}
+                    parentRef={parentRef}
+                  />
+                  {isSubagent ? <SubagentTag /> : null}
+                </>
+              ) : null}
+            </span>
+            {available ? (
+              <RequestThreadStatus environmentId={receiver} threadId={available} compact />
+            ) : badge ? (
+              <>
+                <span className="shrink-0 @max-[13rem]/notification:hidden">
+                  <Badge size="sm" variant={badge.variant}>
+                    {badge.label}
+                  </Badge>
+                </span>
+                <span className="hidden shrink-0 font-medium wrap-anywhere @max-[13rem]/notification:inline">
+                  {badge.label}
+                </span>
+              </>
+            ) : null}
+          </div>
+          {isSubagent && parentRef && parentTitle ? (
+            <div
+              data-slot="remote-toast-parent"
+              className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs text-muted-foreground"
+            >
+              <CornerDownRightIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-60" />
+              <Link
+                aria-label={gt`Open parent thread`}
+                className={cn(
+                  "min-w-0 text-foreground/75 underline-offset-2 hover:text-foreground hover:underline",
+                  wide ? "wrap-anywhere" : "truncate",
+                )}
+                {...threadLink(parentRef.environmentId, parentRef.threadId)}
+              >
+                {parentTitle}
+              </Link>
             </div>
           ) : null}
-        </div>
-        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span className="flex min-w-0 flex-wrap items-center gap-1">
-            <MachineRoute source={view.source} target={label} showIcon={!dismiss} />
-            <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
-              <span aria-hidden="true" className="opacity-50">
-                ·
-              </span>
-              <span className="wrap-anywhere">
-                <ResolvedProjectLabel
-                  environmentId={receiver}
-                  threadId={available || null}
-                  fallback={view.project?.label ?? null}
-                />
-              </span>
-            </span>
-          </span>
-          {available ? (
-            <RequestThreadStatus environmentId={receiver} threadId={available} />
-          ) : badge ? (
-            <>
-              <span className="@max-[13rem]/notification:hidden">
-                <Badge size="sm" variant={badge.variant}>
-                  {badge.label}
-                </Badge>
-              </span>
-              <span className="hidden font-medium wrap-anywhere @max-[13rem]/notification:inline">
-                {badge.label}
-              </span>
-            </>
+          {detail ? (
+            <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{detail}</p>
           ) : null}
         </div>
-        {detail ? (
-          <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">{detail}</p>
-        ) : null}
       </div>
     </article>
   );

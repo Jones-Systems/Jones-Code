@@ -12,7 +12,7 @@ import { useFocusModeLayout } from "./FocusModeLayoutContext";
  * How far the main workspace sits in from each window edge, as CSS lengths on the document
  * element. Overlays fixed to the window, such as toasts and the input-request dock, add them to
  * their own insets so they stay over the main panel instead of shifting over a right panel,
- * pop-out, gutter, or sidebar. Unset means 0.
+ * gutter, or sidebar. Unset means 0.
  */
 export const MAIN_LEFT_INSET_PROPERTY = "--jones-main-left-inset";
 export const MAIN_RIGHT_INSET_PROPERTY = "--jones-main-right-inset";
@@ -24,16 +24,16 @@ export interface MainWorkspaceInsets {
 
 /**
  * Named sources that may publish a distance from a window edge to the main panel:
- * Focus Mode's gutters, the windowed pop-out dock, or the left sidebar.
+ * Focus Mode's gutters or the left sidebar.
  */
-export type MainWorkspaceInsetSource = "focus-mode" | "windowed-popout-dock" | "sidebar";
+export type MainWorkspaceInsetSource = "focus-mode" | "sidebar";
 
 type MainWorkspaceInsetKey = MainWorkspaceInsetSource | symbol;
 
 // Each source (or per-instance panel owner) keeps its own share, expressed as distance from the
 // window edge. Taking the maximum per side keeps overlapping regions (such as Focus Mode's right
 // gutter and a right panel occupying it) from double-counting while still respecting stacked
-// panels (such as an inline right panel beside the windowed pop-out dock).
+// panels (such as an inline right panel inside Focus Mode's core).
 const shares = new Map<MainWorkspaceInsetKey, MainWorkspaceInsets>();
 
 function writeProperty(name: string, value: number): void {
@@ -101,7 +101,7 @@ export function useSidebarWorkspaceInset({
 /**
  * Tracks an inline right panel's left edge in viewport coordinates so fixed overlays stay inside
  * the main panel beside it — including during live resize drags, open/close transitions, and when
- * combined with Focus Mode gutters or the windowed pop-out dock.
+ * combined with Focus Mode gutters.
  */
 export function useInlineRightPanelWorkspaceInset(
   hostRef: RefObject<HTMLElement | null>,

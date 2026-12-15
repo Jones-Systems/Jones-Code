@@ -34,24 +34,32 @@ From the checkout being tested on the selected device host, run:
 vp run mobile:install <ios|android> <device-id>
 ```
 
-This installs the dev client for the checkout's native fingerprint: from the
-device, the local cache, or the shared cache in seconds, building once only
-when no machine has that fingerprint yet: in the `Mobile Dev Client` workflow
-on Blacksmith when HEAD is pushed and `gh` may dispatch it (the command waits),
-otherwise here (5-15 minutes, logged to the file it names). The device id may be omitted when exactly one device is booted. It
-prints one JSON line; on failure it names the next command. Mobile verification
-includes that step unless the user prohibits it.
+The command checks the installed client and the local and shared caches for
+the checkout's native fingerprint. A matching installed client is already
+ready, and a cache hit supplies the matching artifact for installation. The
+device ID can be omitted when exactly one local device is booted.
 
-For a device you opened in an agent-device session elsewhere (a device pool,
-cloud, or remote host), run `vp run mobile:install <ios|android> --session <s>
---config <file>` from the directory you opened the session in, passing the
-`--config` file from `device_open`'s `targetArgs`. Without it, a device pool's
-gateway refuses the install, wrongly saying agent-device is too old. It installs
-the cached build into that session (`--abi arm64-v8a` for an ARM Android device;
-pool Android emulators are x86_64, the default; `--metro <url>` also opens it
-against Metro). Without a cached build for this checkout it builds first, which can
-outlast the lease, so run `vp run mobile:install <ios|android> --prepare` (with
-the same `--abi`) before you open the device.
+On a cache miss, prepare the matching fingerprint on a build-capable linked
+host from the checkout being tested. Start preparation before opening the
+Device session so the build can finish before the lease starts.
+
+```bash
+vp run mobile:install <ios|android> --prepare
+```
+
+Use the session's Android ABI in both commands (default `x86_64`, or
+`--abi arm64-v8a` for an ARM device). When the required fingerprint is known,
+pass `--expect-fingerprint <fingerprint>` to preparation.
+
+Install the prepared client through the Device session from the directory in
+which you opened it. Use the session ID and the `--config` path from
+`device_open`'s `targetArgs`.
+
+```bash
+vp run mobile:install <ios|android> --session <s> --config <file>
+```
+
+Add `--metro <url>` to launch the installed client against Metro.
 
 For the Nitro UI client (`apps/mobile-nitro`), add `--app nitro` to the same
 commands instead of building it with Xcode or Gradle. It installs
@@ -94,3 +102,19 @@ limits. Distinguish interaction states in one build from two source builds.
 Retain the app and environment while iterating. At teardown, remove
 the disposable connection, close the AgentDevice session, call `device_close`,
 and stop only your backend and Metro processes.
+
+## Publish mobile PR evidence
+
+Use `mobile-showcase` or `mobile-audit` as the import source with
+`--dir <capture-dir>`. The following commands use `agent-device` with a
+standalone Device session screenshot. Repeat `--file` for additional frames.
+
+```sh
+vp run visuals:import --source agent-device --mode single-revision --file <screenshot.png> --sha <SHA> --out <bundle>
+vp run visuals:publish --bundle <bundle> --pr <N>
+vp run visuals:verify --pr <N> --bundle <bundle>
+```
+
+For a source comparison, pass `--mode source-diff` with paired manifests or
+capture directories from two revisions. Open the published images and play
+any recordings in the PR.

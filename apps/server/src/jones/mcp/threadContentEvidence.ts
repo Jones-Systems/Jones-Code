@@ -153,7 +153,8 @@ export function prepareThreadContentEvidence(input: {
       ...item,
       text: text === null ? null : text.slice(offset, offset + maxChars),
       textTruncated,
-      nextTextOffset: textTruncated ? offset + maxChars : null,
+      // Like the ordinary read, a complete window omits the continuation offset.
+      ...(textTruncated ? { nextTextOffset: offset + maxChars } : {}),
       ...(contentEvidence === undefined ? {} : { contentEvidence }),
     });
   }

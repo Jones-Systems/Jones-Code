@@ -1,3 +1,4 @@
+import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import {
   deriveThreadTitleSeed,
   type StartThreadTurnInput,
@@ -21,6 +22,7 @@ export function buildQueuedFollowUpStartTurnInput(input: {
   return {
     commandId: message.commandId,
     creationSource: "mobile",
+    ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
     threadId: message.threadId,
     message: {
       messageId: message.messageId,
