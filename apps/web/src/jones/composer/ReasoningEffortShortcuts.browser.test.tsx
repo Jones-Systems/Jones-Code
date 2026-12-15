@@ -876,7 +876,9 @@ it.each(composerLayoutCases)(
     await (fontsReadyPromise ??= document.fonts.ready);
     const onAccountSelect = vi.fn();
     const onProviderModelSelect = vi.fn();
-    const interacts = height === 240 && (width === 296 || width === 900);
+    // Interaction runs once per hero and codex shape: hero at the narrowest canvas, the
+    // conversation layout at the widest. Every cell still hit-tests every button.
+    const interacts = height === 240 && width === (hero ? 296 : 900);
     await act(
       async () =>
         await root.rerender(
@@ -950,7 +952,7 @@ it.each(composerLayoutCases)(
     }
     // Every viewport checks that each button is enabled, focusable and hit-tested at its
     // center, which is where a click lands. Clicking, Tab order, Enter and typing do not
-    // depend on the viewport, so they run at the narrowest and widest canvas for each shape.
+    // depend on the viewport, so they run in one short cell for each shape.
     const pointerClickTargets = new Set<HTMLButtonElement>([
       accounts[0]!,
       accounts[accounts.length - 1]!,

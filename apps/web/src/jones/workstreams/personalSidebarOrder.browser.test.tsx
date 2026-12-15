@@ -28,6 +28,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
+import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
 import { personalNamedGroupsHiddenKey } from "./personalSidebarOrder";
 import { personalSharedStatusFilterKey, personalStatusFilterKey } from "./personalStatusFilter";
 import {
@@ -83,7 +84,7 @@ vi.mock(
     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
   },
 );
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
@@ -284,10 +285,12 @@ async function withSidebar(
   vi.mocked(usePersonalWorkstreams).mockImplementation(function useFixtureWorkstreams() {
     return { controller, state: useAtomValue(workstreamState) };
   });
+  sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
   using _restore = {
     [Symbol.dispose]() {
       showHeader.value = false;
       vi.mocked(usePersonalWorkstreams).mockReset();
+      sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
       for (const key of [
         "jones:workstreams:collapsed:alpha",
         "jones:workstreams:collapsed:beta",

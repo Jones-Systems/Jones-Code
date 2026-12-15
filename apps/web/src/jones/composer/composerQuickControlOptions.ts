@@ -31,12 +31,3 @@ export function getQuickServiceTier(selects: ReadonlyArray<SelectDescriptor>) {
 export function getQuickUltrafast(tier: SelectDescriptor | undefined) {
   return tier?.options.find(({ id }) => id === "ultrafast");
 }
-
-export function hasQuickAlternateEffort(descriptor: SelectDescriptor) {
-  return QUICK_EFFORTS.some(
-    ({ value, alternate }) =>
-      alternate &&
-      descriptor.options.some(({ id }) => id === value) &&
-      descriptor.options.some(({ id }) => id === alternate.value),
-  );
-}

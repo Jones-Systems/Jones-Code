@@ -1,10 +1,12 @@
 import type { ModelSelection } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import { useMessages } from "gt-react";
 import { type ComponentProps, useState } from "react";
 
 import {
   ComposerEffortColumn,
   ComposerPickerFooter,
+  describeComposerEffort,
 } from "../../components/chat/ComposerModelEffort";
 import { ProviderModelPicker } from "../../components/chat/ProviderModelPicker";
 import type { TraitsSelectionInput } from "../../components/chat/TraitsPicker";
@@ -25,6 +27,7 @@ type DefaultModelPickerProps = Pick<
 };
 
 export function DefaultModelPicker({ selection, onSave, ...pickerProps }: DefaultModelPickerProps) {
+  const resolve = useMessages();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ModelSelection | null>(null);
   const current = draft ?? selection;
@@ -46,6 +49,13 @@ export function DefaultModelPicker({ selection, onSave, ...pickerProps }: Defaul
         }
       : null;
 
+  const effort = describeComposerEffort(
+    pickerProps.triggerLabel === undefined ? traits : null,
+    "label",
+    "sm",
+    resolve,
+  );
+
   function changeOpen(next: boolean) {
     setOpen(next);
     if (!next) setDraft(null);
@@ -57,6 +67,8 @@ export function DefaultModelPicker({ selection, onSave, ...pickerProps }: Defaul
       activeInstanceId={current.instanceId}
       model={current.model}
       lockedProvider={null}
+      triggerSuffix={effort.suffix}
+      triggerDetail={effort.detail}
       popupAlign="end"
       open={open}
       onOpenChange={changeOpen}

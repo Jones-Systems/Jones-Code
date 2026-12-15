@@ -10,7 +10,11 @@ import type {
 } from "../../components/sidebar/updateEverything.logic";
 import { jonesUpdates } from "../updates/jonesUpdates";
 import { useInstallPlan } from "./useInstallPlan";
-import { handOffJonesTargets, partitionUpdateEverything } from "./entrypoints";
+import {
+  handOffJonesTargets,
+  type JonesBulkInstallOptions,
+  partitionUpdateEverything,
+} from "./entrypoints";
 
 export function describeJonesBulkTargets(
   targets: readonly UpdateEverythingMachine[],
@@ -96,9 +100,9 @@ export function useJonesBulkUpdates(
     reviewMachines,
     managesLocal,
     hasUpdates: hasPeerUpdates,
-    handOff: (reviewedBuild?: JonesUpdateProvenance) => {
+    handOff: (reviewedBuild?: JonesUpdateProvenance, options?: JonesBulkInstallOptions) => {
       if (reviewedBuild !== undefined)
-        return handOffJonesTargets(targets, undefined, reviewedBuild);
+        return handOffJonesTargets(targets, undefined, reviewedBuild, undefined, options);
       return targets.length === 0 &&
         (typeof window === "undefined" ||
           window.desktopBridge?.installPlan === undefined ||

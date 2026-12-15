@@ -2864,8 +2864,10 @@ async function assertRecoveryHoldsForAnotherWriter(
   assert.equal(readMarker(NodePath.join(generation, "database")), "before");
 }
 
+// The held restart runs beside another owner: the launcher must wait for it, then perform the same
+// hold assertions and compatibility readback that an uncontended restart performs.
 it.each([{ migrated: false }, { migrated: true }])(
-  "holds after an intervening writer and checks compatibility on restart (trial migrated: $migrated)",
+  "holds after an intervening writer and waits for another server before the restart's compatibility readback (trial migrated: $migrated)",
   async ({ migrated }) => {
     const logs = captureStderr();
     try {
@@ -2886,26 +2888,6 @@ it.each([{ migrated: false }, { migrated: true }])(
             pendingUpstream: migrated ? [trialMigration[0]] : [],
             pendingJones: [],
           });
-          await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated);
-        },
-        undefined,
-        { advanceHandoff: true, applyTrialMigration: migrated },
-      );
-    } finally {
-      logs.restore();
-    }
-  },
-);
-
-it.each([{ migrated: false }, { migrated: true }])(
-  "waits for another server before the held restart's compatibility readback (trial migrated: $migrated)",
-  async ({ migrated }) => {
-    const logs = captureStderr();
-    try {
-      await runScenario(
-        "stale-child",
-        async (base) => {
-          const state = await readServiceState(launcherStatePath(base));
           await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated, true);
         },
         undefined,

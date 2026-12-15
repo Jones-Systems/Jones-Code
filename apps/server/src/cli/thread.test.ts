@@ -347,7 +347,13 @@ it.effect(
         }),
       });
       const environmentId = "remote-environment";
-      const read = { threadId, workstreamId: "old", workstreamName: "Old", revision: 7 };
+      const read = {
+        threadId,
+        workstreamId: "old",
+        workstreamName: "Old",
+        revision: 7,
+        alwaysShow: true,
+      };
       const receipt = { commandId: "server-command", accepted: true };
       const calls: Array<{
         readonly tool: string;
@@ -446,6 +452,42 @@ it.effect(
         {
           command: ["read", threadId],
           expected: [{ tool: "t3_thread_workstream_read", args: { threadId, environmentId } }],
+        },
+        {
+          command: ["always-show", threadId],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: true, environmentId },
+            },
+          ],
+        },
+        {
+          command: ["always-show", threadId, "on"],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: true, environmentId },
+            },
+          ],
+        },
+        {
+          command: ["always-show", threadId, "off"],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: false, environmentId },
+            },
+          ],
+        },
+        {
+          command: ["always-show", threadId, "false"],
+          expected: [
+            {
+              tool: "t3_thread_always_show",
+              args: { threadId, alwaysShow: false, environmentId },
+            },
+          ],
         },
       ];
       for (const entry of cases) {
@@ -579,6 +621,18 @@ it.effect("workstream failures and interruption revoke the issued session withou
       assert.strictEqual(session.mock.calls.length, 1);
       assert.strictEqual(call.mock.calls.length, 1);
       assert.strictEqual(authCalls.revoked.length, revokedBefore + 1);
+    }
+    {
+      const issuedBefore = authCalls.issued.length;
+      const error = yield* Command.runWith(workstreamCommand, { version: "0.0.0" })([
+        "always-show",
+        threadId,
+        "maybe",
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+      assert.strictEqual(error._tag, "ThreadUsageError");
+      assert.strictEqual(authCalls.issued.length, issuedBefore);
     }
   }).pipe(
     Effect.scoped,
@@ -1141,6 +1195,98 @@ it.effect("start sends each --option as a typed model option", () =>
         { id: "note", value: "a=b" },
       ],
     });
+  }),
+);
+
+it.effect("configure sets the model, then prints what the thread now uses", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-configure-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<unknown> = [];
+    let modelSelection: unknown = { instanceId: "codex", model: "gpt-5.4" };
+    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+      Effect.succeed({
+        call: (tool, args) => {
+          if (tool !== "t3_thread_configure") return Effect.die(`unexpected ${tool} call`);
+          calls.push(args);
+          const input = args as { readonly modelSelection?: unknown };
+          if (input.modelSelection !== undefined) {
+            modelSelection = input.modelSelection;
+            return Effect.succeed({ structuredContent: { sequence: 3 } });
+          }
+          return Effect.succeed({
+            structuredContent: {
+              threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+        },
+      }),
+    );
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "configure",
+      threadId,
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-5.5",
+      "--option",
+      "reasoningEffort=high",
+      "--base-dir",
+      baseDir,
+    ]);
+    assert.deepStrictEqual(calls, [
+      {
+        threadId,
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-5.5",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      },
+      { threadId },
+    ]);
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "codex/gpt-5.5  reasoningEffort=high");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
+
+it.effect("show counts the replacement reply even when a withdrawn draft sorts last", () =>
+  Effect.gen(function* () {
+    const message = { type: "assistant_message", status: "completed", text: "" };
+    const items = [
+      { ...message, position: 0 },
+      { ...message, position: 1, status: "cancelled", text: "Partial" },
+      { ...message, position: 2, text: "Recovered" },
+      { ...message, position: 3, status: "cancelled" },
+    ];
+    const { tools } = scriptedTools({
+      t3_thread_read: [{ thread: { itemCount: items.length } }, { items, hasMore: false }],
+    });
+    const { messages } = yield* readLatestMessages(tools, threadId, 3);
+    assert.deepStrictEqual(
+      messages.map((item) => item.text),
+      ["", "Partial", "Recovered"],
+    );
   }),
 );
 

@@ -132,8 +132,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   supportsDestructiveGuardHolds: Schema.optionalKey(Schema.Boolean),
   /** The server-authoritative `attentionInbox.*` RPCs. */
   supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
+  /** Persistent per-thread checklists (`threadChecklist.*` RPCs and MCP tools). */
+  supportsThreadChecklists: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
+  /** V2 `message.dispatch` accepts optional `ingressProvenance` and `messageOrigins.*` RPCs expose recorded origins. */
+  supportsMessageIngressProvenance: Schema.optionalKey(Schema.Boolean),
   /** A future slot version decodes as absent, so clients enable v1 RPCs only on an exact match. */
   dispatcherSlotVersion: ForwardCompatibleOptional(Schema.Literal(DISPATCHER_SLOT_VERSION)),
   dispatcherFailoverSyncVersion: ForwardCompatibleOptional(
@@ -208,6 +212,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),
   requiredWorktreeBootstrap: Schema.optionalKey(Schema.Boolean),
+  worktreeLaunchWithoutBaseRef: Schema.optionalKey(Schema.Boolean),
   threadSettlement: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlement: Schema.optionalKey(Schema.Boolean),
   storageCleanup: Schema.optionalKey(Schema.Boolean),
@@ -217,6 +222,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),
   /** Settings patches take `{ update }` text generator entries; older servers reject them. */
   textGeneratorUpdates: Schema.optionalKey(Schema.Boolean),
+  agentMcpServerUpdates: Schema.optionalKey(Schema.Boolean),
   /** Serves `server.checkSecretSource`; hide the secret check where it is absent. */
   secretSourceCheck: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
@@ -363,6 +369,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Publishes a pull request refresh when linked-thread answers change; older servers need polling. */
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
   requestManagement: Schema.optionalKey(Schema.Boolean),
+  /** Reads linked GitLab issues through `issues.summaries`. */
+  gitLabIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */
   wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });

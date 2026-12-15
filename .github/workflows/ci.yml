@@ -62,7 +62,8 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
-      typecheck: ${{ steps.detect.outputs.typecheck }}
+      typecheck: ${{ steps.typecheck_writer.outputs.enabled == 'true' && 'false' || steps.detect.outputs.typecheck }}
+      typecheck_writer: ${{ steps.typecheck_writer.outputs.enabled || 'false' }}
       build: ${{ steps.detect.outputs.build }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
       test_web: ${{ steps.detect.outputs.test_web }}
@@ -130,6 +131,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/jones/ci/linux-changes.cjs
 
+      - name: Select the Typecheck cache writer
+        id: typecheck_writer
+        if: >-
+          ${{ steps.detect.outputs.typecheck == 'true' &&
+              github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              github.repository == 'Jones-Systems/Jones-Code' && vars.JONES_TASK_CACHE_URL != '' }}
+        env:
+          # Classify with a boolean; the token itself goes only to Typecheck.
+          HAS_TASK_CACHE_READ_TOKEN: ${{ secrets.T3_TASK_CACHE_READ_TOKEN != '' && 'true' || 'false' }}
+        run: printf 'enabled=%s\n' "$HAS_TASK_CACHE_READ_TOKEN" >> "$GITHUB_OUTPUT"
+
       # Picks the server shard weights once for the whole run, so every shard
       # splits the same file list the same way. Cache-eligible PRs prefer the
       # original main push completed by PR creation. Otherwise this uses the
@@ -149,7 +161,10 @@ jobs:
         if: steps.detect.outputs.test_server != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_SERVER_SHARDS: ${{ inputs.server_shards }}
+          # Default to 8 shards across PR, main, and self-hosted runs while
+          # preserving the workflow_dispatch override; main and manual controls
+          # retain serial timing measurements in test_server.
+          INPUT_SERVER_SHARDS: ${{ inputs.server_shards || '8' }}
           INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
           PR_WEIGHTS_CREATED_AT: >-
             ${{ github.repository == 'Jones-Systems/Jones-Code' &&
@@ -331,8 +346,11 @@ jobs:
     name: Typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - name: Checkout
+      - &typecheck_checkout
+        name: Checkout
         shell: bash
         env:
           GITHUB_REPOSITORY: Jones-Systems/Jones-Code
@@ -377,7 +395,8 @@ jobs:
 
       - *pnpm_lockfile_verification
 
-      - name: Setup Vite+
+      - &typecheck_setup_vp
+        name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
@@ -386,22 +405,68 @@ jobs:
 
       # electron's install.js (run by ensure:electron) reads this cache before it
       # downloads from GitHub. The key changes only with the Electron version.
-      - name: Cache Electron download
+      - &typecheck_cache_electron
+        name: Cache Electron download
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
 
-      - name: Ensure Electron runtime is installed
+      - &typecheck_ensure_electron
+        name: Ensure Electron runtime is installed
+        env:
+          VP_REMOTE_CACHE: "off"
         run: vp run --filter @t3tools/desktop ensure:electron
 
       - name: Typecheck
         id: typecheck
-        run: vpr typecheck
+        uses: ./.github/actions/jones-setup-task-cache
+        with:
+          endpoint: ${{ vars.JONES_TASK_CACHE_URL }}
+          read-token: >-
+            ${{ github.repository == 'Jones-Systems/Jones-Code' &&
+                github.event_name == 'pull_request' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
+                vars.JONES_TASK_CACHE_URL != '' && secrets.T3_TASK_CACHE_READ_TOKEN || '' }}
 
-      - name: Report typecheck task details
+      - &typecheck_details
+        name: Report typecheck task details
         if: ${{ failure() && steps.typecheck.outcome == 'failure' }}
+        env:
+          VP_REMOTE_CACHE: "off"
         run: vp run --last-details
+
+  typecheck_writer:
+    needs: linux_changes
+    # Check the event at the job boundary before granting OIDC permission.
+    if: >-
+      ${{ !cancelled() && needs.linux_changes.result == 'success' &&
+          needs.linux_changes.outputs.typecheck_writer == 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.repository == 'Jones-Systems/Jones-Code' }}
+    name: Typecheck (main cache writer)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *typecheck_checkout
+      - *pnpm_lockfile_verification
+      - *typecheck_setup_vp
+      - *typecheck_cache_electron
+      - *typecheck_ensure_electron
+
+      - name: Typecheck
+        id: typecheck
+        uses: ./.github/actions/jones-setup-task-cache
+        with:
+          mode: read-write
+          endpoint: ${{ vars.JONES_TASK_CACHE_URL }}
+          read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
+
+      - *typecheck_details
 
   build:
     needs: linux_changes
@@ -475,6 +540,10 @@ jobs:
 
       - name: Verify preload bundle output
         run: node apps/desktop/scripts/verify-preload-bundle.mjs
+
+      # Upstream startup chunk budget; reads the web manifest the desktop pipeline builds.
+      - name: Check the web app's startup chunk budget
+        run: node apps/web/scripts/verify-eager-chunks.ts
 
   # Standalone checks always run; the package batch consumes conservative
   # dependency selection. Desktop, mobile and client-runtime have their own jobs.
@@ -845,15 +914,20 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # Run both projects once to avoid repeating setup and Chromium startup across shards.
+  # Four shards limit memory pressure to keep every hosted runner SKU below
+  # the observed Chromium disconnect threshold and within the 15-minute job limit.
   test_web:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_web != 'false' }}
-    name: Test Web
+    name: Test Web ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TEST_COMMAND: vp run --filter @t3tools/web test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
+      TEST_COMMAND: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - name: Checkout
         shell: bash
@@ -935,12 +1009,8 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # apps/server sets `fileParallelism: false`, so its test files run strictly
-  # one at a time. Sharding spreads them over separate runners instead of
-  # separate workers, so no two server test files ever share a machine and the
-  # isolation that flag buys is preserved exactly. The shards
-  # split files by recorded duration (apps/server/src/testUtils/weightedShardSequencer.ts),
-  # using the weights `linux_changes` picked, and each records its own timings.
+  # Split the normal weighted shard only after discovery. Main and manual
+  # controls keep serial timings for the next run's weights.
   test_server:
     name: Test Server ${{ matrix.shard }}
     needs: linux_changes
@@ -957,6 +1027,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.linux_changes.outputs.server_shards || '[1]') }}
     env:
+      JONES_RESULT_CACHE_SHARDS: ${{ strategy.job-total }}
       TEST_COMMAND: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=../../scripts/jones/ci-test-progress-reporter.ts --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - &server_checkout
@@ -1142,7 +1213,7 @@ jobs:
           PRIMARY_KEY: ${{ steps.result_restore.outputs.cache-primary-key }}
           MATCHED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
           CACHE_HIT: ${{ steps.result_restore.outputs.cache-hit }}
-        run: &check_result_restore |
+        run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
           import { validateArchive } from "./scripts/jones/ci/server-result-cache.mjs";
@@ -1171,7 +1242,8 @@ jobs:
         id: result_budget
         if: >-
           ${{ steps.result_check.outcome == 'success' &&
-              (github.event_name == 'pull_request' || steps.result_check.outputs.miss == 'true') }}
+              ((github.event_name == 'pull_request' && steps.result_check.outputs.key != '') ||
+               (github.event_name == 'push' && steps.result_check.outputs.miss == 'true')) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1185,42 +1257,23 @@ jobs:
             echo "Result cache storage headroom is low or unknown. Skipping new archives."
           fi
 
-      - name: Restore the main sample after a PR shard miss
-        id: seed_restore
-        if: >-
-          ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
-              steps.result_check.outputs.miss == 'true' && steps.result_budget.outputs.allow_save == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
-        with:
-          path: ${{ env.JONES_RESULT_CACHE_PATH }}
-          key: ${{ steps.result_cache.outputs.seed_key }}
-
-      - name: Check the restored main sample
-        id: seed_check
-        if: steps.seed_restore.outcome == 'success'
-        continue-on-error: true
-        env:
-          EXPECTED_KEY: ${{ steps.result_cache.outputs.seed_key }}
-          PR_PREFIX: ""
-          PRIMARY_KEY: ${{ steps.seed_restore.outputs.cache-primary-key }}
-          MATCHED_KEY: ${{ steps.seed_restore.outputs.cache-matched-key }}
-          CACHE_HIT: ${{ steps.seed_restore.outputs.cache-hit }}
-        run: *check_result_restore
-
       - name: Test
         id: tests
         env:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
           T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
           JONES_SERVER_SHARD_TIMINGS_PATH: ${{ runner.temp }}/server-timings.ndjson
+          # The advisory cold/warm comparison consumes a serial control.
+          JONES_SERVER_FRESH_CONTROL: >-
+            ${{ needs.linux_changes.outputs.server_cache_pilot == 'true' &&
+                (vars.JONES_SERVER_RESULT_CACHE != 'on' || needs.linux_changes.outputs.server_cache_eligible != 'true') }}
+          # Only an existing PR shard archive enters per-file run-rollout.
+          # Cold PR misses stay off run-rollout so hosted shards execute
+          # server-hosted-run.mjs in a single Vitest invocation.
           JONES_RESULT_CACHE_READY: >-
             ${{ github.event_name == 'pull_request' && steps.result_check.outcome == 'success' &&
-                (steps.result_check.outputs.key != '' || steps.seed_check.outcome == 'success') }}
-          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_check.outputs.key || steps.seed_check.outputs.key }}
+                steps.result_check.outputs.key != '' }}
+          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_check.outputs.key }}
           # Private parent for the checkout-ownership SQLite and filesystem cases,
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
@@ -1236,6 +1289,10 @@ jobs:
               echo "TEST_COMMAND=node scripts/jones/ci/server-result-cache.mjs run-rollout --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
               env -u JONES_SERVER_SHARD_TIMINGS_PATH VITE_CACHE_PATH="$JONES_RESULT_CACHE_PATH" VP_REMOTE_CACHE=off \
                 node scripts/jones/ci/server-result-cache.mjs run-rollout
+            elif [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux && "${ImageOS:-}" == ubuntu24 &&
+                    "$GITHUB_EVENT_NAME" == pull_request && "$JONES_SERVER_FRESH_CONTROL" != true ]]; then
+              echo "TEST_COMMAND=node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
+              node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
             else
               echo "Running the server shard fresh."
               ${{ env.TEST_COMMAND }}
@@ -1292,6 +1349,7 @@ jobs:
           name: server-timings-a${{ github.run_attempt }}-s${{ matrix.shard }}-of-${{ strategy.job-total }}
           path: |
             ${{ runner.temp }}/server-timings.ndjson
+            ${{ runner.temp }}/hosted/server-timings.ndjson
             ${{ runner.temp }}/server-case-events.ndjson
             ${{ runner.temp }}/server-result-cache.json
           if-no-files-found: warn
@@ -2175,6 +2233,7 @@ jobs:
         lint,
         linux_changes,
         typecheck,
+        typecheck_writer,
         build,
         test,
         test_web,

@@ -42,6 +42,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
+import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -54,6 +56,7 @@ import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExec
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import * as Ownership from "../../serverOwnership.ts";
@@ -238,7 +241,7 @@ const fixture = <A, E>(
         const persistence = Layer.effectDiscard(
           Effect.gen(function* () {
             yield* Incarnation.bindOpen(open);
-            yield* runMigrations();
+            yield* withTestMigrationTemplate(runMigrations());
             yield* Incarnation.revalidateOpen(open);
           }),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })));
@@ -246,6 +249,9 @@ const fixture = <A, E>(
           EventStore.layer,
           ProjectionStore.layer,
           ProjectStore.layer,
+          // Upstream: the sink and manager track thread viewers and prepared compactions.
+          ThreadViewers.layer,
+          BackgroundCompactionService.layer,
         ).pipe(Layer.provideMerge(persistence));
         const sink = EventSink.layer.pipe(Layer.provideMerge(stores));
         let calls = 0;

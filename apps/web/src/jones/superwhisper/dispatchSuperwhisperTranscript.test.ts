@@ -13,7 +13,6 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import type { MouseEvent } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
   DraftId,
@@ -22,15 +21,17 @@ import {
 } from "../../composerDraftStore";
 import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
 import { toastManager } from "../../components/ui/toast";
+import { trackPendingDraftCheckout } from "../../lib/draftWorkspaceDefaults";
 import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
-import { armSuperwhisperTarget } from "./armSuperwhisperTarget";
+import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
-import { getDesktopSuperwhisperBridge } from "./superwhisperStore";
+import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 import {
+  armFixture,
   bridgeFixture,
   createdAt,
   deliveryFixture,
@@ -125,10 +126,10 @@ const environment = {
 type DispatchOptions = Parameters<typeof dispatchSuperwhisperTranscript>[1];
 type SendTurn = DispatchOptions["sendTurn"];
 
-function createOptions() {
+function createOptions(params: { environmentId?: string; threadId?: string } = {}) {
   const { bridge } = bridgeFixture();
   const navigate = vi.fn(async () => undefined);
-  const router = { state: { matches: [{ params: {} }] }, navigate };
+  const router = { state: { matches: [{ params }] }, navigate };
   const sendTurn = vi.fn<SendTurn>(async ({ beforeDispatch }) => {
     await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
     return AsyncResult.success({ sequence: 1 });
@@ -150,6 +151,7 @@ function newDraft(environmentId = localId) {
 }
 
 beforeEach(() => {
+  useSuperwhisperStore.getState().resetForTests();
   useComposerDraftStore.persist.clearStorage();
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
@@ -272,6 +274,12 @@ it.each([localId, remoteId])(
       "new-workstream",
       expect.any(Function),
     );
+    expect(options.navigate).not.toHaveBeenCalled();
+    vi.mocked(assignNewThreadWorkstream).mock.calls[0]![2]();
+    expect(options.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId },
+    });
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledExactlyOnceWith({
       armId: delivery.armId,
       deliveryId: delivery.deliveryId,
@@ -309,7 +317,7 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
       hasActionableProposedPlan: false,
     }),
   );
-  const options = createOptions();
+  const options = createOptions(ref);
   await dispatchSuperwhisperTranscript(deliveryFixture(target, "existing-busy"), options);
   expect(options.sendTurn).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -324,21 +332,162 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
     }),
   );
   expect(options.sendTurn.mock.calls[0]?.[0].input.bootstrap).toBeUndefined();
+  const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
+  expect(toast?.type).toBe("success");
+  expect(toast?.title).toBeDefined();
+  expect(toast?.description).toBeUndefined();
+  expect(toast?.timeout).toBe(2_500);
+  expect(toast?.actionProps).toBeUndefined();
+  expect(options.navigate).not.toHaveBeenCalled();
 });
 
-it("deduplicates concurrent deliveries and retries only a failed acknowledgement", async () => {
+it.each(["cancelled", "held", "expired"] as const)(
+  "ignores late deliveries for a %s arm",
+  async (state) => {
+    const { store, draftId, target } = newDraft();
+    const options = createOptions();
+    const delivery = deliveryFixture(target, `late-${state}`);
+    store.setPrompt(draftId, "Unchanged");
+    useSuperwhisperStore.getState().removeArm(delivery.armId, state);
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("Unchanged");
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+  },
+);
+
+it("honors a cancel click racing the transition to delivering", async () => {
+  const { store, draftId, target } = newDraft();
+  const options = createOptions();
+  vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+  const delivery = deliveryFixture(target, "cancel-delivering");
+  useSuperwhisperStore.getState().upsertArm({
+    ...armFixture(target),
+    state: "delivering",
+    deliveryId: delivery.deliveryId,
+  });
+  const cancelling = cancelSuperwhisperArm(delivery.armId);
+  await dispatchSuperwhisperTranscript(delivery, options);
+  await cancelling;
+  expect(options.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: delivery.armId });
+  expect(store.getComposerDraft(draftId)).toBeNull();
+  expect(options.sendTurn).not.toHaveBeenCalled();
+});
+
+it("preserves edits made while the draft checkout is pending without sending them", async () => {
+  const { store, draftId, target, project } = newDraft();
+  const options = createOptions();
+  const checkout = Promise.withResolvers<boolean>();
+  trackPendingDraftCheckout(draftId, scopeProjectRef(localId, project.id), checkout.promise);
+  const delivery = deliveryFixture(target, "edit-during-checkout");
+  const sending = dispatchSuperwhisperTranscript(delivery, options);
+  expect(store.getComposerDraft(draftId)?.prompt).toBe(delivery.text);
+  store.setPrompt(draftId, "Still editing");
+  checkout.resolve(true);
+  await sending;
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Still editing");
+  expect(prepareTurnAttachments).not.toHaveBeenCalled();
+  expect(options.sendTurn).not.toHaveBeenCalled();
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
+
+it("rolls back only the transcript when cancelled during preparation", async () => {
+  const { store, target, draftId } = newDraft();
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "cancel-preparing");
+  store.setPrompt(draftId, "Keep this  ");
+  vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+    useSuperwhisperStore.getState().removeArm(delivery.armId, "cancelled");
+    return [];
+  });
+  await dispatchSuperwhisperTranscript(delivery, options);
+  expect(prepareTurnAttachments).toHaveBeenCalledOnce();
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this  ");
+  expect(options.sendTurn).not.toHaveBeenCalled();
+  expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+});
+
+it("checks cancellation again at the prepared turn dispatch boundary", async () => {
+  const { store, target, draftId } = newDraft();
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "cancel-before-dispatch");
+  store.setPrompt(draftId, "Keep this");
+  const dispatched = vi.fn();
+  options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+    useSuperwhisperStore.getState().removeArm(delivery.armId, "cancelled");
+    await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+    dispatched();
+    return AsyncResult.success({ sequence: 1 });
+  });
+  await dispatchSuperwhisperTranscript(delivery, options);
+  expect(options.sendTurn).toHaveBeenCalledOnce();
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this");
+  expect(store.getDraftSession(draftId)?.promotedTo).toBeNull();
+});
+
+it("allows an in-flight delivery to finish after a delivered event", async () => {
   const { target } = newDraft();
   const options = createOptions();
-  options.bridge.acknowledgeDelivery.mockRejectedValueOnce(new Error("IPC interrupted"));
-  const delivery = deliveryFixture(target, "replayed-delivery");
-  await Promise.all([
-    dispatchSuperwhisperTranscript(delivery, options),
-    dispatchSuperwhisperTranscript(delivery, options),
-  ]);
+  const delivery = deliveryFixture(target, "already-delivered");
+  const inFlight = dispatchSuperwhisperTranscript(delivery, options);
+  useSuperwhisperStore.getState().removeArm(delivery.armId, "delivered");
+  await inFlight;
   await dispatchSuperwhisperTranscript(delivery, options);
+  expect(options.sendTurn).toHaveBeenCalledOnce();
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
+
+it.each(["rejected", "false"])(
+  "retries only the %s acknowledgement while the arm is still delivering",
+  async (failure) => {
+    const { target } = newDraft();
+    const options = createOptions();
+    const { bridge } = options;
+    if (failure === "rejected") {
+      bridge.acknowledgeDelivery.mockRejectedValueOnce(new Error("IPC interrupted"));
+    } else {
+      bridge.acknowledgeDelivery.mockResolvedValueOnce({ acknowledged: false });
+    }
+    const delivery = deliveryFixture(target, `replayed-delivery-${failure}`);
+    useSuperwhisperStore.getState().upsertArm({
+      ...armFixture(target),
+      state: "delivering",
+      deliveryId: delivery.deliveryId,
+    });
+    await Promise.all([
+      dispatchSuperwhisperTranscript(delivery, options),
+      dispatchSuperwhisperTranscript(delivery, options),
+    ]);
+    expect(bridge.getStatus).not.toHaveBeenCalled();
+    expect(bridge.acknowledgeDelivery).toHaveBeenCalledTimes(2);
+    expect(useSuperwhisperStore.getState().armsById).toEqual({});
+    await dispatchSuperwhisperTranscript(delivery, options);
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.sendTurn).toHaveBeenCalledTimes(1);
+    expect(bridge.acknowledgeDelivery).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("reconciles after bounded acknowledgement retries and only acknowledges a later replay", async () => {
+  const { target } = newDraft();
+  const options = createOptions();
+  const { bridge } = options;
+  const delivery = deliveryFixture(target, "ack-exhausted");
+  useSuperwhisperStore.getState().upsertArm({
+    ...armFixture(target),
+    state: "delivering",
+    deliveryId: delivery.deliveryId,
+  });
+  bridge.acknowledgeDelivery.mockResolvedValue({ acknowledged: false });
   await dispatchSuperwhisperTranscript(delivery, options);
-  expect(options.sendTurn).toHaveBeenCalledTimes(1);
-  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledTimes(2);
+  expect(bridge.acknowledgeDelivery).toHaveBeenCalledTimes(3);
+  expect(bridge.getStatus).toHaveBeenCalledOnce();
+  expect(useSuperwhisperStore.getState().armsById).toEqual({});
+  bridge.acknowledgeDelivery.mockResolvedValue({ acknowledged: true });
+  await dispatchSuperwhisperTranscript(delivery, options);
+  expect(bridge.acknowledgeDelivery).toHaveBeenCalledTimes(4);
+  expect(options.sendTurn).toHaveBeenCalledOnce();
 });
 
 it.each(["disconnected", "rejected"] as const)(
@@ -387,10 +536,11 @@ it.each(["disconnected", "rejected"] as const)(
       images: [image],
     });
     const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
-    expect(toast?.title).toBe("Couldn't send Superwhisper recording. Kept in draft.");
-    expect(toast?.actionProps?.children).toBe("Open draft");
-    toast?.actionProps?.onClick?.({} as MouseEvent<HTMLButtonElement>);
-    expect(options.navigate).toHaveBeenCalledWith({ to: "/draft/$draftId", params: { draftId } });
+    expect(toast?.type).toBe("error");
+    expect(toast?.description).toEqual(expect.any(String));
+    expect(toast?.timeout).toBeUndefined();
+    expect(toast?.actionProps).toBeUndefined();
+    expect(options.navigate).not.toHaveBeenCalled();
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
   },
 );

@@ -94,6 +94,21 @@ test("the Darwin server job is required when selected and may skip only when sel
   assert.deepEqual(failures(unexplained), [job]);
 });
 
+test("Check requires the active Typecheck route and authorizes a skip from the classifier", () => {
+  for (const [active, inactive] of [
+    ["typecheck", "typecheck_writer"],
+    ["typecheck_writer", "typecheck"],
+  ]) {
+    const results = green();
+    results.linux_changes.outputs[inactive] = "false";
+    results[inactive].result = "skipped";
+    assert.deepEqual(failures(results), []);
+
+    results[active].result = "skipped";
+    assert.deepEqual(failures(results), [active]);
+  }
+});
+
 function workflowJobs() {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
@@ -126,6 +141,11 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
   assert.match(jobs.server_cache_cold, /outputs\.server_cache_pilot == 'true'/);
   assert.match(jobs.server_cache_warm, /needs\.server_cache_cold\.result == 'success'/);
   assert.match(jobs.server_cache_warm, /needs\.test_server\.result == 'success'/);
+  assert.match(jobs.test_server, /^    runs-on: ubuntu-24\.04$/m);
+  assert.equal(
+    jobs.linux_changes.match(/^ +INPUT_SERVER_SHARDS: (.+)$/m)?.[1],
+    "${{ inputs.server_shards || '8' }}",
+  );
   assert.match(jobs.test_server, /vars\.JONES_SERVER_RESULT_CACHE == 'on'/);
   assert.match(jobs.test_server, /outputs\.server_cache_eligible == 'true'/);
   assert.match(
@@ -137,8 +157,10 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     /else\n +echo "Running the server shard fresh\."\n +\$\{\{ env\.TEST_COMMAND \}\}/,
   );
   assert.doesNotMatch(jobs.server_timings, /vars\.JONES_SERVER_RESULT_CACHE/);
-  for (const [job, output] of Object.entries(LINUX_GATES))
-    assert.ok(jobs[job].includes(`needs.linux_changes.outputs.${output} != 'false'`), job);
+  for (const [job, output] of Object.entries(LINUX_GATES)) {
+    const gate = job === "typecheck_writer" ? "== 'true'" : "!= 'false'";
+    assert.ok(jobs[job].includes(`needs.linux_changes.outputs.${output} ${gate}`), job);
+  }
   for (const [job, output] of Object.entries(NATIVE_GATES))
     assert.ok(jobs[job].includes(`needs.native_changes.outputs.${output} != 'false'`), job);
   assert.match(
@@ -159,10 +181,12 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     ["test_client_runtime", "client-runtime"],
   ])
     assert.ok(jobs[job].includes(`vp run --filter @t3tools/${packageName} test`));
-  assert.doesNotMatch(jobs.test_web, /matrix:|--shard/);
+  assert.match(jobs.test_web, /name: Test Web \$\{\{ matrix\.shard \}\}/);
+  assert.match(jobs.test_web, /fail-fast: false/);
+  assert.match(jobs.test_web, /shard: \[1, 2, 3, 4\]/);
   assert.equal(
     jobs.test_web.match(/^ +TEST_COMMAND: (.+)$/m)?.[1],
-    'vp run --filter @t3tools/web test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"',
+    'vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"',
   );
   for (const node of ["24.22.1", "26.8.2"]) {
     assert.ok(jobs.native_enrollment_qualification.includes(node));
@@ -170,52 +194,96 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
   }
 });
 
-test("server shards try only their PR prefix before a budgeted, exact main fallback", () => {
+test("Typecheck grants OIDC only to the canonical writer and shares one checkout bootstrap", () => {
+  const jobs = workflowJobs();
+  const mainPush =
+    /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' &&\s+github\.repository == 'Jones-Systems\/Jones-Code'/;
+  assert.match(jobs.typecheck_writer, mainPush);
+  assert.match(jobs.linux_changes, mainPush);
+  assert.match(jobs.linux_changes, /vars\.JONES_TASK_CACHE_URL != ''/);
+  assert.match(
+    jobs.linux_changes,
+    /secrets\.T3_TASK_CACHE_READ_TOKEN != '' && 'true' \|\| 'false'/,
+  );
+  assert.match(
+    jobs.typecheck_writer,
+    /\n    permissions:\n      contents: read\n      id-token: write\n/,
+  );
+  assert.match(jobs.typecheck_writer, /mode: read-write/);
+  assert.doesNotMatch(jobs.typecheck, /id-token:|mode: read-write/);
+  assert.match(jobs.typecheck, /github\.event_name == 'pull_request'/);
+  assert.match(
+    jobs.typecheck,
+    /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  );
+  assert.match(
+    jobs.typecheck,
+    /github\.actor != 'dependabot\[bot\]' && github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'/,
+  );
+  assert.match(
+    jobs.typecheck,
+    /vars\.JONES_TASK_CACHE_URL != '' && secrets\.T3_TASK_CACHE_READ_TOKEN \|\| ''/,
+  );
+  assert.match(jobs.typecheck, /- &typecheck_checkout\n        name: Checkout/);
+  assert.match(jobs.typecheck_writer, /- \*typecheck_checkout\n/);
+  assert.doesNotMatch(jobs.typecheck_writer, /JONES_CHECKOUT_DEPTH:/);
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === "typecheck" || name === "typecheck_writer") {
+      assert.match(job, /uses: \.\/\.github\/actions\/jones-setup-task-cache/);
+    } else {
+      assert.doesNotMatch(job, /uses: \.\/\.github\/actions\/jones-setup-task-cache/);
+    }
+  }
+});
+
+test("server shards enter result-cache rollout only on a verified PR archive hit and skip cold seed restores", () => {
   const job = workflowJobs().test_server;
   const steps = job.split(/^      - /m);
   const restores = steps.filter((step) => step.includes("uses: actions/cache/restore@"));
-  assert.equal(restores.length, 2);
-  const [pr, seed] = restores;
-  for (const step of restores) {
-    assert.match(step, /continue-on-error: true/);
-    assert.match(step, /timeout-minutes: 2\b/);
-    assert.match(step, /SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"/);
-    assert.match(step, /path: \$\{\{ env\.JONES_RESULT_CACHE_PATH \}\}/);
-  }
+  assert.equal(restores.length, 1);
+  const [pr] = restores;
+  assert.match(pr, /continue-on-error: true/);
+  assert.match(pr, /timeout-minutes: 2\b/);
+  assert.match(pr, /SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"/);
+  assert.match(pr, /path: \$\{\{ env\.JONES_RESULT_CACHE_PATH \}\}/);
   assert.match(pr, /if: steps\.result_cache\.outcome == 'success'/);
   assert.match(pr, /key: \$\{\{ steps\.result_cache\.outputs\.key \}\}/);
   assert.match(pr, /lookup-only: \$\{\{ github\.event_name == 'push' \}\}/);
   assert.match(pr, /restore-keys: \$\{\{ steps\.result_cache\.outputs\.prefix \}\}$/m);
   assert.doesNotMatch(pr, /seed_key/);
+  assert.equal(
+    steps.find((step) => step.includes("id: seed_restore\n")),
+    undefined,
+  );
+  assert.equal(
+    steps.find((step) => step.includes("id: seed_check\n")),
+    undefined,
+  );
+  const check = steps.find((step) => step.includes("id: result_check\n"));
+  assert.ok(check.includes("if: steps.result_restore.outcome == 'success'"));
+  assert.match(check, /continue-on-error: true/);
+  for (const output of ["cache-primary-key", "cache-matched-key", "cache-hit"])
+    assert.ok(check.includes(`steps.result_restore.outputs.${output}`));
   const prChecked =
     "github.event_name == 'pull_request' && steps.result_check.outcome == 'success'";
   const canSeed =
     "steps.result_check.outputs.miss == 'true' && steps.result_budget.outputs.allow_save == 'true'";
+  const budget = steps.find((step) => step.includes("id: result_budget\n"));
   assert.equal(
-    seed.match(/if: >-\s+\$\{\{ ([^}]+) \}\}/)[1].replace(/\s+/g, " "),
-    prChecked + " && " + canSeed,
+    budget.match(/if: >-\s+\$\{\{ ([^}]+) \}\}/)[1].replace(/\s+/g, " "),
+    "steps.result_check.outcome == 'success' && ((github.event_name == 'pull_request' && steps.result_check.outputs.key != '') || (github.event_name == 'push' && steps.result_check.outputs.miss == 'true'))",
   );
-  assert.match(seed, /key: \$\{\{ steps\.result_cache\.outputs\.seed_key \}\}/);
-  assert.doesNotMatch(seed, /restore-keys:|lookup-only:/);
-  for (const source of ["result", "seed"]) {
-    const check = steps.find((step) => step.includes(`id: ${source}_check\n`));
-    assert.ok(check.includes(`if: steps.${source}_restore.outcome == 'success'`));
-    assert.match(check, /continue-on-error: true/);
-    assert.match(check, /run: [*&]check_result_restore/);
-    for (const output of ["cache-primary-key", "cache-matched-key", "cache-hit"])
-      assert.ok(check.includes(`steps.${source}_restore.outputs.${output}`));
-  }
-  // A verified PR hit works without headroom. Only a completed seed check
-  // (including a clean second miss) may start a rollout without a PR hit.
+  // Only an existing verified PR archive hit enters per-file run-rollout;
+  // cold PR misses fall through to the single-invocation hosted runner.
   const ready = job.match(/JONES_RESULT_CACHE_READY: >-\s+\$\{\{ ([^}]+) \}\}/)[1];
-  assert.equal(
-    ready.replace(/\s+/g, " "),
-    prChecked +
-      " && (steps.result_check.outputs.key != '' || steps.seed_check.outcome == 'success')",
+  assert.equal(ready.replace(/\s+/g, " "), prChecked + " && steps.result_check.outputs.key != ''");
+  assert.match(
+    job,
+    /JONES_RESULT_CACHE_RESTORED_KEY: \$\{\{ steps\.result_check\.outputs\.key \}\}/,
   );
   assert.match(
     job,
-    /JONES_RESULT_CACHE_RESTORED_KEY: \$\{\{ steps\.result_check\.outputs\.key \|\| steps\.seed_check\.outputs\.key \}\}/,
+    /node scripts\/jones\/ci\/server-hosted-run\.mjs --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/,
   );
   const main = steps.find((step) => step.includes("id: result_seed\n"));
   assert.ok(main.replace(/\s+/g, " ").includes(canSeed));
@@ -227,7 +295,8 @@ test("server shards try only their PR prefix before a budgeted, exact main fallb
 
 test("the workflow distinguishes prefix hits, clean misses and unusable result archives", (t) => {
   const job = workflowJobs().test_server;
-  const block = job.match(/run: &check_result_restore \|\n((?: {10}.*\n)+)/)[1];
+  const checkStep = job.split(/^      - /m).find((step) => step.includes("id: result_check\n"));
+  const block = checkStep.match(/run: \|\n((?: {10}.*\n)+)/)[1];
   const script = block.replace(/^ {10}/gm, "");
   const scratch = mkdtempSync(join(tmpdir(), "jones-result-restore-"));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));

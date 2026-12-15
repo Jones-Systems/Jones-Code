@@ -57,7 +57,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly binaryPath: string;
   readonly directory: string;
   readonly serverPassword?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment?: NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv>;
   readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntime.OpenCodeRuntimeError>;
   /**
    * Owners that replace one another, such as one provider instance rebuilt by the registry, or
@@ -199,6 +199,10 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   const startServer = (creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        // Read at each spawn so a setting change reaches the next server without a rebuild.
+        const environment = Effect.isEffect(input.environment)
+          ? yield* input.environment
+          : input.environment;
         const serverScope = yield* Scope.make();
         const hooks = input.authority?.creationHooks ?? creationHooks;
         const failed: { attempt?: OpenCodeRuntime.FailedOpenCodeServerAttempt } = {};
@@ -212,7 +216,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
                 ...(input.serverPassword !== undefined
                   ? { serverPassword: input.serverPassword }
                   : {}),
-                ...(input.environment ? { environment: input.environment } : {}),
+                ...(environment ? { environment } : {}),
                 ...(input.verify ? { verify: input.verify } : {}),
                 // The runtime leaves the attempt's cleanup to the retirement below, so a stalled
                 // finalizer never holds the owner lock.
