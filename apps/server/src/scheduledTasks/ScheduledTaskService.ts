@@ -29,7 +29,10 @@ import {
 } from "../jones/updates/UpdateAdmissionFence.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
-import { assertScheduledTarget } from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
+import {
+  assertScheduledTarget,
+  makeScheduledGate,
+} from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
 import { RetirementError } from "../jones/workspaceRetirement/Receipts.ts";
 import {
   CommandId,
@@ -613,6 +616,7 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const withScheduledGate = yield* makeScheduledGate;
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
     // since stopped being a repository, still carry a worktree strategy. Selected tracked
@@ -809,7 +813,7 @@ export const layer = Layer.effect(
               const current = yield* findTask(task.id);
               if (current?.enabled) yield* assertScheduledTarget(sql, current);
             }
-            return yield* sql<{ task_id: string }>`
+            yield* sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -923,6 +927,10 @@ export const layer = Layer.effect(
                   : taskError("Schedule task not found.", { taskId: task.id }),
               ),
             );
+            // The UPSERT can retain a thread bound by a concurrent first run,
+            // including on a previously disabled schedule.
+            if (task.enabled && task.threadId === null && task.threadMode !== "new_thread")
+              yield* assertScheduledTarget(sql, yield* loadTask(task.id));
           }),
         )
         .pipe(
@@ -1145,12 +1153,18 @@ export const layer = Layer.effect(
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
-        yield* sql`
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const bound = yield* sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
+          RETURNING task_id
         `;
+            if (bound.length) yield* assertScheduledTarget(sql, yield* loadTask(task.id));
+          }),
+        );
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
       },
@@ -1301,16 +1315,18 @@ export const layer = Layer.effect(
       if (cwd === undefined) return "Could not find the project folder for the gate script.";
       const shell = (yield* HostProcess.isWindows) ? "cmd.exe" : "/bin/sh";
       const runIn = (folder: string) =>
-        processRunner.value.run({
-          command: shell,
-          args: [script],
-          shell: true,
-          cwd: folder,
-          timeout: GATE_TIMEOUT,
-          timeoutBehavior: "timedOutResult",
-          maxOutputBytes: 4096,
-          outputMode: "truncate",
-        });
+        withScheduledGate(task.id, folder, (admittedCwd) =>
+          processRunner.value.run({
+            command: shell,
+            args: [script],
+            shell: true,
+            cwd: admittedCwd,
+            timeout: GATE_TIMEOUT,
+            timeoutBehavior: "timedOutResult",
+            maxOutputBytes: 4096,
+            outputMode: "truncate",
+          }),
+        );
       const result = yield* runIn(cwd).pipe(
         // Storage cleanup removes a thread's worktree but keeps its path; only the run recreates it.
         Effect.catchTags({

@@ -11,6 +11,7 @@ import {
 } from "../nativeCreation/NativeCreationPreparation.ts";
 import { overlaps } from "../ordinaryCheckout/CheckoutTarget.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { assertWritable } from "../workspaceRetirement/Receipts.ts";
 import {
   DeletionAdmissionBinding,
   DeletionAdmissionWitnessBinding,
@@ -62,7 +63,7 @@ export const reservationGuard = (sql: SqlClient.SqlClient) =>
   sql`SELECT json('deletion reservation open: ' || COALESCE(effect_id, ''))
     FROM jones_deletion_worktree_admissions WHERE state!='completed' LIMIT 1`;
 
-/** SQL only. Every hook executes this against its owning writer transaction.
+/** Every hook executes against its owning writer transaction.
  * It refuses changes to a reserved snapshot; it grants no deletion authority. */
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -235,6 +236,14 @@ export const make = Effect.gen(function* () {
   const assertProject = Effect.fn("DeletionWriterFence.assertProject")(function* (
     event: ApplicationProjectEvent,
   ) {
+    // Retirement rereads the project projection after acquiring its exclusion.
+    // A later registration must check that same exclusion before it commits.
+    if (event.type !== "project.deleted") {
+      const paths = (event.payload.trackedFolders ?? []).map((folder) => folder.path);
+      if (event.payload.workspaceRoot !== undefined) paths.push(event.payload.workspaceRoot);
+      if (paths.length && (yield* hasTable("jones_workspace_retirement_state")))
+        yield* assertWritable(sql, paths);
+    }
     if (
       event.type !== "project.created" &&
       event.type !== "project.deleted" &&
@@ -251,7 +260,7 @@ export const make = Effect.gen(function* () {
             ? []
             : [event.payload.workspaceRoot],
     });
-  });
+  }, Effect.mapError(fenceError));
   const hasOpenReservation = Effect.fn("DeletionWriterFence.hasOpenReservation")(function* () {
     if (!(yield* hasTable("jones_deletion_worktree_admissions"))) return false;
     const rows =

@@ -24,8 +24,9 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-14 by the write mode of `ToolCatalog.golden.test.ts`
-from `f0a896aed0` with persistent thread checklists. This adds the input schemas
-for `t3_thread_checklist_read` and `t3_thread_checklist_update`.
+from the merge of `f135124839` into `cb6deb32ed`. The 186 tools include
+`t3_worktree_retirement` for #970, the only addition to main. The catalog
+retains both persistent thread checklist tools and all existing visibility rules.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
