@@ -10,7 +10,7 @@ const MAX_META_BYTES = 1_048_576;
 
 type ReadFailureKind = "missing" | "invalid" | "transient";
 type FileRead =
-  | { readonly kind: "ready"; readonly bytes: Buffer }
+  | { readonly kind: "ready"; readonly bytes: Buffer; readonly mtimeMs: number }
   | { readonly kind: ReadFailureKind };
 type SafeStats =
   | { readonly kind: "ready"; readonly stats: NodeFS.Stats }
@@ -89,7 +89,7 @@ export async function readRegularFileSafe(filePath: string, maxBytes: number): P
     ) {
       return { kind: "transient" };
     }
-    return { kind: "ready", bytes: buffer.subarray(0, offset) };
+    return { kind: "ready", bytes: buffer.subarray(0, offset), mtimeMs: after.mtimeMs };
   } catch (error) {
     return { kind: fsFailure(error) };
   } finally {
@@ -124,6 +124,7 @@ interface RecordingMetadata {
   readonly languageModelName: string | null;
   readonly modeName: string | null;
   readonly modelName: string | null;
+  // Superwhisper 2.18.5 stores duration in milliseconds (6420 for 6.42 seconds).
   readonly duration: number | null;
   readonly datetime: string | null;
   readonly processingTime: number | null;
@@ -131,8 +132,10 @@ interface RecordingMetadata {
 
 interface RecordingFiles {
   readonly hasRecordingFiles: boolean;
+  readonly bothMissing: boolean;
   readonly wavStats: WavStats | null;
   readonly metaSha256: string | null;
+  readonly metaMtimeMs: number | null;
   readonly wavObserved: boolean;
   readonly metaObserved: boolean;
 }
@@ -152,9 +155,11 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       : null;
   const files = {
     hasRecordingFiles: wavStats !== null || meta.kind === "ready" || meta.kind === "transient",
+    bothMissing: wav.kind === "missing" && meta.kind === "missing",
     wavStats,
     wavObserved: wav.kind === "ready" || wav.kind === "missing",
     metaObserved: meta.kind === "ready" || meta.kind === "missing",
+    metaMtimeMs: meta.kind === "ready" ? meta.mtimeMs : null,
     metaSha256:
       meta.kind === "ready"
         ? NodeCrypto.createHash("sha256").update(meta.bytes).digest("hex")

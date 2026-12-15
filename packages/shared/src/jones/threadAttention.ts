@@ -97,7 +97,8 @@ export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeS
   const parkAtIdle =
     backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
     thread.status !== "failed";
-  if (thread.latestRunId === null && !parkAtIdle) {
+  // A provider-native subagent's work has no run; the server reports it as activity alone.
+  if (thread.latestRunId === null && !parkAtIdle && thread.activityRunStatus == null) {
     return null;
   }
   const status = parkAtIdle ? "idle" : (thread.activityRunStatus ?? thread.status);
@@ -295,9 +296,11 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
   ) {
     return null;
   }
+  // A link card still asks the user after the run that posted it ends.
   return (
-    (isChildRunLive(thread) ? requestOf(thread) : null) ??
-    (waitsOnUser(thread) ? "user_input" : null)
+    (isChildRunLive(thread) || thread.pendingRuntimeRequest?.userOnly === true
+      ? requestOf(thread)
+      : null) ?? (waitsOnUser(thread) ? "user_input" : null)
   );
 }
 

@@ -335,9 +335,17 @@ installed-source and plan correlation. A relayed receipt must match that origina
 intent and the previous receipt's legal transition; it can establish that host's
 outcome, never Laptop health. Launcher handoff acceptance, target receipt
 completion and a fresh host observation are distinct evidence. Current capability
-and freshness govern dispatch even when an older receipt remains visible. Each
-Install reviews the exact current stage and revalidates it before dispatch;
-Download and the automatic runner never install.
+and freshness govern dispatch even when an older receipt remains visible.
+
+The review binds each auto-install choice to one plan, its selected environments
+and the exact build. The server runner still needs an open Laptop gate before
+requesting a host install. Laptop has its own capability, `laptopAutoInstall`.
+Only the native callback that completed a new plan download can initiate its
+automatic install. The coordinator requires the handle created by that operation,
+unchanged build and generation, and a fresh admissible clone-or-copy preflight.
+It consumes the choice when reserving the install, then checks the reservation
+and activation evidence before dispatch. Reopening a journal or finding an
+existing stage never starts a Laptop install. Ambiguous results stay held.
 
 An expired grant with no receipt is fenced with the full original start intent.
 If never accepted, its tombstone preserves the real action, source and correlation,
@@ -541,7 +549,7 @@ source evidence or weakening native review requirements.
 
 Desktop preparation uses an admission handshake after transfer and hashing but
 before mount/copy. Main records admission durably before permitting the worker to
-continue. User Stop is limited to transfer and signals only that disposable
+continue. Download Stop is limited to transfer and signals only that disposable
 captured group, never the app, backend or installer. A result, IPC error or PID
 alone does not establish exit. On restart, a validated retained stage or positive
 captured-worker absence can reconcile transfer; admitted copy work without a
@@ -549,6 +557,43 @@ validated stage remains held even after worker exit. Recovery review is bound to
 native target-owned preflight and negotiated helper support before quiescing.
 A cold staged Laptop can obtain this bound preflight without creating a plan or
 reservation; only a later reviewed start authorizes installation.
+
+The running desktop supplies the warm activation helper. A writable plan
+advertises `migrationLimit: 1`. The [CLI and app](../user/updating.md#control-laptop-startup-time)
+can set 1–1800 whole seconds for one Laptop attempt. A pre-download CLI
+selection binds to the local environment, active generation and exact release
+artifact. Plan revision checks protect concurrent edits. Reservation consumes
+the choice and forwards `--migration-seconds` privately to `--activate`.
+Omission retains 900 seconds and the legacy `--extended-migration` selects 1800. Older installed helpers retain their original deadlines for the update
+that replaces them. The recovery journal and receipt formats stay unchanged.
+
+The helper measures elapsed time from candidate launch on a monotonic clock.
+It owns a private Unix socket keyed by UID and canonical home, separate from
+the desktop socket and recovery inventory. Live extensions and confirmed stops
+must name the environment, transaction and random trial binding. The activation
+thread deduplicates accepted increments, caps the total at 1800 seconds and
+checks for stop and expiry after receipt and writer verification, immediately
+before manifest publication. An accepted stop enters the existing guarded
+failure path. Missing writer or startup evidence can hold recovery. A queued
+request, missing reply or helper exit cannot prove rollback.
+
+Configured SQLite startup records a best-effort forecast in
+`runtime/jones-migration-timing.json` before pending migration work and records
+actual durations and signed errors as results become known. Retention is eight
+runs, up to 512 steps per run and 2 MiB total. Local medians use successful
+samples in the same database size band by owner, preview status and migration
+ID or explicitly comparable class. The large-database priors for upstream 133
+and 134 come from one observed Laptop run. Other uncalibrated estimates carry
+unknown confidence. Jones and preview batches mark provisional successes as
+rolled back on transaction failure. Interrupted records can remain planned.
+The history contains no SQL, paths, payloads or raw errors. These advisory
+measurements have no role in readiness, deadline or recovery decisions.
+
+For paired rollback the helper invokes the candidate's packaged server with
+`__jones-native-authority-transition` before normal CLI startup. The candidate
+verifies its build and the local store identity, fences the store before database
+replacement, then advances its generation only with the matching guard. A lost
+reply holds recovery for reconciliation.
 
 A helper failure proved to precede state pairing and app swap can return
 `rolled-back` with `preEffect` evidence: the original app and state are unchanged.

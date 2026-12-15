@@ -245,7 +245,7 @@ export const makeTerminalPublisher = Effect.gen(function* () {
         const ids = new Set(stored.map((record) => record.event.id));
         for (const event of entry.publication.input.events) {
           const mayFilter =
-            entry.publication.input.guardPendingUserInputCancellations === true &&
+            entry.publication.input.guardPendingRequestCancellations === true &&
             (event.type === "runtime-request.updated" ||
               event.type === "node.updated" ||
               event.type === "turn-item.updated") &&

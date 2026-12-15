@@ -223,6 +223,7 @@ interface StartThreadBootstrap {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
+    readonly plainProjectBaseBranch?: string;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
     readonly repositories?: ReadonlyArray<{ readonly path: string }>;
@@ -313,6 +314,7 @@ export interface ForkSideChatInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly title?: string;
+  readonly digestOnly?: boolean;
 }
 
 export interface MergeThreadBackInput extends CommandMetadata {
@@ -962,6 +964,7 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
   if (
     prepareWorktree !== undefined &&
     prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.plainProjectBaseBranch === undefined &&
     prepareWorktree.baseFreshness === undefined &&
     input.serverResolvesWorktreeBase !== true
   ) {
@@ -996,6 +999,9 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
                 : { baseRef: prepareWorktree.baseBranch }),
+              ...(prepareWorktree.plainProjectBaseBranch === undefined
+                ? {}
+                : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
               ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
               ...(prepareWorktree.baseFreshness === undefined
                 ? {}
@@ -1431,7 +1437,7 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
 });
 
 /**
- * Forks the thread's latest stable point into a hidden side chat; works while it runs. A fork
+ * Opens a hidden side chat with recent activity or the latest stable context. A fork
  * lost to the socket is resent, so a retry cannot leave the first, empty side chat behind.
  */
 export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(function* (
@@ -1445,7 +1451,7 @@ export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(functi
       creationSource: input.creationSource ?? "web",
       sourceThreadId: input.sourceThreadId,
       targetThreadId: input.targetThreadId,
-      sourcePoint: { type: "latest_stable" },
+      sourcePoint: input.digestOnly ? { type: "side_chat_digest" } : { type: "latest_stable" },
       sideChat: true,
       ...(input.title === undefined ? {} : { title: input.title }),
     }),

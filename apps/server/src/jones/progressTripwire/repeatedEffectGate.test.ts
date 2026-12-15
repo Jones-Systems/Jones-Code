@@ -3,7 +3,7 @@ import {
   deriveScopeKey,
   type EvaluateTripwiresInput,
   type TripwireRepeatedEffect,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 

@@ -11,6 +11,7 @@ import {
   ITEM_ICON_CLASS,
   type CommandPaletteActionItem,
 } from "../../components/CommandPalette.logic";
+import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
@@ -25,11 +26,14 @@ export function usePopoutCommandPaletteItems(
   activeThreadRef: ScopedThreadRef | null,
 ): ReadonlyArray<CommandPaletteActionItem> {
   const gt = useGT();
+  const activeArrangement = useFocusModeSessionStore((state) => state.activeArrangement);
   const left = usePopoutSlotStore((state) => state.left);
   const right = usePopoutSlotStore((state) => state.right);
   const openThreadInSlot = usePopoutSlotStore((state) => state.openThreadInSlot);
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
   const slots = { left, right };
+  const availableSlots: ReadonlyArray<PopoutSlotName> =
+    activeArrangement === "left-aligned" ? ["right"] : ["left", "right"];
 
   const openItem = (slot: PopoutSlotName): CommandPaletteActionItem | null => {
     if (
@@ -73,7 +77,8 @@ export function usePopoutCommandPaletteItems(
     };
   };
 
-  return [openItem("left"), openItem("right"), closeItem("left"), closeItem("right")].flatMap(
-    (item) => item ?? [],
-  );
+  return [
+    ...availableSlots.map((slot) => openItem(slot)),
+    ...availableSlots.map((slot) => closeItem(slot)),
+  ].flatMap((item) => item ?? []);
 }

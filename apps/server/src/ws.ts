@@ -4,7 +4,9 @@ import {
   historyMirrorSocketLayer,
 } from "./jones/historyMirror/rpcHandlers.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
+import { threadChecklistRpcHandlers } from "./jones/threadChecklists/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
+import { setThreadAlwaysShow } from "./jones/workstreams/personal/alwaysShowEvents.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
 import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.ts";
@@ -203,6 +205,7 @@ import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
+  SHELL_EVENT_BATCH_SIZE,
   applyShellStreamWireOptions,
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
@@ -277,6 +280,7 @@ import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -336,7 +340,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
-import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
+import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
@@ -1244,7 +1248,7 @@ function projectFileFailureContext(
 const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
-const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation);
+const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation.RpcInstrumentation);
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
 // the group, so its type cost grows with handlers × RPCs. Near 200 methods that
@@ -1732,7 +1736,16 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
   },
 );
 
-const SHELL_EVENT_BATCH_SIZE = 512;
+// Subscribers receive the same committed object. Share the compact identity, so
+// neither slow consumers nor reads waiting on SQLite keep transcript bodies alive.
+const liveShellEvents = new WeakMap<ApplicationStoredEvent, ShellApplicationEvent>();
+const projectLiveShellEvent = (stored: ApplicationStoredEvent) => {
+  const existing = liveShellEvents.get(stored);
+  if (existing) return existing;
+  const compact = toShellApplicationEvent(stored);
+  liveShellEvents.set(stored, compact);
+  return compact;
+};
 
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
@@ -1881,7 +1894,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         toShellStream(
           applicationEvents.streamProjectedApplicationEvents({
             afterSequence,
-            project: toShellApplicationEvent,
+            project: projectLiveShellEvent,
             filter: filterSubagentTranscript,
           }),
         ),
@@ -2181,6 +2194,22 @@ export const layerWsRpc = (
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
+      const withMcpFailures = (
+        providers: ReadonlyArray<ServerProvider>,
+        failures: Effect.Success<typeof mcpSessions.startupFailures>,
+      ) =>
+        failures.length === 0
+          ? providers
+          : providers.map((provider) => {
+              const mcpStartupFailures = failures.flatMap(({ instanceId, ...failure }) =>
+                instanceId === provider.instanceId ? [failure] : [],
+              );
+              return mcpStartupFailures.length === 0
+                ? provider
+                : { ...provider, mcpStartupFailures };
+            });
       const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
       const analytics = yield* AnalyticsService.AnalyticsService;
       const originProps = clientAnalyticsProps;
@@ -2623,7 +2652,13 @@ export const layerWsRpc = (
             keybindingsConfig: options.omitKeybindings
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
-            currentProviders: providerRegistry.getProviders,
+            currentProviders: canManageProviders
+              ? Effect.zipWith(
+                  providerRegistry.getProviders,
+                  mcpSessions.startupFailures,
+                  withMcpFailures,
+                )
+              : providerRegistry.getProviders,
             currentSettings: settingsForClients,
             environment: serverEnvironment.getDescriptor,
             auth: serverAuth.getDescriptor(),
@@ -2849,6 +2884,7 @@ export const layerWsRpc = (
       const handlers = ServerWsRpcGroup.of({
         ...(yield* RepoFreshnessWs.make()),
         [WS_METHODS.issuesList]: (input) => issues.list(input),
+        [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
         [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
@@ -2865,6 +2901,7 @@ export const layerWsRpc = (
         ...(yield* dispatcherRpcHandlers),
         ...(yield* historyMirrorRpcHandlers),
         ...(yield* attentionInboxRpcHandlers(currentSession)),
+        ...(yield* threadChecklistRpcHandlers()),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
           personalWorkstreams.members(workstreamId),
@@ -2876,6 +2913,30 @@ export const layerWsRpc = (
             markRoutedUnseen: false,
           }),
         "workstreamsPersonal.acknowledgeRouted": personalWorkstreams.acknowledgeRouted,
+        "workstreamsPersonal.setAlwaysShow": (input) =>
+          setThreadAlwaysShow(input, {
+            getThreadSettledOverride: (threadId) =>
+              orchestrationEngine.getThreadProjection(threadId).pipe(
+                Effect.map((projection) => projection.thread.settledOverride),
+                Effect.orElseSucceed(() => null),
+              ),
+            unsettleThread: (threadId, commandId) =>
+              startup
+                .enqueueCommand(
+                  orchestrationEngine.dispatch({
+                    type: "thread.unsettle",
+                    commandId,
+                    threadId,
+                    reason: "user",
+                  }),
+                )
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                ),
+            makeCommandId: () => serverCommandId("workstreams-always-show-unsettle"),
+            setAlwaysShow: personalWorkstreams.setAlwaysShow,
+          }),
         "workstreamsPersonal.request": personalWorkstreams.requestOperation,
         "workstreamsPersonal.cancel": personalWorkstreams.cancelOperation,
         "workstreamsPersonal.fleet": workstreamFleet.manage,
@@ -3271,70 +3332,74 @@ export const layerWsRpc = (
                   resolveLaunchAutoAccount(input, threadLaunch, request).pipe(
                     Effect.provide(autoLaunchContext),
                     Effect.flatMap(({ modelSelection, binding, workspace }) =>
-                      threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
-                        Effect.tap((workspaceStrategy) =>
-                          threadLaunch.checkWorktreeBase({
+                      Effect.gen(function* () {
+                        const projectCheckStartedAt =
+                          input.workspaceStrategy.type === "worktree" &&
+                          input.workspaceStrategy.baseRef === undefined
+                            ? DateTime.formatIso(yield* DateTime.now)
+                            : undefined;
+                        const workspaceStrategy =
+                          yield* threadLaunch.resolveClientWorkspaceStrategy(input);
+                        yield* threadLaunch.checkWorktreeBase({
+                          commandId: input.commandId,
+                          projectId: input.projectId,
+                          workspaceStrategy,
+                        });
+                        return yield* withAccountLaunchBinding(
+                          ThreadMessageIntake.launchThread({
+                            ...(projectCheckStartedAt && { projectCheckStartedAt }),
                             commandId: input.commandId,
+                            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                            ...(input.reuseExistingThread === undefined
+                              ? {}
+                              : { reuseExistingThread: input.reuseExistingThread }),
                             projectId: input.projectId,
-                            workspaceStrategy,
+                            title: input.title,
+                            ...(input.generateTitle === undefined
+                              ? {}
+                              : { generateTitle: input.generateTitle }),
+                            modelSelection,
+                            runtimeMode: input.runtimeMode,
+                            interactionMode: input.interactionMode,
+                            workspaceStrategy:
+                              workspaceStrategy.type === "existing_worktree" &&
+                              workspace?.worktreePath != null
+                                ? { ...workspaceStrategy, worktreePath: workspace.worktreePath }
+                                : workspaceStrategy,
+                            ...(input.group === undefined ? {} : { group: input.group }),
+                            ...(workspaceStrategy.type === "worktree" &&
+                            workspaceStrategy.baseFreshness === "fetch-now" &&
+                            currentSession.scopes.includes(AuthSourceControlWriteScope)
+                              ? { syncPrimaryOnFreshFetch: true as const }
+                              : {}),
+                            ...(input.initialMessage === undefined
+                              ? {}
+                              : {
+                                  initialMessage: {
+                                    ...(input.initialMessage.messageId === undefined
+                                      ? {}
+                                      : { messageId: input.initialMessage.messageId }),
+                                    text: input.initialMessage.text,
+                                    attachments: input.initialMessage.attachments,
+                                    ...(input.initialMessage.context === undefined
+                                      ? {}
+                                      : { context: input.initialMessage.context }),
+                                  },
+                                }),
+                            createdBy: "user",
+                            creationSource: input.creationSource ?? "web",
                           }),
-                        ),
-                        Effect.flatMap((workspaceStrategy) =>
-                          withAccountLaunchBinding(
-                            ThreadMessageIntake.launchThread({
-                              commandId: input.commandId,
-                              ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                              ...(input.reuseExistingThread === undefined
-                                ? {}
-                                : { reuseExistingThread: input.reuseExistingThread }),
-                              projectId: input.projectId,
-                              title: input.title,
-                              ...(input.generateTitle === undefined
-                                ? {}
-                                : { generateTitle: input.generateTitle }),
-                              modelSelection,
-                              runtimeMode: input.runtimeMode,
-                              interactionMode: input.interactionMode,
-                              workspaceStrategy:
-                                workspaceStrategy.type === "existing_worktree" &&
-                                workspace?.worktreePath != null
-                                  ? { ...workspaceStrategy, worktreePath: workspace.worktreePath }
-                                  : workspaceStrategy,
-                              ...(input.group === undefined ? {} : { group: input.group }),
-                              ...(workspaceStrategy.type === "worktree" &&
-                              workspaceStrategy.baseFreshness === "fetch-now" &&
-                              currentSession.scopes.includes(AuthSourceControlWriteScope)
-                                ? { syncPrimaryOnFreshFetch: true as const }
-                                : {}),
-                              ...(input.initialMessage === undefined
-                                ? {}
-                                : {
-                                    initialMessage: {
-                                      ...(input.initialMessage.messageId === undefined
-                                        ? {}
-                                        : { messageId: input.initialMessage.messageId }),
-                                      text: input.initialMessage.text,
-                                      attachments: input.initialMessage.attachments,
-                                      ...(input.initialMessage.context === undefined
-                                        ? {}
-                                        : { context: input.initialMessage.context }),
-                                    },
-                                  }),
-                              createdBy: "user",
-                              creationSource: input.creationSource ?? "web",
-                            }),
-                            input.commandId,
-                            binding,
-                          ).pipe(
-                            Effect.provideService(
-                              AutoLaunchIntent,
-                              request === undefined
-                                ? undefined
-                                : { request, ...(workspace === undefined ? {} : { workspace }) },
-                            ),
+                          input.commandId,
+                          binding,
+                        ).pipe(
+                          Effect.provideService(
+                            AutoLaunchIntent,
+                            request === undefined
+                              ? undefined
+                              : { request, ...(workspace === undefined ? {} : { workspace }) },
                           ),
-                        ),
-                      ),
+                        );
+                      }),
                     ),
                     Effect.provide(intakeContext),
                   ),
@@ -3398,6 +3463,13 @@ export const layerWsRpc = (
                         cause,
                       }),
                     ThreadLaunchBaseRefError: (cause) =>
+                      new OrchestrationV2ThreadLaunchError({
+                        commandId: input.commandId,
+                        projectId: input.projectId,
+                        message: cause.message,
+                        cause,
+                      }),
+                    ThreadLaunchBaseRefRequiredError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
                         projectId: input.projectId,
@@ -4478,7 +4550,7 @@ export const layerWsRpc = (
         [WS_METHODS.vcsRefreshBranch]: (input) =>
           vcsStatusBroadcaster.refreshBranchStatus(input).pipe(Effect.asVoid),
         [WS_METHODS.subscribeVcsStatus]: (input) => vcsStatusBroadcaster.streamStatus(input),
-        [WS_METHODS.subscribeWorktreeSetup]: (input) => worktreeSetupTracker.stream(input.threadId),
+        [WS_METHODS.subscribeWorktreeSetup]: (input) => worktreeSetupTracker.stream(input),
         [WS_METHODS.worktreeSetupCancel]: (input) =>
           worktreeSetupTracker
             .cancel(input.threadId)
@@ -4818,6 +4890,14 @@ export const layerWsRpc = (
                 (providers, sources) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
               ).pipe(
+                (updates) =>
+                  canManageProviders
+                    ? Stream.zipLatestWith(
+                        updates,
+                        mcpSessions.startupFailureChanges,
+                        withMcpFailures,
+                      )
+                    : updates,
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
                   workspaceSnapshotsOnDemand
@@ -5124,6 +5204,13 @@ export const layer = Layer.unwrap(
         const ackWindow = parseSocketAckWindow(
           url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
         );
+        // Retain the subscription across admission and RPC startup. Both session lookups use
+        // committed SQLite readers, so a busy writer cannot hold the upgrade.
+        const invalidation = yield* sessions.watchInvalidation(
+          session.sessionId,
+          session.proofKeyThumbprint,
+        );
+        if (invalidation === null) return yield* failEnvironmentAuthInvalid("invalid_credential");
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5145,7 +5232,10 @@ export const layer = Layer.unwrap(
                         })
                         .pipe(Effect.ignore);
                 }),
-                rpcInstrumentationLayer,
+                RpcInstrumentation.makeRpcInstrumentationLayer({
+                  userAgent: request.headers["user-agent"],
+                  surface: clientAnalyticsProps.surface,
+                }),
               ),
             ),
             Effect.forkScoped,
@@ -5242,25 +5332,26 @@ export const layer = Layer.unwrap(
             }),
           ),
         );
+        // Finish the committed check after RPC setup, before starting connection bookkeeping
+        // or allowing the HTTP effect to upgrade the socket.
+        if (!(yield* invalidation.admit))
+          return yield* failEnvironmentAuthInvalid("invalid_credential");
         return yield* Effect.acquireUseRelease(
           // Jones: counts the socket without waiting for the database; its client hints and
-          // presence are written after the upgrade. awaitInvalidation below still closes the
-          // socket when its session is revoked or expires.
+          // presence are written off the upgrade path.
           sessions.markConnected(session.sessionId, clientPresentation),
           () =>
             Effect.raceFirst(
+              Effect.as(invalidation.wait, HttpServerResponse.empty()),
               framedRpcWebSocketHttpEffect,
-              sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
-                Effect.as(HttpServerResponse.empty()),
-                Effect.catchTags({
-                  SessionCredentialVerificationError: (error) =>
-                    failEnvironmentInternal("internal_error", error),
-                }),
-              ),
             ),
           () => sessions.markDisconnected(session.sessionId),
         );
       }).pipe(
+        Effect.catchTags({
+          SessionCredentialVerificationError: (error) =>
+            failEnvironmentInternal("internal_error", error),
+        }),
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
           EnvironmentInternalError: HttpServerRespondable.toResponse,

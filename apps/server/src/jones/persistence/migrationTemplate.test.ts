@@ -1,3 +1,7 @@
+/* oxlint-disable effecttsgo/node-builtin-import -- shared template stores are synchronous temporary directories. */
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -7,11 +11,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
 import {
+  decodeStoredTemplate,
+  encodeStoredTemplate,
   fingerprintDatabase,
   isTestMigrationTemplateEnabled,
   makeMigrationTemplate,
   REGENERATED_SEED_COLUMNS,
+  type Template,
 } from "./migrationTemplate.ts";
+import { makeDirectoryStore, sha256 } from "./migrationTemplateStore.ts";
 
 // A fresh database prepared like Sqlite.layerSetup prepares one before migrating.
 const inFreshDatabase = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -154,3 +162,214 @@ it.effect("a database that already has schema runs the real migrations", () =>
     assert.isAbove(result.tables.effect_sql_migrations?.length ?? 0, 0);
   }),
 );
+
+// A template instance holds what one test process keeps in memory, so two instances that share a
+// store stand in for two processes of one run.
+const withStoreDirectory = <A, E, R>(use: (directory: string) => Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() =>
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-migration-template-test-")),
+    ),
+    use,
+    (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+  );
+
+const sharedStore = (directory: string, sources = "sources") => ({
+  store: makeDirectoryStore(directory),
+  sourceDigest: sha256(sources),
+});
+
+// Counts how often a template ran the real migrations.
+const countedMigrations = () => {
+  let runs = 0;
+  return {
+    migrate: Effect.suspend(() => {
+      runs += 1;
+      return runMigrations();
+    }),
+    runs: () => runs,
+  };
+};
+
+const storedFiles = (directory: string) =>
+  NodeFS.readdirSync(directory).map((name) => NodePath.join(directory, name));
+
+const migratedReference = inFreshDatabase(
+  collectLogs(runMigrations()).pipe(
+    // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- keeps the order of the other cases
+    Effect.flatMap(({ entries }) =>
+      fingerprintDatabase().pipe(Effect.map((fingerprint) => ({ entries, fingerprint }))),
+    ),
+  ),
+);
+
+it.effect("a later process restores the stored template without running migrations", () =>
+  withStoreDirectory((directory) =>
+    Effect.gen(function* () {
+      const migrated = yield* migratedReference;
+
+      const first = makeMigrationTemplate(sharedStore(directory));
+      const firstRuns = countedMigrations();
+      yield* inFreshDatabase(first.wrap(firstRuns.migrate));
+      assert.equal(firstRuns.runs(), 1);
+      assert.equal(first.source(), "migration");
+      assert.lengthOf(storedFiles(directory), 1);
+
+      // Regenerated seed columns are evaluated on restore, never stored.
+      const stored = JSON.parse(NodeFS.readFileSync(storedFiles(directory)[0]!, "utf8"));
+      for (const seed of stored.seeds) {
+        for (const column of Object.keys(REGENERATED_SEED_COLUMNS[seed.name] ?? {})) {
+          assert.notInclude(seed.columns, `"${column}"`, `${seed.name}.${column}`);
+        }
+      }
+
+      const second = makeMigrationTemplate(sharedStore(directory));
+      const secondRuns = countedMigrations();
+      const restored = yield* inFreshDatabase(
+        collectLogs(second.wrap(secondRuns.migrate)).pipe(
+          // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- keeps the order of the other cases
+          Effect.flatMap(({ entries }) =>
+            Effect.all({ fingerprint: fingerprintDatabase(), rows: seededRows }).pipe(
+              Effect.map((result) => ({ ...result, entries })),
+            ),
+          ),
+        ),
+      );
+      assert.equal(secondRuns.runs(), 0);
+      assert.equal(second.source(), "store");
+      assert.equal(second.status(), "verified");
+      assert.deepStrictEqual(restored.fingerprint, migrated.fingerprint);
+      assert.deepStrictEqual(restored.entries, migrated.entries);
+      for (const [table, columns] of Object.entries(REGENERATED_SEED_COLUMNS)) {
+        for (const row of restored.rows[table] ?? []) {
+          for (const column of Object.keys(columns))
+            assert.isString(row[column], `${table}.${column}`);
+        }
+      }
+
+      // The second process stored nothing new; its later databases restore from memory.
+      assert.lengthOf(storedFiles(directory), 1);
+      const again = yield* inFreshDatabase(
+        second.wrap(secondRuns.migrate).pipe(Effect.andThen(fingerprintDatabase())),
+      );
+      assert.equal(secondRuns.runs(), 0);
+      assert.deepStrictEqual(again, migrated.fingerprint);
+    }),
+  ),
+);
+
+it.effect("changed migration sources or a corrupt stored file run the real migrations", () =>
+  withStoreDirectory((directory) =>
+    Effect.gen(function* () {
+      const migrated = yield* migratedReference;
+      yield* inFreshDatabase(makeMigrationTemplate(sharedStore(directory)).wrap(runMigrations()));
+
+      // Different sources select a different key, so nothing stored for the old ones applies.
+      const changed = makeMigrationTemplate(sharedStore(directory, "changed sources"));
+      const changedRuns = countedMigrations();
+      yield* inFreshDatabase(changed.wrap(changedRuns.migrate));
+      assert.equal(changedRuns.runs(), 1);
+      assert.equal(changed.source(), "migration");
+      assert.lengthOf(storedFiles(directory), 2);
+
+      for (const file of storedFiles(directory)) NodeFS.writeFileSync(file, '{"format":1,"obj');
+      const afterCorruption = makeMigrationTemplate(sharedStore(directory));
+      const corruptRuns = countedMigrations();
+      const result = yield* inFreshDatabase(
+        afterCorruption.wrap(corruptRuns.migrate).pipe(Effect.andThen(fingerprintDatabase())),
+      );
+      assert.equal(corruptRuns.runs(), 1);
+      assert.deepStrictEqual(result, migrated.fingerprint);
+
+      // The process that migrated replaced the corrupt file, so the next one restores again.
+      const next = makeMigrationTemplate(sharedStore(directory));
+      const nextRuns = countedMigrations();
+      yield* inFreshDatabase(next.wrap(nextRuns.migrate));
+      assert.equal(nextRuns.runs(), 0);
+      assert.equal(next.source(), "store");
+    }),
+  ),
+);
+
+it.effect("a stored template that does not restore its fingerprint falls back to migrations", () =>
+  withStoreDirectory((directory) =>
+    Effect.gen(function* () {
+      const migrated = yield* migratedReference;
+      yield* inFreshDatabase(makeMigrationTemplate(sharedStore(directory)).wrap(runMigrations()));
+      // Drop one index: the file still decodes, but the restore no longer reproduces it.
+      const [file] = storedFiles(directory);
+      const stored = JSON.parse(NodeFS.readFileSync(file!, "utf8"));
+      const index = stored.objects.findIndex(
+        (object: { type: string; sql: string | null }) =>
+          object.type === "index" && object.sql !== null,
+      );
+      assert.isAtLeast(index, 0);
+      stored.objects.splice(index, 1);
+      NodeFS.writeFileSync(file!, JSON.stringify(stored));
+
+      const template = makeMigrationTemplate(sharedStore(directory));
+      const runs = countedMigrations();
+      const result = yield* inFreshDatabase(
+        collectLogs(template.wrap(runs.migrate)).pipe(
+          // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- keeps the order of the other cases
+          Effect.flatMap(({ entries }) =>
+            fingerprintDatabase().pipe(Effect.map((fingerprint) => ({ entries, fingerprint }))),
+          ),
+        ),
+      );
+      assert.equal(runs.runs(), 1);
+      assert.equal(template.status(), "disabled");
+      assert.deepStrictEqual(result.fingerprint, migrated.fingerprint);
+      assert.deepStrictEqual(result.entries, migrated.entries);
+    }),
+  ),
+);
+
+it("stored templates carry blobs and nested log values exactly and refuse what JSON cannot", () => {
+  const template: Template = {
+    objects: [
+      { type: "table", name: "t", tbl_name: "t", sql: "CREATE TABLE t (v BLOB)" },
+      { type: "index", name: "sqlite_autoindex_t_1", tbl_name: "t", sql: null },
+    ],
+    shadow: new Set(["t_data"]),
+    seeds: new Map([
+      [
+        "t",
+        {
+          name: "t",
+          columns: ["rowid", '"v"'],
+          rows: [
+            [1, new Uint8Array([0, 1, 254, 255])],
+            [2, null],
+            [3, "text"],
+            [4, 1.5],
+          ],
+        },
+      ],
+    ]),
+    fingerprint: '{"objects":[]}',
+    logs: [
+      {
+        level: "Info",
+        message: ["done", ["001_A", "002_B"], { b: "not a blob", o: { nested: true } }],
+        annotations: { migration: "001_A", count: 2 },
+      },
+    ],
+  };
+  const stored = encodeStoredTemplate(template);
+  assert.deepStrictEqual(decodeStoredTemplate(JSON.parse(JSON.stringify(stored))), template);
+
+  for (const message of [[new Error("cause")], [Number.NaN], [-0], [1n]]) {
+    assert.isUndefined(
+      encodeStoredTemplate({ ...template, logs: [{ level: "Info", message, annotations: {} }] }),
+    );
+  }
+  assert.isUndefined(decodeStoredTemplate({ ...(stored as object), format: 2 }));
+  assert.isUndefined(
+    decodeStoredTemplate({
+      ...(stored as object),
+      logs: [{ level: "All", message: ["x"], annotations: { o: {} } }],
+    }),
+  );
+  assert.isUndefined(decodeStoredTemplate({ ...(stored as object), seeds: [{ name: "t" }] }));
+});

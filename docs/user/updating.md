@@ -15,13 +15,29 @@ machines, then the small **Done** to apply your selection. Escape or collapsing
 the panel discards an unfinished edit. Selection applies to this plan and does
 not change host enrollment.
 
-Choose **Download on Laptop**, then **Install on Laptop** when ready. Downloading
-never installs. Other selected machines wait until the native Laptop installation
-has committed and passed its health verification before they download, stage or
-install. Their downloads can then begin; every installation still needs its own
-review and confirmation. A machine that cannot participate shows the reason.
-Enrolled hosts receive this plan's build only through plan selection; enrollment
-alone does not include them.
+Before **Download on Laptop**, choose **Auto-install all when downloaded** or
+turn on auto-install for individual machines, including Laptop. You can also
+open **Install options** beside the update button in Settings. Each checkbox
+applies to this build and plan only. Leave a machine unchecked to review its
+installation manually. Installing on Laptop restarts Jones Code and can
+interrupt active work.
+
+Set **Laptop migration limit (seconds)** before downloading or when reviewing
+a staged Laptop install. Enter 180 for three minutes. The default is 900
+seconds (15 minutes). You can choose any whole number from 1 to 1800.
+This covers the new app's entire startup, including migrations and readiness
+checks. Very short limits can trigger rollback even when migrations are fast.
+The installer finishes as soon as readiness is verified and can fail early
+if the new app exits. Estimates never increase the limit automatically.
+You can also [set the limit or add time from the CLI](#control-laptop-startup-time).
+
+Laptop installs automatically only when this download created the verified
+stage and a fresh recovery check allows a clone or a full copy. If the check
+fails, the app was interrupted or the build was already staged, open Laptop
+and review the install manually. Other selected machines wait for Laptop to
+restart and verify the build. Keep the desktop app running and connected
+after restart so the remaining machines can proceed. A machine that needs
+attention shows the reason.
 
 Each machine shows one status, such as **Up to date**, **Updated**, **Lagging
 behind** or **Needs review**. Operation IDs, codes and exact builds are under the
@@ -203,6 +219,80 @@ Closing ends the old plan's queue and leaves installed builds, staged downloads
 and follower settings in place. The next plan starts with **Laptop** only.
 Use **Edit** to include other machines.
 
+### Control Laptop startup time
+
+On Laptop, check for updates in the running app so it knows the target build.
+Before downloading, set a limit for the next attempt. This example allows
+three minutes. Add `--target-version "$version"` to require the exact version
+you expect. Check the returned build and seconds before proceeding.
+
+```sh
+t3 jones updates migration set --seconds 180 --json
+```
+
+This saves the choice without starting a download, install or restart. It
+applies only to this Laptop and build, including an existing eligible plan.
+An explicit edit in the app replaces it. Set a new value for a retry.
+The **currently running** app must support custom limits. A newer CLI alone
+cannot change a fixed timer in an older app. Older versions may still show
+the 30-minute checkbox or use a fixed startup window.
+
+While the new app is starting, you can contact the detached installer even
+when the desktop and server are unavailable. Use the same account and home
+throughout. For a custom home, pass `--base-dir "$home"` to each command.
+
+```sh
+t3 jones updates migration status --json
+```
+
+Check the target and use the returned `environmentId`, `transactionId` and
+`trialId` for that attempt. The 90-second checkpoint is informational.
+When available, `migrationEstimate` shows the original forecast for this
+attempt's database work in milliseconds, including the count of steps with
+unknown confidence. It is a total estimate, so avoid treating it as time
+remaining. A null value means there is no matching forecast yet.
+To add two minutes to the **same** attempt before its deadline, run
+
+```sh
+t3 jones updates migration extend --environment-id "$environmentId" \
+  --transaction-id "$transactionId" --trial-id "$trialId" \
+  --request-id more-time-1 --seconds 120 --json
+```
+
+The total can reach 1800 seconds. Use a fresh request ID for each action.
+Reusing an accepted extension's ID with identical arguments during that trial
+does not add time twice. To request a stop before commit, run
+
+```sh
+t3 jones updates migration stop --environment-id "$environmentId" \
+  --transaction-id "$transactionId" --trial-id "$trialId" \
+  --request-id stop-1 --confirm --json
+```
+
+An accepted stop prevents commit. Recovery still has to verify that it can
+safely restore the previous app and data. It may pause for manual review.
+A lost reply or unavailable installer leaves the outcome unknown. After the
+helper exits, run `t3 jones install doctor --json` on the Laptop without
+`--fix`. Match the **warm** entry in `transactions` by the exact
+`transactionId` from status. Check its phase, classification and diagnostics.
+If inspection is busy, the entry is missing or the outcome is unproved,
+keep the attempt on hold. An old version showing in **Install status** alone
+does not prove recovery.
+
+Read the most recent local migration forecasts and measurements offline with
+
+```sh
+t3 jones updates migration history --json
+```
+
+The incoming backend calculates its forecast at startup when it knows which
+migrations are pending. Each step includes its migration ID, source, confidence,
+prediction, outcome and measured time when available. A positive `errorMs`
+means the migration ran longer than predicted. Unknown-confidence values are
+rough placeholders. A planned run may still be running or may have been
+interrupted. These timings cover database work only. They cannot establish
+whether the update committed.
+
 ### Inspect or recover from the command line
 
 Use a Jones Code CLI that lists `jones updates` in its help. Run it as the
@@ -318,11 +408,12 @@ with no existing state has no existing-data backup to claim.
 ## Update everything at once
 
 The sidebar update action lists the connected machines and providers it can
-update, with a reason for anything skipped. Jones machines are handed to
-**Install status**, where Laptop verification and each install review still
-apply. They remain visible in the confirmation and results. Provider updates
-and other supported server updates keep their existing flow; a Jones plan does
-not install Laptop from a bulk restart countdown.
+update, with a reason for anything skipped. In **Review updates**, choose a
+build and include the Jones machines you want. Laptop goes first. Choose
+auto-install for all eligible machines or individually, then confirm the
+download. Selecting a different build clears the automatic choices. Track
+the plan in **Install status**. Provider updates and other supported server
+updates keep their existing flow.
 
 Server updates can interrupt running threads. The confirmation counts the
 threads a restart will interrupt and how many can resume afterwards. See
@@ -332,8 +423,8 @@ threads a restart will interrupt and how many can resume afterwards. See
 
 Jones desktop builds can download and verify the newest main build while you work.
 Turn on **Settings → General → Prepare updates in the background**; it is off by
-default. The app never installs a build on its own. Choose **Install** when you are
-ready.
+default. Background preparation only downloads and verifies the build.
+Choose **Install** when you are ready.
 
 A build is prepared after it has been the newest for about ten minutes, so a quick
 series of builds downloads only the last one. A newer build can replace an

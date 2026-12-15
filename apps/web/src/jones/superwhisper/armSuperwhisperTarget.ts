@@ -10,7 +10,11 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { m } from "../../i18n/messages";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
-import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
+import {
+  getDesktopSuperwhisperBridge,
+  resolveSuperwhisperTargetKey,
+  useSuperwhisperStore,
+} from "./superwhisperStore";
 
 // The desktop can announce the cancellable arm before its setup call returns.
 export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = false) {
@@ -20,7 +24,7 @@ export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = fa
   const current = useSuperwhisperStore.getState();
   const pending = current.pendingByTarget[key];
   if (!pending || current.armIdByTargetKey[key] !== arm.armId) return;
-  if (pending.phase === "cancel-requested" && arm.state !== "delivering") {
+  if (pending.phase === "cancel-requested") {
     void cancelSuperwhisperArm(arm.armId);
   } else if (pending.phase === "starting") {
     store.clearPending(key, pending.id);
@@ -28,7 +32,7 @@ export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = fa
 }
 
 export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: AnyRouter) {
-  const key = getSuperwhisperTargetKey(target);
+  const key = resolveSuperwhisperTargetKey(target);
   const store = useSuperwhisperStore.getState();
   const pending = store.pendingByTarget[key];
   if (pending) {
@@ -45,7 +49,7 @@ export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: Any
 export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
   const bridge = getDesktopSuperwhisperBridge();
   if (!bridge) return;
-  const targetKey = getSuperwhisperTargetKey(target);
+  const targetKey = resolveSuperwhisperTargetKey(target);
   const store = useSuperwhisperStore.getState();
   if (store.pendingByTarget[targetKey] || store.armIdByTargetKey[targetKey]) return;
   const id = Symbol();
@@ -74,16 +78,22 @@ export async function cancelSuperwhisperArm(armId: string) {
   const bridge = getDesktopSuperwhisperBridge();
   const store = useSuperwhisperStore.getState();
   const arm = store.armsById[armId];
-  if (!bridge || !arm || arm.state === "delivering") return;
+  if (!bridge || !arm) return;
   const key = getSuperwhisperTargetKey(arm.target);
+  // A click from the previous render can race the native transition to delivering.
   if (store.pendingByTarget[key]?.phase === "cancelling") return;
   const id = Symbol();
-  store.setPending(key, { id, phase: "cancelling" });
+  store.setPending(key, { id, phase: "cancelling", armId });
+  let reconcile = false;
   try {
     const result = await bridge.cancel({ armId });
-    if (result.arm) store.upsertArm(result.arm);
-    else store.removeArm(armId);
+    if (result.cancelled || !result.arm) store.removeArm(armId, "cancelled");
+    else {
+      store.upsertArm(result.arm, true);
+      reconcile = true;
+    }
   } catch (error) {
+    reconcile = true;
     toastManager.add(
       stackedThreadToast({
         type: "error",
@@ -93,5 +103,7 @@ export async function cancelSuperwhisperArm(armId: string) {
     );
   } finally {
     store.clearPending(key, id);
+    // Replay any delivery suppressed by this optimistic cancellation.
+    if (reconcile) useSuperwhisperStore.getState().reconcile?.();
   }
 }

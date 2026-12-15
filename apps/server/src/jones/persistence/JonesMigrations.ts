@@ -123,6 +123,8 @@ import JonesMigration0191 from "./Migrations/191_JonesHistoryMirrorControlPlane.
 import JonesMigration0192 from "./Migrations/192_JonesUnreleasedWorkspaceClaims.ts";
 import JonesMigration0193 from "./Migrations/193_JonesLinkedSendOrigins.ts";
 import JonesMigration0194 from "./Migrations/194_JonesLinkedSendRejections.ts";
+import JonesMigration0195 from "./Migrations/195_JonesWorkstreamAlwaysShow.ts";
+import JonesMigration0196 from "./Migrations/196_JonesThreadChecklists.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -220,6 +222,8 @@ export const jonesMigrationEntries = [
   [192, "UnreleasedWorkspaceClaims", JonesMigration0192],
   [193, "LinkedSendOrigins", JonesMigration0193],
   [194, "LinkedSendRejections", JonesMigration0194],
+  [195, "WorkstreamAlwaysShow", JonesMigration0195],
+  [196, "ThreadChecklists", JonesMigration0196],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

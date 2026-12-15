@@ -42,6 +42,7 @@ import {
   writeFocusModePreferences,
 } from "../focusMode/focusModePreferences";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
@@ -60,8 +61,14 @@ const alpha = threadWithHistory("Alpha", 1);
 const beta = threadWithHistory("Beta", 1);
 const gamma = threadWithHistory("Gamma", 1);
 
-async function renderWorkspace(focus: boolean) {
-  writeFocusModePreferences({ manualFocusModeEnabled: focus });
+async function renderWorkspace(
+  focus: boolean,
+  options?: { readonly layout?: FocusModeLayoutPreference },
+) {
+  writeFocusModePreferences({
+    manualFocusModeEnabled: focus,
+    ...(options?.layout === undefined ? {} : { focusModeLayout: options.layout }),
+  });
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
   usePopoutSlotStore.getState().openThreadInSlot("left", scopeThreadRef(ENVIRONMENT_ID, beta.id));
   usePopoutSlotStore.getState().openThreadInSlot("right", scopeThreadRef(ENVIRONMENT_ID, gamma.id));
@@ -145,7 +152,7 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
   await using _fixture = workspaceFixture();
   await page.viewport(1920, 1080);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   for (const [side, thread] of [
     ["left", beta],
@@ -233,7 +240,7 @@ it("keeps details open alongside the chat and stacks them clear of narrow chats"
   await using _fixture = workspaceFixture();
   await page.viewport(3840, 1080);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
   const canvas = () =>
@@ -295,7 +302,7 @@ it("restores the gutter draft and Details after the main panel takes over", asyn
   await using _fixture = workspaceFixture();
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
   await page.elementLocator(gammaComposer()!).click();
@@ -366,7 +373,7 @@ it("leaves room for the active title alongside unavailable host status in Focus 
   await using _fixture = workspaceFixture();
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
   // The main chat's header; each pop-out's top bar is built the same way.
   const mainHeader = "[data-chat-header]:not([data-jones-popout-header])";
   const status = () => document.querySelector(`${mainHeader} [role="status"]`);
@@ -440,7 +447,7 @@ it("shows subagent hover details beside the hovered icon in left, main, and righ
   const rightThread = withSubagent("Gamma");
 
   using _environment = installFakeEnvironment([mainThread, leftThread, rightThread]);
-  await using _screen = await renderWorkspace(true);
+  await using _screen = await renderWorkspace(true, { layout: "centered" });
 
   await expect
     .poll(() => document.querySelectorAll('[data-v2-item-type="subagent"]').length)

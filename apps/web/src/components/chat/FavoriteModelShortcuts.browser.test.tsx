@@ -183,21 +183,30 @@ describe("provider account shortcuts", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("uses the existing exact-instance draft memory and updates account selection on rerender", async () => {
+  it("previews and selects the current model or the remembered fallback", async () => {
     await using _fixture = await setupTest();
     const otherId = ProviderInstanceId.make("codex_personal");
     const other = { ...entries[0]!, instanceId: otherId, displayName: "Personal" };
-    await render({
-      instanceEntries: [...entries, other],
+    const props = {
+      model: "third",
       rememberedSelections: { [otherId]: { instanceId: otherId, model: "second" } },
-    });
+    };
+    await render({ ...props, instanceEntries: [...entries, other] });
     const button = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Personal: Second model"]',
+      'button[aria-label="Personal: Third model"]',
     )!;
+    expect(button.title).toBe("Personal: Third model");
     await act(() => button.click());
-    expect(onSelect).toHaveBeenCalledWith(otherId, "second");
+    expect(onSelect).toHaveBeenLastCalledWith(otherId, "third");
+
+    const limited = { ...other, models: other.models.filter((model) => model.slug !== "third") };
+    await render({ ...props, instanceEntries: [...entries, limited] });
+    expect(button.getAttribute("aria-label")).toBe("Personal: Second model");
+    expect(button.title).toBe("Personal: Second model");
+    await act(() => button.click());
+    expect(onSelect).toHaveBeenLastCalledWith(otherId, "second");
     await render({
-      instanceEntries: [...entries, other],
+      instanceEntries: [...entries, limited],
       activeInstanceId: otherId,
       model: "second",
     });

@@ -75,7 +75,7 @@ async function chromeFixture(options: { readonly viewport: number; readonly focu
 
 describe("Focus Mode pop-out chrome", () => {
   it("puts an occupied gutter's pane flush with the window top and keeps a drag strip only on an empty gutter", async () => {
-    await using _fixture = await chromeFixture({ viewport: 1512, focus: true });
+    await using _fixture = await chromeFixture({ viewport: 1920, focus: true });
     usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-left"));
     await using _screen = await render(
       <FocusShell>
@@ -103,7 +103,7 @@ describe("Focus Mode pop-out chrome", () => {
   });
 
   it("publishes the gutters as the main workspace's insets while Focus Mode is active, and clears them when it ends", async () => {
-    await using _fixture = await chromeFixture({ viewport: 1512, focus: true });
+    await using _fixture = await chromeFixture({ viewport: 1920, focus: true });
     const app = (
       <FocusShell>
         <div data-testid="core" />
@@ -119,6 +119,27 @@ describe("Focus Mode pop-out chrome", () => {
 
     await screen.unmount();
     expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("");
+    expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
+  });
+
+  it("mounts only the right gutter and publishes only the right inset in left-aligned laptop Focus Mode", async () => {
+    await using _fixture = await chromeFixture({ viewport: 1512, focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", threadRef("thread-left"));
+    await using screen = await render(
+      <FocusShell>
+        <div data-testid="core" />
+      </FocusShell>,
+    );
+
+    expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+    expect(document.querySelector('[data-testid="pane-left"]')).toBeNull();
+    const right = rect('[data-focus-gutter="right"]').width;
+    expect(right).toBe(680);
+    expect(document.querySelector('[data-jones-gutter-drag-strip="right"]')).not.toBeNull();
+    expect(rootProperty(MAIN_LEFT_INSET_PROPERTY)).toBe("");
+    expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("680px");
+
+    await screen.unmount();
     expect(rootProperty(MAIN_RIGHT_INSET_PROPERTY)).toBe("");
   });
 

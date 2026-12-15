@@ -20,6 +20,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../../config.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import { canonicalJson } from "../../remoteDelegation/shared.ts";
+import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 import * as AutoRouteStore from "../autoRoute/AutoRouteStore.ts";
 import * as Protocol from "./fleetProtocol.ts";
 import {
@@ -121,6 +122,10 @@ export class PersonalWorkstreams extends Context.Service<
     readonly acknowledgeRouted: (
       input: P.AcknowledgeRoutedPersonalWorkstreamInput,
     ) => WorkstreamEffect<P.AcknowledgeRoutedPersonalWorkstreamResult>;
+    readonly setAlwaysShow: (
+      input: P.SetPersonalWorkstreamAlwaysShowInput,
+    ) => WorkstreamEffect<P.SetPersonalWorkstreamAlwaysShowResult>;
+    readonly notifyChanged: () => Effect.Effect<void>;
     readonly assign: (
       input: P.AssignPersonalWorkstreamInput,
       options?: AssignOptions,
@@ -196,6 +201,7 @@ const isPersonalError = Schema.is(P.WorkstreamsPersonalError);
 const decodeDefinition = Schema.decodeEffect(P.PersonalWorkstream);
 const decodeAssignment = Schema.decodeEffect(P.AssignPersonalWorkstreamInput);
 const decodeRoutedAcknowledgment = Schema.decodeEffect(P.AcknowledgeRoutedPersonalWorkstreamInput);
+const decodeSetAlwaysShow = Schema.decodeEffect(P.SetPersonalWorkstreamAlwaysShowInput);
 const decodeOperationRequest = Schema.decodeEffect(P.RequestPersonalWorkstreamOperation);
 const decodeFleetDefinition = Schema.decodeEffect(Schema.fromJsonString(P.PersonalWorkstream));
 const decodeScopes = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -217,6 +223,7 @@ const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
     .getEnvironmentId;
   const invalidations = yield* PubSub.sliding<void>(1);
+  const tables = makeJonesTablePresence(sql);
   const autoRoute = yield* AutoRouteStore.make;
   const fleet = makeWorkstreamFleetStore(sql);
   const fleetObservationKey = (value: string) =>
@@ -984,6 +991,16 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const autoAssignments = yield* autoRoute.currentAutoAssignments();
+          const hasAlwaysShowTable = yield* tables("jones_personal_workstream_always_show");
+          const alwaysShow = hasAlwaysShowTable
+            ? yield* sql<P.PersonalWorkstreamAlwaysShow>`
+                SELECT s.thread_id AS threadId, s.updated_at AS updatedAt
+                FROM jones_personal_workstream_always_show s
+                JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
+                WHERE t.deleted_at IS NULL
+                  AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+                ORDER BY s.updated_at ASC, s.thread_id ASC`
+            : undefined;
           const fleetState = yield* fleetSnapshot;
           const fleetProposals = fleetState?.role === "authority" ? [] : yield* fleet.proposals;
           return {
@@ -1002,6 +1019,7 @@ const make = Effect.gen(function* () {
                 AND a.revision=r.assignment_revision
               JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
               WHERE t.deleted_at IS NULL`,
+            ...(alwaysShow === undefined ? {} : { alwaysShow }),
             importIssue,
             supportsNameIcons: true as const,
             supportsSnooze: true as const,
@@ -1204,6 +1222,51 @@ const make = Effect.gen(function* () {
         ),
       ),
   );
+  const setAlwaysShow = Effect.fn("PersonalWorkstreams.setAlwaysShow")(
+    (input: P.SetPersonalWorkstreamAlwaysShowInput) =>
+      decodeSetAlwaysShow(input).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+        Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
+        Effect.flatMap((valid) =>
+          write(
+            Effect.gen(function* (): Effect.fn.Return<
+              P.SetPersonalWorkstreamAlwaysShowResult,
+              SqlError | P.WorkstreamsPersonalError
+            > {
+              if (!(yield* exists(valid.threadId)))
+                return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });
+              if (!(yield* tables("jones_personal_workstream_always_show")))
+                return yield* new P.WorkstreamsPersonalError({ code: "storage_unavailable" });
+              if (valid.alwaysShow) {
+                const existing = yield* sql<{ updatedAt: string }>`
+                  SELECT updated_at AS updatedAt
+                  FROM jones_personal_workstream_always_show
+                  WHERE thread_id = ${valid.threadId}`;
+                if (existing[0]) {
+                  return {
+                    alwaysShow: true,
+                    updatedAt: existing[0].updatedAt,
+                    sequence: yield* sequence(),
+                  };
+                }
+                const updatedAt = yield* now;
+                yield* sql`INSERT INTO jones_personal_workstream_always_show (thread_id, updated_at)
+                  VALUES (${valid.threadId}, ${updatedAt})`;
+                yield* bump();
+                return { alwaysShow: true, updatedAt, sequence: yield* sequence() };
+              }
+              const deleted = yield* sql<{ thread_id: string }>`
+                DELETE FROM jones_personal_workstream_always_show
+                WHERE thread_id = ${valid.threadId}
+                RETURNING thread_id`;
+              if (deleted.length > 0) yield* bump();
+              return { alwaysShow: false, updatedAt: null, sequence: yield* sequence() };
+            }),
+          ),
+        ),
+      ),
+  );
+  const notifyChanged = () => PubSub.publish(invalidations, undefined).pipe(Effect.asVoid);
   const readThread = Effect.fn("PersonalWorkstreams.readThread")((id: ThreadId) =>
     sql
       .withTransaction(
@@ -1345,6 +1408,8 @@ const make = Effect.gen(function* () {
     assign,
     assignAutomatically,
     acknowledgeRouted,
+    setAlwaysShow,
+    notifyChanged,
     readThread,
     // Subscription acquisition precedes even the first consistent snapshot read.
     changes: Stream.unwrap(

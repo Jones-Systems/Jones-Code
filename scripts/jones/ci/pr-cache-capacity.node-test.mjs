@@ -23,6 +23,24 @@ const main = {
   last_accessed_at: "2026-11-18T05:00:00Z",
 };
 const other = { ...main, id: 4, ref: "refs/heads/topic", size_in_bytes: 5 };
+const version = "a".repeat(64);
+const digest = "b".repeat(64);
+const store = { ...a, key: `vite-plus-Linux-x64-pnpm-${digest}`, version, size_in_bytes: 80 };
+const shared = { ...main, key: store.key, version };
+const result = {
+  ...a,
+  id: 5,
+  key: `jones-server-results-v1-pr-1-${digest}-123-1`,
+  version,
+  created_at: "2026-11-18T08:00:00.123456Z",
+  size_in_bytes: 5,
+};
+const newer = {
+  ...result,
+  id: 6,
+  key: `jones-server-results-v1-pr-1-${digest}-123-2`,
+  created_at: "2026-11-18T08:00:00.123457Z",
+};
 
 function fixture(...pages) {
   const total_count = pages.flat().length;
@@ -55,6 +73,86 @@ NodeTest.test("counts all cache scopes and evicts the least recently used PR cac
     evict: [{ id: 2, ref: b.ref, bytes: 20 }],
   });
   NodeAssert.deepEqual(calls.slice(1), [["--method", "DELETE", `${repo}/2`]]);
+});
+
+NodeTest.test("uses superseded results when they can spare a large PR store backed by main", () => {
+  // 200 bytes across two pages, including 5 superseded bytes and an 80-byte copy.
+  const { api, calls } = fixture([b, result, store], [newer, shared]);
+  const ids = (limit) => managePrCaches(api, { limit }).evict.map(({ id }) => id);
+  NodeAssert.deepEqual(ids(200), []);
+  NodeAssert.deepEqual(ids(195), [result.id]);
+  NodeAssert.deepEqual(ids(194), [store.id]);
+  NodeAssert.deepEqual(ids(115), [store.id, result.id]);
+  NodeAssert.deepEqual(ids(114), [store.id, result.id, b.id]);
+  NodeAssert.equal(calls.length, 5);
+});
+
+NodeTest.test("rechecks the shortfall before taking a second store", () => {
+  const key = store.key.replace("x64", "arm64");
+  const arm = { ...store, key, id: 7 };
+  const { api } = fixture([arm, shared, result, newer], [store, { ...shared, key, id: 8 }]);
+  const ids = (limit) => managePrCaches(api, { limit }).evict.map(({ id }) => id);
+  NodeAssert.deepEqual(ids(265), [store.id, result.id]);
+  NodeAssert.deepEqual(ids(264), [store.id, arm.id]);
+});
+
+NodeTest.test("requires a nonempty Linux pnpm store with the exact key and version on main", () => {
+  for (const change of [
+    { ref: other.ref },
+    { size_in_bytes: 0 },
+    { key: store.key.replace("x64", "arm64") },
+    { version: digest },
+  ]) {
+    const { api } = fixture([store, { ...shared, ...change }, b]);
+    NodeAssert.equal(managePrCaches(api, { limit: 99 }).evict[0].id, b.id, JSON.stringify(change));
+  }
+  for (const change of [
+    { version: null },
+    { version: " " },
+    { key: store.key.replace("Linux", "macOS") },
+    { key: "vite-plus-Linux-x64-pnpm-" },
+  ]) {
+    const { api } = fixture([{ ...store, ...change }, { ...shared, ...change }, b]);
+    NodeAssert.equal(managePrCaches(api, { limit: 189 }).evict[0].id, b.id, JSON.stringify(change));
+  }
+});
+
+NodeTest.test("only a strictly newer save in the same PR result group proves supersession", () => {
+  for (const change of [
+    { ref: b.ref },
+    { key: newer.key.replace(digest, version) },
+    { key: newer.key.replace("-pr-1-", "-pr-2-") },
+    { key: newer.key + "-extra" },
+    { key: result.key },
+    { version: digest },
+    { size_in_bytes: 0 },
+    { created_at: "2026-11-18T08:00:00.1234560Z" },
+    { created_at: "2027-02-30T08:00:00Z" },
+    { created_at: null },
+  ]) {
+    const { api } = fixture([result, { ...newer, ...change }, b]);
+    NodeAssert.equal(managePrCaches(api, { limit: 24 }).evict[0].id, b.id, JSON.stringify(change));
+  }
+});
+
+NodeTest.test("orders superseded results by last access and then ID", () => {
+  const latest = {
+    ...result,
+    id: 7,
+    key: result.key.replace("123", "122"),
+    created_at: b.last_accessed_at,
+  };
+  const cold = {
+    ...result,
+    id: 8,
+    key: result.key.replace("123", "121"),
+    last_accessed_at: b.last_accessed_at,
+  };
+  const { api } = fixture([latest, newer, result, b, cold]);
+  NodeAssert.deepEqual(
+    managePrCaches(api, { limit: 25 }).evict.map(({ id }) => id),
+    [cold.id, result.id, newer.id],
+  );
 });
 
 NodeTest.test(

@@ -34,9 +34,11 @@ describe("Superwhisper recording metadata", () => {
       const meta = NodePath.join(folder, "meta.json");
       const target = NodePath.join(folder, "external.json");
       const max = 1_048_576;
+      assert.isTrue((await inspect(folder)).bothMissing);
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "missing" });
       await NodeFSP.writeFile(target, JSON.stringify({ rawResult: "private", modeName: "Voice" }));
       await NodeFSP.symlink(target, meta);
+      assert.isFalse((await inspect(folder)).bothMissing);
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "invalid" });
       assert.deepEqual(await readRegularFileSafe(folder, max), { kind: "invalid" });
       await NodeFSP.writeFile(target, Buffer.alloc(max + 1));
@@ -123,7 +125,7 @@ describe("Superwhisper recording metadata", () => {
           modeName: " VOICE ",
           modelName: " Speech ",
           datetime: " 2026-01-01 ",
-          duration: 1.25,
+          duration: 81_400,
           processingTime: 0.5,
         }),
       );
@@ -139,7 +141,7 @@ describe("Superwhisper recording metadata", () => {
           modeName: "VOICE",
           modelName: "Speech",
           datetime: "2026-01-01",
-          duration: 1.25,
+          duration: 81_400,
           processingTime: 0.5,
         });
       }
