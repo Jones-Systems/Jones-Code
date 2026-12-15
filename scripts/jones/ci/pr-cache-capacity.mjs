@@ -149,7 +149,8 @@ function planEviction(pages, limit, api) {
       }
     }
 
-    const ordered = openExcess > 0 ? [...closed, ...evictionOrder(caches, open, openExcess)] : closed;
+    const ordered =
+      openExcess > 0 ? [...closed, ...evictionOrder(caches, open, openExcess)] : closed;
     for (const { id, ref, size_in_bytes } of ordered) {
       evict.push({ id, ref, bytes: size_in_bytes });
       remainingBytes -= size_in_bytes;
@@ -201,7 +202,9 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
     );
     console.log(JSON.stringify(report, null, 2));
     if (report.remainingBytes > report.limit) {
-      console.log("Shared caches alone exceed the target. They remain eligible for GitHub eviction.");
+      console.log(
+        "Shared caches alone exceed the target. They remain eligible for GitHub eviction.",
+      );
     }
   } catch (error) {
     console.error(error.message);

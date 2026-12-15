@@ -196,31 +196,40 @@ NodeTest.test("refuses to act on duplicate, incomplete or malformed list results
   }
 });
 
-NodeTest.test("evicts closed or merged PR archives before superseded and unique open PR archives", () => {
-  const closedOld = { ...a, id: 7, ref: "refs/pull/3/merge" };
-  const closedNew = {
-    ...closedOld,
-    id: 8,
-    last_accessed_at: "2026-11-18T11:00:00Z",
-  };
-  const { api, calls } = fixture([closedNew, b, shared], [newer, closedOld, result]);
-  const expected = [closedOld.id, closedNew.id, result.id, b.id, newer.id];
-  const report = managePrCaches(api, { apply: true, limit: 90 });
-  NodeAssert.deepEqual(report.evict.map(({ id }) => id), expected);
-  NodeAssert.deepEqual(calls.slice(1), [
-    openPrRequest,
-    ...expected.map((id) => ["--method", "DELETE", `${repo}/${id}`]),
-  ]);
-});
+NodeTest.test(
+  "evicts closed or merged PR archives before superseded and unique open PR archives",
+  () => {
+    const closedOld = { ...a, id: 7, ref: "refs/pull/3/merge" };
+    const closedNew = {
+      ...closedOld,
+      id: 8,
+      last_accessed_at: "2026-11-18T11:00:00Z",
+    };
+    const { api, calls } = fixture([closedNew, b, shared], [newer, closedOld, result]);
+    const expected = [closedOld.id, closedNew.id, result.id, b.id, newer.id];
+    const report = managePrCaches(api, { apply: true, limit: 90 });
+    NodeAssert.deepEqual(
+      report.evict.map(({ id }) => id),
+      expected,
+    );
+    NodeAssert.deepEqual(calls.slice(1), [
+      openPrRequest,
+      ...expected.map((id) => ["--method", "DELETE", `${repo}/${id}`]),
+    ]);
+  },
+);
 
 NodeTest.test("uses only the remaining shortfall to rank open PR archives", () => {
   const closed = { ...b, ref: "refs/pull/3/merge" };
   const { api } = fixture([shared, store, result, newer, closed]);
-  NodeAssert.deepEqual(managePrCaches(api, { limit: 185 }).evict.map(({ id }) => id), [closed.id]);
-  NodeAssert.deepEqual(managePrCaches(api, { limit: 175 }).evict.map(({ id }) => id), [
-    closed.id,
-    result.id,
-  ]);
+  NodeAssert.deepEqual(
+    managePrCaches(api, { limit: 185 }).evict.map(({ id }) => id),
+    [closed.id],
+  );
+  NodeAssert.deepEqual(
+    managePrCaches(api, { limit: 175 }).evict.map(({ id }) => id),
+    [closed.id, result.id],
+  );
 });
 
 NodeTest.test("recognizes open PRs from every slurped page and accepts an empty page", () => {
@@ -240,10 +249,9 @@ NodeTest.test("skips all deletions after a failed or rate-limited open PR lookup
     const { api, calls } = fixtureWithOpenPrs(() => {
       throw new Error(reason);
     }, [main, a]);
-    NodeAssert.throws(
-      () => managePrCaches(api, { apply: true, limit: 100 }),
-      { message: `No caches deleted. Open PR lookup failed: ${reason}` },
-    );
+    NodeAssert.throws(() => managePrCaches(api, { apply: true, limit: 100 }), {
+      message: `No caches deleted. Open PR lookup failed: ${reason}`,
+    });
     NodeAssert.deepEqual(calls.slice(1), [openPrRequest]);
   }
 });
