@@ -4,11 +4,12 @@ import {
   type DesktopCompanionState,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { useGT } from "gt-react";
 import { InfoIcon } from "lucide-react";
 import { useState } from "react";
 import { useEnvironments } from "../../state/environments";
 import { useSettingsScope } from "../../components/settings/SettingsScopeContext";
-import { SettingsRow } from "../../components/settings/settingsLayout";
+import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { DraftInput } from "../../components/ui/draft-input";
 import {
@@ -21,6 +22,7 @@ import {
 import { Switch } from "../../components/ui/switch";
 import { toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { SettingsBleedList, SettingsItemRow } from "../settings/settingsKit";
 import { companionStateAtom } from "./state.ts";
 import { BrowserHostSelect } from "./HostControls.tsx";
 
@@ -40,9 +42,12 @@ const STATUS_LABELS: Record<DesktopCompanionState["status"], string> = {
 };
 
 export function BrowserHostsSettings() {
+  const gt = useGT();
   const { environments } = useSettingsScope();
+  const state = useAtomValue(companionStateAtom);
+  if (environments.length === 0 && !state) return null;
   return (
-    <>
+    <SettingsSection title={gt`Browser hosts`}>
       {environments.length === 1 ? (
         <SettingsRow
           data-browser-host-settings
@@ -56,36 +61,26 @@ export function BrowserHostsSettings() {
           title="Browser hosts"
           description={HOSTS_DESCRIPTION}
         >
-          <div className="mt-2 mb-2 overflow-hidden rounded-lg border border-border/60">
-            {environments.map((environment, index) => (
-              <div
+          <SettingsBleedList>
+            {environments.map((environment) => (
+              <SettingsItemRow
                 key={environment.environmentId}
-                className={
-                  index > 0
-                    ? "flex items-center gap-3 border-t border-border/60 px-3 py-2"
-                    : "flex items-center gap-3 px-3 py-2"
-                }
-              >
-                <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                  {environment.label}
-                </span>
-                <BrowserHostSelect environmentId={environment.environmentId} />
-              </div>
+                title={<span className="truncate">{environment.label}</span>}
+                control={<BrowserHostSelect environmentId={environment.environmentId} />}
+              />
             ))}
-          </div>
+          </SettingsBleedList>
         </SettingsRow>
       ) : null}
-      <DesktopBrowserHostSettings />
-    </>
+      {state ? <DesktopBrowserHostSettings state={state} /> : null}
+    </SettingsSection>
   );
 }
 
 // Configuration rows appear only while hosting is on; browser-only stays reachable while set.
-function DesktopBrowserHostSettings() {
-  const state = useAtomValue(companionStateAtom);
+function DesktopBrowserHostSettings({ state }: { readonly state: DesktopCompanionState }) {
   const { environments } = useEnvironments();
   const [pending, setPending] = useState(false);
-  if (!state) return null;
   const configure = async (change: Partial<DesktopCompanionConfigureInput>) => {
     const bridge = window.desktopBridge?.previewCompanion;
     if (!bridge) return;

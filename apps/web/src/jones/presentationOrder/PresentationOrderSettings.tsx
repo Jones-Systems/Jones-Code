@@ -57,6 +57,11 @@ export function PresentationOrderSettings() {
       <SettingsRow
         {...searchableSetting("project-order")}
         description="Order of projects in the sidebar, new-thread palette and draft picker. Choose Manual to reorder."
+        status={
+          sortOrder === "manual" && !ready
+            ? "Projects from loading environments keep their saved positions."
+            : undefined
+        }
         resetAction={
           sortOrder !== DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder ||
           projectOrder.length > 0 ? (
@@ -123,11 +128,8 @@ export function PresentationOrderSettings() {
                 }
               />
             ) : (
-              <p className="py-3 text-xs text-muted-foreground">Add a project to set its order.</p>
-            )}
-            {!ready && (
-              <p className="pb-3 text-xs text-muted-foreground">
-                Projects from loading environments keep their saved positions.
+              <p className="pt-1 pb-2 text-xs text-muted-foreground">
+                {gt`Add a project to set its order.`}
               </p>
             )}
           </>
@@ -171,7 +173,7 @@ export function PresentationOrderSettings() {
             }
           />
         ) : (
-          <p className="py-3 text-xs text-muted-foreground">
+          <p className="pt-1 pb-2 text-xs text-muted-foreground">
             Connect an environment to set its order.
           </p>
         )}

@@ -8,12 +8,18 @@ import {
   RotateCcwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
+import { ITEM_ROW_CLASSNAME } from "../../components/settings/itemRows";
+import {
+  SettingsRow,
+  SettingsSection,
+  useSettingsSearchTarget,
+} from "../../components/settings/settingsLayout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { useUiVariations } from "./useUiVariations";
+import type { ReactNode } from "react";
 
 const UI_VARIATIONS_ANCHOR = "ui-variations";
 
@@ -49,7 +55,7 @@ export function UiVariationsSettingsSection() {
         title={gt`UI variations`}
         description={gt`Swap between named frontend builds placed in your variations folder without typing paths or URLs.`}
         headerAction={
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {transport !== "unsupported" ? (
               <Button
                 type="button"
@@ -81,54 +87,50 @@ export function UiVariationsSettingsSection() {
           </div>
         }
       >
-        <div className="flex flex-col gap-3 px-4 py-3.5">
-          {snapshot ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>
-                <T>Folder:</T>{" "}
-                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
-                  {snapshot.variationsDir}
-                </code>
-              </span>
-              <span>
-                {snapshot.variations.length === 0 ? (
-                  <T>No variations yet</T>
-                ) : snapshot.variations.length === 1 ? (
-                  <T>1 variation</T>
-                ) : (
-                  gt`${{ count: snapshot.variations.length }} variations`
-                )}
-              </span>
-            </div>
-          ) : null}
-
-          {error ? (
+        {error ? (
+          <div className={ITEM_ROW_CLASSNAME}>
             <p role="alert" className="text-xs text-destructive">
               {error}
             </p>
-          ) : null}
+          </div>
+        ) : null}
 
-          {loading ? (
-            <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-              <Loader2Icon className="size-3.5 animate-spin" />
-              <span>
-                <T>Scanning variations folder…</T>
-              </span>
-            </div>
-          ) : transport === "unsupported" ? (
-            <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-3 text-xs text-muted-foreground">
-              <p>
-                <T>
-                  This running Jones Code host does not expose the UI variations folder API yet.
-                  Update your installed app build to enable one-click switching from{" "}
-                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-2xs text-foreground">
-                    ~/.t3/ui-variations
-                  </code>
-                  .
-                </T>
-              </p>
-              {desktopBridge?.chooseCustomFrontend || desktopBridge?.restoreBundledFrontend ? (
-                <div className="flex flex-wrap items-center gap-2">
+        {loading ? (
+          <div
+            className={cn(
+              ITEM_ROW_CLASSNAME,
+              "flex items-center gap-2 text-xs text-muted-foreground",
+            )}
+          >
+            <Loader2Icon className="size-3.5 animate-spin" />
+            <span>
+              <T>Scanning variations folder…</T>
+            </span>
+          </div>
+        ) : transport === "unsupported" ? (
+          <SettingsRow
+            title={<T>Folder switching unavailable</T>}
+            description={
+              <T>
+                This running Jones Code host does not expose the UI variations folder API yet.
+                Update your installed app build to enable one-click switching from{" "}
+                <code className="font-mono text-2xs text-foreground">~/.t3/ui-variations</code>.
+              </T>
+            }
+            control={
+              desktopBridge?.chooseCustomFrontend || desktopBridge?.restoreBundledFrontend ? (
+                <>
+                  {isCustomFallbackActive && desktopBridge.restoreBundledFrontend ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void desktopBridge.restoreBundledFrontend?.()}
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                      <T>Restore bundled UI</T>
+                    </Button>
+                  ) : null}
                   {desktopBridge.chooseCustomFrontend ? (
                     <Button
                       type="button"
@@ -139,178 +141,218 @@ export function UiVariationsSettingsSection() {
                       <T>Use custom frontend…</T>
                     </Button>
                   ) : null}
-                  {isCustomFallbackActive && desktopBridge.restoreBundledFrontend ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void desktopBridge.restoreBundledFrontend?.()}
-                    >
-                      <RotateCcwIcon className="size-3.5" />
-                      <T>Restore bundled UI</T>
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : snapshot ? (
-            <ul className="flex flex-col gap-2" aria-label={gt`Available UI variations`}>
-              <li>
-                <button
-                  type="button"
-                  disabled={isBusy || isDefaultActive}
-                  onClick={() => void select(null)}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
-                    isDefaultActive
-                      ? "border-primary/40 bg-primary/5 text-foreground"
-                      : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
-                    isBusy && "opacity-70",
-                  )}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">
-                        <T>Default (Bundled)</T>
-                      </span>
-                      {isDefaultActive ? (
-                        <Badge size="sm" variant="info">
-                          <T>Active</T>
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      <T>Standard Jones Code interface bundled with this build.</T>
-                    </p>
-                  </div>
-                  <div className="shrink-0">
-                    {selectingId === "default" ? (
-                      <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
-                    ) : isDefaultActive ? (
-                      <CheckIcon className="size-4 text-primary" />
-                    ) : (
-                      <span className="text-xs font-medium text-muted-foreground">
-                        <T>Use</T>
-                      </span>
-                    )}
-                  </div>
-                </button>
-              </li>
-
+                </>
+              ) : null
+            }
+          />
+        ) : snapshot ? (
+          <>
+            <ul
+              aria-label={gt`Available UI variations`}
+              className="*:not-first:border-t *:not-first:border-border/50"
+            >
+              <VariationRow
+                name={<T>Default (Bundled)</T>}
+                description={<T>Standard Jones Code interface bundled with this build.</T>}
+                active={isDefaultActive}
+                selecting={selectingId === "default"}
+                disabled={isBusy || isDefaultActive}
+                dimmed={isBusy}
+                action={<T>Use</T>}
+                onSelect={() => void select(null)}
+              />
               {snapshot.variations.map((variation) => {
                 const isActive = snapshot.activeVariationId === variation.id;
-                const isSelecting = selectingId === variation.id;
                 const isRemoving = removingId === variation.id;
                 const unseenUpdate = isUnseenUpdate(variation);
                 return (
-                  <li key={variation.id} className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy || (isActive && !unseenUpdate)}
-                      onClick={() => void select(variation.id)}
-                      className={cn(
-                        "flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
-                        isActive
-                          ? "border-primary/40 bg-primary/5 text-foreground"
-                          : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
-                        isActive && unseenUpdate && "cursor-pointer",
-                        isBusy && "opacity-70",
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium">{variation.name}</span>
-                          {isActive ? (
-                            <Badge size="sm" variant="info">
-                              <T>Active</T>
-                            </Badge>
-                          ) : null}
-                          {variation.source ? (
-                            <Badge size="sm" variant="secondary">
-                              {variation.source}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        {variation.description ? (
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            {variation.description}
-                          </p>
+                  <VariationRow
+                    key={variation.id}
+                    name={variation.name}
+                    badges={
+                      <>
+                        {variation.source ? (
+                          <Badge size="sm" variant="outline">
+                            {variation.source}
+                          </Badge>
                         ) : null}
-                        <p className="mt-1 truncate font-mono text-2xs text-muted-foreground/80">
-                          {variation.id}
-                          {variation.branch ? ` · ${variation.branch}` : ""}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {isSelecting ? (
-                          <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
-                        ) : isActive && unseenUpdate ? (
-                          <span className="text-xs font-medium text-foreground">
-                            <T>Reload</T>
-                          </span>
-                        ) : isActive ? (
-                          <CheckIcon className="size-4 text-primary" />
-                        ) : (
-                          <span className="text-xs font-medium text-muted-foreground">
-                            <T>Switch</T>
-                          </span>
-                        )}
                         {unseenUpdate ? (
                           <span
                             role="status"
                             aria-label={gt`Updated since last viewed`}
-                            className="size-2 shrink-0 rounded-full bg-success"
+                            className="size-1.5 shrink-0 rounded-full bg-success"
                           />
                         ) : null}
-                      </div>
-                    </button>
-                    {canRemove ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="ghost-muted"
-                              disabled={isBusy}
-                              aria-label={gt`Remove ${{ name: variation.name }}`}
-                              onClick={() => void remove(variation.id)}
-                            >
-                              {isRemoving ? (
-                                <Loader2Icon className="size-3.5 animate-spin" />
-                              ) : (
-                                <Trash2Icon className="size-3.5" />
-                              )}
-                            </Button>
-                          }
-                        />
-                        <TooltipPopup side="top">
-                          <T>Remove variation</T>
-                        </TooltipPopup>
-                      </Tooltip>
-                    ) : null}
-                  </li>
+                      </>
+                    }
+                    description={variation.description}
+                    meta={
+                      <>
+                        {variation.id}
+                        {variation.branch ? ` · ${variation.branch}` : ""}
+                      </>
+                    }
+                    active={isActive}
+                    selecting={selectingId === variation.id}
+                    disabled={isBusy || (isActive && !unseenUpdate)}
+                    dimmed={isBusy}
+                    action={isActive && unseenUpdate ? <T>Reload</T> : <T>Switch</T>}
+                    emphasizeAction={isActive && unseenUpdate}
+                    onSelect={() => void select(variation.id)}
+                    remove={
+                      canRemove ? (
+                        // Revealed on hover or focus so resting rows stay calm; always shown on touch.
+                        <span className="opacity-0 transition-opacity group-hover/variation:opacity-100 group-focus-within/variation:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost-destructive"
+                                  disabled={isBusy}
+                                  aria-label={gt`Remove ${{ name: variation.name }}`}
+                                  onClick={() => void remove(variation.id)}
+                                >
+                                  {isRemoving ? (
+                                    <Loader2Icon className="size-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2Icon className="size-3.5" />
+                                  )}
+                                </Button>
+                              }
+                            />
+                            <TooltipPopup side="top">
+                              <T>Remove variation</T>
+                            </TooltipPopup>
+                          </Tooltip>
+                        </span>
+                      ) : null
+                    }
+                  />
                 );
               })}
-
               {snapshot.variations.length === 0 ? (
-                <li className="flex items-start gap-2.5 rounded-lg border border-dashed border-border/70 px-3 py-3 text-xs text-muted-foreground">
-                  <LayersIcon className="mt-0.5 size-4 shrink-0" />
-                  <p>
+                <li className="flex items-start gap-3 px-3 py-3 text-xs text-muted-foreground sm:px-4">
+                  <LayersIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+                  <p className="max-w-2xl text-pretty">
                     <T>
                       Drop built web frontends (folders with{" "}
                       <code className="font-mono text-2xs text-foreground">index.html</code> and
                       optional{" "}
                       <code className="font-mono text-2xs text-foreground">variation.json</code>)
-                      into the folder above and they will appear here as one-click buttons.
+                      into the folder below and they will appear here as one-click choices.
                     </T>
                   </p>
                 </li>
               ) : null}
             </ul>
-          ) : null}
-        </div>
+            <SettingsRow
+              title={<T>Variations folder</T>}
+              description={
+                <code className="font-mono text-2xs break-all text-foreground/80">
+                  {snapshot.variationsDir}
+                </code>
+              }
+              control={
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {snapshot.variations.length === 0 ? (
+                    <T>No variations yet</T>
+                  ) : snapshot.variations.length === 1 ? (
+                    <T>1 variation</T>
+                  ) : (
+                    gt`${{ count: snapshot.variations.length }} variations`
+                  )}
+                </span>
+              }
+            />
+          </>
+        ) : null}
       </SettingsSection>
     </div>
+  );
+}
+
+function VariationRow({
+  name,
+  badges,
+  description,
+  meta,
+  active,
+  selecting,
+  disabled,
+  dimmed,
+  action,
+  emphasizeAction = false,
+  remove,
+  onSelect,
+}: {
+  readonly name: ReactNode;
+  readonly badges?: ReactNode;
+  readonly description?: ReactNode;
+  readonly meta?: ReactNode;
+  readonly active: boolean;
+  readonly selecting: boolean;
+  readonly disabled: boolean;
+  readonly dimmed: boolean;
+  /** What choosing the row does, shown at its end on hover or focus. */
+  readonly action: ReactNode;
+  readonly emphasizeAction?: boolean;
+  readonly remove?: ReactNode;
+  readonly onSelect: () => void;
+}) {
+  return (
+    <li className="group/variation flex items-center gap-1 first:rounded-t-xl last:rounded-b-xl pe-2 sm:pe-3">
+      <button
+        type="button"
+        aria-current={active ? "true" : undefined}
+        disabled={disabled}
+        onClick={onSelect}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-3 py-3 ps-3 pe-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:ps-4",
+          "rounded-md enabled:cursor-pointer disabled:cursor-default",
+          dimmed && "opacity-70",
+        )}
+      >
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="min-w-0 truncate text-sm font-medium text-foreground">{name}</span>
+            {badges}
+          </span>
+          {description ? (
+            <span className="block text-pretty text-xs leading-normal text-muted-foreground">
+              {description}
+            </span>
+          ) : null}
+          {meta ? (
+            <span className="block truncate font-mono text-2xs text-muted-foreground/80">
+              {meta}
+            </span>
+          ) : null}
+        </span>
+        <span className="flex shrink-0 items-center justify-end text-xs">
+          {selecting ? (
+            <Loader2Icon aria-hidden className="size-4 animate-spin text-muted-foreground" />
+          ) : active && !emphasizeAction ? (
+            <span className="inline-flex items-center gap-1 font-medium text-foreground">
+              <CheckIcon aria-hidden className="size-3.5 text-primary" />
+              <T>Active</T>
+            </span>
+          ) : (
+            <span
+              className={cn(
+                "rounded-md px-2 py-1 font-medium transition-opacity motion-reduce:transition-none",
+                emphasizeAction
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground opacity-0 group-hover/variation:bg-accent group-hover/variation:text-foreground group-hover/variation:opacity-100 group-focus-within/variation:opacity-100 pointer-coarse:opacity-100",
+              )}
+            >
+              {action}
+            </span>
+          )}
+        </span>
+      </button>
+      {remove}
+    </li>
   );
 }

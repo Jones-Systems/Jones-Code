@@ -8,9 +8,6 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
-import { useGT } from "gt-react";
-
-import { SettingsSection } from "../../components/settings/settingsLayout";
 import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
@@ -33,7 +30,6 @@ export function AccountRoutingSettings({
   readonly settings: UnifiedSettings;
   readonly readOnly: boolean;
 }) {
-  const gt = useGT();
   const { environments } = useEnvironments();
   const providersByEnvironment = useEnvironmentProviders();
   const projects = useProjects().filter((project) => !project.isScratch && !project.archivedAt);
@@ -49,50 +45,47 @@ export function AccountRoutingSettings({
   });
   if (families.length === 0) return null;
 
+  // Each provider family is its own grouped section, titled "<family> account routing".
   return (
-    <SettingsSection title={gt`Automatic account routing`} variant="plain">
-      <div className="grid gap-3">
-        {families.map(({ family, accounts }) => (
-          <AccountRoutingSettingsCard
-            key={environmentId + ":" + family}
-            family={family}
-            label={PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make(family)] ?? family}
-            accounts={accounts}
-            settings={settings}
-            projects={projects.filter((project) => project.environmentId === environmentId)}
-            environment={{ id: environmentId, label: current.displayLabel }}
-            targets={environments.map((environment) => {
-              const id = environment.environmentId;
-              const connected = environment.connection.phase === "connected";
-              const targetSettings = environment.serverConfig?.settings;
-              const targetProjects = projects.filter((project) => project.environmentId === id);
-              const targetAccounts = discoverRoutingAccounts(
-                family,
-                providersByEnvironment.get(id) ?? [],
-                targetSettings?.providerInstances,
-              );
-              let contexts: RoutingContext[] = [];
-              if (targetSettings && id !== environmentId && connected) {
-                for (const project of targetProjects) {
-                  const models = routingModels(targetAccounts, targetSettings, project);
-                  if (models.length === 0) continue;
-                  contexts = models.map((model) =>
-                    routingContext(targetSettings, project, model.id),
-                  );
-                  break;
-                }
+    <>
+      {families.map(({ family, accounts }) => (
+        <AccountRoutingSettingsCard
+          key={environmentId + ":" + family}
+          family={family}
+          label={PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make(family)] ?? family}
+          accounts={accounts}
+          settings={settings}
+          projects={projects.filter((project) => project.environmentId === environmentId)}
+          environment={{ id: environmentId, label: current.displayLabel }}
+          targets={environments.map((environment) => {
+            const id = environment.environmentId;
+            const connected = environment.connection.phase === "connected";
+            const targetSettings = environment.serverConfig?.settings;
+            const targetProjects = projects.filter((project) => project.environmentId === id);
+            const targetAccounts = discoverRoutingAccounts(
+              family,
+              providersByEnvironment.get(id) ?? [],
+              targetSettings?.providerInstances,
+            );
+            let contexts: RoutingContext[] = [];
+            if (targetSettings && id !== environmentId && connected) {
+              for (const project of targetProjects) {
+                const models = routingModels(targetAccounts, targetSettings, project);
+                if (models.length === 0) continue;
+                contexts = models.map((model) => routingContext(targetSettings, project, model.id));
+                break;
               }
-              return {
-                id,
-                connected,
-                label: environment.displayLabel,
-                contexts,
-              };
-            })}
-            readOnly={readOnly || !canWrite}
-          />
-        ))}
-      </div>
-    </SettingsSection>
+            }
+            return {
+              id,
+              connected,
+              label: environment.displayLabel,
+              contexts,
+            };
+          })}
+          readOnly={readOnly || !canWrite}
+        />
+      ))}
+    </>
   );
 }

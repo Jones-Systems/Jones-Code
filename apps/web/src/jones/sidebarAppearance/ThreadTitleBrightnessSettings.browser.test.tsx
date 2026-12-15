@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
-import { ThreadTitleBrightnessSettings } from "./ThreadTitleBrightnessSettings";
+import { ThreadTitleBrightnessSettingRow } from "./ThreadTitleBrightnessSettings";
 import { SidebarAppearanceControls } from "./SidebarAppearanceControls";
 import { SidebarAppearanceProvider, useSidebarAppearanceHost } from "./useSidebarAppearanceHost";
 import { SIDEBAR_APPEARANCE_STORAGE_KEY } from "./model";
@@ -11,7 +11,7 @@ function Fixture() {
   const host = useSidebarAppearanceHost();
   return (
     <>
-      <ThreadTitleBrightnessSettings />
+      <ThreadTitleBrightnessSettingRow />
       <SidebarAppearanceProvider host={host}>
         <div data-testid="panel">
           <SidebarAppearanceControls />

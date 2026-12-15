@@ -248,6 +248,20 @@ it("discovers families and visibly prevents picks for disabled or offline accoun
   await expect.element(page.getByText("Claude Extra · Enabled")).toBeVisible();
 });
 
+/**
+ * Picks an option from a shared Select. A draft select then shows the choice; a select that
+ * saves at once shows the saved policy instead, so its caller checks the request it sent.
+ */
+async function chooseOption(
+  trigger: ReturnType<typeof page.getByRole>,
+  label: string,
+  { savesImmediately = false }: { readonly savesImmediately?: boolean } = {},
+) {
+  await userEvent.click(trigger);
+  await userEvent.click(page.getByRole("option", { name: label, exact: true }));
+  if (!savesImmediately) await expect.element(trigger).toHaveTextContent(label);
+}
+
 it("applies the preset with the displayed revision and defaults to the current environment", async () => {
   await setup();
   await using _screen = await openSettings();
@@ -256,8 +270,8 @@ it("applies the preset with the displayed revision and defaults to the current e
     .element(card.getByRole("button", { name: "Apply to Current environment · Laptop" }))
     .toBeEnabled();
   await userEvent.click(card.getByRole("button", { name: "Account Alpha" }));
-  await userEvent.selectOptions(card.getByLabelText("Expires"), "six-hours");
-  await userEvent.selectOptions(card.getByLabelText("When drained"), "hold");
+  await chooseOption(card.getByRole("combobox", { name: "Expires" }), "In 6 hours");
+  await chooseOption(card.getByRole("combobox", { name: "When drained" }), "Hold new launches");
   await userEvent.click(card.getByRole("button", { name: "Burn down account" }));
   await expect.element(card.getByText("Drain spare quota")).toBeVisible();
   await expect.element(card.getByText(/Phase 1 of 1 · Expires/)).toBeVisible();
@@ -287,7 +301,7 @@ it("adds, reorders, configures and removes phases before submitting", async () =
   const second = card.getByRole("group", { name: "Phase 2" });
   await userEvent.click(second.getByRole("button", { name: "Account Beta" }));
   await userEvent.click(second.getByRole("button", { name: "Account Alpha" }));
-  await userEvent.selectOptions(second.getByLabelText("Strategy"), "balanced");
+  await chooseOption(second.getByRole("combobox", { name: "Strategy" }), "Balanced");
   await userEvent.click(card.getByRole("button", { name: "Move phase 2 up" }));
   await userEvent.click(card.getByRole("button", { name: "Add phase" }));
   await userEvent.click(card.getByRole("button", { name: "Remove phase 3" }));
@@ -337,7 +351,11 @@ it("previews the winner and exclusion, then rearms, edits pins and exclusions, a
     expectedRevision: 3,
     ruleId: "rule-3",
   });
-  await userEvent.selectOptions(card.getByLabelText("Agent pins"), "reroute_during_rules");
+  await chooseOption(
+    card.getByRole("combobox", { name: "Agent pins" }),
+    "Reroute agent pins during active rules",
+    { savesImmediately: true },
+  );
   await expect.element(card.getByText("Applied · revision 5")).toBeVisible();
   expect(api.update).toHaveBeenLastCalledWith(
     laptop,

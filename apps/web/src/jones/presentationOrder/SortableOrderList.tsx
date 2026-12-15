@@ -18,6 +18,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../../components/ui/button";
+import { cn } from "../../lib/utils";
 
 export interface OrderRow {
   readonly key: string;
@@ -63,7 +64,11 @@ export function SortableOrderList({
       }}
     >
       <SortableContext items={rows.map((row) => row.key)} strategy={verticalListSortingStrategy}>
-        <ol aria-label={label} className="my-2 divide-y divide-border/50">
+        {/* Edge to edge under the row's header, divided like the settings group's own rows. */}
+        <ol
+          aria-label={label}
+          className="-mx-3 mt-3 -mb-1 border-t border-border/50 *:not-first:border-t *:not-first:border-border/50 sm:-mx-4"
+        >
           {rows.map((row, index) => (
             <SortableOrderRow
               key={row.key}
@@ -109,7 +114,10 @@ function SortableOrderRow({
     <li
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={`relative flex items-center gap-2 py-2 ${isDragging ? "z-10 bg-background shadow-md" : ""}`}
+      className={cn(
+        "relative flex items-center gap-2 py-2 ps-2 pe-3 sm:ps-3 sm:pe-4",
+        isDragging && "z-10 bg-background shadow-md/10",
+      )}
     >
       <button
         ref={setActivatorNodeRef}
@@ -118,9 +126,9 @@ function SortableOrderRow({
         {...listeners}
         disabled={disabled}
         aria-label={`Reorder ${row.label}`}
-        className="flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40 active:cursor-grabbing"
+        className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground/70 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-40 active:cursor-grabbing"
       >
-        <GripVerticalIcon className="size-4" />
+        <GripVerticalIcon aria-hidden className="size-3.5" />
       </button>
       {row.icon}
       <div className="min-w-0 flex-1">
@@ -129,10 +137,10 @@ function SortableOrderRow({
           <div className="break-words text-xs text-muted-foreground">{row.detail}</div>
         )}
       </div>
-      <div className="flex shrink-0 gap-1">
+      <div className="flex shrink-0 gap-0.5">
         <Button
-          variant="ghost"
-          size="icon-sm"
+          variant="ghost-muted"
+          size="icon-xs"
           disabled={first}
           onClick={onUp}
           aria-label={`Move ${row.label} up`}
@@ -140,8 +148,8 @@ function SortableOrderRow({
           <ArrowUpIcon className="size-3.5" />
         </Button>
         <Button
-          variant="ghost"
-          size="icon-sm"
+          variant="ghost-muted"
+          size="icon-xs"
           disabled={last}
           onClick={onDown}
           aria-label={`Move ${row.label} down`}

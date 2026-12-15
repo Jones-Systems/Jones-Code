@@ -12,9 +12,10 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { ChevronDownIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useGT } from "gt-react";
 
+import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
@@ -25,12 +26,13 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
+import { cn } from "../../lib/utils";
+import { SettingsDisclosure, SettingsItemRow, SettingsSelect } from "../settings/settingsKit";
 import { AccountRoutingPreviewPanel, routingLocalTime } from "./AccountRoutingPreviewPanel";
 import {
   RoutingAccountPicks,
   RoutingPhaseEditor,
   RoutingRuleOptions,
-  routingSelectClass,
   type RoutingPick,
 } from "./AccountRoutingPolicyEditor";
 import {
@@ -79,7 +81,6 @@ export function AccountRoutingSettingsCard({
   readonly readOnly: boolean;
 }) {
   const gt = useGT();
-  const headingId = useId();
   const environmentId = environment.id;
   const statusQuery = routingStatusQuery(environmentId)(family);
   const read = useAtomValue(statusQuery);
@@ -353,95 +354,126 @@ export function AccountRoutingSettingsCard({
     }
   };
 
-  return (
-    <section
-      aria-labelledby={headingId}
-      className="grid gap-4 rounded-lg border border-border bg-card p-4"
-    >
-      <header className="grid gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id={headingId} className="text-sm font-semibold">
-            {gt`${{ family: label }} account routing`}
-          </h3>
-          {status ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Badge variant={active ? "warning" : "secondary"}>
-                {active?.label || (active ? gt`Account burn-down` : gt`Balanced`)}
-              </Badge>
-              <span className="text-xs text-muted-foreground">
-                {gt`Epoch #${{ number: status.epoch }}`}
-              </span>
-            </div>
-          ) : null}
-        </div>
-        {active ? (
-          <p className="text-xs text-muted-foreground">
-            {currentPhase !== null && currentPhase !== undefined && currentPhase >= 0
-              ? gt`Phase ${{ number: currentPhase + 1 }} of ${{ total: active.phases.length }}`
-              : preview?.reason === "ruleComplete" ||
-                  (preview === undefined && active.onComplete === "hold")
-                ? gt`Rule complete · holding`
-                : gt`Rule complete · Balanced fallback`}
-            {" · "}
-            {active.expiresAt
-              ? gt`Expires ${{ time: routingLocalTime(active.expiresAt) }}`
-              : gt`No expiry`}
-          </p>
-        ) : null}
-        {AsyncResult.isFailure(read) || (latestPreview && !preview && !previewRead.waiting) ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <p role="alert" className="text-xs text-destructive">
-              {AsyncResult.isFailure(read)
-                ? (Option.getOrNull(Cause.findErrorOption(read.cause)) ??
-                  gt`Could not read the routing policy.`)
-                : gt`The policy changed. Refresh to compare it with the preview.`}
-            </p>
-            <Button size="xs" variant="outline" onClick={refreshStatus}>
-              {gt`Refresh policy`}
-            </Button>
-          </div>
-        ) : !status ? (
-          <p className="text-xs text-muted-foreground">{gt`Loading routing policy…`}</p>
-        ) : null}
-        <ul className="flex flex-wrap gap-1.5" aria-label={gt`Provider accounts`}>
-          {accounts.map((account) => (
-            <li key={account.id}>
-              <Badge variant={account.state === "enabled" ? "outline" : "secondary"}>
-                {account.label} · {accountState(account)}
-              </Badge>
-            </li>
-          ))}
-        </ul>
-      </header>
+  const routingSummary = active
+    ? `${
+        currentPhase !== null && currentPhase !== undefined && currentPhase >= 0
+          ? gt`Phase ${{ number: currentPhase + 1 }} of ${{ total: active.phases.length }}`
+          : preview?.reason === "ruleComplete" ||
+              (preview === undefined && active.onComplete === "hold")
+            ? gt`Rule complete · holding`
+            : gt`Rule complete · Balanced fallback`
+      } · ${
+        active.expiresAt
+          ? gt`Expires ${{ time: routingLocalTime(active.expiresAt) }}`
+          : gt`No expiry`
+      }`
+    : gt`New launches spread across enabled accounts.`;
+  const readFailed =
+    AsyncResult.isFailure(read) || (latestPreview && !preview && !previewRead.waiting);
 
-      <fieldset disabled={busy || !canWrite} className="grid min-w-0 gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-sm font-medium">
-            {phases ? gt`Burn-down phases` : gt`Burn-down preset`}
-          </h4>
-          <Button size="xs" variant="ghost" onClick={editPhases}>
-            {phases ? gt`Use preset` : gt`Edit phases`}
-          </Button>
-        </div>
-        {phases ? (
-          <RoutingPhaseEditor
-            phases={phases}
-            picks={accountChoices}
-            onChange={setPhases}
-            addPhase={() => setPhases([...phases, newRoutingPhase([], phases)])}
-          />
-        ) : (
-          <RoutingAccountPicks
-            accounts={accountChoices(selectedAccounts)}
-            selected={selectedAccounts}
-            onChange={setSelectedAccounts}
-            ordered
-          />
-        )}
+  return (
+    <SettingsSection
+      title={gt`${{ family: label }} account routing`}
+      aria-label={gt`${{ family: label }} account routing`}
+      headerAction={
+        status ? (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {gt`Epoch #${{ number: status.epoch }}`}
+          </span>
+        ) : null
+      }
+    >
+      <SettingsRow
+        title={gt`Routing`}
+        description={routingSummary}
+        status={
+          readFailed ? (
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span role="alert" className="text-destructive">
+                {AsyncResult.isFailure(read)
+                  ? (Option.getOrNull(Cause.findErrorOption(read.cause)) ??
+                    gt`Could not read the routing policy.`)
+                  : gt`The policy changed. Refresh to compare it with the preview.`}
+              </span>
+              <Button size="xs" variant="outline" onClick={refreshStatus}>
+                {gt`Refresh policy`}
+              </Button>
+            </span>
+          ) : !status ? (
+            gt`Loading routing policy…`
+          ) : null
+        }
+        control={
+          status ? (
+            <Badge variant={active ? "warning" : "secondary"}>
+              {active?.label || (active ? gt`Account burn-down` : gt`Balanced`)}
+            </Badge>
+          ) : null
+        }
+      />
+      <SettingsRow
+        title={gt`Accounts`}
+        description={
+          <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={gt`Provider accounts`}>
+            {accounts.map((account) => (
+              <li
+                key={account.id}
+                className={cn(
+                  "inline-flex items-center gap-1.5 before:size-1.5 before:shrink-0 before:rounded-full",
+                  account.state === "enabled"
+                    ? "text-foreground before:bg-success"
+                    : account.state === "disabled"
+                      ? "before:bg-muted-foreground/40"
+                      : "before:bg-warning",
+                )}
+              >
+                {account.label} · {accountState(account)}
+              </li>
+            ))}
+          </ul>
+        }
+      />
+
+      <fieldset
+        disabled={busy || !canWrite}
+        className="min-w-0 *:not-first:border-t *:not-first:border-border/50"
+      >
+        <SettingsRow
+          title={phases ? gt`Burn-down phases` : gt`Burn-down preset`}
+          description={
+            phases
+              ? gt`Drain each phase in turn before moving to the next.`
+              : gt`Pick accounts in the order they should be drained first.`
+          }
+          control={
+            <Button size="xs" variant="ghost" onClick={editPhases}>
+              {phases ? gt`Use preset` : gt`Edit phases`}
+            </Button>
+          }
+        >
+          {phases ? (
+            <RoutingPhaseEditor
+              phases={phases}
+              picks={accountChoices}
+              onChange={setPhases}
+              addPhase={() => setPhases([...phases, newRoutingPhase([], phases)])}
+            />
+          ) : (
+            <div className="pt-2 pb-2">
+              <RoutingAccountPicks
+                accounts={accountChoices(selectedAccounts)}
+                selected={selectedAccounts}
+                onChange={setSelectedAccounts}
+                ordered
+              />
+            </div>
+          )}
+        </SettingsRow>
         <RoutingRuleOptions
           expiry={expiry}
           customExpiry={customExpiry}
           onComplete={onComplete}
+          expiryError={expiryError ? gt`Enter a future ISO timestamp with a timezone.` : undefined}
           onExpiryChange={(value) => {
             setExpiry(value);
             setExpiryError(false);
@@ -452,81 +484,86 @@ export function AccountRoutingSettingsCard({
           }}
           onCompleteChange={setOnComplete}
         />
-        {expiryError ? (
-          <p className="text-xs text-destructive">
-            {gt`Enter a future ISO timestamp with a timezone.`}
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <Menu>
-            <MenuTrigger
-              render={<Button size="xs" variant="outline" />}
-              aria-label={gt`Apply to ${{ destination: destinationLabel }}`}
-              disabled={busy || readOnly}
-            >
-              {destinationLabel}
-              <ChevronDownIcon />
-            </MenuTrigger>
-            <MenuPopup align="start">
-              <MenuCheckboxItem
-                checked={scope === null}
-                closeOnClick={false}
-                onCheckedChange={(checked) => setScope(checked ? null : [environmentId])}
-              >
-                {gt`All environments`}
-              </MenuCheckboxItem>
-              <MenuSeparator />
-              {targets.map((target) => (
-                <MenuCheckboxItem
-                  key={target.id}
-                  checked={scope === null || scope.includes(target.id)}
-                  closeOnClick={false}
-                  onCheckedChange={(checked) => {
-                    const next = new Set(destinations.map((destination) => destination.id));
-                    if (checked) next.add(target.id);
-                    else next.delete(target.id);
-                    setScope([...next]);
-                  }}
+        <SettingsRow
+          title={gt`Apply`}
+          description={gt`Write this rule to the chosen environments, or return them to Balanced.`}
+          status={
+            results.length > 0 ? (
+              <ul role="status" className="mt-1 grid max-w-md gap-0.5">
+                {results.map((result) => (
+                  <li
+                    key={result.id}
+                    className="flex flex-wrap items-baseline justify-between gap-x-3"
+                  >
+                    <span className="text-foreground">{result.label}</span>
+                    <span
+                      className={
+                        result.state === "applied" || result.state === "applying"
+                          ? "text-muted-foreground"
+                          : "text-destructive"
+                      }
+                    >
+                      {writeLabel(result)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null
+          }
+          control={
+            <div className="flex flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+              <Menu>
+                <MenuTrigger
+                  render={<Button size="sm" variant="outline" />}
+                  aria-label={gt`Apply to ${{ destination: destinationLabel }}`}
+                  disabled={busy || readOnly}
                 >
-                  {target.label}
-                  {target.id === environmentId ? gt` · Current` : null}
-                  {!target.connected ? gt` · Offline` : null}
-                </MenuCheckboxItem>
-              ))}
-            </MenuPopup>
-          </Menu>
-          <Button size="xs" disabled={!canBurn || busy || readOnly} onClick={burn}>
-            {phases ? gt`Apply phases` : gt`Burn down account`}
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={destinations.length === 0 || busy || readOnly}
-            onClick={() => void apply({ type: "off" }, true)}
-          >
-            {gt`Off / Reset to Balanced`}
-          </Button>
-        </div>
-      </fieldset>
-
-      {results.length > 0 ? (
-        <ul role="status" className="grid gap-1 rounded-md border border-border px-3 py-2 text-xs">
-          {results.map((result) => (
-            <li key={result.id} className="flex flex-wrap items-center justify-between gap-2">
-              <span>{result.label}</span>
-              <span
-                className={
-                  result.state === "applied" || result.state === "applying"
-                    ? "text-muted-foreground"
-                    : "text-destructive"
-                }
+                  <span className="max-w-48 truncate">{destinationLabel}</span>
+                  <ChevronDownIcon className="opacity-70" />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  <MenuCheckboxItem
+                    checked={scope === null}
+                    closeOnClick={false}
+                    onCheckedChange={(checked) => setScope(checked ? null : [environmentId])}
+                  >
+                    {gt`All environments`}
+                  </MenuCheckboxItem>
+                  <MenuSeparator />
+                  {targets.map((target) => (
+                    <MenuCheckboxItem
+                      key={target.id}
+                      checked={scope === null || scope.includes(target.id)}
+                      closeOnClick={false}
+                      onCheckedChange={(checked) => {
+                        const next = new Set(destinations.map((destination) => destination.id));
+                        if (checked) next.add(target.id);
+                        else next.delete(target.id);
+                        setScope([...next]);
+                      }}
+                    >
+                      {target.label}
+                      {target.id === environmentId ? gt` · Current` : null}
+                      {!target.connected ? gt` · Offline` : null}
+                    </MenuCheckboxItem>
+                  ))}
+                </MenuPopup>
+              </Menu>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={destinations.length === 0 || busy || readOnly}
+                onClick={() => void apply({ type: "off" }, true)}
               >
-                {writeLabel(result)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+                {gt`Off / Reset to Balanced`}
+              </Button>
+              <Button size="sm" disabled={!canBurn || busy || readOnly} onClick={burn}>
+                {phases ? gt`Apply phases` : gt`Burn down account`}
+              </Button>
+            </div>
+          }
+        />
+      </fieldset>
 
       <AccountRoutingPreviewPanel
         projects={projects}
@@ -549,78 +586,96 @@ export function AccountRoutingSettingsCard({
       />
 
       {status ? (
-        <details className="border-t border-border pt-3">
-          <summary className="cursor-pointer text-xs font-medium">
-            {gt`Exclusions and agent pins · ${{ host: environment.label }}`}
-          </summary>
-          <fieldset disabled={busy || !canWrite} className="grid min-w-0 gap-3 pt-3">
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="grid gap-1 text-xs text-muted-foreground">
-                {gt`Agent pins`}
-                <select
-                  className={routingSelectClass}
-                  aria-label={gt`Agent pins`}
+        <SettingsDisclosure title={gt`Exclusions and agent pins · ${{ host: environment.label }}`}>
+          <fieldset
+            disabled={busy || !canWrite}
+            className="min-w-0 *:not-first:border-t *:not-first:border-border/50"
+          >
+            <SettingsItemRow
+              inset
+              title={gt`Agent pins`}
+              description={gt`Whether a thread pinned to one account keeps it while a rule is active.`}
+              control={
+                <SettingsSelect<AgentPinMode>
+                  label={gt`Agent pins`}
                   value={policy?.agentPins ?? "honor"}
-                  onChange={(event) =>
+                  className="sm:w-64"
+                  options={[
+                    ["honor", gt`Honor explicit agent pins`],
+                    ["reroute_during_rules", gt`Reroute agent pins during active rules`],
+                    ...(policy?.agentPins === "always_reroute"
+                      ? ([["always_reroute", gt`Always reroute agent pins`]] as const)
+                      : []),
+                  ]}
+                  onChange={(agentPins) =>
                     void apply({
                       type: "replace",
-                      agentPins: event.target.value as AgentPinMode,
+                      agentPins,
                       exclude: policy?.exclude ?? [],
                       rules: policy?.rules ?? [],
                     })
                   }
-                >
-                  <option value="honor">{gt`Honor explicit agent pins`}</option>
-                  <option value="reroute_during_rules">
-                    {gt`Reroute agent pins during active rules`}
-                  </option>
-                  {policy?.agentPins === "always_reroute" ? (
-                    <option value="always_reroute">{gt`Always reroute agent pins`}</option>
-                  ) : null}
-                </select>
-              </label>
-              {active ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy || readOnly}
-                  onClick={() => void apply({ type: "rearm", ruleId: active.id })}
-                >
-                  {gt`Rearm latches`}
-                </Button>
+                />
+              }
+            />
+            {active ? (
+              <SettingsItemRow
+                inset
+                title={gt`Rule latches`}
+                description={gt`Let accounts that already reached their limit join this rule again.`}
+                control={
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={busy || readOnly}
+                    onClick={() => void apply({ type: "rearm", ruleId: active.id })}
+                  >
+                    {gt`Rearm latches`}
+                  </Button>
+                }
+              />
+            ) : null}
+            <SettingsItemRow
+              inset
+              title={gt`Exclude from automatic routing`}
+              description={
+                preview?.candidates === undefined
+                  ? gt`Run preview to identify accounts for exclusions.`
+                  : undefined
+              }
+            >
+              {exclusionKeys.size > 0 ? (
+                <ul className="grid gap-x-4 gap-y-1.5 pt-2 text-xs sm:grid-cols-2">
+                  {[...exclusionKeys].map((key) => (
+                    <li key={key} className="min-w-0">
+                      <label className="flex min-h-6 items-center gap-2">
+                        <Checkbox
+                          checked={excluded.has(key)}
+                          disabled={busy || readOnly || enabledRuleAccounts.has(key)}
+                          onCheckedChange={(checked) =>
+                            void apply({
+                              type: "exclude",
+                              accounts: checked
+                                ? [...excluded, key]
+                                : [...excluded].filter((id) => id !== key),
+                            })
+                          }
+                        />
+                        <span className="min-w-0 truncate">{labelFor(key)}</span>
+                        {enabledRuleAccounts.has(key) ? (
+                          <span className="shrink-0 text-muted-foreground">
+                            {gt`In an enabled rule`}
+                          </span>
+                        ) : null}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
               ) : null}
-            </div>
-            <div className="grid gap-1.5">
-              <p className="text-xs font-medium">{gt`Exclude from automatic routing`}</p>
-              {preview?.candidates === undefined ? (
-                <p className="text-xs text-muted-foreground">
-                  {gt`Run preview to identify accounts for exclusions.`}
-                </p>
-              ) : null}
-              {[...exclusionKeys].map((key) => (
-                <label key={key} className="flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={excluded.has(key)}
-                    disabled={busy || readOnly || enabledRuleAccounts.has(key)}
-                    onCheckedChange={(checked) =>
-                      void apply({
-                        type: "exclude",
-                        accounts: checked
-                          ? [...excluded, key]
-                          : [...excluded].filter((id) => id !== key),
-                      })
-                    }
-                  />
-                  {labelFor(key)}
-                  {enabledRuleAccounts.has(key) ? (
-                    <span className="text-muted-foreground">{gt`In an enabled rule`}</span>
-                  ) : null}
-                </label>
-              ))}
-            </div>
+            </SettingsItemRow>
           </fieldset>
-        </details>
+        </SettingsDisclosure>
       ) : null}
-    </section>
+    </SettingsSection>
   );
 }

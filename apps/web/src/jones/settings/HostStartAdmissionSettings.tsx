@@ -13,7 +13,7 @@ import {
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -27,6 +27,7 @@ import {
 import { Switch } from "~/components/ui/switch";
 import { SettingsRow, SettingsSection } from "~/components/settings/settingsLayout";
 import { useSettingsScope } from "~/components/settings/SettingsScopeContext";
+import { SettingsBleedList, SettingsErrorText, SettingsItemRow } from "./settingsKit";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -120,6 +121,7 @@ function EnvironmentAdmissionRow({
   const [draft, setDraft] = useState<CustomDraft>(() => initialDraft(snapshot));
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const fieldId = useId();
 
   const applyMode = async (
     mode: HostStartAdmissionMode,
@@ -229,7 +231,12 @@ function EnvironmentAdmissionRow({
           ? gt`${{ presetHint }}. Changes take effect immediately; servers always boot in Standard mode.`
           : gt`Changes take effect immediately without restarting; servers always boot in Standard mode.`
       }
-      status={describeSnapshot(snapshot, gt, m)}
+      status={
+        <>
+          {describeSnapshot(snapshot, gt, m)}
+          <SettingsErrorText className="pt-0.5">{errorMessage}</SettingsErrorText>
+        </>
+      }
       control={
         <div className="w-32">
           <Select<HostStartAdmissionMode>
@@ -252,82 +259,99 @@ function EnvironmentAdmissionRow({
       }
     >
       {editingCustom ? (
-        <div className="mt-3 flex flex-col gap-3 rounded-md border border-border/60 bg-muted/20 p-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">
+        <SettingsBleedList>
+          <SettingsItemRow
+            title={
+              <label htmlFor={`${fieldId}-batch`}>
                 {gt`Batch cap (${{ min: HOST_ADMISSION_MIN_BATCH_CAP }}–${{ max: HOST_ADMISSION_MAX_BATCH_CAP }})`}
-              </span>
-              <Input
-                size="sm"
-                type="number"
-                min={HOST_ADMISSION_MIN_BATCH_CAP}
-                max={HOST_ADMISSION_MAX_BATCH_CAP}
-                value={draft.batchCap}
-                disabled={!allowed || saving}
-                onChange={(event) =>
-                  setDraft((prev) => ({ ...prev, batchCap: event.target.value }))
-                }
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">
+              </label>
+            }
+            control={
+              <div className="w-24">
+                <Input
+                  id={`${fieldId}-batch`}
+                  size="sm"
+                  type="number"
+                  min={HOST_ADMISSION_MIN_BATCH_CAP}
+                  max={HOST_ADMISSION_MAX_BATCH_CAP}
+                  value={draft.batchCap}
+                  disabled={!allowed || saving}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, batchCap: event.target.value }))
+                  }
+                />
+              </div>
+            }
+          />
+          <SettingsItemRow
+            title={
+              <label htmlFor={`${fieldId}-cooldown`}>
                 {gt`Cooldown ms (${{ min: HOST_ADMISSION_MIN_COOLDOWN_MS }}–${{ max: HOST_ADMISSION_MAX_COOLDOWN_MS }})`}
-              </span>
-              <Input
-                size="sm"
-                type="number"
-                min={HOST_ADMISSION_MIN_COOLDOWN_MS}
-                max={HOST_ADMISSION_MAX_COOLDOWN_MS}
-                step={500}
-                value={draft.cooldownMs}
-                disabled={!allowed || saving}
-                onChange={(event) =>
-                  setDraft((prev) => ({ ...prev, cooldownMs: event.target.value }))
-                }
-              />
-            </label>
-          </div>
+              </label>
+            }
+            control={
+              <div className="w-24">
+                <Input
+                  id={`${fieldId}-cooldown`}
+                  size="sm"
+                  type="number"
+                  min={HOST_ADMISSION_MIN_COOLDOWN_MS}
+                  max={HOST_ADMISSION_MAX_COOLDOWN_MS}
+                  step={500}
+                  value={draft.cooldownMs}
+                  disabled={!allowed || saving}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, cooldownMs: event.target.value }))
+                  }
+                />
+              </div>
+            }
+          />
           {snapshot.profile !== "linux" ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <SettingsItemRow
+              title={<T>macOS swap hold</T>}
+              control={
                 <Switch
+                  size="sm"
+                  aria-label={gt`macOS swap hold`}
                   checked={draft.swapHoldEnabled}
                   disabled={!allowed || saving}
                   onCheckedChange={(checked) =>
                     setDraft((prev) => ({ ...prev, swapHoldEnabled: Boolean(checked) }))
                   }
                 />
-                <span>
-                  <T>macOS swap hold</T>
-                </span>
-              </label>
-              {draft.swapHoldEnabled ? (
-                <label className="flex items-center gap-2 text-xs">
-                  <span className="text-muted-foreground">
-                    <T>Threshold (MiB/s)</T>
-                  </span>
-                  <div className="w-24">
-                    <Input
-                      size="sm"
-                      type="number"
-                      min={HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC}
-                      max={HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC}
-                      value={draft.swapThresholdMiBPerSec}
-                      disabled={!allowed || saving}
-                      onChange={(event) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          swapThresholdMiBPerSec: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                </label>
-              ) : null}
-            </div>
+              }
+            />
           ) : null}
-          <div className="flex items-center justify-end gap-2">
+          {snapshot.profile !== "linux" && draft.swapHoldEnabled ? (
+            <SettingsItemRow
+              title={
+                <label htmlFor={`${fieldId}-swap`}>
+                  <T>Threshold (MiB/s)</T>
+                </label>
+              }
+              control={
+                <div className="w-24">
+                  <Input
+                    id={`${fieldId}-swap`}
+                    size="sm"
+                    type="number"
+                    min={HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC}
+                    max={HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC}
+                    value={draft.swapThresholdMiBPerSec}
+                    disabled={!allowed || saving}
+                    onChange={(event) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        swapThresholdMiBPerSec: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              }
+            />
+          ) : null}
+          <div className="flex items-center justify-end gap-2 px-3 py-2.5 sm:px-4">
             {currentMode !== "custom" ? (
               <Button
                 size="xs"
@@ -350,9 +374,8 @@ function EnvironmentAdmissionRow({
               {saving ? gt`Applying…` : gt`Apply custom`}
             </Button>
           </div>
-        </div>
+        </SettingsBleedList>
       ) : null}
-      {errorMessage ? <p className="mt-2 text-xs text-destructive">{errorMessage}</p> : null}
     </SettingsRow>
   );
 }

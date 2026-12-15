@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { T } from "gt-react";
+import { useId, useState } from "react";
 import * as Schema from "effect/Schema";
 import { AuthSettingsWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import { DeviceDisplayName, deviceDisplayLabel } from "@t3tools/contracts/jones/devicePresentation";
@@ -18,6 +19,7 @@ export function DeviceDisplayNameEditor({ environmentId }: { environmentId: Envi
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const headingId = useId();
   const config = environment?.serverConfig;
   const current = config?.settings.deviceDisplayName ?? "";
   const value = draft ?? current;
@@ -52,7 +54,8 @@ export function DeviceDisplayNameEditor({ environmentId }: { environmentId: Envi
       <MenuSubTrigger>Device display name</MenuSubTrigger>
       <MenuSubPopup>
         <form
-          className="flex w-72 flex-col gap-3 p-3"
+          className="flex w-76 flex-col gap-3 p-3"
+          aria-labelledby={headingId}
           onKeyDown={(event) => event.stopPropagation()}
           onSubmit={(event) => {
             event.preventDefault();
@@ -64,16 +67,17 @@ export function DeviceDisplayNameEditor({ environmentId }: { environmentId: Envi
             save(name || null);
           }}
         >
-          <p className="text-sm">Shown to all clients connected to this device.</p>
-          <p className="break-all text-xs text-muted-foreground">
-            Server: {config?.environment.label ?? "Unavailable"}
-            <br />
-            Connection: {environment?.label ?? "Unavailable"}
-            <br />
-            ID: {environmentId}
-          </p>
+          <div className="space-y-0.5">
+            <p id={headingId} className="text-sm font-medium text-foreground">
+              <T>Device display name</T>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              <T>Shown to all clients connected to this device.</T>
+            </p>
+          </div>
           <Input
             aria-label="Device display name"
+            size="sm"
             maxLength={64}
             value={value}
             placeholder={deviceDisplayLabel(
@@ -83,31 +87,52 @@ export function DeviceDisplayNameEditor({ environmentId }: { environmentId: Envi
             disabled={lock !== null || saving}
             onChange={(event) => setDraft(event.target.value)}
           />
-          <p className="text-xs text-muted-foreground">
-            Current: {environment?.displayLabel ?? "Unavailable"}
-          </p>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+            <dt className="text-muted-foreground">
+              <T>Current</T>
+            </dt>
+            <dd className="min-w-0 truncate text-foreground">
+              {environment?.displayLabel ?? "Unavailable"}
+            </dd>
+            <dt className="text-muted-foreground">
+              <T>Server</T>
+            </dt>
+            <dd className="min-w-0 truncate text-foreground">
+              {config?.environment.label ?? "Unavailable"}
+            </dd>
+            <dt className="text-muted-foreground">
+              <T>Connection</T>
+            </dt>
+            <dd className="min-w-0 truncate text-foreground">
+              {environment?.label ?? "Unavailable"}
+            </dd>
+            <dt className="text-muted-foreground">ID</dt>
+            <dd className="min-w-0 font-mono text-2xs leading-4 break-all text-muted-foreground">
+              {environmentId}
+            </dd>
+          </dl>
           {lock ? (
-            <p role="status" className="text-xs">
+            <p role="status" className="text-xs text-muted-foreground">
               {lock}
             </p>
           ) : null}
           {error ? (
-            <p role="alert" className="text-xs">
+            <p role="alert" className="text-xs text-destructive">
               {error}
             </p>
           ) : null}
-          <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={lock !== null || saving}>
-              {saving ? "Saving…" : "Save"}
-            </Button>
+          <div className="flex items-center justify-end gap-2 border-t border-border/50 pt-3">
             <Button
               type="button"
-              size="sm"
-              variant="outline"
+              size="xs"
+              variant="ghost"
               disabled={lock !== null || saving || !current}
               onClick={() => save(null)}
             >
               Reset to automatic
+            </Button>
+            <Button type="submit" size="xs" disabled={lock !== null || saving}>
+              {saving ? "Saving…" : "Save"}
             </Button>
           </div>
         </form>

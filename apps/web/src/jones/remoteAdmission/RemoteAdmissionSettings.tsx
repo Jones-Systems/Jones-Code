@@ -1,12 +1,10 @@
 import { useOptionalReviewState } from "./reviewHooks";
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDownIcon } from "lucide-react";
 import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { Badge } from "../../components/ui/badge";
-import { Button, InlineButton } from "../../components/ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../components/ui/collapsible";
+import { Button } from "../../components/ui/button";
 import { RefreshIcon } from "../../components/ui/refresh-icon";
 import { Switch } from "../../components/ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -27,6 +25,7 @@ import {
   resolveDefaultProviderModelSelection,
   sortProviderInstanceEntries,
 } from "../../providerInstances";
+import { SettingsInlineDisclosure } from "../settings/settingsKit";
 import { useAdmission } from "./useAdmission";
 import { UnavailableControl } from "./UnavailableControl";
 import { ownerLoadMessage } from "./availability";
@@ -271,7 +270,7 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
                 </p>
               ) : null}
               {error ? (
-                <p role="alert" className="text-destructive">
+                <p role="alert" className="wrap-anywhere text-destructive">
                   {error}
                 </p>
               ) : null}
@@ -305,30 +304,32 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
         }
         status={
           providersKnown && rejectedInstances.length > 0 ? (
-            <Collapsible>
-              <CollapsibleTrigger render={<InlineButton tone="muted" />}>
-                {rejectedInstances.length === 1
+            <SettingsInlineDisclosure
+              flush
+              label={
+                rejectedInstances.length === 1
                   ? "1 provider unavailable for remote evaluation"
-                  : `${rejectedInstances.length} providers unavailable for remote evaluation`}
-                <ChevronDownIcon className="size-3 shrink-0" />
-              </CollapsibleTrigger>
-              <CollapsiblePanel>
-                <ul
-                  aria-label="Provider instances unavailable for remote evaluation"
-                  className="mt-1 space-y-0.5 wrap-anywhere"
-                >
-                  {rejectedInstances.map(({ entry, reason }) => (
-                    <li key={entry.instanceId}>
-                      <bdi>{entry.displayName}</bdi> · <bdi>{entry.instanceId}</bdi>: {reason}
-                    </li>
-                  ))}
-                </ul>
-              </CollapsiblePanel>
-            </Collapsible>
+                  : `${rejectedInstances.length} providers unavailable for remote evaluation`
+              }
+            >
+              <ul
+                aria-label="Provider instances unavailable for remote evaluation"
+                className="space-y-1 wrap-anywhere"
+              >
+                {rejectedInstances.map(({ entry, reason }) => (
+                  <li key={entry.instanceId}>
+                    <span className="text-foreground">
+                      <bdi>{entry.displayName}</bdi>
+                    </span>{" "}
+                    · <bdi>{entry.instanceId}</bdi>: {reason}
+                  </li>
+                ))}
+              </ul>
+            </SettingsInlineDisclosure>
           ) : null
         }
         control={
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:flex-nowrap @min-[32rem]/settings-row:justify-end">
             {selected ? (
               <UnavailableControl
                 label="Evaluator model"
@@ -365,7 +366,7 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
                 </Button>
               </UnavailableControl>
             ) : (
-              <span className="text-sm text-muted-foreground">No supported providers</span>
+              <span className="text-xs text-muted-foreground">No supported providers</span>
             )}
             {selected && activeEntry ? (
               <UnavailableControl

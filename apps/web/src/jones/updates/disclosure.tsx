@@ -60,8 +60,9 @@ export function DetailItem({
   );
 }
 
+/** An opened disclosure's body, ruled off like a settings row's detail instead of boxed. */
 export const DETAIL_PANEL_CLASSNAME =
-  "space-y-2 rounded-md bg-muted/40 px-2.5 py-2 text-muted-foreground";
+  "space-y-2 border-t border-border/50 pt-2 text-muted-foreground";
 
 /**
  * The buttons that end an update line in an environment row, kept right-aligned when it wraps.

@@ -308,6 +308,10 @@ describe("WorktreePublish UI", () => {
 
     await using screen = await render(<WorktreePublishSettings environmentId={laptop} />);
     await expect.element(screen.getByText("Inbound worktree publish requests")).toBeVisible();
+    // The policy sits in a closed disclosure whose summary states the current mode.
+    await screen
+      .getByRole("button", { name: /^Inbound worktree publish requests\s*Owner approval$/ })
+      .click();
     await screen.getByRole("switch", { name: "Allow automatic worktree publishing" }).click();
     await expect.poll(() => mockState.policyUpdates.length).toBe(1);
     expect(mockState.policyUpdates[0]).toEqual({

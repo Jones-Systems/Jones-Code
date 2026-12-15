@@ -26,11 +26,10 @@ import type {
   HistoryMirrorSubscription,
 } from "@t3tools/contracts/jones/historyMirror";
 import { useGT, useMessages } from "gt-react";
-import { useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -45,6 +44,14 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatExpiresInLabel, formatRelativeTimeLabel } from "~/timestampFormat";
+import { ExcludedProjectList } from "../settings/ExcludedProjectList";
+import {
+  SettingsDisclosure,
+  SettingsErrorText,
+  SettingsInlineDisclosure,
+  SettingsItemRow,
+  SettingsSelect,
+} from "../settings/settingsKit";
 
 const historyMirror = createHistoryMirrorAtoms(connectionAtomRuntime);
 
@@ -108,29 +115,6 @@ function useCommandStatus() {
   return { busy, error, run };
 }
 
-function SectionHeading({
-  title,
-  description,
-}: {
-  readonly title: string;
-  readonly description: string;
-}) {
-  return (
-    <div>
-      <h3 className="text-sm font-medium">{title}</h3>
-      <p className="text-xs text-muted-foreground">{description}</p>
-    </div>
-  );
-}
-
-function ErrorText({ message }: { readonly message: string | null }) {
-  return message === null ? null : (
-    <p role="alert" className="text-xs text-destructive">
-      {message}
-    </p>
-  );
-}
-
 // Inbound: what this environment lets a paired machine copy or read.
 
 type GrantPatch = Partial<
@@ -162,19 +146,28 @@ function InboundHistoryMirrorAccess({ environmentId }: { readonly environmentId:
     { key: `history-mirror-grants:${environmentId}`, intervalMs: null, refreshOnShow: true },
   );
   if (!hasReadScope) return null;
+  const allowed =
+    grants.data?.grants.filter((grant) => grant.allowMirrorSync || grant.allowOfflineMirrorRead)
+      .length ?? 0;
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
-      <SectionHeading
-        title={gt`Inbound history mirror access`}
-        description={gt`Let a paired machine keep a read-only copy of this environment's thread history, or read that copy from a mirror while this environment is offline. Both are off until you allow them. Revoking access, or unlinking the machine, deletes its copy.`}
-      />
+    <SettingsDisclosure
+      title={gt`Inbound history mirror access`}
+      summary={
+        grants.error
+          ? gt`Unavailable`
+          : !grants.data
+            ? gt`Loading…`
+            : grants.data.grants.length === 0
+              ? gt`No paired machines`
+              : gt`${{ allowed }} of ${{ total: grants.data.grants.length }} allowed`
+      }
+      description={gt`Let a paired machine keep a read-only copy of this environment's thread history, or read that copy from a mirror while this environment is offline. Both are off until you allow them. Revoking access, or unlinking the machine, deletes its copy.`}
+    >
       {grants.error ? (
-        <p className="text-xs text-muted-foreground">{gt`Could not load history mirror access.`}</p>
+        <MutedItem>{gt`Could not load history mirror access.`}</MutedItem>
       ) : grants.data === null ? null : grants.data.grants.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {gt`No paired machines are linked to this environment yet.`}
-        </p>
+        <MutedItem>{gt`No paired machines are linked to this environment yet.`}</MutedItem>
       ) : (
         grants.data.grants.map((grant) => (
           <InboundGrantRow
@@ -187,7 +180,35 @@ function InboundHistoryMirrorAccess({ environmentId }: { readonly environmentId:
           />
         ))
       )}
-    </section>
+    </SettingsDisclosure>
+  );
+}
+
+/** A one-line muted note inside a disclosure, for an empty or failed list. */
+function MutedItem({ children }: { readonly children: ReactNode }) {
+  return (
+    <SettingsItemRow inset title={<span className="text-muted-foreground">{children}</span>} />
+  );
+}
+
+/** One setting on a peer's history mirror grant: its label and help beside the control. */
+function GrantSetting({
+  label,
+  description,
+  control,
+}: {
+  readonly label: string;
+  readonly description?: string;
+  readonly control: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-1.5">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-xs font-medium text-foreground">{label}</p>
+        {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+      </div>
+      <div className="flex shrink-0 items-center">{control}</div>
+    </div>
   );
 }
 
@@ -235,94 +256,78 @@ function InboundGrantRow({
   const readLabel = gt`Allow offline mirror read`;
   const retentionLabel = gt`Offline retention (days)`;
   return (
-    <div
+    <SettingsItemRow
+      inset
       role="group"
       aria-labelledby={labelId}
-      className="space-y-2 rounded-md border border-border px-3 py-2"
+      title={
+        <span id={labelId} className="font-medium">
+          {grant.label}
+        </span>
+      }
     >
-      <p id={labelId} className="text-sm font-medium">
-        {grant.label}
-      </p>
-      <div className="flex items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <span className="text-sm">{syncLabel}</span>
-          <p className="text-xs text-muted-foreground">
-            {gt`Keep a read-only copy of this environment's threads on that machine.`}
-          </p>
-        </div>
-        <Switch
-          size="sm"
-          aria-label={gt`${{ setting: syncLabel }} for ${{ label: grant.label }}`}
-          aria-describedby={labelId}
-          checked={grant.allowMirrorSync}
-          disabled={disabled}
-          onCheckedChange={(allowMirrorSync) => void save({ allowMirrorSync })}
+      <div className="mt-1 divide-y divide-border/50">
+        <GrantSetting
+          label={syncLabel}
+          description={gt`Keep a read-only copy of this environment's threads on that machine.`}
+          control={
+            <Switch
+              size="sm"
+              aria-label={gt`${{ setting: syncLabel }} for ${{ label: grant.label }}`}
+              aria-describedby={labelId}
+              checked={grant.allowMirrorSync}
+              disabled={disabled}
+              onCheckedChange={(allowMirrorSync) => void save({ allowMirrorSync })}
+            />
+          }
         />
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <span className="text-sm">{readLabel}</span>
-          <p className="text-xs text-muted-foreground">
-            {gt`Let that machine read mirrors of this environment's threads while it is offline.`}
-          </p>
-        </div>
-        <Switch
-          size="sm"
-          aria-label={gt`${{ setting: readLabel }} for ${{ label: grant.label }}`}
-          aria-describedby={labelId}
-          checked={grant.allowOfflineMirrorRead}
-          disabled={disabled}
-          onCheckedChange={(allowOfflineMirrorRead) => void save({ allowOfflineMirrorRead })}
+        <GrantSetting
+          label={readLabel}
+          description={gt`Let that machine read mirrors of this environment's threads while it is offline.`}
+          control={
+            <Switch
+              size="sm"
+              aria-label={gt`${{ setting: readLabel }} for ${{ label: grant.label }}`}
+              aria-describedby={labelId}
+              checked={grant.allowOfflineMirrorRead}
+              disabled={disabled}
+              onCheckedChange={(allowOfflineMirrorRead) => void save({ allowOfflineMirrorRead })}
+            />
+          }
         />
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-sm">{retentionLabel}</span>
-        <RetentionDaysField
-          // Typing is a draft; a saved or refreshed value replaces it.
-          key={grant.offlineRetentionDays}
-          days={grant.offlineRetentionDays}
-          label={gt`${{ setting: retentionLabel }} for ${{ label: grant.label }}`}
-          disabled={disabled}
-          onCommit={(offlineRetentionDays) => void save({ offlineRetentionDays })}
+        <GrantSetting
+          label={retentionLabel}
+          control={
+            <RetentionDaysField
+              // Typing is a draft; a saved or refreshed value replaces it.
+              key={grant.offlineRetentionDays}
+              days={grant.offlineRetentionDays}
+              label={gt`${{ setting: retentionLabel }} for ${{ label: grant.label }}`}
+              disabled={disabled}
+              onCommit={(offlineRetentionDays) => void save({ offlineRetentionDays })}
+            />
+          }
         />
       </div>
       {projects.length > 0 ? (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-muted-foreground">
-            {grant.excludedProjectIds.length === 0
+        <SettingsInlineDisclosure
+          label={
+            grant.excludedProjectIds.length === 0
               ? gt`Excluded projects`
-              : gt`Excluded projects (${{ count: grant.excludedProjectIds.length }})`}
-          </summary>
-          <ul className="mt-2 space-y-2">
-            {projects.map((project) => {
-              const excluded = grant.excludedProjectIds.includes(project.id);
-              return (
-                <li key={project.id}>
-                  <label className="flex items-center gap-2">
-                    <Checkbox
-                      checked={excluded}
-                      disabled={
-                        disabled ||
-                        (!excluded && grant.excludedProjectIds.length >= MAX_EXCLUDED_PROJECTS)
-                      }
-                      onCheckedChange={(checked) =>
-                        void save({
-                          excludedProjectIds: checked
-                            ? [...grant.excludedProjectIds, project.id]
-                            : grant.excludedProjectIds.filter((id) => id !== project.id),
-                        })
-                      }
-                    />
-                    <span>{project.title}</span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        </details>
+              : gt`Excluded projects (${{ count: grant.excludedProjectIds.length }})`
+          }
+        >
+          <ExcludedProjectList
+            projects={projects}
+            excludedProjectIds={grant.excludedProjectIds}
+            limit={MAX_EXCLUDED_PROJECTS}
+            disabled={disabled}
+            onChange={(excludedProjectIds) => void save({ excludedProjectIds })}
+          />
+        </SettingsInlineDisclosure>
       ) : null}
-      <ErrorText message={error} />
-    </div>
+      <SettingsErrorText className="pt-1">{error}</SettingsErrorText>
+    </SettingsItemRow>
   );
 }
 
@@ -468,15 +473,21 @@ function HistoryMirrorSubscriptions({
     (subscriptions.data?.subscriptions ?? []).map((row) => [row.sourceEnvironmentId, row]),
   );
 
+  const mirrored = links.filter(
+    (link) => bySource.get(link.environmentId)?.enabled === true,
+  ).length;
+
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
-      <SectionHeading
-        title={gt`History mirrors on this server`}
-        description={gt`Keep a read-only copy of a linked environment's thread history here, so its threads stay readable while it is offline. The environment must allow it under its own inbound history mirror access. Turning a mirror off deletes the copy.`}
-      />
-      {subscriptions.error ? (
-        <p className="text-xs text-muted-foreground">{gt`Could not load history mirrors.`}</p>
-      ) : null}
+    <SettingsDisclosure
+      title={gt`History mirrors on this server`}
+      summary={
+        subscriptions.error
+          ? gt`Unavailable`
+          : gt`${{ mirrored }} of ${{ total: links.length }} mirrored`
+      }
+      description={gt`Keep a read-only copy of a linked environment's thread history here, so its threads stay readable while it is offline. The environment must allow it under its own inbound history mirror access. Turning a mirror off deletes the copy.`}
+    >
+      {subscriptions.error ? <MutedItem>{gt`Could not load history mirrors.`}</MutedItem> : null}
       {links.map((link) => (
         <HistoryMirrorSubscriptionRow
           key={link.environmentId}
@@ -488,7 +499,7 @@ function HistoryMirrorSubscriptions({
           refresh={subscriptions.refresh}
         />
       ))}
-    </section>
+    </SettingsDisclosure>
   );
 }
 
@@ -570,54 +581,60 @@ function HistoryMirrorSubscriptionRow({
     });
   };
 
+  const facts =
+    subscription !== null && enabled
+      ? [
+          subscription.lastSyncedAt === null
+            ? gt`Not synced yet`
+            : gt`Last synced ${{ elapsed: formatRelativeTimeLabel(subscription.lastSyncedAt, nowMs, m) }}`,
+          lease !== null && lease.kind !== "none"
+            ? gt`Offline lease: ${{ expiry: formatExpiresInLabel(lease.expiresAt, nowMs, m) }}`
+            : null,
+          subscription.threadCount > 0
+            ? gt`${{ count: subscription.threadCount }} threads copied (${{ size: formatBytes(subscription.storedBytes) }})`
+            : null,
+          subscription.evictedThreadCount > 0
+            ? gt`${{ count: subscription.evictedThreadCount }} threads evicted to stay within the storage limit`
+            : null,
+          subscription.lastError !== null && STATES_WITH_ERROR_DETAIL.has(state)
+            ? subscription.lastError
+            : null,
+        ].filter((fact): fact is string => fact !== null)
+      : [];
+
   return (
-    <div
+    <SettingsItemRow
+      inset
       role="group"
       aria-label={link.label}
-      className="space-y-2 rounded-md border border-border px-3 py-2.5"
-    >
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="text-sm font-medium">{link.label}</span>
-          <Badge variant={STATE_BADGE_VARIANTS[state]}>{stateLabel(state, gt)}</Badge>
-        </div>
-        <Switch
-          size="sm"
-          aria-label={gt`Mirror ${{ label: link.label }}`}
-          checked={enabled}
-          disabled={disabled}
-          onCheckedChange={(next) => void toggle(next)}
-        />
-      </div>
-      {hint === null ? null : <p className="text-xs text-muted-foreground">{hint}</p>}
-      {subscription !== null && enabled ? (
-        <ul className="space-y-0.5 text-xs text-muted-foreground">
-          <li>
-            {subscription.lastSyncedAt === null
-              ? gt`Not synced yet`
-              : gt`Last synced ${{ elapsed: formatRelativeTimeLabel(subscription.lastSyncedAt, nowMs, m) }}`}
-          </li>
-          {lease !== null && lease.kind !== "none" ? (
-            <li>{gt`Offline lease: ${{ expiry: formatExpiresInLabel(lease.expiresAt, nowMs, m) }}`}</li>
-          ) : null}
-          {subscription.threadCount > 0 ? (
-            <li>
-              {gt`${{ count: subscription.threadCount }} threads copied (${{ size: formatBytes(subscription.storedBytes) }})`}
-            </li>
-          ) : null}
-          {subscription.evictedThreadCount > 0 ? (
-            <li>
-              {gt`${{ count: subscription.evictedThreadCount }} threads evicted to stay within the storage limit`}
-            </li>
-          ) : null}
-          {subscription.lastError !== null && STATES_WITH_ERROR_DETAIL.has(state) ? (
-            <li>{subscription.lastError}</li>
-          ) : null}
-        </ul>
-      ) : null}
-      {subscription !== null && (enabled || hasCopy) ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {enabled ? (
+      title={
+        <>
+          <span className="font-medium">{link.label}</span>
+          <Badge variant={STATE_BADGE_VARIANTS[state]} size="sm">
+            {stateLabel(state, gt)}
+          </Badge>
+        </>
+      }
+      description={hint}
+      meta={
+        facts.length > 0 ? (
+          <ul className="flex flex-wrap gap-x-1.5 gap-y-0.5">
+            {facts.map((fact, index) => (
+              <li key={fact} className="flex items-center gap-x-1.5">
+                {index > 0 ? (
+                  <span aria-hidden="true" className="text-muted-foreground/60">
+                    ·
+                  </span>
+                ) : null}
+                <span>{fact}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null
+      }
+      control={
+        <>
+          {subscription !== null && enabled ? (
             <Button
               size="xs"
               variant="outline"
@@ -627,18 +644,28 @@ function HistoryMirrorSubscriptionRow({
               {busy && action === "sync" ? gt`Syncing…` : gt`Sync now`}
             </Button>
           ) : null}
-          <Button
-            size="xs"
-            variant="destructive-outline"
-            disabled={disabled || !hasCopy}
-            onClick={() => void purge()}
-          >
-            {busy && action === "purge" ? gt`Purging…` : gt`Purge mirror`}
-          </Button>
-        </div>
-      ) : null}
-      <ErrorText message={error} />
-    </div>
+          {subscription !== null && (enabled || hasCopy) ? (
+            <Button
+              size="xs"
+              variant="ghost-destructive"
+              disabled={disabled || !hasCopy}
+              onClick={() => void purge()}
+            >
+              {busy && action === "purge" ? gt`Purging…` : gt`Purge mirror`}
+            </Button>
+          ) : null}
+          <Switch
+            size="sm"
+            aria-label={gt`Mirror ${{ label: link.label }}`}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={(next) => void toggle(next)}
+          />
+        </>
+      }
+    >
+      <SettingsErrorText className="pt-1">{error}</SettingsErrorText>
+    </SettingsItemRow>
   );
 }
 
@@ -673,14 +700,20 @@ function OfflineMirrorRoutes({
   const labelOf = (id: EnvironmentId) => labels.get(id) ?? id;
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
-      <SectionHeading
-        title={gt`Offline mirror routes`}
-        description={gt`When a linked environment is offline, read its thread history from the mirror you choose here. The environment must allow this machine to read mirrors offline, and the mirror must hold a copy.`}
-      />
-      {routes.error ? (
-        <p className="text-xs text-muted-foreground">{gt`Could not load mirror routes.`}</p>
-      ) : null}
+    <SettingsDisclosure
+      title={gt`Offline mirror routes`}
+      summary={
+        routes.error
+          ? gt`Unavailable`
+          : saved.length === 0
+            ? gt`No routes`
+            : saved.length === 1
+              ? gt`1 route`
+              : gt`${{ count: saved.length }} routes`
+      }
+      description={gt`When a linked environment is offline, read its thread history from the mirror you choose here. The environment must allow this machine to read mirrors offline, and the mirror must hold a copy.`}
+    >
+      {routes.error ? <MutedItem>{gt`Could not load mirror routes.`}</MutedItem> : null}
       {saved.map((route) => (
         <MirrorRouteRow
           key={route.sourceEnvironmentId}
@@ -700,7 +733,7 @@ function OfflineMirrorRoutes({
         canWrite={canWrite}
         refresh={routes.refresh}
       />
-    </section>
+    </SettingsDisclosure>
   );
 }
 
@@ -741,14 +774,27 @@ function MirrorRouteRow({
     });
   const title = gt`${{ source: sourceLabel }} → ${{ mirror: mirrorLabel }}`;
   return (
-    <div
+    <SettingsItemRow
+      inset
       role="group"
       aria-label={title}
-      className="space-y-1 rounded-md border border-border px-3 py-2.5"
-    >
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-sm font-medium">{title}</span>
-        <div className="flex items-center gap-3">
+      title={<span className="font-medium">{title}</span>}
+      description={
+        route.ticketExpiresAt === null
+          ? gt`No reader ticket yet. This machine fetches one while the source is reachable.`
+          : gt`Reader ticket: ${{ expiry: formatExpiresInLabel(route.ticketExpiresAt, nowMs, m) }}`
+      }
+      control={
+        <>
+          <Button
+            size="xs"
+            variant="ghost-destructive"
+            disabled={disabled}
+            aria-label={gt`Remove the route for ${{ source: sourceLabel }}`}
+            onClick={() => void save(null, route.enabled)}
+          >
+            {gt`Remove`}
+          </Button>
           <Switch
             size="sm"
             aria-label={gt`Use ${{ mirror: mirrorLabel }} when ${{ source: sourceLabel }} is offline`}
@@ -756,24 +802,11 @@ function MirrorRouteRow({
             disabled={disabled}
             onCheckedChange={(enabled) => void save(route.mirrorEnvironmentId, enabled)}
           />
-          <Button
-            size="xs"
-            variant="destructive-outline"
-            disabled={disabled}
-            aria-label={gt`Remove the route for ${{ source: sourceLabel }}`}
-            onClick={() => void save(null, route.enabled)}
-          >
-            {gt`Remove`}
-          </Button>
-        </div>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {route.ticketExpiresAt === null
-          ? gt`No reader ticket yet. This machine fetches one while the source is reachable.`
-          : gt`Reader ticket: ${{ expiry: formatExpiresInLabel(route.ticketExpiresAt, nowMs, m) }}`}
-      </p>
-      <ErrorText message={error} />
-    </div>
+        </>
+      }
+    >
+      <SettingsErrorText className="pt-1">{error}</SettingsErrorText>
+    </SettingsItemRow>
   );
 }
 
@@ -828,49 +861,49 @@ function AddMirrorRoute({
   const sourceLabel = gt`Source environment`;
   const mirrorLabel = gt`Mirror environment`;
   return (
-    <div className="space-y-2 rounded-md border border-dashed border-border px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label={sourceLabel}
-          className="rounded-md border border-input bg-background px-2 py-1 text-xs"
-          value={source?.environmentId ?? ""}
-          disabled={disabled}
-          onChange={(event) => setSourceId(event.target.value)}
-        >
-          <option value="">{gt`Choose a source…`}</option>
-          {sources.map((link) => (
-            <option key={link.environmentId} value={link.environmentId}>
-              {link.label}
-            </option>
-          ))}
-        </select>
-        <span aria-hidden="true" className="text-xs text-muted-foreground">
-          →
-        </span>
-        <select
-          aria-label={mirrorLabel}
-          className="rounded-md border border-input bg-background px-2 py-1 text-xs"
-          value={mirror?.environmentId ?? ""}
-          disabled={disabled}
-          onChange={(event) => setMirrorId(event.target.value)}
-        >
-          <option value="">{gt`Choose a mirror…`}</option>
-          {mirrors.map((link) => (
-            <option key={link.environmentId} value={link.environmentId}>
-              {link.label}
-            </option>
-          ))}
-        </select>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={disabled || source === undefined || mirror === undefined}
-          onClick={() => void add()}
-        >
-          {gt`Add route`}
-        </Button>
-      </div>
-      <ErrorText message={error} />
-    </div>
+    <SettingsItemRow
+      inset
+      title={<span className="font-medium">{gt`Add a route`}</span>}
+      description={gt`Choose a source and the mirror to read while it is offline.`}
+      control={
+        <>
+          <SettingsSelect
+            label={sourceLabel}
+            value={source?.environmentId ?? null}
+            placeholder={gt`Choose a source…`}
+            disabled={disabled}
+            className="sm:w-40"
+            options={sources.map((link) => [link.environmentId, link.label] as const)}
+            onChange={setSourceId}
+          />
+          {/* Only between selects that share a line; stacked selects read top to bottom. */}
+          <span
+            aria-hidden="true"
+            className="hidden text-xs text-muted-foreground @min-[28rem]/settings-item:inline"
+          >
+            →
+          </span>
+          <SettingsSelect
+            label={mirrorLabel}
+            value={mirror?.environmentId ?? null}
+            placeholder={gt`Choose a mirror…`}
+            disabled={disabled}
+            className="sm:w-40"
+            options={mirrors.map((link) => [link.environmentId, link.label] as const)}
+            onChange={setMirrorId}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={disabled || source === undefined || mirror === undefined}
+            onClick={() => void add()}
+          >
+            {gt`Add route`}
+          </Button>
+        </>
+      }
+    >
+      <SettingsErrorText className="pt-1">{error}</SettingsErrorText>
+    </SettingsItemRow>
   );
 }

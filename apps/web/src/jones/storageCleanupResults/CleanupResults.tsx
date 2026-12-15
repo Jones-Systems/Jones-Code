@@ -1,5 +1,6 @@
 import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts";
 import { T } from "gt-react";
+import { ChevronRightIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import { Button, InlineButton } from "../../components/ui/button";
@@ -132,7 +133,9 @@ function DeviceResults(props: CleanupReport) {
           className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm font-medium sm:px-4"
           onClick={() => setExpanded((value) => !value)}
         >
-          <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+          <span aria-hidden="true" className="w-3 shrink-0 text-muted-foreground">
+            {expanded ? "▾" : "▸"}
+          </span>
           <span className="min-w-0 wrap-anywhere">{props.environmentLabel}</span>
           <span className="shrink-0 text-xs text-muted-foreground">
             {props.report.entries.length.toLocaleString()} results
@@ -149,7 +152,7 @@ function DeviceResults(props: CleanupReport) {
         </TooltipPopup>
       </Tooltip>
       {expanded && (
-        <div className="ml-3 border-l border-border/60 sm:ml-4">
+        <div className="border-t border-border/50 *:not-first:border-t *:not-first:border-border/50">
           <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
             {cleanupReportSummary(props.report)}
           </p>
@@ -202,17 +205,19 @@ function ResultCategory({
         <button
           type="button"
           aria-expanded={expanded}
-          className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-xs font-medium sm:px-4"
+          className="flex min-h-9 flex-1 items-center gap-2 px-3 py-2 text-left text-xs font-medium sm:px-4"
           onClick={() => setExpanded((value) => !value)}
         >
-          <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+          <span aria-hidden="true" className="w-3 shrink-0 text-muted-foreground">
+            {expanded ? "▾" : "▸"}
+          </span>
           {category}{" "}
           <span className="text-muted-foreground">{entries.length.toLocaleString()}</span>
         </button>
         {retireAll && (
           <Button
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={props.retirementPending}
             onClick={() => retireAll(entries)}
           >
@@ -369,9 +374,16 @@ function CleanupReportRows({
               (entry.retirement.receiptId ||
                 entry.retirement.details.length > 0 ||
                 entry.retirement.outputObligations.length > 0) && (
-                <details className="pb-2 text-xs text-muted-foreground wrap-anywhere select-text">
-                  <summary className="cursor-pointer">Retirement details</summary>
-                  <span className="mt-1 block space-y-1">
+                // A native fold keeps the receipt in the page for find-in-page and copying while closed.
+                <details className="group/retirement pb-2 text-xs text-muted-foreground wrap-anywhere select-text">
+                  <summary className="inline-flex min-h-6 cursor-pointer list-none items-center gap-1 rounded-sm font-medium outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-3.5 shrink-0 transition-transform duration-150 group-open/retirement:rotate-90 motion-reduce:transition-none"
+                    />
+                    <T>Retirement details</T>
+                  </summary>
+                  <span className="block space-y-1 ps-4.5 pt-1">
                     {entry.retirement.receiptId && (
                       <span className="block">
                         Receipt: {entry.retirement.receiptId} · {entry.retirement.state}

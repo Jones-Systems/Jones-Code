@@ -119,6 +119,8 @@ it("starts off and preserves project exclusions through opt-in and revocation", 
       <InboundWorkspaceInspectionSettings environmentId={laptop} />
     </RegistryContext.Provider>,
   );
+  // Peer grants sit in a closed disclosure whose summary counts the allowed peers.
+  await screen.getByRole("button", { name: /^Inbound worktree access\s*0 of 1 allowed$/ }).click();
   const toggle = screen.getByRole("switch", { name: label });
   await expect.element(toggle).not.toBeChecked();
   await screen.getByText("Excluded projects").click();

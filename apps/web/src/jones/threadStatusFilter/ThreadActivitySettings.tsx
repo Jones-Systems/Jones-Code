@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useState } from "react";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { useSearchableSetting } from "../../components/settings/settingsSearch";
@@ -15,6 +16,7 @@ import { persistClientSettingsPatch, useClientSettings } from "../../hooks/useSe
 const units = ["minutes", "hours", "days", "weeks"] as const;
 
 export function ThreadActivitySettings() {
+  const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const enabled = useClientSettings((settings) => settings.threadActivityWindowEnabled);
   const amount = useClientSettings((settings) => settings.threadActivityWindowAmount);
@@ -42,53 +44,64 @@ export function ThreadActivitySettings() {
             }
           />
         }
-      >
-        <div className="flex flex-wrap items-center gap-2 py-2">
-          <span className="text-sm text-muted-foreground">In the past</span>
-          <div className="w-24 max-w-full">
-            <Input
-              type="number"
-              aria-label="Activity window amount"
-              min={1}
-              max={10_000}
-              step={1}
+      />
+      <SettingsRow
+        title={gt`Recent activity`}
+        description={gt`How far back Working, Input and Done look while the window is on.`}
+        aria-disabled={!enabled || undefined}
+        status={
+          valid ? undefined : (
+            <span role="alert" className="text-destructive">
+              {gt`Enter a whole number from 1 to 10,000.`}
+            </span>
+          )
+        }
+        control={
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground">In the past</span>
+            <div className="w-20">
+              <Input
+                type="number"
+                size="sm"
+                aria-label="Activity window amount"
+                min={1}
+                max={10_000}
+                step={1}
+                disabled={!enabled}
+                value={draft ?? String(amount)}
+                aria-invalid={!valid}
+                onChange={(event) => setDraft(event.target.value)}
+                onBlur={commitAmount}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") commitAmount();
+                }}
+              />
+            </div>
+            <Select
+              value={unit}
               disabled={!enabled}
-              value={draft ?? String(amount)}
-              aria-invalid={!valid}
-              onChange={(event) => setDraft(event.target.value)}
-              onBlur={commitAmount}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") commitAmount();
+              onValueChange={(value) => {
+                if (units.some((entry) => entry === value)) {
+                  void persistClientSettingsPatch({
+                    threadActivityWindowUnit: value as typeof unit,
+                  });
+                }
               }}
-            />
+            >
+              <SelectTrigger size="sm" aria-label="Activity window unit" className="w-28 min-w-0">
+                <SelectValue>{unit}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {units.map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {value}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           </div>
-          <Select
-            value={unit}
-            disabled={!enabled}
-            onValueChange={(value) => {
-              if (units.some((entry) => entry === value)) {
-                void persistClientSettingsPatch({ threadActivityWindowUnit: value as typeof unit });
-              }
-            }}
-          >
-            <SelectTrigger aria-label="Activity window unit" className="w-32 min-w-0 max-w-full">
-              <SelectValue>{unit}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {units.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-        {!valid && (
-          <p role="alert" className="pb-2 text-sm text-destructive">
-            Enter a whole number from 1 to 10,000.
-          </p>
-        )}
-      </SettingsRow>
+        }
+      />
     </SettingsSection>
   );
 }

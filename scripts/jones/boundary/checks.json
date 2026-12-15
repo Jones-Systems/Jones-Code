@@ -200,6 +200,19 @@
       ]
     },
     {
+      "id": "settings-craft",
+      "tests": [
+        "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx",
+        "apps/web/src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.browser.test.tsx",
+        "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
+      ],
+      "commands": [
+        "vp run --filter @t3tools/web test src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.browser.test.tsx src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "settings-navigation-persistence",
       "tests": [
         "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",

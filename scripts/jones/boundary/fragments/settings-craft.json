@@ -1,0 +1,11 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "settings-craft",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/settings/settingsKit.tsx",
+    "apps/web/src/jones/settings/ExcludedProjectList.tsx"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

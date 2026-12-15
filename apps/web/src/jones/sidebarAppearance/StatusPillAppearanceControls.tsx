@@ -1,5 +1,8 @@
 import { T, useGT } from "gt-react";
+import { SettingResetButton } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
+import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
+import { SettingsItemRow, SettingsSegmented, SettingsSlider } from "../settings/settingsKit";
 import {
   STATUS_PILL_MEASUREMENT_KEYS,
   STATUS_PILL_PRESETS,
@@ -19,6 +22,39 @@ function formatValue(value: number, unit: string) {
   return `${value}${unit}`;
 }
 
+type AppearancePatch = Partial<{
+  [Key in keyof ThreadBoardAppearance]: ThreadBoardAppearance[Key] | undefined;
+}>;
+
+const CLEAR_STATUS_PILL_MEASUREMENTS = {
+  statusPillHeight: undefined,
+  statusPillFontSize: undefined,
+  statusPillDotSize: undefined,
+  statusPillDotGap: undefined,
+  statusPillItemPadding: undefined,
+  statusPillItemGap: undefined,
+  statusPillBgOpacity: undefined,
+} satisfies AppearancePatch;
+
+/** Clears every status pill setting, measurements and pinned style alike. */
+export const RESET_STATUS_PILL_APPEARANCE = {
+  ...CLEAR_STATUS_PILL_MEASUREMENTS,
+  statusPillPinnedStyle: undefined,
+} satisfies AppearancePatch;
+
+/** How many status pill settings differ from the defaults. */
+export function countCustomStatusPillSettings(appearance: ThreadBoardAppearance): number {
+  return (
+    STATUS_PILL_MEASUREMENT_KEYS.filter((key) => appearance[key] !== undefined).length +
+    (appearance.statusPillPinnedStyle !== undefined ? 1 : 0)
+  );
+}
+
+/**
+ * Status filter pill size and style. The `settings` variant renders divided rows for a
+ * settings disclosure, whose header owns the group reset (`RESET_STATUS_PILL_APPEARANCE`);
+ * the `compact` variant is the sidebar appearance panel's stacked layout with its own reset.
+ */
 export function StatusPillAppearanceControls({
   appearance,
   onSet,
@@ -31,18 +67,13 @@ export function StatusPillAppearanceControls({
     key: Key,
     value: ThreadBoardAppearance[Key],
   ) => void;
-  onPatch: (
-    updates: Partial<{
-      [Key in keyof ThreadBoardAppearance]: ThreadBoardAppearance[Key] | undefined;
-    }>,
-  ) => void;
+  onPatch: (updates: AppearancePatch) => void;
   variant?: "settings" | "compact";
   idPrefix?: string;
 }) {
   const gt = useGT();
   const resolved = resolveStatusPillAppearance(appearance);
   const activePreset = matchingStatusPillPreset(appearance);
-  const compact = variant === "compact";
 
   const measurementMeta: ReadonlyArray<readonly [StatusPillMeasurementKey, string, number]> = [
     ["statusPillHeight", gt`Pill height`, resolved.height],
@@ -54,21 +85,11 @@ export function StatusPillAppearanceControls({
     ["statusPillBgOpacity", gt`Frosted pill opacity`, resolved.bgOpacity],
   ];
 
-  const hasCustomPillSettings =
-    appearance.statusPillPinnedStyle !== undefined ||
-    STATUS_PILL_MEASUREMENT_KEYS.some((key) => appearance[key] !== undefined);
+  const hasCustomPillSettings = countCustomStatusPillSettings(appearance) > 0;
 
   const applyPreset = (presetKey: StatusPillPresetKey) => {
     if (presetKey === "sm") {
-      onPatch({
-        statusPillHeight: undefined,
-        statusPillFontSize: undefined,
-        statusPillDotSize: undefined,
-        statusPillDotGap: undefined,
-        statusPillItemPadding: undefined,
-        statusPillItemGap: undefined,
-        statusPillBgOpacity: undefined,
-      });
+      onPatch(CLEAR_STATUS_PILL_MEASUREMENTS);
       return;
     }
     onPatch({ ...STATUS_PILL_PRESETS[presetKey] });
@@ -81,30 +102,103 @@ export function StatusPillAppearanceControls({
     lg: gt`L · 24px`,
   };
 
-  const resetPillSettings = () => {
-    onPatch({
-      statusPillHeight: undefined,
-      statusPillFontSize: undefined,
-      statusPillDotSize: undefined,
-      statusPillDotGap: undefined,
-      statusPillItemPadding: undefined,
-      statusPillItemGap: undefined,
-      statusPillBgOpacity: undefined,
-      statusPillPinnedStyle: undefined,
-    });
-  };
-
   const pinnedOptions: ReadonlyArray<readonly [StatusPillPinnedStyle, string]> = [
     ["badge", gt`Pinned badge (P1)`],
     ["counts", gt`Pin + live counts (P2)`],
   ];
 
+  if (variant === "settings") {
+    return (
+      <>
+        <SettingsItemRow
+          inset
+          title={<T>Size presets</T>}
+          description={<T>Sets every pill measurement below at once.</T>}
+          control={
+            <ToggleGroup
+              aria-label={gt`Status pill size presets`}
+              value={activePreset ? [activePreset] : []}
+              className="max-w-full flex-wrap"
+              onValueChange={(values) => {
+                const next = PRESET_KEYS.find((presetKey) => presetKey === values[0]);
+                if (next !== undefined) applyPreset(next);
+              }}
+            >
+              {PRESET_KEYS.map((presetKey) => (
+                <Toggle key={presetKey} value={presetKey}>
+                  {presetLabels[presetKey]}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          }
+        />
+        <SettingsItemRow
+          inset
+          title={
+            <>
+              <T>Pinned filter style</T>
+              {appearance.statusPillPinnedStyle !== undefined ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset pinned filter style`}
+                  onClick={() => onSet("statusPillPinnedStyle", undefined)}
+                />
+              ) : null}
+            </>
+          }
+          control={
+            <SettingsSegmented
+              label={gt`Pinned filter style`}
+              value={resolved.pinnedStyle}
+              options={pinnedOptions}
+              onChange={(styleValue) =>
+                onSet("statusPillPinnedStyle", styleValue === "badge" ? undefined : styleValue)
+              }
+            />
+          }
+        />
+        {measurementMeta.map(([key, label, shown]) => {
+          const spec = THREAD_BOARD_MEASUREMENTS[key];
+          return (
+            <SettingsItemRow
+              key={key}
+              inset
+              title={
+                <>
+                  <label htmlFor={`${idPrefix}-${key}`}>{label}</label>
+                  {appearance[key] !== undefined ? (
+                    <SettingResetButton
+                      ariaLabel={gt`Reset ${{ label: label.toLowerCase() }}`}
+                      onClick={() => onSet(key, undefined)}
+                    />
+                  ) : null}
+                </>
+              }
+              control={
+                <SettingsSlider
+                  id={`${idPrefix}-${key}`}
+                  label={label}
+                  value={shown}
+                  min={spec.min}
+                  max={spec.max}
+                  step={getThreadBoardMeasurementStep(key)}
+                  display={formatValue(shown, spec.unit)}
+                  valueText={formatValue(shown, spec.unit)}
+                  onChange={(value) => onSet(key, value)}
+                />
+              }
+            />
+          );
+        })}
+      </>
+    );
+  }
+
   return (
-    <div className={compact ? "space-y-3" : "space-y-4"}>
-      <div className={compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 sm:grid-cols-2"}>
+    <div className="space-y-3">
+      <div className="space-y-2.5">
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <p className={compact ? "text-xs text-muted-foreground" : "text-sm font-medium"}>
+            <p className="text-xs text-muted-foreground">
               <T>Size presets</T>
             </p>
             {hasCustomPillSettings ? (
@@ -112,7 +206,7 @@ export function StatusPillAppearanceControls({
                 size="xs"
                 variant="ghost"
                 aria-label={gt`Reset status filter pills`}
-                onClick={resetPillSettings}
+                onClick={() => onPatch(RESET_STATUS_PILL_APPEARANCE)}
               >
                 <T>Reset</T>
               </Button>
@@ -139,7 +233,7 @@ export function StatusPillAppearanceControls({
 
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <p className={compact ? "text-xs text-muted-foreground" : "text-sm font-medium"}>
+            <p className="text-xs text-muted-foreground">
               <T>Pinned filter style</T>
             </p>
             {appearance.statusPillPinnedStyle !== undefined ? (
@@ -171,7 +265,7 @@ export function StatusPillAppearanceControls({
         </div>
       </div>
 
-      <div className={compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 sm:grid-cols-2"}>
+      <div className="space-y-2.5">
         {measurementMeta.map(([key, label, shown]) => {
           const spec = THREAD_BOARD_MEASUREMENTS[key];
           const step = getThreadBoardMeasurementStep(key);
@@ -180,10 +274,7 @@ export function StatusPillAppearanceControls({
           return (
             <div key={key} className="min-w-0 space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor={id}
-                  className={compact ? "text-xs text-muted-foreground" : "text-sm font-medium"}
-                >
+                <label htmlFor={id} className="text-xs text-muted-foreground">
                   {label}
                 </label>
                 <div className="flex items-center gap-1.5">

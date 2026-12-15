@@ -157,6 +157,15 @@
       "scope": "Persists the last visited Settings subroute, scope/subtarget search params, per-page scroll position, and sidebar navigation scroll position in browser-local storage so reopening /settings returns to the exact page and scroll offset where Settings was closed without overriding explicit deep links or #hash search targets."
     },
     {
+      "id": "settings-craft",
+      "tests": [
+        "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx",
+        "apps/web/src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.browser.test.tsx",
+        "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
+      ],
+      "scope": "Shared Jones settings parts (disclosures, item rows, edge-to-edge lists, Appearance-style sliders, segmented choices, selects and the excluded-project list) that keep Jones settings sections in the upstream settings grammar: one grouped surface per section with hairline dividers instead of nested cards, raw selects or unstyled range inputs."
+    },
+    {
       "id": "jones-popout-threads",
       "tests": [
         "apps/web/src/jones/popoutThreads/popoutSlots.test.ts",

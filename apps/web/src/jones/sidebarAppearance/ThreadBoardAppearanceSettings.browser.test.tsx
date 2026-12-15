@@ -7,6 +7,13 @@ import { THREAD_BOARD_APPEARANCE_KEY, ThreadBoardAppearanceSchema } from "./thre
 import { useSidebarAppearanceHost } from "./useSidebarAppearanceHost";
 import "~/index.css";
 
+type Screen = Awaited<ReturnType<typeof render>>;
+
+// Each control group is a closed fold until opened, like other settings disclosures.
+async function openFold(screen: Screen, title: string) {
+  await screen.getByRole("button", { name: new RegExp(`^${title}`) }).click();
+}
+
 function Fixture() {
   const sidebar = useSidebarAppearanceHost();
   return (
@@ -22,6 +29,8 @@ it("previews separately saved board controls, rejects out-of-range values, and r
   localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
   try {
     await using initial = await render(<Fixture />);
+    await openFold(initial, "Workstream sections");
+    await openFold(initial, "Workstream headers and filters");
     const size = initial.getByRole("spinbutton", { name: "Failed and total count size" });
     await size.fill("99");
     await userEvent.keyboard("{Tab}");
@@ -30,7 +39,7 @@ it("previews separately saved board controls, rejects out-of-range values, and r
 
     await size.fill("14");
     await userEvent.keyboard("{Enter}");
-    await initial.getByRole("button", { name: "Keep filter spacing fixed" }).click();
+    await initial.getByRole("switch", { name: "Keep filter spacing fixed" }).click();
     await initial
       .getByRole("textbox", { name: "Unassigned background", exact: true })
       .fill("#263e61");
@@ -51,12 +60,13 @@ it("previews separately saved board controls, rejects out-of-range values, and r
 
     await initial.unmount();
     await using reopened = await render(<Fixture />);
+    await openFold(reopened, "Workstream headers and filters");
     await expect
       .element(reopened.getByRole("spinbutton", { name: "Failed and total count size" }))
       .toHaveValue(14);
     await expect
-      .element(reopened.getByRole("button", { name: "Keep filter spacing fixed" }))
-      .toHaveAttribute("aria-pressed", "true");
+      .element(reopened.getByRole("switch", { name: "Keep filter spacing fixed" }))
+      .toHaveAttribute("aria-checked", "true");
     await reopened.getByRole("button", { name: "Reset board settings" }).click();
     expect(localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY)).toBeNull();
     await expect
@@ -83,6 +93,7 @@ it("configures workstream header icon size, fit, alignment, and 2-line wrapped s
     expect(icons).toHaveLength(2);
     expect(getComputedStyle(icons[0]!).width).toBe("26px");
 
+    await openFold(screen, "Workstream headers and filters");
     await screen
       .getByRole("group", { name: "Workstream icon fit" })
       .getByRole("button", { name: "Flush tile" })
@@ -161,6 +172,7 @@ it("exposes full-range 0.5-increment status pill sliders, P1/P2 pinned style, an
     await using screen = await render(<Fixture />);
     const scope = screen.getByTestId("live-sidebar").element() as HTMLElement;
     const preview = screen.getByRole("group", { name: "Thread board preview" }).element();
+    await openFold(screen, "Status filter pills");
     const topPill = () =>
       preview.querySelector<HTMLElement>(
         '[data-jones-board-preview-pills] button[data-status-pill="option-c"]',

@@ -2,12 +2,12 @@ import type { AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useGT } from "gt-react";
 
+import { SettingsRow } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
+import { SettingsBleedList, SettingsSelect } from "../settings/settingsKit";
 import type { RoutingExpiry } from "./settingsModel";
-
-export const routingSelectClass =
-  "min-h-8 max-w-full rounded-md border border-input bg-background px-2 text-sm";
 
 export type RoutingPick = {
   readonly id: string;
@@ -15,6 +15,7 @@ export type RoutingPick = {
   readonly blocked?: string;
 };
 
+/** Accounts as toggles in the shared segmented style; the order picked is the drain order. */
 export function RoutingAccountPicks({
   accounts,
   selected,
@@ -27,35 +28,44 @@ export function RoutingAccountPicks({
   readonly ordered?: boolean;
 }) {
   const gt = useGT();
+  if (accounts.length === 0) {
+    return <p className="text-xs text-muted-foreground">{gt`No accounts are configured.`}</p>;
+  }
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <ToggleGroup
+      multiple
+      variant="default"
+      size="segmented"
+      aria-label={gt`Accounts`}
+      className="max-w-full flex-wrap"
+      value={[...selected]}
+      onValueChange={(values) => {
+        // Keep the existing order and append a newly pressed account at the end.
+        const kept = selected.filter((id) => values.includes(id));
+        const added = values.filter((id) => !selected.includes(id));
+        onChange([...kept, ...added]);
+      }}
+    >
       {accounts.map((account) => {
         const index = selected.indexOf(account.id);
         return (
-          <Button
+          <Toggle
             key={account.id}
-            size="xs"
-            variant={index >= 0 ? "secondary" : "outline"}
-            aria-pressed={index >= 0}
+            value={account.id}
+            variant="outline"
             disabled={index < 0 && account.blocked !== undefined}
-            onClick={() =>
-              onChange(
-                index < 0 ? [...selected, account.id] : selected.filter((id) => id !== account.id),
-              )
-            }
           >
-            {ordered && index >= 0 ? <span className="tabular-nums">{index + 1}.</span> : null}
+            {ordered && index >= 0 ? (
+              <span className="tabular-nums text-muted-foreground">{index + 1}.</span>
+            ) : null}
             {account.label}
             {account.blocked ? (
               <span className="text-muted-foreground"> · {account.blocked}</span>
             ) : null}
-          </Button>
+          </Toggle>
         );
       })}
-      {accounts.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{gt`No accounts are configured.`}</p>
-      ) : null}
-    </div>
+    </ToggleGroup>
   );
 }
 
@@ -79,57 +89,43 @@ export function RoutingPhaseEditor({
     onChange(next);
   };
   return (
-    <div className="grid gap-2">
+    <SettingsBleedList>
       {phases.map((phase, index) => {
         const update = (patch: Partial<AccountRoutingPhase>) =>
           onChange(phases.map((item) => (item.id === phase.id ? { ...item, ...patch } : item)));
         return (
-          <fieldset key={phase.id} className="space-y-2 rounded-md border border-border px-3 pb-3">
-            <legend className="px-1 text-xs font-medium">
-              {gt`Phase ${{ number: index + 1 }}`}
-            </legend>
+          <fieldset key={phase.id} className="min-w-0 space-y-2 px-3 py-2.5 sm:px-4">
+            <legend className="sr-only">{gt`Phase ${{ number: index + 1 }}`}</legend>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-2">
-                <label className="grid gap-1 text-xs text-muted-foreground">
-                  {gt`Strategy`}
-                  <select
-                    className={routingSelectClass}
-                    aria-label={gt`Strategy`}
-                    value={phase.strategy}
-                    onChange={(event) =>
-                      update({
-                        strategy: event.target.value === "balanced" ? "balanced" : "ordered",
-                      })
-                    }
-                  >
-                    <option value="ordered">{gt`Ordered`}</option>
-                    <option value="balanced">{gt`Balanced`}</option>
-                  </select>
-                </label>
-                <label className="grid gap-1 text-xs text-muted-foreground">
-                  {gt`Advance when all reach`}
-                  <select
-                    className={routingSelectClass}
-                    aria-label={gt`Advance when all reach`}
-                    value={phase.until}
-                    onChange={(event) =>
-                      update({
-                        until:
-                          event.target.value === "allHitAnyAccountWindowZero"
-                            ? "allHitAnyAccountWindowZero"
-                            : "allHitWeeklyZero",
-                      })
-                    }
-                  >
-                    <option value="allHitWeeklyZero">{gt`Weekly limit`}</option>
-                    <option value="allHitAnyAccountWindowZero">{gt`Any account limit`}</option>
-                  </select>
-                </label>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span aria-hidden="true" className="me-1 text-sm font-medium text-foreground">
+                  {gt`Phase ${{ number: index + 1 }}`}
+                </span>
+                <SettingsSelect<"ordered" | "balanced">
+                  label={gt`Strategy`}
+                  value={phase.strategy}
+                  align="start"
+                  options={[
+                    ["ordered", gt`Ordered`],
+                    ["balanced", gt`Balanced`],
+                  ]}
+                  onChange={(strategy) => update({ strategy })}
+                />
+                <SettingsSelect<"allHitWeeklyZero" | "allHitAnyAccountWindowZero">
+                  label={gt`Advance when all reach`}
+                  value={phase.until}
+                  align="start"
+                  options={[
+                    ["allHitWeeklyZero", gt`Advance at weekly limit`],
+                    ["allHitAnyAccountWindowZero", gt`Advance at any account limit`],
+                  ]}
+                  onChange={(until) => update({ until })}
+                />
               </div>
-              <div className="flex gap-1">
+              <div className="flex gap-0.5">
                 <Button
                   size="icon-xs"
-                  variant="ghost"
+                  variant="ghost-muted"
                   aria-label={gt`Move phase ${{ number: index + 1 }} up`}
                   disabled={index === 0}
                   onClick={() => move(index, index - 1)}
@@ -138,7 +134,7 @@ export function RoutingPhaseEditor({
                 </Button>
                 <Button
                   size="icon-xs"
-                  variant="ghost"
+                  variant="ghost-muted"
                   aria-label={gt`Move phase ${{ number: index + 1 }} down`}
                   disabled={index === phases.length - 1}
                   onClick={() => move(index, index + 1)}
@@ -147,7 +143,7 @@ export function RoutingPhaseEditor({
                 </Button>
                 <Button
                   size="icon-xs"
-                  variant="ghost"
+                  variant="ghost-destructive"
                   aria-label={gt`Remove phase ${{ number: index + 1 }}`}
                   disabled={phases.length === 1}
                   onClick={() => onChange(phases.filter((item) => item.id !== phase.id))}
@@ -165,20 +161,22 @@ export function RoutingPhaseEditor({
           </fieldset>
         );
       })}
-      <div>
-        <Button size="xs" variant="outline" onClick={addPhase}>
+      <div className="px-3 py-2 sm:px-4">
+        <Button size="xs" variant="ghost" onClick={addPhase}>
           <PlusIcon />
           {gt`Add phase`}
         </Button>
       </div>
-    </div>
+    </SettingsBleedList>
   );
 }
 
+/** Expiry and drained behavior of the rule being applied, as two settings rows. */
 export function RoutingRuleOptions({
   expiry,
   customExpiry,
   onComplete,
+  expiryError,
   onExpiryChange,
   onCustomExpiryChange,
   onCompleteChange,
@@ -186,52 +184,66 @@ export function RoutingRuleOptions({
   readonly expiry: RoutingExpiry;
   readonly customExpiry: string;
   readonly onComplete: AccountRoutingRule["onComplete"];
+  readonly expiryError?: string | undefined;
   readonly onExpiryChange: (expiry: RoutingExpiry) => void;
   readonly onCustomExpiryChange: (value: string) => void;
   readonly onCompleteChange: (value: AccountRoutingRule["onComplete"]) => void;
 }) {
   const gt = useGT();
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <label className="grid gap-1 text-xs text-muted-foreground">
-        {gt`Expires`}
-        <select
-          className={routingSelectClass}
-          aria-label={gt`Expires`}
-          value={expiry}
-          onChange={(event) => onExpiryChange(event.target.value as RoutingExpiry)}
-        >
-          <option value="none">{gt`No expiry`}</option>
-          <option value="six-hours">{gt`In 6 hours`}</option>
-          <option value="tonight">{gt`Tonight (local midnight)`}</option>
-          <option value="custom">{gt`Custom ISO time`}</option>
-        </select>
-      </label>
-      {expiry === "custom" ? (
-        <label className="grid gap-1 text-xs text-muted-foreground">
-          {gt`Expiry with timezone`}
-          <Input
-            aria-label={gt`Expiry with timezone`}
-            value={customExpiry}
-            placeholder="2026-12-06T23:00:00-05:00"
-            onChange={(event) => onCustomExpiryChange(event.target.value)}
+    <>
+      <SettingsRow
+        title={gt`Expires`}
+        description={gt`When the rule stops and routing returns to its usual behavior.`}
+        status={
+          expiryError ? (
+            <span role="alert" className="text-destructive">
+              {expiryError}
+            </span>
+          ) : null
+        }
+        control={
+          <div className="flex w-full flex-wrap items-center gap-2 @min-[32rem]/settings-row:w-auto @min-[32rem]/settings-row:justify-end">
+            {expiry === "custom" ? (
+              <Input
+                size="sm"
+                className="w-full sm:w-56"
+                aria-label={gt`Expiry with timezone`}
+                aria-invalid={expiryError !== undefined}
+                value={customExpiry}
+                placeholder="2026-12-06T23:00:00-05:00"
+                onChange={(event) => onCustomExpiryChange(event.target.value)}
+              />
+            ) : null}
+            <SettingsSelect<RoutingExpiry>
+              label={gt`Expires`}
+              value={expiry}
+              options={[
+                ["none", gt`No expiry`],
+                ["six-hours", gt`In 6 hours`],
+                ["tonight", gt`Tonight (local midnight)`],
+                ["custom", gt`Custom ISO time`],
+              ]}
+              onChange={onExpiryChange}
+            />
+          </div>
+        }
+      />
+      <SettingsRow
+        title={gt`When drained`}
+        description={gt`What new launches do once every account in the rule is used up.`}
+        control={
+          <SettingsSelect<AccountRoutingRule["onComplete"]>
+            label={gt`When drained`}
+            value={onComplete}
+            options={[
+              ["baseline", gt`Fall back to Balanced`],
+              ["hold", gt`Hold new launches`],
+            ]}
+            onChange={onCompleteChange}
           />
-        </label>
-      ) : null}
-      <label className="grid gap-1 text-xs text-muted-foreground">
-        {gt`When drained`}
-        <select
-          className={routingSelectClass}
-          aria-label={gt`When drained`}
-          value={onComplete}
-          onChange={(event) =>
-            onCompleteChange(event.target.value === "hold" ? "hold" : "baseline")
-          }
-        >
-          <option value="baseline">{gt`Fall back to Balanced`}</option>
-          <option value="hold">{gt`Hold new launches`}</option>
-        </select>
-      </label>
-    </div>
+        }
+      />
+    </>
   );
 }

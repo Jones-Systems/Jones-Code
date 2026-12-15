@@ -11,12 +11,19 @@ import { useEffect, useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Checkbox } from "~/components/ui/checkbox";
 import { Switch } from "~/components/ui/switch";
 import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { useProjects } from "~/state/entities";
 import { useEnvironment } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
+import { ExcludedProjectList } from "../settings/ExcludedProjectList";
+import {
+  SettingsDisclosure,
+  SettingsErrorText,
+  SettingsInlineDisclosure,
+  SettingsItemRow,
+  SettingsSelect,
+} from "../settings/settingsKit";
 import { worktreePublishApi } from "./api";
 
 const POLICY_MODES: readonly WorktreePublishPolicyMode[] = [
@@ -161,147 +168,150 @@ export function WorktreePublishSettings({
     setBusy(false);
   };
 
-  return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
-      <div>
-        <h3 className="text-sm font-medium">
-          <T>Inbound worktree publish requests</T>
-        </h3>
-        <p className="text-xs text-muted-foreground">
-          <T>
-            Control how paired machines request branches or WIP snapshots from this environment.
-            Requests default to owner approval; takeover always requires owner approval.
-          </T>
-        </p>
-      </div>
+  const summary = snapshot
+    ? [
+        snapshot.autoPublishEnabled ? gt`Automatic publishing on` : gt`Owner approval`,
+        snapshot.activeFences.length === 1
+          ? gt`1 active handover`
+          : snapshot.activeFences.length > 1
+            ? gt`${{ count: snapshot.activeFences.length }} active handovers`
+            : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : error
+      ? gt`Unavailable`
+      : gt`Loading…`;
 
+  return (
+    <SettingsDisclosure
+      title={<T>Inbound worktree publish requests</T>}
+      summary={summary}
+      description={
+        <T>
+          Control how paired machines request branches or WIP snapshots from this environment.
+          Requests default to owner approval; takeover always requires owner approval.
+        </T>
+      }
+    >
       {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
+        <SettingsItemRow inset title={<SettingsErrorText>{error}</SettingsErrorText>} />
       ) : null}
 
       {snapshot ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium">
+        <>
+          <SettingsItemRow
+            inset
+            title={
+              <span className="font-medium">
                 <T>Allow automatic worktree publishing</T>
-              </p>
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Keep OFF on personal laptops. Only enable on trusted worker peers where clean
-                  snapshots may push without an approval click.
-                </T>
-              </p>
-            </div>
-            <Switch
-              checked={snapshot.autoPublishEnabled}
-              disabled={busy}
-              aria-label={gt`Allow automatic worktree publishing`}
-              onCheckedChange={(checked) => {
-                void toggleEnvironmentAuto(checked);
-              }}
-            />
-          </div>
+              </span>
+            }
+            description={
+              <T>
+                Keep OFF on personal laptops. Only enable on trusted worker peers where clean
+                snapshots may push without an approval click.
+              </T>
+            }
+            control={
+              <Switch
+                checked={snapshot.autoPublishEnabled}
+                disabled={busy}
+                aria-label={gt`Allow automatic worktree publishing`}
+                onCheckedChange={(checked) => {
+                  void toggleEnvironmentAuto(checked);
+                }}
+              />
+            }
+          />
 
           {snapshot.policies.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              <T>No active inbound peer links yet. New inbound links default to Ask owner.</T>
-            </p>
+            <SettingsItemRow
+              inset
+              title={
+                <span className="text-muted-foreground">
+                  <T>No active inbound peer links yet. New inbound links default to Ask owner.</T>
+                </span>
+              }
+            />
           ) : (
             snapshot.policies.map((policy) => (
-              <div
+              <SettingsItemRow
                 key={policy.sessionId}
-                className="space-y-2 rounded-md border border-border px-3 py-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-medium">{policy.label}</span>
-                  <select
-                    aria-label={gt`Worktree publish policy for ${{ label: policy.label }}`}
-                    className="rounded-md border border-input bg-background px-2 py-1 text-xs"
+                inset
+                role="group"
+                aria-label={policy.label}
+                title={<span className="font-medium">{policy.label}</span>}
+                control={
+                  <SettingsSelect<WorktreePublishPolicyMode>
+                    label={gt`Worktree publish policy for ${{ label: policy.label }}`}
                     value={policy.mode}
                     disabled={busy}
-                    onChange={(event) => {
-                      const nextMode = event.target.value as WorktreePublishPolicyMode;
+                    className="sm:w-64"
+                    options={POLICY_MODES.map((mode) => [mode, policyModeLabel(mode)] as const)}
+                    onChange={(nextMode) => {
                       void updateLink(policy, nextMode, policy.excludedProjectIds);
                     }}
-                  >
-                    {POLICY_MODES.map((mode) => (
-                      <option key={mode} value={mode}>
-                        {policyModeLabel(mode)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
+                  />
+                }
+              >
                 {projects.length > 0 ? (
-                  <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">
-                      <T>Excluded projects:</T>
-                    </p>
-                    <div className="flex flex-wrap gap-3">
-                      {projects.map((project) => {
-                        const excluded = policy.excludedProjectIds.includes(project.id);
-                        return (
-                          <label key={project.id} className="flex items-center gap-1.5 text-xs">
-                            <Checkbox
-                              checked={excluded}
-                              disabled={busy}
-                              onCheckedChange={(checked) => {
-                                const next =
-                                  checked === true
-                                    ? [...policy.excludedProjectIds, project.id]
-                                    : policy.excludedProjectIds.filter((id) => id !== project.id);
-                                void updateLink(policy, policy.mode, next);
-                              }}
-                            />
-                            <span>{project.title}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <SettingsInlineDisclosure
+                    label={
+                      policy.excludedProjectIds.length === 0
+                        ? gt`Excluded projects`
+                        : gt`Excluded projects (${{ count: policy.excludedProjectIds.length }})`
+                    }
+                  >
+                    <ExcludedProjectList
+                      projects={projects}
+                      excludedProjectIds={policy.excludedProjectIds}
+                      disabled={busy}
+                      onChange={(next) => {
+                        void updateLink(policy, policy.mode, next);
+                      }}
+                    />
+                  </SettingsInlineDisclosure>
                 ) : null}
-              </div>
+              </SettingsItemRow>
             ))
           )}
 
-          {snapshot.activeFences.length > 0 ? (
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted-foreground">
-                <T>Active branch handovers</T>
-              </p>
-              {snapshot.activeFences.map((fence) => (
-                <div
-                  key={fence.fenceId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs"
+          {snapshot.activeFences.map((fence) => (
+            <SettingsItemRow
+              key={fence.fenceId}
+              inset
+              title={
+                <>
+                  <span className="font-mono text-xs font-medium">{fence.branch}</span>
+                  <Badge variant="warning" size="sm">
+                    <T>
+                      Held by <Var>{fence.holderLabel}</Var>
+                    </T>
+                  </Badge>
+                </>
+              }
+              description={
+                <T>
+                  Active branch handover in <Var>{fence.projectTitle}</Var>
+                </T>
+              }
+              control={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    void reclaimFence(fence.fenceId, fence.generation);
+                  }}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-medium">{fence.branch}</span>
-                    <span className="text-muted-foreground">({fence.projectTitle})</span>
-                    <Badge variant="warning">
-                      <T>
-                        Held by <Var>{fence.holderLabel}</Var>
-                      </T>
-                    </Badge>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      void reclaimFence(fence.fenceId, fence.generation);
-                    }}
-                  >
-                    <T>Reclaim</T>
-                  </Button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
+                  <T>Reclaim</T>
+                </Button>
+              }
+            />
+          ))}
+        </>
       ) : null}
-    </section>
+    </SettingsDisclosure>
   );
 }

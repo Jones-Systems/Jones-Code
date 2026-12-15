@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
 import { outcomeBuildDetail } from "../updates/buildPairs";
 import { jonesUpdatePresentation } from "@t3tools/client-runtime/jones/updates";
@@ -73,35 +74,42 @@ export function JonesBlockedHostUpdates({
 
   const busy = pending || state?.phase === "preparing" || state?.phase === "installing";
   return (
-    <div className="flex max-w-md flex-col gap-2 text-xs">
-      {historical ? (
-        <p>Previously required an update. The saved connection remains switched off.</p>
-      ) : null}
-      <p role="status">{message ?? "Reading qualified Jones update support…"}</p>
-      <p className="text-muted-foreground">
-        {currency === "current"
-          ? "Source matches this app."
-          : "Source relationship has not been verified."}
-      </p>
-      {state?.outcome ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <p
-                tabIndex={0}
-                aria-label={`${jonesUpdatePresentation(state).outcomeMessage}; ${outcomeBuildDetail(state)}`}
-              />
-            }
-          >
-            {jonesUpdatePresentation(state).outcomeMessage}
-          </TooltipTrigger>
-          <TooltipPopup side="top">{outcomeBuildDetail(state)}</TooltipPopup>
-        </Tooltip>
-      ) : null}
-      <div className="flex flex-wrap gap-2">
+    <div className="flex max-w-md min-w-0 flex-col gap-2 text-xs">
+      <div className="min-w-0 space-y-0.5">
+        {historical ? (
+          <p className="text-muted-foreground">
+            <T>Previously required an update. The saved connection remains switched off.</T>
+          </p>
+        ) : null}
+        <p role="status" className="text-foreground wrap-anywhere">
+          {message ?? "Reading qualified Jones update support…"}
+        </p>
+        <p className="text-muted-foreground">
+          {currency === "current"
+            ? "Source matches this app."
+            : "Source relationship has not been verified."}
+        </p>
+        {state?.outcome ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <p
+                  tabIndex={0}
+                  className="w-fit text-muted-foreground"
+                  aria-label={`${jonesUpdatePresentation(state).outcomeMessage}; ${outcomeBuildDetail(state)}`}
+                />
+              }
+            >
+              {jonesUpdatePresentation(state).outcomeMessage}
+            </TooltipTrigger>
+            <TooltipPopup side="top">{outcomeBuildDetail(state)}</TooltipPopup>
+          </Tooltip>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button
           size="xs"
-          variant="outline"
+          variant="ghost"
           disabled={pending}
           onClick={() => void requestUpdate({ action: "state" })}
         >

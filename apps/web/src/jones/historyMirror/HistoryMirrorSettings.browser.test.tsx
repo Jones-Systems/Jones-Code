@@ -19,7 +19,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -319,6 +319,19 @@ const route = (
   ...patch,
 });
 
+const FOLD_TITLES = [
+  "Inbound history mirror access",
+  "History mirrors on this server",
+  "Offline mirror routes",
+] as const;
+
+/** The labels a shared Select lists once its popup settles. */
+const listedOptions = () =>
+  page
+    .getByRole("option")
+    .elements()
+    .map((option) => option.textContent);
+
 /** Starts each test from the same server: it supports mirrors, grants every scope, and is quiet. */
 async function open(
   links: readonly PeerLinkSummary[],
@@ -347,6 +360,11 @@ async function open(
       <HistoryMirrorSettings environmentId={laptop} links={links} />
     </RegistryContext.Provider>,
   );
+  // Each policy area is a closed disclosure; open every one this server shows.
+  for (const title of FOLD_TITLES) {
+    const trigger = screen.getByRole("button", { name: new RegExp(`^${title}`) });
+    if (trigger.query() !== null) await trigger.click();
+  }
   return {
     screen,
     [Symbol.asyncDispose]: async () => {
@@ -725,13 +743,17 @@ it("routes a source to a different linked mirror, then turns the route off and r
   const add = screen.getByRole("button", { name: "Add route" });
   await expect.element(add).toBeDisabled();
 
-  await userEvent.selectOptions(source, vps);
+  await expect.element(source).toHaveTextContent("Choose a source…");
+  await expect.element(mirror).toHaveTextContent("Choose a mirror…");
+  await source.click();
+  await page.getByRole("option", { name: "Fixture VPS", exact: true }).click();
+  await expect.element(source).toHaveTextContent("Fixture VPS");
   // The source cannot mirror itself.
-  expect(
-    Array.from(mirror.element().querySelectorAll("option")).map((option) => option.textContent),
-  ).toEqual(["Choose a mirror…", "Mac mini", "Home NAS"]);
+  await mirror.click();
+  await expect.poll(listedOptions).toEqual(["Mac mini", "Home NAS"]);
   await expect.element(add).toBeDisabled();
-  await userEvent.selectOptions(mirror, mini);
+  await page.getByRole("option", { name: "Mac mini", exact: true }).click();
+  await expect.element(mirror).toHaveTextContent("Mac mini");
   await expect.element(add).toBeEnabled();
   await add.click();
 
@@ -747,14 +769,12 @@ it("routes a source to a different linked mirror, then turns the route off and r
   const toggle = saved.getByRole("switch", { name: "Use Mac mini when Fixture VPS is offline" });
   await expect.element(toggle).toBeChecked();
   // A routed source is not offered again until its route is removed.
-  expect(
-    Array.from(
-      screen
-        .getByRole("combobox", { name: "Source environment" })
-        .element()
-        .querySelectorAll("option"),
-    ).map((option) => option.textContent),
-  ).toEqual(["Choose a source…", "Mac mini", "Home NAS"]);
+  const nextSource = screen.getByRole("combobox", { name: "Source environment" });
+  await expect.element(nextSource).toHaveTextContent("Choose a source…");
+  await nextSource.click();
+  await expect.poll(listedOptions).toEqual(["Mac mini", "Home NAS"]);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(listedOptions).toEqual([]);
 
   await toggle.click();
   await expect.element(toggle).not.toBeChecked();

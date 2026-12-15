@@ -28,7 +28,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { GripVerticalIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { toastManager } from "~/components/ui/toast";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useEnvironmentScope } from "~/state/session";
@@ -126,6 +126,8 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
       }
     }
   };
+  // Rows and non-empty drag groups are direct children, so each boundary gets one hairline: an
+  // empty drag group or a per-driver wrapper would otherwise stack a second divider.
   return (
     <div className="divide-y divide-border/50" aria-busy={saving}>
       {[...groups].map(([driver, group]) => {
@@ -136,17 +138,19 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
             (a, b) => (rank.get(a.instanceId) ?? Infinity) - (rank.get(b.instanceId) ?? Infinity),
           );
         return (
-          <div key={driver} className="divide-y divide-border/50">
+          <Fragment key={driver}>
             {defaults.map((row) => (
               <div key={row.instanceId}>{renderRow(row)}</div>
             ))}
-            <ProviderDragGroup
-              rows={customs}
-              disabled={readOnly || !canManage || saving || customs.length < 2}
-              onDragEnd={(event) => void reorder(event)}
-              renderRow={renderRow}
-            />
-          </div>
+            {customs.length > 0 ? (
+              <ProviderDragGroup
+                rows={customs}
+                disabled={readOnly || !canManage || saving || customs.length < 2}
+                onDragEnd={(event) => void reorder(event)}
+                renderRow={renderRow}
+              />
+            ) : null}
+          </Fragment>
         );
       })}
     </div>
@@ -179,6 +183,7 @@ function ProviderDragGroup<Row extends ProviderRow>({
         items={rows.map((row) => row.instanceId)}
         strategy={verticalListSortingStrategy}
       >
+        {/* A real parent keeps restrictToParentElement bounded to this driver's rows. */}
         <div className="divide-y divide-border/50">
           {rows.map((row) => (
             <SortableProviderRow key={row.instanceId} row={row} disabled={disabled}>
@@ -214,7 +219,11 @@ function SortableProviderRow({
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={isDragging ? "relative z-10 bg-background shadow-md" : "relative"}
+      className={
+        isDragging
+          ? "group/provider-reorder relative z-10 bg-background shadow-md"
+          : "group/provider-reorder relative"
+      }
     >
       {children}
       {!disabled && (
@@ -225,9 +234,11 @@ function SortableProviderRow({
           {...listeners}
           data-provider-reorder-handle=""
           aria-label={`Reorder ${label}`}
-          className="absolute inset-y-0 left-0 z-10 flex w-3 cursor-grab touch-none items-center justify-center text-muted-foreground/50 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing sm:w-4"
+          // The handle sits in the row's start padding and appears on hover or focus, so resting
+          // rows align with the pinned defaults above them.
+          className="absolute start-0.5 top-1/2 z-10 flex h-8 w-3 -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground/70 opacity-0 outline-none transition-opacity group-hover/provider-reorder:opacity-100 group-focus-within/provider-reorder:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing pointer-coarse:opacity-100 sm:start-1 motion-reduce:transition-none"
         >
-          <GripVerticalIcon className="h-3.5 w-2.5" />
+          <GripVerticalIcon aria-hidden className="size-3.5" />
         </button>
       )}
     </div>
