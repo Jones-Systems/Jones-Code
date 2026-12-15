@@ -9,6 +9,10 @@ import * as Effect from "effect/Effect";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isProviderCommand } from "./runOutput.ts";
+import {
+  withMessageOriginNote,
+  type MessageOriginReader,
+} from "../jones/ingressProvenance/turnOriginNote.ts";
 
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
   function* (input: {
@@ -17,6 +21,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     readonly providerMessage: OrchestrationV2ConversationMessage;
     readonly manualResume: boolean;
     readonly supportsReceipts: boolean;
+    readonly ingressProvenance?: MessageOriginReader | undefined;
   }) {
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -52,20 +57,28 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => {
-        const text = withMessageSenderNote(
-          part,
-          projectComposerContextForProvider({
-            text: part.text,
-            records: part.context?.records ?? [],
-          }),
-        );
-        return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
+    const promptParts: Array<string> = [];
+    for (let index = 0; index < promptMessages.length; index += 1) {
+      const part = promptMessages[index]!;
+      const withSender = withMessageSenderNote(
+        part,
+        projectComposerContextForProvider({
+          text: part.text,
+          records: part.context?.records ?? [],
+        }),
+      );
+      const text = yield* withMessageOriginNote({
+        message: part,
+        text: withSender,
+        ingressProvenance: input.ingressProvenance,
+      });
+      promptParts.push(
+        part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`
-          : text;
-      })
-      .join("\n\n");
+          : text,
+      );
+    }
+    const promptText = promptParts.join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,

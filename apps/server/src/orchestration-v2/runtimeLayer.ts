@@ -25,6 +25,7 @@ import * as WorkspaceLifecycleRuntime from "../jones/workspaceLifecycle/RuntimeI
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as PreparedStartCheckout from "../jones/workspaceLifecycle/PreparedStartCheckout.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as IngressProvenance from "../jones/ingressProvenance/IngressProvenanceService.ts";
 import * as WorktreeMcpService from "../mcp/WorktreeMcpService.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -346,6 +347,7 @@ const layerProviderTurnStartServiceProvided = layerCapturedProviderTurnStart.pip
   Layer.provide(layerRestartPreparationProvided),
   Layer.provide(layerPlannedUpdateContinuityProvided),
   Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(IngressProvenance.layer),
   Layer.provide(
     Layer.mergeAll(
       BackgroundCompactionService.layer,
@@ -376,6 +378,7 @@ const nativeCreationProviderExecutorProvided = NativeCreationProviderExecutor.la
 );
 
 const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
+  Layer.provide(IngressProvenance.layer),
   Layer.provide(
     Layer.mergeAll(
       layerEventSink,

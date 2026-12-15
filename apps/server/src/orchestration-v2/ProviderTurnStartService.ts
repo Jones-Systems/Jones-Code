@@ -33,6 +33,7 @@ import {
   prepareExecutionSession,
 } from "../jones/threadConfiguration/prepareExecutionSession.ts";
 import { isWorkModeKeepWarm, workModeProviderPrompt } from "../jones/provider/workModePrompt.ts";
+import { IngressProvenanceService } from "../jones/ingressProvenance/IngressProvenanceService.ts";
 import { continuationPrompt } from "../jones/updates/continuationPrompt.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as NativeProvider from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
@@ -658,6 +659,7 @@ export const layer: Layer.Layer<
     const environmentService = yield* Effect.serviceOption(
       ServerEnvironment.ServerEnvironmentIdentity,
     );
+    const ingressProvenance = yield* Effect.serviceOption(IngressProvenanceService);
     const controlService = yield* Effect.serviceOption(ControlAdmission.ControlAdmission);
     const restartPreparation = yield* Effect.serviceOption(RestartPreparation.RestartPreparation);
     const startRefusals = yield* Effect.serviceOption(StartRefusals.StartRefusals);
@@ -3154,6 +3156,7 @@ export const layer: Layer.Layer<
         providerMessage,
         manualResume,
         supportsReceipts: session.supportsRestartSteerReceipts?.() === true,
+        ingressProvenance: Option.getOrUndefined(ingressProvenance),
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       const messageText =
         manualResume && unsentResumeMessage === undefined
