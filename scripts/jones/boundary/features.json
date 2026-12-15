@@ -5200,7 +5200,6 @@
     {
       "id": "boolean-option-values",
       "tests": [
-        "apps/server/src/jones/mcp/booleanOptionValues.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
         "apps/server/src/mcp/toolkits/thread/handlers.test.ts",

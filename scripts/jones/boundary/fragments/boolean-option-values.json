@@ -1,10 +1,7 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "boolean-option-values",
-  "jonesOwnedPaths": [
-    "apps/server/src/jones/mcp/booleanOptionValues.ts",
-    "apps/server/src/jones/mcp/booleanOptionValues.test.ts"
-  ],
+  "jonesOwnedPaths": ["apps/server/src/jones/mcp/booleanOptionValues.ts"],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
