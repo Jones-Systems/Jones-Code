@@ -1738,6 +1738,7 @@
         "vp test run apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts apps/web/src/jones/runningAgents/model.test.ts",
         "vp run --filter @t3tools/web test src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
         "vp run --filter @t3tools/contracts --filter @t3tools/desktop --filter @t3tools/web typecheck",
+        "node apps/desktop/scripts/verify-preload-bundle.mjs",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
