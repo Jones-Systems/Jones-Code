@@ -568,7 +568,9 @@ it("keeps a background-resolved incoming row pinned until both hover and focus l
 
   f.setRecords([]);
   await act(() => f.controller.load());
-  expect(screen.container.textContent).toContain("Resolved · controls disabled");
+  expect(screen.container.textContent).toContain("Request updated");
+  expect(screen.container.textContent).not.toContain("Approval requested");
+  expect(screen.container.textContent).toContain("Resolved · open Request for outcome");
   expect(mocks.close).not.toHaveBeenCalled();
 
   await userEvent.unhover(title);
@@ -758,4 +760,169 @@ it("keeps Deny enabled when evaluator settings revision changed and recovers if 
   f.setRecords([{ ...f.item, record: admissionFixture({ id: "after-remove-req" }) }]);
   await act(() => f.controller.load());
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
+});
+
+it("shows live approval delivery outcome and clears the evaluator warning on a pinned Send message toast", async () => {
+  const f = setup("review-notifications-send-outcome");
+  const sendItem: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "eval-failed-send",
+      category: "evaluation_unavailable",
+      reason: "Evaluator timed out",
+      envelope: {
+        ...f.item.record.envelope,
+        operation: "t3_thread_send",
+      },
+    }),
+  };
+  const approved: Item = {
+    ...sendItem,
+    record: { ...sendItem.record, status: "approved", updatedAt: "2026-11-17T13:01:00Z" },
+    outcome: "awaiting",
+  };
+  const delivered: Item = {
+    ...approved,
+    record: { ...approved.record, status: "dispatched", updatedAt: "2026-11-17T13:02:00Z" },
+    outcome: "succeeded",
+    dispatchResult: {
+      outcome: "success",
+      reasonCode: "dispatched",
+      errorCode: null,
+      message: null,
+    },
+  };
+  f.setRecords([sendItem]);
+  f.client.mutate = vi.fn(async () => {
+    f.setRecords([]);
+    return { item: approved };
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(f.client.changes).toHaveBeenCalled());
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+
+  // Solo evaluator failures use the toast corner close button rather than a duplicate inline X.
+  expect(screen.container.querySelector('[aria-label="Dismiss request attention"]')).toBeNull();
+  expect(screen.container.textContent).toContain(
+    "Evaluation did not complete. Open the request for recovery actions.",
+  );
+
+  const approve = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Approve",
+  )!;
+  await userEvent.hover(approve);
+  await act(() => approve.focus());
+  await act(() => approve.click());
+
+  expect(screen.container.textContent).toContain("Awaiting confirmation");
+  expect(screen.container.textContent).not.toContain("Approval requested");
+  expect(screen.container.textContent).not.toContain("Evaluation did not complete");
+  expect(screen.container.textContent).not.toContain("Resolved · controls disabled");
+
+  await act(() =>
+    f.deliver({ cursor: "after-send", revision: "snapshot-2", results: [delivered] }),
+  );
+  await vi.waitFor(() => expect(screen.container.textContent).toContain("Message delivered"));
+  expect(screen.container.querySelector('[data-request-tone="success"]')?.textContent).toBe(
+    "Message delivered",
+  );
+  expect(screen.container.textContent).not.toContain("Evaluator timed out");
+  expect(mocks.close).not.toHaveBeenCalled();
+});
+
+it("shows failed, unknown, and denied outcomes clearly without misstating multi-row counts", async () => {
+  const f = setup("review-notifications-outcomes-multi");
+  const makeSend = (id: string, digestChar: string): Item => ({
+    ...f.item,
+    record: admissionFixture({
+      id,
+      bindingDigest: digestChar.repeat(64),
+      envelope: { ...f.item.record.envelope, operation: "t3_thread_send" },
+    }),
+  });
+  const first = makeSend("send-fail", "a");
+  const second = makeSend("send-deny", "b");
+  let live = [first, second];
+  f.setRecords(live);
+  f.client.mutate = vi.fn<ReviewClient["mutate"]>(async (input) => {
+    if (input.action !== "decide") return {};
+    if (input.input.id === first.record.id) {
+      live = live.filter((entry) => entry.record.id !== first.record.id);
+      f.setRecords(live);
+      return {
+        item: {
+          ...first,
+          record: { ...first.record, status: "dispatched", updatedAt: "2026-11-17T13:02:00Z" },
+          outcome: "failed",
+          dispatchResult: {
+            outcome: "failure",
+            reasonCode: "thread_archived",
+            errorCode: "thread_archived",
+            message: "Target thread is archived.",
+          },
+        },
+      };
+    }
+    live = live.filter((entry) => entry.record.id !== second.record.id);
+    f.setRecords(live);
+    return {
+      item: {
+        ...second,
+        record: { ...second.record, status: "denied", updatedAt: "2026-11-17T13:03:00Z" },
+        outcome: null,
+      },
+    };
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+
+  const rows = () => [...screen.container.querySelectorAll("article")];
+  const firstApprove = [...rows()[0]!.querySelectorAll("button")].find(
+    (button) => button.textContent === "Approve",
+  )!;
+  await userEvent.hover(firstApprove);
+  await act(() => firstApprove.focus());
+  await act(() => firstApprove.click());
+
+  expect(screen.container.textContent).toContain("1 approval requested");
+  expect(rows()[0]!.querySelector('[data-request-tone="error"]')?.textContent).toBe(
+    "Message not delivered",
+  );
+  expect(rows()[0]!.textContent).toContain("Target thread is archived.");
+
+  const secondDeny = [...rows()[1]!.querySelectorAll("button")].find(
+    (button) => button.textContent === "Deny",
+  )!;
+  await act(() => secondDeny.click());
+
+  expect(screen.container.textContent).toContain("Requests updated");
+  expect(screen.container.textContent).not.toContain("0 approvals requested");
+  expect(rows()[1]!.querySelector('[data-request-tone="neutral"]')?.textContent).toBe("Denied");
+});
+
+it("keeps an unconfirmed lost decision marked unknown even if reload drops the row from held", async () => {
+  const f = setup("review-notifications-lost-reply");
+  f.client.mutate = vi.fn(async () => {
+    f.setRecords([]);
+    throw new Error("connection lost");
+  });
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+
+  const approve = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Approve",
+  )!;
+  await userEvent.hover(approve);
+  await act(() => approve.focus());
+  await act(() => approve.click());
+
+  expect(screen.container.textContent).toContain("Outcome unknown");
+  expect(screen.container.textContent).toContain("Outcome unknown · do not resend");
+  expect(screen.container.textContent).not.toContain("Resolved · open Request for outcome");
 });
