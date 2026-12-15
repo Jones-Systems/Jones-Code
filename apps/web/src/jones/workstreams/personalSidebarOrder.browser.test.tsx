@@ -421,6 +421,98 @@ it("places drafts beneath the Workstreams header and visits them before Unassign
   });
 });
 
+it("keeps sidebar drafts visible across every status filter without showing an empty state", async () => {
+  await withSidebar(async ({ router, rows }) => {
+    const promptDraftId = DraftId.make("status-filter-prompt-draft");
+    const retainedDraftId = DraftId.make("status-filter-retained-draft");
+    const store = useComposerDraftStore.getState();
+    using _drafts = {
+      [Symbol.dispose]() {
+        store.clearDraftThread(promptDraftId);
+        store.clearDraftThread(retainedDraftId);
+      },
+    };
+    await act(() => {
+      store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), promptDraftId, {
+        threadId: ThreadId.make("status-filter-prompt-thread"),
+        createdAt: "2026-11-17T12:00:00.000Z",
+      });
+      store.setPrompt(promptDraftId, "Draft stays visible under status filters");
+      store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), retainedDraftId, {
+        threadId: ThreadId.make("status-filter-retained-thread"),
+        createdAt: "2026-11-17T12:01:00.000Z",
+      });
+      store.retainDraftThread(retainedDraftId);
+    });
+
+    const pill = page.getByRole("button", {
+      name: /Double-click within \d+ ms to hide working threads/,
+    });
+    const draftRows = page.getByTestId("sidebar-draft-row");
+    const clickPillAt = async (timeStamp: number) =>
+      act(() => {
+        const event = new MouseEvent("click", { bubbles: true, detail: 1 });
+        Object.defineProperty(event, "timeStamp", { value: timeStamp });
+        pill.element().dispatchEvent(event);
+      });
+
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+
+    // Single-click cycles: working -> needs input -> done -> all.
+    await clickPillAt(1000);
+    await expect.element(pill).toHaveAccessibleName(/Showing working\./);
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+
+    await clickPillAt(2000);
+    await expect.element(pill).toHaveAccessibleName(/Showing needs input\./);
+    await vi.waitFor(() => expect(rows()).toEqual([]));
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    await clickPillAt(3000);
+    await expect.element(pill).toHaveAccessibleName(/Showing done\./);
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    // Double-click switches to Hide working; triple-click switches to pinned.
+    await clickPillAt(4000);
+    await clickPillAt(4100);
+    await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
+    await vi.waitFor(() => expect(rows()).toEqual([]));
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    await clickPillAt(4200);
+    await expect.element(pill).toHaveAccessibleName(/Showing pinned\./);
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    // Return to Hide working and confirm clicking a draft row still navigates to it.
+    await clickPillAt(5000);
+    await clickPillAt(5100);
+    await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
+    await userEvent.click(draftRows.nth(1));
+    await vi.waitFor(() =>
+      expect(router.history.location.pathname).toBe(`/draft/${promptDraftId}`),
+    );
+    await expect.element(draftRows.nth(1)).toHaveAttribute("aria-current", "page");
+
+    // Thread search hides drafts while searching, then restores them under Hide working.
+    const searchInput = page.getByRole("combobox", { name: "Search threads" });
+    await searchInput.fill("missing query");
+    await expect.element(draftRows.first()).not.toBeInTheDocument();
+    await searchInput.fill("");
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+  });
+});
+
 it("traverses overflow and collapsed routed rows and finds a hidden anchor before overflow", async () => {
   await withSidebar(async ({ rows, visit, step, publishRouted }) => {
     await userEvent.click(page.getByRole("button", { name: "Show 2 more threads in alpha" }));

@@ -41,25 +41,15 @@ const target = { kind: "draft", draftId, environmentId: localId } as const;
 const terminalLabels = new Map<string, string>();
 const projectsByKey = new Map([[`${localId}:${project.id}`, project]]);
 
-function Fixture({
-  routeDraftId = draftId,
-  filtered = false,
-}: {
-  routeDraftId?: DraftId | null;
-  filtered?: boolean;
-}) {
-  const { draftIds, activeSuperwhisperDraftIds, routeDraftComposer } = useSidebarDrafts(
-    null,
-    routeDraftId,
-    terminalLabels,
-  );
+function Fixture({ routeDraftId = draftId }: { routeDraftId?: DraftId | null }) {
+  const { draftIds, routeDraftComposer } = useSidebarDrafts(null, routeDraftId, terminalLabels);
   return (
     <>
       <SuperwhisperCoordinator />
       <ComposerSuperwhisperButton target={target} />
       <ul>
         <SidebarDraftBlock
-          draftIds={filtered ? activeSuperwhisperDraftIds : draftIds}
+          draftIds={draftIds}
           routeDraftComposer={routeDraftComposer}
           routeDraftId={routeDraftId}
           terminalLabels={terminalLabels}
@@ -704,14 +694,14 @@ it("omits the composer action without a desktop bridge", async () => {
     .not.toBeInTheDocument();
 });
 
-it("shows an empty draft immediately on click and keeps it visible after stepping away even under a status filter", async () => {
+it("shows an empty draft immediately on click and keeps it visible after stepping away and cancelling", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
   const arm = armFixture(target, "filtered-draft-arm");
   const pending = Promise.withResolvers<typeof arm>();
   bridge.arm.mockReturnValueOnce(pending.promise);
   using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
-  await using screen = await render(<Fixture routeDraftId={draftId} filtered />);
+  await using screen = await render(<Fixture routeDraftId={draftId} />);
   const row = screen.getByTestId("sidebar-draft-row");
   await expect.element(row).not.toBeInTheDocument();
 
@@ -721,21 +711,18 @@ it("shows an empty draft immediately on click and keeps it visible after steppin
     .element(row.getByText("Waiting for Superwhisper", { exact: true }).last())
     .toBeVisible();
 
-  // Stepping off the draft route keeps the in-progress Superwhisper draft visible even when filtered.
-  await screen.rerender(<Fixture routeDraftId={null} filtered />);
+  // Stepping off the draft route keeps the in-progress Superwhisper draft visible.
+  await screen.rerender(<Fixture routeDraftId={null} />);
   await act(() => pending.resolve({ ...arm, state: "bound" }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
 
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
   await expect.element(row.getByText("Post-processing…", { exact: true })).toBeVisible();
 
-  // Cancelling drops it from the filtered active-Superwhisper list while keeping it in the All list.
+  // Cancelling keeps the retained draft visible as a regular draft.
   await screen
     .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
     .click();
-  await expect.element(row).not.toBeInTheDocument();
-
-  await screen.rerender(<Fixture routeDraftId={null} filtered={false} />);
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
 });
 

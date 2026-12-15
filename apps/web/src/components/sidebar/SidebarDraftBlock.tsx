@@ -84,7 +84,6 @@ const EMPTY_COMPOSER_PARTS = {
 const EMPTY_ENVIRONMENT_IDS: ReadonlyArray<EnvironmentId> = [];
 const EMPTY_WANTED_THREAD_KEYS: ReadonlySet<string> = new Set();
 const EMPTY_PROJECTS: ReadonlyArray<EnvironmentProject> = [];
-const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
 
 /** Terminal labels for draft threads; an unsent draft stays listed while it has a terminal. */
 export function useDraftTerminalLabels(): ReadonlyMap<string, string> {
@@ -340,7 +339,6 @@ export function useSidebarDrafts(
   excludedEnvironmentIds?: ReadonlySet<string>,
 ): {
   draftIds: readonly DraftId[];
-  activeSuperwhisperDraftIds: readonly DraftId[];
   routeDraftComposer: ComposerThreadDraftState | null;
 } {
   const pending = usePendingSends();
@@ -394,13 +392,7 @@ export function useSidebarDrafts(
       return listed.map(([draftKey]) => DraftId.make(draftKey));
     }),
   );
-  const filteredSuperwhisperDraftIds =
-    activeSuperwhisperDraftSet === null
-      ? EMPTY_DRAFT_IDS
-      : draftIds.filter((draftId) => activeSuperwhisperDraftSet.has(draftId));
-  const activeSuperwhisperDraftIds =
-    filteredSuperwhisperDraftIds.length === 0 ? EMPTY_DRAFT_IDS : filteredSuperwhisperDraftIds;
-  return { draftIds, activeSuperwhisperDraftIds, routeDraftComposer };
+  return { draftIds, routeDraftComposer };
 }
 
 export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
