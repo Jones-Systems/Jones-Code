@@ -84,42 +84,6 @@ function targetRow(ctx, fixture, pinned) {
   return ctx.page.locator(targetRowSelector(fixture.threadId, pinned));
 }
 
-// The sidebar shift guard (apps/web/src/components/Sidebar.shiftGuard.ts) drops presses on a row
-// that something other than the user moved within the last 500 ms. Seeding inserts the control
-// thread above the target, so a click right after the target first paints can be swallowed.
-export const MOVED_ROW_QUIET_MS = 600;
-
-/** Resolves once the row's top has held still for `quietMs`, so a press reaches the row. */
-export async function waitForRowToSettle(
-  locator,
-  {
-    quietMs = MOVED_ROW_QUIET_MS,
-    timeoutMs = 15000,
-    intervalMs = 50,
-    now = () => performance.now(),
-    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  } = {},
-) {
-  const deadline = now() + timeoutMs;
-  let top = null;
-  let stableSince = now();
-  for (;;) {
-    const box = await locator.boundingBox();
-    const at = now();
-    const nextTop = box === null ? null : box.y;
-    if (nextTop === null || nextTop !== top) {
-      top = nextTop;
-      stableSince = at;
-    } else if (at - stableSince >= quietMs) {
-      return box;
-    }
-    if (at >= deadline) {
-      throw new Error(`Sidebar row did not hold its position for ${quietMs} ms`);
-    }
-    await sleep(intervalMs);
-  }
-}
-
 async function assertNativeProjection(ctx, fixture, title, pinned) {
   const row = targetRow(ctx, fixture, pinned);
   const unpinButton = row.getByRole("button", { name: "Unpin thread", exact: true });
