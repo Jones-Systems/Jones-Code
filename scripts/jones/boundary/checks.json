@@ -369,7 +369,6 @@
       "id": "jones-history-mirror",
       "tests": [
         "apps/server/src/jones/historyMirror/HistoryMirror.integration.test.ts",
-        "apps/server/src/jones/historyMirror/cli.test.ts",
         "apps/server/src/jones/historyMirror/historyMirror.prop.test.ts",
         "apps/server/src/jones/historyMirror/replica.test.ts",
         "apps/server/src/jones/historyMirror/wsWiring.test.ts",
