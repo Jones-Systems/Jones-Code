@@ -8,7 +8,7 @@ import {
   Settings2Icon,
   Trash2Icon,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "../../components/ui/sidebar";
@@ -16,11 +16,60 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { cn } from "../../lib/utils";
 import { useUiVariations } from "./useUiVariations";
 
+const POPOVER_CHROME_HORIZONTAL_PX = 26;
+const DEFAULT_POPOVER_WIDTH_PX = 384;
+const MIN_POPOVER_WIDTH_PX = 256;
+const MAX_POPOVER_WIDTH_PX = 440;
+const LEFT_EDGE_MARGIN_PX = 16;
+const COMPOSER_GAP_PX = 4;
+
+export function computeUiVariationsPopoverContentWidth(input: {
+  readonly triggerLeft: number;
+  readonly triggerWidth: number;
+  readonly composerLeft: number | null;
+}): number {
+  const iconCenter = input.triggerLeft + input.triggerWidth / 2;
+  const maxHalfLeft = Math.max(0, iconCenter - LEFT_EDGE_MARGIN_PX);
+  const halfToComposer =
+    input.composerLeft !== null && input.composerLeft > iconCenter + COMPOSER_GAP_PX
+      ? input.composerLeft - COMPOSER_GAP_PX - iconCenter
+      : null;
+  const targetHalfWidth =
+    halfToComposer !== null
+      ? Math.min(halfToComposer, maxHalfLeft)
+      : Math.min(DEFAULT_POPOVER_WIDTH_PX / 2, maxHalfLeft);
+  const clampedTotalWidth = Math.max(
+    MIN_POPOVER_WIDTH_PX,
+    Math.min(MAX_POPOVER_WIDTH_PX, Math.floor(targetHalfWidth * 2)),
+  );
+  return clampedTotalWidth - POPOVER_CHROME_HORIZONTAL_PX;
+}
+
+function measurePopoverContentWidth(menuItemEl: HTMLElement | null): number {
+  const triggerRect = menuItemEl?.getBoundingClientRect();
+  if (!triggerRect || triggerRect.width === 0) {
+    return DEFAULT_POPOVER_WIDTH_PX - POPOVER_CHROME_HORIZONTAL_PX;
+  }
+  const composerSurface = document.querySelector<HTMLElement>(
+    '[data-chat-composer-main-surface="true"], [data-chat-composer-surface="true"]',
+  );
+  const composerRect = composerSurface?.getBoundingClientRect();
+  return computeUiVariationsPopoverContentWidth({
+    triggerLeft: triggerRect.left,
+    triggerWidth: triggerRect.width,
+    composerLeft: composerRect && composerRect.width > 0 ? composerRect.left : null,
+  });
+}
+
 export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton() {
   const gt = useGT();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
+  const [contentWidthPx, setContentWidthPx] = useState(
+    DEFAULT_POPOVER_WIDTH_PX - POPOVER_CHROME_HORIZONTAL_PX,
+  );
+  const menuItemRef = useRef<HTMLLIElement | null>(null);
   const {
     transport,
     snapshot,
@@ -57,12 +106,15 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
       : gt`UI Variations (${{ count: snapshot.variations.length }})`;
 
   return (
-    <SidebarMenuItem className="shrink-0">
+    <SidebarMenuItem ref={menuItemRef} className="shrink-0">
       <Popover
         open={open}
         onOpenChange={(nextOpen) => {
+          if (nextOpen) {
+            setContentWidthPx(measurePopoverContentWidth(menuItemRef.current));
+            void refresh();
+          }
           setOpen(nextOpen);
-          if (nextOpen) void refresh();
         }}
       >
         <Tooltip>
@@ -92,7 +144,10 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
         </Tooltip>
 
         <PopoverPopup side="top" align="center" width="auto" padding="compact">
-          <div className="flex w-[30.5rem] max-w-[calc(100vw-3.5rem)] flex-col gap-2">
+          <div
+            style={{ width: `${contentWidthPx}px` }}
+            className="flex max-w-[calc(100vw-3.5rem)] flex-col gap-2"
+          >
             <div className="flex items-center justify-between gap-2 px-1">
               <span className="text-xs font-semibold text-foreground">
                 <T>UI Variations</T>
