@@ -575,6 +575,9 @@ Every other check is advisory:
   and installed SEA measurements; failed or unknown evidence is not qualification);
 - `Server Result Cache` cold and warm pilots (one weighted Linux shard against
   the ordinary fresh run, using GitHub Actions cache);
+- `Server Cache (main R2 publisher)` (after all fresh main server shards pass,
+  stores one per-file result manifest in the Jones task cache and leaves a marker
+  artifact; it never fails main);
 - `Native enrollment candidate`;
 - `Linux CLI artifacts`;
 - `Mac Desktop Artifact`, including the opt-in #873 original-worker reproduction job;
@@ -598,6 +601,12 @@ If the selected shard includes the system service control test, that test also
 runs fresh because Vite's cache tracer would alter the environment it checks.
 The warm job summary records the comparison and elapsed times. The pilot
 result archive is scoped to the experiment.
+
+When the repository Actions variable `JONES_TASK_CACHE_URL` is set and
+`JONES_SERVER_R2_CACHE` is not `off`, server shards use the per-file R2
+manifest described below and bypass the GitHub Actions archive path that
+the next two paragraphs describe. Set `JONES_SERVER_R2_CACHE=off` to return
+to that archive path, which `JONES_SERVER_RESULT_CACHE=on` enables.
 
 Set the repository Actions variable `JONES_SERVER_RESULT_CACHE=on` to enable
 per-file result reuse on every selected Linux server shard of eligible
@@ -632,12 +641,50 @@ lookup skips cleanup. Shared branch caches stay outside this cleanup. GitHub's
 own repository-wide eviction still applies at its limit. When headroom is low
 or unknown and there is no usable archive, the shard runs fresh.
 
-For a rollback, go to **Settings → Secrets and variables → Actions → Variables**
-and set `JONES_SERVER_RESULT_CACHE` to `off` or remove it. Re-run the affected
-CI jobs at the same commit. Each restarted server shard reads the switch
-again and uses the original full-shard command when it is off. To replace
-every shard's result with fresh evidence, choose **Re-run all jobs**. Reruns
-that predate the rollout retain their original workflow definition.
+#### Server results shared through the Jones task cache (R2)
+
+After all eight serial shards of a canonical `ci.yml` push to `main` pass,
+the advisory `Server Cache (main R2 publisher)` job checks that the receipts
+agree on the commit, run, attempt and test environment. It stores one compact
+manifest in the `jones-task-cache` Worker. Each reusable file has an input
+digest, a case digest and its passed, skipped and failed counts. Inputs include
+the test, its transitive runtime imports and package manifests, named fixtures,
+merged Vitest setup, TypeScript configuration, test environment, shard planner,
+lock files and toolchain versions. Unresolved inputs, unbounded directory
+scans, fixture trees over 400 entries or 8 MiB and designated always-fresh
+tests require fresh execution. The manifest must fit the Worker's 4 MiB
+value limit. Only the publisher has `id-token: write` among server jobs.
+After storing the manifest, it uploads an immutable artifact
+named `jones-server-r2-manifest-v1-<sha12>-a<attempt>-<sha256>`.
+`test_server` keeps `contents: read` and `actions: read` and no OIDC permission.
+A Cloudflare outage makes the publisher warn and skip the marker without
+failing main.
+
+A trusted same-repository pull request shard (not a fork or Dependabot, with
+`T3_TASK_CACHE_READ_TOKEN` present) asks the Actions API for the newest
+successful canonical main `ci.yml` push that is an ancestor of the pull request
+base and has such a marker. It makes one `/fetch`, requires the bytes to hash
+to the marker's SHA-256, and requires the manifest's repository, commit, run,
+attempt, Node, platform and architecture to match. Files whose current input
+digest equals the manifest's are reused. The shard then runs every other file,
+plus one deterministically rotated reused file as a mandatory audit, in one
+Vitest invocation with the same lane layout. Only the manifest preparation
+step receives the R2 read token and GitHub token together. Discovery and execution
+run in a separate step with `T3_CACHED_TEST_INCLUDE` removed. The audit's
+fresh case digest and counts must equal the manifest's, or the shard fails.
+Every cache or GitHub problem (missing token, rate limit, 5xx, Cloudflare 1027,
+timeout, redirect, malformed CBOR, SHA-256 or metadata mismatch, no marker)
+is logged as a structured fallback reason and runs the whole shard fresh.
+The shard's `server-result-cache.json` records each file as fresh or cached with
+its producer, and the Vitest JSON stays fresh evidence only. These shards do
+not contribute timings; fresh serial main shards still produce the weights.
+
+To disable Phase 2 R2 reuse and publication, set `JONES_SERVER_R2_CACHE` to
+`off` under **Settings → Secrets and variables → Actions → Variables**. If
+`JONES_SERVER_RESULT_CACHE` is `on`, shards may still restore legacy GitHub
+Actions archives. For a fully fresh run, set both switches to `off` and choose
+**Re-run all jobs**. Each shard reads the switches again on each attempt.
+Reruns that predate the rollout retain their original workflow definition.
 
 Apple Silicon jobs install dependencies from the lockfile on every run.
 They do not restore or save the pnpm package-store archive. In recent CI runs,

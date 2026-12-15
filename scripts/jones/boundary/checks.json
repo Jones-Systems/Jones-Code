@@ -1192,6 +1192,20 @@
       ]
     },
     {
+      "id": "jones-server-r2-result-cache",
+      "tests": [
+        "scripts/jones/ci/server-hosted-run.node-test.mjs",
+        "scripts/jones/ci/server-result-inputs.node-test.mjs",
+        "scripts/jones/ci/server-result-manifest.node-test.mjs",
+        "scripts/jones/ci/server-result-wire.test.ts",
+        "scripts/jones/ci/server-result-workflow.node-test.mjs"
+      ],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/server-hosted-run.node-test.mjs scripts/jones/ci/server-result-inputs.node-test.mjs scripts/jones/ci/server-result-manifest.node-test.mjs scripts/jones/ci/server-result-workflow.node-test.mjs",
+        "vp test run scripts/jones/ci/server-result-wire.test.ts"
+      ]
+    },
+    {
       "id": "jones-update-qualification-gates",
       "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
       "commands": [

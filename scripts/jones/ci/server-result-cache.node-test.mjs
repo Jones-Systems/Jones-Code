@@ -141,6 +141,10 @@ NodeTest.test(
       new URL("./server-hosted-lanes.mjs", import.meta.url),
       path("scripts/jones/ci/server-hosted-lanes.mjs"),
     );
+    NodeFS.copyFileSync(
+      new URL("./server-result-cases.mjs", import.meta.url),
+      path("scripts/jones/ci/server-result-cases.mjs"),
+    );
     const driver = "scripts/jones/ci/server-result-cache.mjs";
     NodeFS.copyFileSync(new URL("./server-result-cache.mjs", import.meta.url), path(driver));
     NodeFS.copyFileSync(
@@ -557,6 +561,8 @@ NodeTest.test(
       "server-hosted-parallel.vitest.mjs",
       "server-hosted-run.mjs",
       "server-result-cache.mjs",
+      "server-result-manifest.mjs",
+      "server-result-cases.mjs",
       "../../lib/sharded-tests.ts",
       "../../lib/cached-tests.ts",
     ]) {
@@ -568,7 +574,8 @@ NodeTest.test(
     NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"type":"module"}');
     NodeFS.writeFileSync(
       NodePath.join(server, "vite.config.ts"),
-      'export default {test:{fileParallelism:false,include:["src/**/*.test.ts"],globals:true}};',
+      'if (["T3_TASK_CACHE_READ_TOKEN","GH_TOKEN","GITHUB_TOKEN","JONES_SERVER_R2_READ_TOKEN"].some(k => k in process.env)) throw Error("credential reached Vitest");' +
+        'export default {test:{fileParallelism:false,include:["src/**/*.test.ts"],globals:true}};',
     );
     const files = ["src/logic.test.ts", "src/migration.test.ts", "src/bootstrap.test.ts"];
     for (const failed of [true, false]) {
@@ -594,6 +601,10 @@ NodeTest.test(
           env: {
             ...process.env,
             ...hosted,
+            T3_TASK_CACHE_READ_TOKEN: "synthetic",
+            GH_TOKEN: "synthetic",
+            GITHUB_TOKEN: "synthetic",
+            JONES_SERVER_R2_READ_TOKEN: "synthetic",
             RUNNER_TEMP: work,
             GITHUB_RUN_ID: "123",
             GITHUB_RUN_ATTEMPT: "1",
